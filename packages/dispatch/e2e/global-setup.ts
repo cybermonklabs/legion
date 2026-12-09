@@ -55,14 +55,16 @@ import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
 import { type Stack, startStacks } from "./harness-pool";
-import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
+import { harnessPorts, refuseStackConflicts } from "./harness-ports";
 import {
   type DispatchProcess,
   dispatchProcesses,
   harnessProcessCount,
   pinnedTo,
 } from "./harness-processes";
+import { loadShapeRoster } from "./harness-shape";
 import { harnessSignIn } from "./harness-signin";
+import { stacksVariable } from "./harness-stack";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */
@@ -146,7 +148,7 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 
 /** The environment a reader of `stack` reads: this process's, with the index that selects that
  *  stack's record out of the manifest. `TEST_PARALLEL_INDEX` is the one place a reader picks its
- *  own stack (`e2e/harness-ports.ts`), so the helpers below answer for stack `i` here exactly as
+ *  own stack (`e2e/harness-stack.ts`), so the helpers below answer for stack `i` here exactly as
  *  they answer in the worker Playwright gives that index to. The manifest is in `process.env` by
  *  the time this is called - `globalSetup` writes it as soon as the pool is up - and the record
  *  at that index is the stack's own variables, since that is what was written from them. */
@@ -155,7 +157,8 @@ function environmentOf(stack: Stack): NodeJS.ProcessEnv {
 }
 
 /** Puts a session in the stack's fake Envoy, asks the stack's server for it, and empties the fake
- *  again, whatever the answer was. */
+ *  again, whatever the answer was. A stack on a shape then gets the shape's roster back, which the
+ *  pool loaded as the stack started and the emptying took away (`loadShapeRoster`). */
 async function checkStack(stack: Stack, count: number): Promise<void> {
   const env = environmentOf(stack);
   const ports = harnessPorts(env);
@@ -193,6 +196,9 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
   } finally {
     await resetFakeEnvoy(ports.fakeEnvoy.port);
   }
+  // Under a shape no row resets the fake listener (`freshDatabase`, e2e/test.ts), so the roster
+  // put back here is the one every row reads.
+  await loadShapeRoster(stack);
 }
 
 /** Signs a person in on A and asks B who they are. The person row it writes is emptied by the

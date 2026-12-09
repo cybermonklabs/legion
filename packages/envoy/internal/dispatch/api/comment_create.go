@@ -1457,7 +1457,7 @@ func (s *server) queueCommentCreated(
 	}
 	// The comment's thread_logins are read by its event's insert, after the comment's own insert
 	// and the user_threads trigger it fires.
-	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload),
+	event, err := queueLoggedEvent(ledger, s.deps.Events, owner.event("comment.created", comment.Author, payload),
 		events.ThreadLoginsOf(commentThread(*comment)), "comment", comment.ID)
 	if err != nil {
 		return nil, err

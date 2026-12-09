@@ -671,7 +671,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	// The part edges the index above moves are new rows of this transaction, so the event stamps
 	// them with its id ("ask", ask.ID) and a ?since= read lists them, as a create's and an edit's
 	// do.
-	event, err := s.queueLoggedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
+	event, err := queueLoggedEvent(ledger, s.deps.Events, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		transition.EventType, actor, payload,
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {

@@ -16,6 +16,14 @@
  *  `test`, so a new spec resets by importing from here and a row cannot be written without one.
  *  A file whose setup does more than the reset still writes a hook, for that extra work alone.
  *
+ *  **Under a shape no row resets.** A run on a named data shape (`DISPATCH_E2E_SHAPE`,
+ *  e2e/harness-shape.ts) starts each stack's server on a clone of the shape's template, and a
+ *  measure reads the shape's data as the clone holds it, so there `freshDatabase` empties
+ *  nothing: the database and the fakes keep what each row did until the run ends, and each run
+ *  starts on a new clone. Without a shape the reset is as above. The fixture reads the run's
+ *  shape with `namedShape` of e2e/shape-names.ts, which loads neither the shapes' counts nor the
+ *  harness that seeds them.
+ *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
  *  are untouched: they take `{ browser }`, never instantiate the `context` fixture, and so never
@@ -53,6 +61,7 @@
 import { test as base } from "@playwright/test";
 
 import { resetDatabase } from "./seed";
+import { namedShape } from "./shape-names";
 import { signIn } from "./users";
 
 /** What a spec may set with `test.use`. */
@@ -64,8 +73,9 @@ type DispatchOptions = {
 
 /** What this `test` adds beyond the options. */
 type DispatchFixtures = {
-  /** The emptied database every row starts from. It is automatic, so no row asks for it, and it
-   *  carries no value: what a row takes from it is that it ran. */
+  /** The emptied database every row starts from, or under a shape the clone the run started on.
+   *  It is automatic, so no row asks for it, and it carries no value: what a row takes from it is
+   *  that it ran. */
   freshDatabase: undefined;
 };
 
@@ -75,7 +85,7 @@ export const test = base.extend<DispatchOptions & DispatchFixtures>({
     // Playwright refuses a first argument that is not a destructuring pattern.
     // biome-ignore lint/correctness/noEmptyPattern: the reset takes no other fixture.
     async ({}, use) => {
-      await resetDatabase();
+      if (namedShape() === undefined) await resetDatabase();
       await use(undefined);
     },
     { auto: true },

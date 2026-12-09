@@ -333,6 +333,16 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 				t.Errorf("ok %v, refusals %d, no file %v, recorded %d, matching %d; want ok %v, refusals %d, no file %d, nothing recorded %v, matching %d",
 					check.OK(), len(check.Refusals), check.NoFile, check.Recorded, check.Matching, tc.ok, tc.refusals, tc.noFile, tc.nothing, tc.matching)
 			}
+			newestRecorded := 3
+			if tc.nothing {
+				newestRecorded = 0
+			} else if tc.noFile > 0 {
+				newestRecorded = 4
+			}
+			if check.NewestRecorded != newestRecorded || check.NewestFile != 3 {
+				t.Errorf("newest recorded %d, newest file %d; want %d and 3",
+					check.NewestRecorded, check.NewestFile, newestRecorded)
+			}
 			if !strings.Contains(report.String(), tc.reportLine) {
 				t.Errorf("report = %q, want it to say %q", report.String(), tc.reportLine)
 			}

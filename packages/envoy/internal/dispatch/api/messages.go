@@ -664,7 +664,7 @@ func (s *server) createStoredMessage(
 		if issueKey != nil {
 			stamped = "message"
 		}
-		if err := s.queueLoggedEventOn(b, messageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
+		if err := queueLoggedEventOn(b, s.deps.Events, messageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
 			event = appended
 		}); err != nil {
 			return err

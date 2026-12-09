@@ -1520,23 +1520,122 @@ func TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension(t *testing.T) {
 	}
 }
 
-// TestCensusAdmitsTheBackfillIndexes holds the census to admitting the four indexes envoy-dispatch
-// backfill-graph-store reads through for each batch: two on events (20261119020700 on the document
-// and the version an artifact.version event names, 20261119020800 on the comment a comment.created
-// event names), and the two its walks read in their order (20261119020900 on the block rows naming
-// no node, 20261119021000 on the block references naming no node), over production as the release
-// before them leaves it (requireCensusAdmitsLateIndexes): production's events is above the table
-// limit, so only a concurrent build's exemption admits an index on it, and so would a block table
-// that grows past it.
+// TestCensusAdmitsTheBackfillIndexes holds the census to admitting the four indexes the
+// backfill's batch walks use: two on events for its block and comment batches (20261119020700 on
+// the document and the version an artifact.version event names, 20261119020800 on the comment a
+// comment.created event names), two its walks read in their order (20261119020900 on the block
+// rows naming no node, 20261119021000 on the block references naming no node).
+// The object pass's performance index (20261206200000, events_artifact_created) narrows the
+// existing per-issue read for the document an artifact.created event names. It is not a new
+// BackfillIndexes preflight requirement: only the four batch indexes are required, because
+// without any one of them a batch reads a whole table.
+// requireCensusAdmitsLateIndexes leaves these alone pending over every other shipped migration:
+// the concurrent-build exemption admits them even when events or a block table exceeds the
+// census's table limit.
 func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 	t.Parallel()
-	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000)
+	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000, 20261206200000)
+}
+
+// The partial index through which the decisions step's catch-up
+// reads the events of its types (events_catch_up).
+const catchUpEventsIndexVersion = 20261207024209
+
+// The census admits the catch-up index migration at any size of events. It is one marked,
+// non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS (concurrentIndexOf), so over a database at the
+// version before it, with the limit at one byte, so events is over it, it has no refusal and
+// carries the concurrent build's exemption over events. Only the entry is read, never the verdict
+// of the whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
+// gives.
+func TestCensusAdmitsTheCatchUpIndexAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	_, entries := indexCensus(t, "events", migrationBefore(t, catchUpEventsIndexVersion), catchUpEventsIndexVersion, catchUpEventsIndexVersion)
+	if entry := entries[catchUpEventsIndexVersion]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+			entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+	}
+}
+
+// The queue of the document nodes the orphan sweep owes a read:
+// the table with its trigger on artifacts, and the seed of the orphans that stand before it.
+const (
+	orphanQueueVersion     = 20261207024210
+	orphanQueueSeedVersion = 20261207024211
+)
+
+// The census admits the orphan queue's two migrations at any size of artifacts and of the tables
+// the seed reads. orphanQueueVersion is a create table, a create function and a create trigger on
+// artifacts, none of which reads a row, so over a database at the version before it, with the
+// limit at one byte, so artifacts is over it, it has no refusal and carries the catalog-only
+// exemption. orphanQueueSeedVersion inserts into the queue alone, which holds no row at deploy, and
+// only reads graph_nodes, artifacts and issues, which the census does not count as touched, so it
+// has no refusal either. Only each entry is read, never the verdict of the whole set, for the
+// reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheOrphanQueueMigrationsAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	report, at, queue := pendingCensus(t, migrationBefore(t, orphanQueueVersion), orphanQueueSeedVersion, orphanQueueVersion,
+		pgmigrate.CensusOptions{TableLimit: 1})
+	if len(queue.Refusals) != 0 || queue.TableSizeExemption != "create table and create function and create trigger" {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, exemption %q; want no refusal and the catalog-only exemption as create table and create function and create trigger",
+			queue.Migration.Name, queue.Refusals, queue.TableSizeExemption)
+	}
+	if !slices.ContainsFunc(queue.Tables, func(touched pgmigrate.TableCensus) bool {
+		return touched.Name == "artifacts" && touched.Exists && touched.Bytes > 1
+	}) {
+		t.Errorf("%s touches %+v, want artifacts among them above the 1 byte limit; report:\n%s", queue.Migration.Name, queue.Tables, reportText(report))
+	}
+	if at+1 >= len(report.Pending) || report.Pending[at+1].Migration.Version != orphanQueueSeedVersion {
+		t.Fatalf("%d is not pending right after %d; report:\n%s", orphanQueueSeedVersion, orphanQueueVersion, reportText(report))
+	}
+	if seed := report.Pending[at+1]; len(seed.Refusals) != 0 {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, want none; it touches %+v", seed.Migration.Name, seed.Refusals, seed.Tables)
+	}
+}
+
+// The queue of the issues and documents the object pass owes a read: the table with its triggers
+// on issues and artifacts, and the seed of the rows that stand before it.
+const (
+	objectQueueVersion     = 20261208100000
+	objectQueueSeedVersion = 20261208100001
+)
+
+// The census admits the object queue's two migrations at any size of issues and artifacts.
+// objectQueueVersion is a set of the lock timeout, a create table, two create functions and a
+// create trigger on each of issues and artifacts, none of which reads a row, so over a database at
+// the version before it, with the limit at one byte, so both tables are over it, it has no refusal
+// and carries the catalog-only exemption. objectQueueSeedVersion inserts into the queue alone,
+// which holds no row at deploy, and only reads issues and artifacts, which the census does not
+// count as touched, so it has no refusal either. Only each entry is read, never the verdict of the
+// whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
+// gives.
+func TestCensusAdmitsTheObjectQueueMigrationsAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	report, at, queue := pendingCensus(t, migrationBefore(t, objectQueueVersion), objectQueueSeedVersion, objectQueueVersion,
+		pgmigrate.CensusOptions{TableLimit: 1})
+	const exemption = "set and create table and create function and create trigger"
+	if len(queue.Refusals) != 0 || queue.TableSizeExemption != exemption {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, exemption %q; want no refusal and the catalog-only exemption as %s",
+			queue.Migration.Name, queue.Refusals, queue.TableSizeExemption, exemption)
+	}
+	for _, table := range []string{"issues", "artifacts"} {
+		if !slices.ContainsFunc(queue.Tables, func(touched pgmigrate.TableCensus) bool {
+			return touched.Name == table && touched.Exists && touched.Bytes > 1
+		}) {
+			t.Errorf("%s touches %+v, want %s among them above the 1 byte limit; report:\n%s", queue.Migration.Name, queue.Tables, table, reportText(report))
+		}
+	}
+	if at+1 >= len(report.Pending) || report.Pending[at+1].Migration.Version != objectQueueSeedVersion {
+		t.Fatalf("%d is not pending right after %d; report:\n%s", objectQueueSeedVersion, objectQueueVersion, reportText(report))
+	}
+	if seed := report.Pending[at+1]; len(seed.Refusals) != 0 {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, want none; it touches %+v", seed.Migration.Name, seed.Refusals, seed.Tables)
+	}
 }
 
 // requireCensusAdmitsLateIndexes holds the census to admitting each of versions, the ascending
 // versions of migrations that each build one concurrent, non-unique index, over a database that
 // holds every other migration of the shipped set. That is production once a release without them
-// is deployed: they sort before versions that release applied, and the runner applies every
+// is deployed: some sort before versions that release applied, and the runner applies every
 // version it has not recorded, so its next deploy census holds them alone pending. The limit is
 // one byte, so every table is over it and each is admitted only by a concurrent build's
 // exemption, which the limit never applies to at any size, but only while no earlier pending

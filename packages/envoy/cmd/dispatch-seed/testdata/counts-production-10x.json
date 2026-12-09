@@ -1,0 +1,176 @@
+{
+  "subject_issue": {
+    "comments": 4630,
+    "candidates": 1520,
+    "asks": 570,
+    "block_asks": 30,
+    "spec_bytes": 457930
+  },
+  "project_issues": 81370,
+  "roster_agents": 16160,
+  "other_open_asks": 560,
+  "reader_waiting_asks": 400,
+  "inbox_open_asks": 1340,
+  "project_open_issues": 25380,
+  "other_projects": [
+    {
+      "issues": 30420,
+      "open_issues": 27460
+    },
+    {
+      "issues": 28760,
+      "open_issues": 6620
+    },
+    {
+      "issues": 28390,
+      "open_issues": 6630
+    },
+    {
+      "issues": 24450,
+      "open_issues": 8100
+    },
+    {
+      "issues": 12010,
+      "open_issues": 3790
+    },
+    {
+      "issues": 10850,
+      "open_issues": 570
+    },
+    {
+      "issues": 1080,
+      "open_issues": 240
+    },
+    {
+      "issues": 490,
+      "open_issues": 0
+    },
+    {
+      "issues": 460,
+      "open_issues": 380
+    },
+    {
+      "issues": 260,
+      "open_issues": 170
+    },
+    {
+      "issues": 220,
+      "open_issues": 170
+    },
+    {
+      "issues": 220,
+      "open_issues": 170
+    },
+    {
+      "issues": 170,
+      "open_issues": 160
+    },
+    {
+      "issues": 150,
+      "open_issues": 100
+    },
+    {
+      "issues": 120,
+      "open_issues": 0
+    },
+    {
+      "issues": 90,
+      "open_issues": 70
+    },
+    {
+      "issues": 80,
+      "open_issues": 50
+    },
+    {
+      "issues": 60,
+      "open_issues": 50
+    },
+    {
+      "issues": 50,
+      "open_issues": 0
+    },
+    {
+      "issues": 40,
+      "open_issues": 20
+    },
+    {
+      "issues": 20,
+      "open_issues": 20
+    },
+    {
+      "issues": 10,
+      "open_issues": 10
+    },
+    {
+      "issues": 10,
+      "open_issues": 10
+    },
+    {
+      "issues": 0,
+      "open_issues": 0
+    }
+  ],
+  "day_events": 1258620,
+  "event_rate": 14.567361111111111,
+  "priorities": 140,
+  "largest_issue": {
+    "requirements": 440,
+    "decisions": 0,
+    "questions": 110,
+    "headings": 140,
+    "paragraphs": 1720,
+    "tables": 40,
+    "checks": 500,
+    "plan_tasks": 340,
+    "children": 780,
+    "asks": 630,
+    "answered_asks": 500,
+    "resolved_asks": 130,
+    "posts": 2260,
+    "replies": 2660,
+    "text_comments": 20,
+    "messages": 120,
+    "open_asks": 0
+  },
+  "copies": {
+    "most_comments": {
+      "comments": 95370,
+      "asks": 60,
+      "messages": 0,
+      "documents": 10,
+      "document_blocks": 30,
+      "largest_document_blocks": 30,
+      "files": 0,
+      "children": 250,
+      "replies": 600,
+      "threads": 250,
+      "waiting_asks": 60
+    },
+    "most_parts": {
+      "comments": 9550,
+      "asks": 80,
+      "messages": 10,
+      "documents": 1040,
+      "document_blocks": 547880,
+      "largest_document_blocks": 56000,
+      "files": 730,
+      "children": 250,
+      "replies": 600,
+      "threads": 250,
+      "waiting_asks": 60
+    },
+    "p99_parts": {
+      "comments": 5100,
+      "asks": 520,
+      "messages": 20,
+      "documents": 530,
+      "document_blocks": 58890,
+      "largest_document_blocks": 7370,
+      "files": 270,
+      "children": 250,
+      "replies": 600,
+      "threads": 250,
+      "waiting_asks": 60
+    }
+  }
+}

@@ -27,7 +27,7 @@ import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { stacksVariable } from "../harness-ports";
+import { stacksVariable } from "../harness-stack";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -51,7 +51,7 @@ test.skipIf(withoutPostgres)(
     const script =
       'const setup = (await import("./e2e/global-setup.ts")).default;' +
       'const teardown = (await import("./e2e/global-teardown.ts")).default;' +
-      'const { stacksVariable } = await import("./e2e/harness-ports.ts");' +
+      'const { stacksVariable } = await import("./e2e/harness-stack.ts");' +
       'const config = { filteredProjects: [{ name: "chromium" }], workers: 1 };' +
       "const urls = () => JSON.parse(process.env[stacksVariable]).map((s) => s.DATABASE_URL);" +
       "await setup(config);" +

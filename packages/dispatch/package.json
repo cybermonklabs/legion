@@ -25,6 +25,8 @@
     "test:repeat": "bun run build:contracts && bun e2e/tools/unit-repeat.ts",
     "dispatch:local": "bun e2e/local-instance.ts",
     "shapes:counts": "bun e2e/shapes/counts.ts",
+    "shapes:census": "bun e2e/shapes/census.ts",
+    "shapes:verify": "bun e2e/shapes/verify.ts",
     "measure:tab-work": "bun e2e/tools/tab-work.ts",
     "measure:tab-work:compare": "bun e2e/tools/tab-work-compare.ts",
     "build:contracts": "bun run --filter @legion/contracts build:dispatch",

@@ -92,14 +92,32 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	}
 	runWindowAhead(t, database, run.ID)
 
+	// takeNode takes the issue's node away as a pod of the release before leaves it, with no node
+	// of its own, and queues its key in object_nodes_owed in the same transaction, as that pod's
+	// insert of the row queues it (migration 20261208100000), so the backfill, which reads the queue
+	// alone of the issues, reads the row.
 	takeNode := func(why string) {
 		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `delete from graph_tuples where from_kind = $1 and from_id = $2`, graphstore.KindIssue, issue); err != nil {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin taking the issue's node away %s: %v", why, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `
+			insert into object_nodes_owed (kind, key) values ($1, $2)
+			on conflict (kind, key) do update set enqueued_at = excluded.enqueued_at
+		`, graphstore.KindIssue, issue); err != nil {
+			t.Fatalf("queue the issue's key %s: %v", why, err)
+		}
+		if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = $1 and from_id = $2`, graphstore.KindIssue, issue); err != nil {
 			t.Fatalf("take the tuples out of the issue away %s: %v", why, err)
 		}
-		tag, err := database.Pool.Exec(ctx, `delete from graph_nodes where kind = $1 and id = $2`, graphstore.KindIssue, issue)
+		tag, err := tx.Exec(ctx, `delete from graph_nodes where kind = $1 and id = $2`, graphstore.KindIssue, issue)
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("take the issue's node away %s: %d rows, %v", why, tag.RowsAffected(), err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit taking the issue's node away %s: %v", why, err)
 		}
 	}
 	// shape is the issue's node as the store holds it, less its cause: its row, and every base

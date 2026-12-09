@@ -10,5 +10,70 @@
   "roster_agents": 0,
   "other_open_asks": 0,
   "reader_waiting_asks": 0,
-  "inbox_open_asks": 0
+  "inbox_open_asks": 0,
+  "project_open_issues": 0,
+  "other_projects": [],
+  "day_events": 0,
+  "event_rate": 0,
+  "priorities": 0,
+  "largest_issue": {
+    "requirements": 0,
+    "decisions": 0,
+    "questions": 0,
+    "headings": 0,
+    "paragraphs": 0,
+    "tables": 0,
+    "checks": 0,
+    "plan_tasks": 0,
+    "children": 0,
+    "asks": 0,
+    "answered_asks": 0,
+    "resolved_asks": 0,
+    "posts": 0,
+    "replies": 0,
+    "text_comments": 0,
+    "messages": 0,
+    "open_asks": 0
+  },
+  "copies": {
+    "most_comments": {
+      "comments": 0,
+      "asks": 0,
+      "messages": 0,
+      "documents": 0,
+      "document_blocks": 0,
+      "largest_document_blocks": 0,
+      "files": 0,
+      "children": 0,
+      "replies": 0,
+      "threads": 0,
+      "waiting_asks": 0
+    },
+    "most_parts": {
+      "comments": 0,
+      "asks": 0,
+      "messages": 0,
+      "documents": 0,
+      "document_blocks": 0,
+      "largest_document_blocks": 0,
+      "files": 0,
+      "children": 0,
+      "replies": 0,
+      "threads": 0,
+      "waiting_asks": 0
+    },
+    "p99_parts": {
+      "comments": 0,
+      "asks": 0,
+      "messages": 0,
+      "documents": 0,
+      "document_blocks": 0,
+      "largest_document_blocks": 0,
+      "files": 0,
+      "children": 0,
+      "replies": 0,
+      "threads": 0,
+      "waiting_asks": 0
+    }
+  }
 }

@@ -208,6 +208,58 @@ func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 	})
 }
 
+// FillThrough is one whole fill of this build's display parser version (pmdoc.DisplayTreeVersionNow)
+// on pool itself, with no lease and no retention, for a process that owns the database it fills:
+// the seed of a shape (cmd/dispatch-seed), which settles every finite fill a server starts on stored
+// data. It opens the version's pass at through where the version has no row yet, where Run opens it
+// at the moment its row is written; it then stores the tree of every stored text written before the
+// row's cursor in the batches Run's pass takes (storeBatch), records the pass done, and answers how
+// many texts it took. A version whose pass is done takes no text, and Run's own first tick on the
+// database finds it done and fills nothing.
+//
+// It moves no cursor between its batches, where Run's pass moves it to each batch's cut
+// (fillOneBatch), so the row it leaves holds the cursor it opened at, and two seeds of one counts
+// file write one row: a cut is the moment of a stored text, which a document service's write dates
+// at the database's clock, so a cursor moved to the cuts would differ between them wherever a cut
+// fell on such a moment. A fill that stops resumes nowhere, which is no loss to its caller: a seed
+// that fails is discarded whole. A pass that ctx ends before its last batch is a failure, since its
+// caller owes the whole of it.
+//
+// It works through pool, the caller's own, and opens no pool of its own (Pool.TextTrees): the
+// seed's connections are counted (cmd/dispatch-seed's openShapeStore).
+func FillThrough(ctx context.Context, pool *store.Pool, through time.Time) (int, error) {
+	ctx = store.WithTransactionTracking(ctx)
+	version := pmdoc.DisplayTreeVersionNow()
+	if _, err := pool.Exec(ctx, `
+		insert into text_tree_rebuild (version, through) values ($1, $2) on conflict do nothing
+	`, version, through); err != nil {
+		return 0, fmt.Errorf("open the display tree fill of version %d at %s: %w", version, through, err)
+	}
+	// The row stands now, so openCursor writes none and reads it.
+	through, finished, err := openCursor(ctx, pool, version)
+	if err != nil || finished {
+		return 0, err
+	}
+	table := texttrees.New(pool)
+	texts, batches := 0, 0
+	for {
+		if ctx.Err() != nil {
+			return texts, fmt.Errorf("the display tree fill of version %d stopped after %d texts in %d batches, before its last: %w",
+				version, texts, batches, context.Cause(ctx))
+		}
+		batch, err := storeBatch(ctx, pool, table, through)
+		texts += batch.texts
+		if err != nil {
+			return texts, err
+		}
+		batches++
+		if batch.last {
+			return texts, recordFinished(ctx, pool, version)
+		}
+		through = batch.through
+	}
+}
+
 // pass is one tick: the retention first, then the fill. The retention runs on every tick, the
 // ticks after the fill has finished included, because it is a deploy of another build and not
 // this pass's own work that leaves a version behind.
@@ -303,10 +355,28 @@ type batched struct {
 }
 
 // fillOneBatch takes the newest batch of stored texts written before through, stores the display
-// tree of each, and only then moves the cursor, so a process that stops anywhere inside the batch
-// takes that same batch again rather than leaving a text behind it with no tree. Writing a row
-// twice costs the reading and nothing else: the insert keeps the row already stored.
+// tree of each (storeBatch), and only then moves the cursor, so a process that stops anywhere
+// inside the batch takes that same batch again rather than leaving a text behind it with no tree.
+// Writing a row twice costs the reading and nothing else: the insert keeps the row already stored.
 func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, version int, through time.Time) (batched, error) {
+	done, err := storeBatch(ctx, fill, table, through)
+	if err != nil {
+		return done, err
+	}
+	if done.last {
+		return done, recordFinished(ctx, fill, version)
+	}
+	if _, err := fill.Exec(ctx,
+		`update text_tree_rebuild set through = $2 where version = $1`, version, done.through); err != nil {
+		return done, fmt.Errorf("move the display tree fill's cursor to %s: %w", done.through, err)
+	}
+	return done, nil
+}
+
+// storeBatch takes the newest batch of stored texts written before through (nextBatch) and stores
+// the display tree of each, moving no cursor: it answers how many texts it took, the moment the
+// batch was cut at, and whether it was the last.
+func storeBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, through time.Time) (batched, error) {
 	texts, cut, last, err := nextBatch(ctx, fill, through)
 	if err != nil {
 		return batched{through: through}, err
@@ -314,19 +384,15 @@ func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, 
 	if err := storeTexts(ctx, table, texts); err != nil {
 		return batched{through: through}, err
 	}
-	done := batched{texts: len(texts), through: cut, last: last}
-	if last {
-		if _, err := fill.Exec(ctx,
-			`update text_tree_rebuild set done = true where version = $1`, version); err != nil {
-			return done, fmt.Errorf("record the display tree fill of version %d as finished: %w", version, err)
-		}
-		return done, nil
+	return batched{texts: len(texts), through: cut, last: last}, nil
+}
+
+// recordFinished records the pass of version done, once its last batch is stored.
+func recordFinished(ctx context.Context, fill *store.Pool, version int) error {
+	if _, err := fill.Exec(ctx, `update text_tree_rebuild set done = true where version = $1`, version); err != nil {
+		return fmt.Errorf("record the display tree fill of version %d as finished: %w", version, err)
 	}
-	if _, err := fill.Exec(ctx,
-		`update text_tree_rebuild set through = $2 where version = $1`, version, cut); err != nil {
-		return done, fmt.Errorf("move the display tree fill's cursor to %s: %w", cut, err)
-	}
-	return done, nil
+	return nil
 }
 
 // openCursor writes the pass's row for version where there is none and answers how far that

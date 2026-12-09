@@ -44,15 +44,15 @@ var storeWriteCallSites = map[string]string{
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
-	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, the block-index tick and the seed's documents. A settlement's
-	// version states it right after its event (appendEvents, above).
+	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload's event, shared
+	// with the seed's removable documents (QueueArtifactEvent), a version write's event, an
+	// issue's spec, the block-index tick and the seed's documents. A settlement's version states
+	// it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/artifact_event.go#QueueArtifactEvent":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
-	"cmd/dispatch-seed/write_docs.go#writeLiveSpec": "cmd/dispatch-seed#TestTheSeedsLiveSpecWriteTakesTheStoreLockOrder",
 	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
@@ -159,13 +159,13 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
-	// are listed above for their block index and follow, and their drivers hold the node step too;
-	// these are the others. Their order - the owner lock their path already takes, the node before
-	// the row, the event before the tuples - is the order of the write they share (QueueNodes, then
-	// QueueCaused; a route that appends its event at once queues the cause in the event's own
-	// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
-	// each of them through it.
+	// create appends after it. createIssueFrom and QueueArtifactEvent with docs'
+	// QueueNewArtifact, and openAsk are listed above for their block index and follow, and their
+	// drivers hold the node step too; these are the others. Their order - the owner lock their path
+	// already takes, the node before the row, the event before the tuples - is the order of the
+	// write they share (QueueNodes, then QueueCaused; a route that appends its event at once queues
+	// the cause in the event's own batch, appendCausingEvent), and api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of them through it.
 	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
@@ -209,11 +209,27 @@ var storeWriteCallSites = map[string]string{
 	// tuple, which its one batch write states as a seeded database's own writer, the session
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
 	// each written in the batch that copies their rows, in its project, before any row of it.
+	"cmd/dispatch-seed/write_comments.go#writeComments":   "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+	// A --counts shape's writers beside the default data set's: its subject issues' documents
+	// (createLiveDocument), each written through the document service in a transaction that takes
+	// the document's owner lock (store.OwnerOf) before any write. A primary spec is written in its
+	// issue's create, under the issue's owner lock, the statements of its node write and index
+	// caused by the issue.created the create appends after them; a removable document goes through
+	// QueueArtifactEvent (above), under its issue's owner lock, whose artifact.created causes its
+	// statements; and a role document, under its issue's owner lock, or one no issue owns, under
+	// its own, writes its node and row before the ledger's version and block index, with no event,
+	// its statements at the sentinel. TestTheSeedsLiveSpecWriteTakesTheStoreLockOrder holds each of
+	// the spec's, the role document's and the unowned document's later steps beside the owner lock.
+	// Its copies' files' nodes go before their rows (writeShapeFiles); and its answer to a question
+	// block's ask, under the issue's owner lock, the settle's node write before the asks row and
+	// the answer's tuples under its ask.answered event (answerQuestion).
+	"cmd/dispatch-seed/write_docs.go#createLiveDocument":     "cmd/dispatch-seed#TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder",
+	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles": "cmd/dispatch-seed#TestTheSeedsFileWriteTakesTheStoreLockOrder",
+	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion":  "cmd/dispatch-seed#TestTheSeedsQuestionAnswerTakesTheStoreLockOrder",
 	// The backfill command's five batches: the blocks, the block references and the comments
 	// written before the store existed, the role and page nodes of the roles the census holds to
 	// one (addressedRoles), and the session nodes of the sessions it holds to one

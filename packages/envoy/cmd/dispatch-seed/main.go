@@ -6,7 +6,8 @@
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
+// document's blocks, and for a comment's and a message's refs.IndexItem's plan, refs.PlanItemIndex,
+// queued on the comment batch's own write phase or run as IndexItem runs it), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
@@ -19,21 +20,38 @@
 // withdraw or restore, so a server's boot runs neither the decisions step's first phase
 // (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. A server's first boot still runs, from their start,
-// the boot passes the seed does not settle - among them the session_titles fill, the embeddings
-// project_key fill, the text tree fill, the refs forms index and the coverage counts fill - and
-// none of them writes a document_search or search table row.
+// and /healthz answers decisions_step_owed 0. A server's first boot on the default data set still
+// runs, from their start, the boot passes the seed does not settle - among them the session_titles
+// fill, the embeddings project_key fill, the text tree fill, the refs forms index and the coverage
+// counts fill - and none of them writes a document_search or search table row.
 //
-// With --counts <file> it seeds one named shape in place of that data set (shape.go,
-// write_shape.go): the resolved counts a measure of the web app's work runs on, written as JSON by
-// `bun run shapes:counts` in packages/dispatch and read strictly. The shape's rows go through the
-// writers and indexers above, and its subject issue's spec through the document service, so it
-// reads back whole. --subjects <file> writes the rows the shape names (ShapeSubjects), for the
-// measure to open its pages.
+// With --counts <file> it seeds one named shape in place of that data set (shape_counts.go,
+// shape.go, shape_text.go, write_shape.go, write_shape_parts.go): the resolved counts a measure of
+// the web app's work runs on, written as JSON by `bun run shapes:counts` in packages/dispatch
+// and read strictly. Every kind of the shape - its projects, the INFRA-3862-shaped and
+// INFRA-1196-shaped issues, the three copies, the open asks, the priorities, every other issue and
+// the events of its day - goes through the writers and indexers above, and the subject issues'
+// documents through the document service, so they read back whole. A shape then settles what a
+// server's start runs on stored data (settle_start.go): every blocking pass before its listen,
+// every finite fill it starts, and the compaction of every document doc_compaction_owed names,
+// so a server started on it finds none of that work owed. --subjects <file> writes the rows
+// the shape names (ShapeSubjects), for the measure to open its pages. A --counts seed runs
+// no migration, whatever --no-migrate says: it fills a database the migrations have reached,
+// refusing any other (seedShape), as a clone of the server's migrated template is one.
+//
+// With --template-on <server url> --shape <name> it makes that clone itself, the shape's template
+// (template.go): a database of the server cloned from the server's one migrated template, which
+// storetest's Open uses too, seeded with --counts, and found again by later runs of the same counts
+// file, build and migrations; --template-out <file> names it for the next step. --clone-from
+// <template> makes the database --database-url names a copy of a shape's template (clone.go), with
+// --replace dropping it first. Each step that seeds a shape's template, and each clone, prints one
+// `shape-seed {json}` line and fails past its time and size bounds (shapeline.go).
 //
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [[--profile expert-press] [--scale <f>] | --counts <file> [--subjects <file>]] [--no-migrate]
+//	go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file> [--hold]]
+//	go run ./cmd/dispatch-seed --clone-from <template> --database-url <url> [--replace]
 package main
 
 import (
@@ -42,6 +60,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
@@ -71,12 +90,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// the refusal names the flag alone (flagRefusal).
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
+	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill, or with --clone-from to make (required but with --template-on)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus (cannot be used with --counts)")
 	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
-	counts := flags.String("counts", "", "path to a resolved shape counts JSON file (cannot be used with --scale or --profile)")
+	counts := flags.String("counts", "", "path to a resolved shape counts JSON file (cannot be used with --scale or --profile); its seed runs no migration")
 	subjects := flags.String("subjects", "", "path to write the seeded shape's subjects JSON file (requires --counts)")
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it (a --counts seed never migrates)")
+	templateOn := flags.String("template-on", "", "the Postgres URL of the server to find or make the shape's template on, in place of --database-url (requires --counts and --shape)")
+	shape := flags.String("shape", "", "the shape whose template --template-on finds or makes: "+strings.Join(shapeNames(), ", "))
+	templateOut := flags.String("template-out", "", "path to write the hand-off file that names the shape's template (requires --template-on)")
+	cloneFrom := flags.String("clone-from", "", "a shape's template, which --template-on made, to copy into the database --database-url names")
+	replace := flags.Bool("replace", false, "drop the database --database-url names before the clone (requires --clone-from)")
+	hold := flags.Bool("hold", false, "hold the shape template and process slot until stdin closes (requires --template-on and --template-out)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -90,23 +115,53 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if strings.TrimSpace(*databaseURL) == "" {
-		fmt.Fprintln(stderr, "dispatch-seed: --database-url is required")
-		return 2
-	}
-	// Before the store reads it: the store's refusal and its parse error name DATABASE_URL, the
-	// server's setting, so a value given here is refused, or named as one the pool cannot parse
-	// (pgx's own settings and the pool_* ones the store's pool reads), by the flag that holds it.
-	if err := pgdsn.Refusal("--database-url", *databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
-		return 2
-	}
-	if _, err := pgxpool.ParseConfig(*databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
-		return 2
-	}
 	visited := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	switch {
+	case *cloneFrom != "":
+		for _, other := range []string{"counts", "subjects", "profile", "scale", "no-migrate", "template-on", "shape", "template-out", "hold"} {
+			if visited[other] {
+				fmt.Fprintf(stderr, "dispatch-seed: --clone-from cannot be used with --%s: it takes --database-url and --replace alone\n", other)
+				return 2
+			}
+		}
+		if code := refuseServerURL(stderr, "--database-url", *databaseURL); code != 0 {
+			return code
+		}
+		return cloneStep{template: *cloneFrom, databaseURL: *databaseURL, replace: *replace}.run(ctx, stdout, stderr)
+	case *replace:
+		fmt.Fprintln(stderr, "dispatch-seed: --replace requires --clone-from")
+		return 2
+	case *templateOn != "":
+		if *counts == "" || *shape == "" {
+			fmt.Fprintln(stderr, "dispatch-seed: --template-on requires --counts and --shape")
+			return 2
+		}
+		if visited["database-url"] || visited["scale"] || visited["profile"] {
+			fmt.Fprintln(stderr, "dispatch-seed: --template-on cannot be used with --database-url, --scale or --profile: it makes the shape's template, a database of its own, on the server it names")
+			return 2
+		}
+		if code := refuseServerURL(stderr, "--template-on", *templateOn); code != 0 {
+			return code
+		}
+		if *hold && *templateOut == "" {
+			fmt.Fprintln(stderr, "dispatch-seed: --hold requires --template-out")
+			return 2
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: find the seed's executable, whose digest names the shape's template: %v\n", err)
+			return 1
+		}
+		return templateStep{countsPath: *counts, server: *templateOn, shape: *shape, subjectsPath: *subjects,
+			outPath: *templateOut, executable: executable, hold: *hold, input: os.Stdin}.run(ctx, stdout, stderr)
+	case *shape != "" || *templateOut != "" || *hold:
+		fmt.Fprintln(stderr, "dispatch-seed: --shape, --template-out and --hold require --template-on")
+		return 2
+	}
+	if code := refuseDSN(stderr, "--database-url", *databaseURL); code != 0 {
+		return code
+	}
 	if *counts != "" && visited["scale"] {
 		fmt.Fprintln(stderr, "dispatch-seed: --counts cannot be used with --scale")
 		return 2
@@ -138,6 +193,41 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
+	}
+	return 0
+}
+
+// refuseDSN refuses value as the Postgres DSN setting names, answering 2, where it is empty, where
+// it is refused before Postgres is asked (pgdsn.Refusal: the store's refusal and its parse error
+// name DATABASE_URL, the server's setting, so the value is refused here by the flag that holds it),
+// or where the pool cannot parse it (pgx's own settings and the pool_* ones the store's pool reads);
+// otherwise it answers 0.
+func refuseDSN(stderr io.Writer, setting, value string) int {
+	if strings.TrimSpace(value) == "" {
+		fmt.Fprintf(stderr, "dispatch-seed: %s is required\n", setting)
+		return 2
+	}
+	if err := pgdsn.Refusal(setting, value); err != nil {
+		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		return 2
+	}
+	if _, err := pgxpool.ParseConfig(value); err != nil {
+		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError(setting, value, err))
+		return 2
+	}
+	return 0
+}
+
+// refuseServerURL is refuseDSN for the template and clone steps, which name other databases of the
+// server value names (its postgres database, a build, a template), so value is a postgres:// URL,
+// whose database they replace, and never a keyword/value DSN.
+func refuseServerURL(stderr io.Writer, setting, value string) int {
+	if code := refuseDSN(stderr, setting, value); code != 0 {
+		return code
+	}
+	if parsed, err := url.Parse(value); err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		fmt.Fprintf(stderr, "dispatch-seed: %s must be a postgres:// URL, since the step names other databases of its server\n", setting)
+		return 2
 	}
 	return 0
 }
@@ -188,7 +278,8 @@ var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 // the default one) and how much of it (Scale), or the resolved counts file of the named shape it
 // writes in their place (CountsPath, which takes no Profile and no Scale) and the file it writes
 // that shape's subjects to (SubjectsPath, empty for none), whether it brings the database to the
-// current schema itself, and where it reports.
+// current schema itself (Migrate, of a corpus alone: a shape's seed never migrates), and where it
+// reports.
 type Options struct {
 	DatabaseURL  string
 	Profile      string
@@ -201,11 +292,12 @@ type Options struct {
 
 // Seed fills the database Options names. Of the default data set it reports every row count,
 // distribution and measurement subject it wrote (report); of a shape (CountsPath) it writes a line
-// for each step and the subjects file instead (seedCounts). It migrates the database with
-// store.Migrate, the way cmd/dispatch's own subcommands do (openMigrated), rather than by booting a
-// server, whose loops would write to the data set it is building. --no-migrate leaves that to the
-// caller, which is what the two-commit measurement needs: the "before" side migrates from the
-// release before this one and seeds with this tool.
+// for each step and the subjects file instead (seedShape), and runs no migration whatever Migrate
+// says. The default data set's seed migrates the database with store.Migrate where Migrate is set
+// (migrateDatabase), the way cmd/dispatch's own subcommands do (openMigrated), rather than by
+// booting a server, whose loops would write to the data set it is building. --no-migrate leaves
+// that to the caller, which is what the two-commit measurement needs: the "before" side migrates
+// from the release before this one and seeds with this tool.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -229,13 +321,13 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	var shapeCounts ShapeCounts
 	if options.CountsPath != "" {
-		var err error
-		shapeCounts, err = readShapeCounts(options.CountsPath)
+		shapeCounts, err := readShapeCounts(options.CountsPath)
 		if err != nil {
 			return fmt.Errorf("read --counts %s: %w", options.CountsPath, err)
 		}
+		// A counts file alone names no shape: its shape-seed-document lines say so (unnamedShape).
+		return seedShape(ctx, options.DatabaseURL, "", shapeCounts, options.SubjectsPath, out, false)
 	}
 	database, err := store.Open(ctx, options.DatabaseURL)
 	if err != nil {
@@ -246,15 +338,29 @@ func Seed(ctx context.Context, options Options) error {
 		return err
 	}
 	if options.Migrate {
-		if err := database.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate database: %w", err)
+		if err := migrateDatabase(ctx, database, out); err != nil {
+			return err
 		}
-	}
-	if options.CountsPath != "" {
-		return seedCounts(ctx, database, shapeCounts, options.SubjectsPath, out)
 	}
 	_, err = seed(ctx, database, s, out)
 	return err
+}
+
+// migrateDatabase brings database to the schema of the migrations the seed's build embeds
+// (store.Migrate), and then prints `dispatch-seed: migrated <database> to <newest migration>`
+// before any other line of the seed, so a log shows every seed that migrated a database of its own.
+func migrateDatabase(ctx context.Context, database *store.Store, out io.Writer) error {
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+	var name string
+	var newest int64
+	if err := database.Pool.QueryRow(ctx,
+		`select current_database(), (select coalesce(max(version), 0)::bigint from schema_migrations)`).Scan(&name, &newest); err != nil {
+		return fmt.Errorf("read the migration the database reached: %w", err)
+	}
+	fmt.Fprintf(out, "dispatch-seed: migrated %s to %d\n", name, newest)
+	return nil
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the

@@ -391,8 +391,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},
 		{"seed's answer", "cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered"},
 		{"seed's decline", "cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved"},
+		{"seed's question answer", "cmd/dispatch-seed/write_shape_parts.go#answerQuestion asks.Answered"},
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
-		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
+		{"seed's comment", "cmd/dispatch-seed/write_comments.go#writeComments insert comments"},
 		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",

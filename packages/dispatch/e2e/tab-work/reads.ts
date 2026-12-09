@@ -2,7 +2,7 @@
  * The reads of the tab-work measure: which request is a read of what, the key a shown read goes
  * by, and the compare that says whether a window's event changed it.
  *
- * A route is named by the committed OpenAPI documents (`packages/contracts/schemas/
+ * A route is named by the generated OpenAPI documents (`packages/contracts/schemas/
  * dispatch-openapi.json` and `dispatch-openapi-v2.json`), read when this module loads: its path
  * template and its operation id. Two Go tests hold those documents to the server's route table, so
  * a route the server mounts is a route here. Three prefixes sit outside them: the sign-in routes
@@ -39,7 +39,6 @@ import type { TabAnswer } from "../api";
 
 export type { TabAnswer };
 
-/** One operation of the committed OpenAPI documents, by its path template and operation id. */
 export interface ApiOperation {
   readonly method: string;
   readonly template: string;
@@ -112,7 +111,7 @@ function operationsOf(document: string): ApiOperation[] {
   return operations;
 }
 
-/** Every operation of both committed documents. */
+/** Every operation of both generated documents. */
 export const API_OPERATIONS: readonly ApiOperation[] = DOCUMENTS.flatMap(operationsOf);
 
 const byOperationId = new Map(
@@ -123,7 +122,7 @@ const byOperationId = new Map(
 export function operationNamed(operationId: string): ApiOperation {
   const operation = byOperationId.get(operationId);
   if (operation === undefined) {
-    throw new Error(`no committed OpenAPI document holds the operation ${operationId}`);
+    throw new Error(`no generated OpenAPI document holds the operation ${operationId}`);
   }
   return operation;
 }

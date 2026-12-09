@@ -60,11 +60,13 @@ A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_t
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
 Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
-A run builds one template for each version its tests ask for, from the template of the nearest version below it, and an ask waits only for the build of the template it answers (`templateLadder`); the package's `TestMain` drops them all when the run ends.
+A run builds one template for each version its tests ask for, from the template of the nearest version below it, and an ask waits only for the build of the template it answers (`templateLadder`).
+The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only template0 makes: a copy keeps its template's locale.
 The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
+Each copy is made through `testdb.DatabaseOn`, which bounds its connections and cleanup, and its pool closes through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 
 Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
 `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`) fails naming each test with neither the call nor the comment.
@@ -102,8 +104,12 @@ It then looks again, so two processes that start together make the template once
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
 Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
 On that connection it keeps the hold: a shared advisory lock on the template it uses.
+`dispatch-seed`'s template step (`--template-on`; `packages/envoy/cmd/dispatch/README.md`, "A large test database") finds or makes the same template too, through `storetest.ServerTemplate` (`packages/envoy/internal/dispatch/store/storetest/shape_template.go`), which runs this same path on the server the step names, and the seed process keeps its hold until it exits.
+The entry passes the caller's context through the common connection, migration and session-ending path, so it parses no global testing flags.
+A cancelled call ends its database work and closes its template connection before it returns; a successful call retains its hold until process exit.
+A test that calls it supplies `testwait.Context(t)`, which keeps the test binary's deadline and margin.
 
-A test process drops a server template in two places only, both around a build of its own.
+A test process or the seed process drops a server template in two places only, both around a build of its own.
 A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.
 That drop is safe though running processes may still keep the hold on it: Postgres refuses to clone or connect to an invalid database, so no process can still clone it.
 Before it builds, a process also drops each unfinished build of its own login, a build whose process no longer holds the build lock.

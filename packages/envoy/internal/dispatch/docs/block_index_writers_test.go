@@ -705,15 +705,23 @@ var indexPasses = map[string]string{
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.
-	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"cmd/dispatch-seed/write_docs.go#writeLiveSpec": "the seed's own plan, the live spec's authored markdown and actor, and the facts its document-service index pass stated, caused at graphstore.NoEvent because the seed appends no version event",
 	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	// An upload's event and what it causes: the upload route's, for every document or version it
+	// writes, and the seed's removable documents' (QueueNewArtifact, WriteDocumentText, then
+	// QueueArtifactEvent). The document's node write and what its index pass stated are caused by
+	// the artifact.created or artifact.version event it appends after them (graphstore.QueueCaused).
+	"api/artifact_event.go#QueueArtifactEvent": "the facts the upload's node write and index pass stated, caused by the artifact.created or artifact.version event it appended",
+	// The seed's write of a --counts shape's subject issues' documents (createLiveDocument), a
+	// removable one's through QueueArtifactEvent above: a spec's node write and index pass, caused
+	// by the issue.created its create appends after them, and a role document's node and index
+	// pass, or those of a document no issue owns, at the sentinel, each drawn from the plan.
+	"cmd/dispatch-seed/write_docs.go#createLiveDocument": "the seed's own plan, its document's authored markdown and actor among it, and the facts its document's node write and index pass stated, under its spec's issue.created or at the sentinel",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
-	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
+	"cmd/dispatch-seed/write_comments.go#writeComments": "the seed's own plan",
 	// The seed's issues, asks and messages: each one's node, in its project, drawn from the plan
 	// before the batch writes its rows.
 	"cmd/dispatch-seed/write_core.go#writeIssues":    "the seed's own plan",
@@ -722,6 +730,12 @@ var indexPasses = map[string]string{
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
+	// A --counts shape's copies' files, each one's node, in its project, drawn from the plan before
+	// the batch writes its rows (writeShapeFiles); and the seed's answer to a question block's ask,
+	// what the ask's one answer writer stated (asks.Settled.Queue), caused by the ask.answered it
+	// appends (answerQuestion).
+	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles": "the seed's own plan",
+	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion":  "the ask the seed answers, read under its owner's lock, the facts its answer stated and the ask.answered event it appended",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

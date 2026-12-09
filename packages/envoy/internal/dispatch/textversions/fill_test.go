@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -99,7 +100,55 @@ func TestTheFillContinuesFromItsCursorAfterARestart(t *testing.T) {
 // restartBatchEvents is the bound on a batch's events of TestTheFillContinuesFromItsCursorAfterARestart's
 // fills (filler.maxEvents): the largest that gives one issue's 17 events two full batches before
 // the restart and more than one batch after it (5 and 5, then 5 and 2).
+// TestTheUnpacedFillWritesTheSameRowsWithNoRest takes it too, for a log of more than one batch.
 const restartBatchEvents = 5
+
+// TestTheUnpacedFillWritesTheSameRowsWithNoRest runs the fill as FillToHorizon builds it
+// (newFiller), and then as FillToHorizonUnpaced builds it (newUnpacedFiller), over one issue's
+// events (textversionstest.WriteIssue). Each fill starts from an empty table and cursor, takes
+// restartBatchEvents events a batch, so the log takes more than one batch, and waits on a fake
+// clock of its own. The fake stands still, so a batch takes no time on it, and FillToHorizon's rest
+// after each batch is a sleep of no time: it returns at once, and the fake counts it (Fake.Arms).
+// The unpaced fill writes the same batches and the same rows, and arms nothing on its clock.
+func TestTheUnpacedFillWritesTheSameRowsWithNoRest(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedProject(t, database)
+	want := textversionstest.WriteIssue(t, database, events.NewBroker(), 1)
+	// fill empties the keyword table and its cursor, runs the fill that build makes to the
+	// horizon, and answers its batch lines, the rows it wrote and the waits it armed on its clock.
+	fill := func(build func(txBeginner, *events.Horizon, clock.Clock, time.Duration) *filler) ([]logLine, []storedVersionRow, int) {
+		t.Helper()
+		for _, statement := range []string{emptyTableQuery, emptyCursorQuery} {
+			if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("empty the keyword table and its cursor: %v", err)
+			}
+		}
+		fake := clocktest.New(fakeStart)
+		var logs logtest.Buffer
+		f := build(database.Pool, events.NewHorizon(database.Pool), fake, database.TextVersionsReachMargin)
+		f.logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		f.maxEvents = restartBatchEvents
+		if err := f.toHorizon(t.Context()); err != nil {
+			t.Fatalf("the fill: %v", err)
+		}
+		textversionstest.RequireOnlyRowsOf(t, database, want)
+		return batchLines(t, &logs), readStoredVersionRows(t, database), fake.Arms()
+	}
+	pacedBatches, pacedRows, pacedWaits := fill(newFiller)
+	if len(pacedBatches) < 2 || pacedWaits != len(pacedBatches) {
+		t.Fatalf("FillToHorizon's fill logged batches %+v and armed %d waits on its clock; want more than one batch and a rest after each",
+			pacedBatches, pacedWaits)
+	}
+	batches, rows, waits := fill(newUnpacedFiller)
+	if !slices.Equal(batches, pacedBatches) || !reflect.DeepEqual(rows, pacedRows) {
+		t.Fatalf("the unpaced fill wrote batches %+v and rows %+v; want FillToHorizon's batches %+v and rows %+v",
+			batches, rows, pacedBatches, pacedRows)
+	}
+	if waits != 0 {
+		t.Fatalf("the unpaced fill armed %d waits on its clock; want none, since it does not rest", waits)
+	}
+}
 
 // TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon holds the fill to 60 s from the moment
 // the horizon passes an event to the event's rows, where nothing announces the moment the horizon

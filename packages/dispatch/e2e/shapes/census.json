@@ -1,4 +1,395 @@
 {
+  "census": {
+    "taken_at": "2026-12-06T02:14:52Z",
+    "release_commit": "7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f",
+    "reads": [
+      {
+        "method": "GET",
+        "path": "/api/v2/deploys",
+        "query": "repo=cybermonklabs/legion",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/projects",
+        "query": "limit=200",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/projects/{key}/issues",
+        "query": "limit=1",
+        "status": 200,
+        "times": 25
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/projects/{key}/issues",
+        "query": "limit=1&open=true",
+        "status": 200,
+        "times": 25
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/agents",
+        "query": "limit=1",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/asks",
+        "query": "limit=200&state=open",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/events",
+        "query": "limit=1&sort=-id",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/events",
+        "query": "after={id}&limit=1",
+        "status": 200,
+        "times": 20
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/events",
+        "query": "after={id}&limit=1000",
+        "status": 200,
+        "times": 273
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/priorities",
+        "query": "limit=1",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20",
+        "status": 200,
+        "times": 4
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=20",
+        "status": 200,
+        "times": 3
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=40",
+        "status": 200,
+        "times": 3
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=60",
+        "status": 200,
+        "times": 3
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=80",
+        "status": 200,
+        "times": 2
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=100",
+        "status": 200,
+        "times": 2
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=120",
+        "status": 200,
+        "times": 2
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=140",
+        "status": 200,
+        "times": 2
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=160",
+        "status": 200,
+        "times": 2
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=180",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=200",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=220",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=240",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=260",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=280",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=300",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=320",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=340",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=360",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=380",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=400",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=420",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=440",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=460",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=480",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=500",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=520",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=540",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=560",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=580",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=600",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=620",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=640",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=660",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/artifacts",
+        "query": "include=blocks&limit=20&offset=680",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/comments",
+        "query": "limit=200",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/comments",
+        "query": "limit=200&offset=200",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/comments",
+        "query": "limit=200&offset=400",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/checks",
+        "query": "limit=1",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues",
+        "query": "limit=1&parent={key}",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/asks",
+        "query": "limit=1&state=all",
+        "status": 200,
+        "times": 4
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/asks",
+        "query": "limit=1&state=answered",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/asks",
+        "query": "limit=1&state=resolved",
+        "status": 200,
+        "times": 1
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/messages",
+        "query": "limit=1",
+        "status": 200,
+        "times": 4
+      },
+      {
+        "method": "GET",
+        "path": "/api/v2/issues/{key}/comments",
+        "query": "limit=1",
+        "status": 200,
+        "times": 3
+      }
+    ]
+  },
   "subject_issue": {
     "comments": {
       "count": 463,
@@ -27,23 +418,523 @@
     }
   },
   "project_issues": {
-    "count": 6369,
-    "date": "2026-11-30",
-    "source": "dispatch://INFRA-7103/spec R5 (a project of 6,369 issues) and F-dispatch-web-09 of dispatch://INFRA-6727/artifact/findings-md, the register checked on 2026-11-30: the largest project, INFRA, held 6,369 of the 14,759 issues."
+    "count": 8137,
+    "date": "2026-12-06T02:14:52Z",
+    "source": "GET /api/v2/projects/{key}/issues?limit=1, total 8137, the issues of the largest of the 25 projects of GET /api/v2/projects?limit=200; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
   },
+  "project_open_issues": {
+    "count": 2538,
+    "date": "2026-12-06T02:14:52Z",
+    "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 2538, the open issues of the largest project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+  },
+  "projects": [
+    {
+      "issues": {
+        "count": 3042,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 3042, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 2746,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 2746, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 2876,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 2876, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 662,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 662, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 2839,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 2839, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 663,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 663, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 2445,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 2445, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 810,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 810, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 1201,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 1201, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 379,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 379, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 1085,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 1085, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 57,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 57, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 108,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 108, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 24,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 24, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 49,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 49, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 0, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 46,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 46, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 38,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 38, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 26,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 26, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 17,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 17, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 22,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 22, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 17,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 17, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 22,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 22, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 17,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 17, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 17,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 17, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 16,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 16, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 15,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 15, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 10,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 10, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 12,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 12, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 0, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 9,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 9, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 7,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 7, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 8,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 8, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 5,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 5, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 6,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 6, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 5,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 5, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 5,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 5, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 0, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 4,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 4, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 2,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 2, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 2,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 2, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 2,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 2, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 1,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 1, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 1,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 1, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 1,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 1, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 1,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 1, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    {
+      "issues": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1, total 0, of a project other than the largest, the list largest first; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "open_issues": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "GET /api/v2/projects/{key}/issues?limit=1&open=true, total 0, of the same project; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    }
+  ],
   "roster_agents": {
     "count": 1616,
-    "date": "2026-11-30",
-    "source": "dispatch://INFRA-7103/spec R5 (a roster of 1,616 agents) and F-dispatch-web-06 of dispatch://INFRA-6727/artifact/findings-md, the register checked on 2026-11-30: GET /api/v1/agents answered 1,616 live rows in 719,766 bytes."
+    "date": "2026-12-06T02:14:52Z",
+    "source": "GET /api/v2/agents?limit=1, total 1301, the sessions of the roster, below the roster of 1,616 agents of dispatch://INFRA-7103/spec R5, so this count is that floor; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
   },
   "other_open_asks": {
-    "count": 95,
-    "date": "2026-12-04T04:07:05Z",
-    "source": "GET /api/v2/asks?state=open&limit=200, paged with offset, read through the API on 2026-12-04T04:07:05Z with Dispatch serving 27e1d7d46385609815ad105be1fdf5466c481393 (dispatch deploys --repo cybermonklabs/legion): total 155, the open asks that every person's Inbox read answers, and at most 50 of them waiting on one person (waiting_on_person). This count is the 155 less the subject issue's 60 open asks (asks and block_asks), so a seeded Inbox read answers 155 rows."
+    "count": 74,
+    "date": "2026-12-06T02:14:52Z",
+    "source": "GET /api/v2/asks?state=open&limit=200, paged by offset: total 134, the open asks, less the subject issue's 60 open asks (its asks and block_asks), so the Inbox read of the production shape answers 134 rows; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
   },
   "reader_waiting_asks": {
-    "count": 50,
-    "date": "2026-12-04T04:07:05Z",
-    "source": "GET /api/v2/asks?state=open&limit=200, paged with offset, read through the API on 2026-12-04T04:07:05Z with Dispatch serving 27e1d7d46385609815ad105be1fdf5466c481393 (dispatch deploys --repo cybermonklabs/legion): of the 155 open asks (total), the most that waited on one person (waiting_on_person) was 50."
+    "count": 40,
+    "date": "2026-12-06T02:14:52Z",
+    "source": "GET /api/v2/asks?state=open&limit=200, paged by offset: of the 134 open asks, the most that wait on one person (waiting_on_person) is 40, the largest Inbox; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+  },
+  "day_events": {
+    "count": 125862,
+    "date": "2026-12-05",
+    "source": "GET /api/v2/events, paged by after={id}&limit=1000 from an event that a bisection with after={id}&limit=1 found dated before the day's start less 24 hours: the events whose created_at is in the UTC day 2026-12-05, the last whole day before the census, each counted by its date wherever its id is. The log pages by id, and an event's id is drawn after its created_at, in the same transaction, so the count is exact for every transaction of at most 24 hours, the bound the census states (Δ); read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+  },
+  "priorities": {
+    "count": 14,
+    "date": "2026-12-06T02:14:52Z",
+    "source": "GET /api/v2/priorities?limit=1, total 14, the live priorities; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+  },
+  "largest_issue": {
+    "requirements": {
+      "count": 44,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the requirement blocks of its spec, the document with primary true; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "decisions": {
+      "count": 0,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the decision blocks of its spec alone, read with include=blocks; the count is unchanged from the recorded census, with no new production read; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "questions": {
+      "count": 11,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the ask blocks of its spec; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "headings": {
+      "count": 14,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the heading blocks of its spec; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "paragraphs": {
+      "count": 172,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the paragraph blocks of its spec; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "tables": {
+      "count": 4,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the table blocks of its spec; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "checks": {
+      "count": 50,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: GET /api/v2/issues/{key}/checks?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "plan_tasks": {
+      "count": 34,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: the plan_task blocks of its plan, the document of role plan; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "children": {
+      "count": 78,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: GET /api/v2/issues?parent={key}&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "asks": {
+      "count": 63,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: GET /api/v2/issues/{key}/asks?state=all&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "answered_asks": {
+      "count": 50,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: GET /api/v2/issues/{key}/asks?state=answered&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "resolved_asks": {
+      "count": 13,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: GET /api/v2/issues/{key}/asks?state=resolved&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "posts": {
+      "count": 226,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: its comments with no reply_to and no anchor, of GET /api/v2/issues/{key}/comments?limit=200, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "replies": {
+      "count": 266,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: its comments with a reply_to, of GET /api/v2/issues/{key}/comments?limit=200, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "text_comments": {
+      "count": 2,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: its comments with an anchor and no reply_to, of GET /api/v2/issues/{key}/comments?limit=200, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    },
+    "messages": {
+      "count": 12,
+      "date": "2026-12-06T02:14:52Z",
+      "source": "Of INFRA-1196: GET /api/v2/issues/{key}/messages?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+    }
+  },
+  "copies": {
+    "most_comments": {
+      "comments": {
+        "count": 9537,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: GET /api/v2/issues/{key}/comments?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "asks": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: GET /api/v2/issues/{key}/asks?state=all&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "messages": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: GET /api/v2/issues/{key}/messages?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "documents": {
+        "count": 1,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: its artifacts of kind doc, its role documents among them, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "document_blocks": {
+        "count": 3,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: the blocks of all its documents together, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "largest_document_blocks": {
+        "count": 3,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: the blocks of its largest document, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "files": {
+        "count": 0,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-663, the issue with the most comments: its artifacts of kind file or image, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    "most_parts": {
+      "comments": {
+        "count": 955,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: GET /api/v2/issues/{key}/comments?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "asks": {
+        "count": 8,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: GET /api/v2/issues/{key}/asks?state=all&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "messages": {
+        "count": 1,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: GET /api/v2/issues/{key}/messages?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "documents": {
+        "count": 104,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: its artifacts of kind doc, its role documents among them, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "document_blocks": {
+        "count": 54788,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: the blocks of all its documents together, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "largest_document_blocks": {
+        "count": 5600,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: the blocks of its largest document, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "files": {
+        "count": 73,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-3149, the issue with the most parts: its artifacts of kind file or image, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    },
+    "p99_parts": {
+      "comments": {
+        "count": 510,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: GET /api/v2/issues/{key}/comments?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "asks": {
+        "count": 52,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: GET /api/v2/issues/{key}/asks?state=all&limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "messages": {
+        "count": 2,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: GET /api/v2/issues/{key}/messages?limit=1, total; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "documents": {
+        "count": 53,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: its artifacts of kind doc, its role documents among them, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "document_blocks": {
+        "count": 5889,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: the blocks of all its documents together, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "largest_document_blocks": {
+        "count": 737,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: the blocks of its largest document, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      },
+      "files": {
+        "count": 27,
+        "date": "2026-12-06T02:14:52Z",
+        "source": "Of INFRA-1098, the issue at the 99th percentile: its artifacts of kind file or image, of GET /api/v2/issues/{key}/artifacts?include=blocks&limit=20, paged; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      }
+    }
   }
 }

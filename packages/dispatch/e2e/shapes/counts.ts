@@ -9,7 +9,8 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { isShapeName, type ShapeName, shapeNamed, shapeNames } from "../shapes";
+import { isShapeName, type ShapeName, shapeNames } from "../shape-names";
+import { shapeCountsJson } from "../shapes";
 
 const usage = `usage: bun run shapes:counts --shape <${shapeNames.join("|")}> [--out <file>]`;
 
@@ -32,7 +33,7 @@ function readArguments(): { shape: ShapeName; out: string | undefined } {
 
 if (import.meta.main) {
   const { out, shape } = readArguments();
-  const json = `${JSON.stringify(shapeNamed(shape), null, 2)}\n`;
+  const json = shapeCountsJson(shape);
   if (out === undefined) process.stdout.write(json);
   else writeFileSync(out, json);
 }

@@ -134,6 +134,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",
     ],
     visibility = ["//visibility:public"],
 )

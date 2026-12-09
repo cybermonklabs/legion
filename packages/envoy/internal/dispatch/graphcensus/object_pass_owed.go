@@ -29,7 +29,9 @@ import (
 // message.answered for a reply to one, a session's reply included, whose payload is the message -
 // and its removal of a document appends artifact.removed, whose payload carries the removed
 // artifact and its address. A conversation's file is created with no event, so only a pass started
-// for another reason reaches it: the pass reads the four tables whole.
+// for another reason reaches it: the pass reads the asks and messages whole, and the issues and
+// documents object_nodes_owed holds, where the insert of such a file, which writes no node, queued
+// its row.
 //
 // The read collects the ids the events name, kind by kind, and reads only those rows and their
 // nodes, through each row's unique key and the node's, so a tick whose events name only rows that

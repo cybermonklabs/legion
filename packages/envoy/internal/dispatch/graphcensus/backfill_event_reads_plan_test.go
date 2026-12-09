@@ -150,6 +150,13 @@ type planReads struct {
 // index read end to end - reads relation other than by the key the statement asks for.
 func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, relation, index string) planReads {
 	t.Helper()
+	return relationReadsWhere(t, keys, plan, relation, index, func(explaintest.Node) bool { return true })
+}
+
+// relationReadsWhere is relationReads of the nodes that read relation and that judged answers true
+// for, and of no other node.
+func relationReadsWhere(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, relation, index string, judged func(explaintest.Node) bool) planReads {
+	t.Helper()
 	var reads planReads
 	bitmaps := explaintest.BitmapHeapScans(t, plan, relation)
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -166,6 +173,9 @@ func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessa
 				through, cond = scan.BitmapIndexScans[0].Index, scan.BitmapIndexScans[0].IndexCond
 				read += " through " + through
 			}
+		}
+		if !judged(node) {
+			continue
 		}
 		reads.rows += node.Rows * node.Loops
 		if !probe || through != index || cond == "" || !explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) {

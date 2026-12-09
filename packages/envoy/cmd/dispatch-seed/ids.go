@@ -69,12 +69,18 @@ func uuidFor(space string, n int) string {
 const seedSpan = 365 * 24 * time.Hour
 
 // timeAt is the instant row n of n total rows is dated: baseTime plus that row's share of
-// seedSpan, to the second. The order of the rows is the order of their times, which is what a
-// list ordered by created_at reads.
+// seedSpan, to the second (spreadAt). The order of the rows is the order of their times, which is
+// what a list ordered by created_at reads.
 func timeAt(n, total int) time.Time {
+	return spreadAt(n, total, seedSpan)
+}
+
+// spreadAt is the instant row n of total rows spread over span from baseTime is dated: baseTime
+// plus that row's share of span, to the second, and baseTime where total is 1 or less.
+func spreadAt(n, total int, span time.Duration) time.Time {
 	if total <= 1 {
 		return baseTime
 	}
-	offset := time.Duration(int64(seedSpan/time.Second) * int64(n) / int64(total-1) * int64(time.Second))
+	offset := time.Duration(int64(span/time.Second) * int64(n) / int64(total-1) * int64(time.Second))
 	return baseTime.Add(offset)
 }

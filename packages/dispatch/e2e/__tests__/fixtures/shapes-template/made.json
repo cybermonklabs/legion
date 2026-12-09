@@ -1,0 +1,8 @@
+{
+  "template": "dispatch_shape_ci_0123456789abcdef",
+  "migrated_template": "dispatch_shared_v1_0123456789abcdef_0123456789ab",
+  "server": "127.0.0.1:5432",
+  "found": false,
+  "holder_pid": 12345,
+  "slot_holder_pid": 12345
+}

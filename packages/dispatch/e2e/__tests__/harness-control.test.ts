@@ -11,8 +11,8 @@ import {
 
 import type { HarnessListener } from "../harness-listeners";
 import { type Stack, startStacks, stopStacks } from "../harness-pool";
-import { stacksVariable } from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
+import { stacksVariable } from "../harness-stack";
 import {
   controlPortVariable,
   restoreProcesses,

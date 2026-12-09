@@ -464,7 +464,10 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 // without the header, since a version stores the kept form, by which the read names it
 // (documentText's versionOfText of docs.AskedText.Kept).
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its document service's shutdown settles every room it holds at once on the
+	// shared pool (docs.Service.Shutdown, store's shared pool), which held 76 connections in a build
+	// Job, more than one slot of the test connection budget (testdb.SlotConnections). A serial test
+	// holds every test slot its binary took.
 	f := newOneVersionReadFixture(t)
 	for _, read := range documentTextReads {
 		t.Run(read.name, func(t *testing.T) {

@@ -158,7 +158,15 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 - `--web <dir>` serves an already built `web/dist`, the base's for instance, and skips `build:web`.
 
-The runner builds the contracts and the web app, seeds a Postgres of its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN` names its binaries) with `dispatch-seed --counts`, starts one stack on it and runs `e2e/tab-work.e2e.ts` in Chromium.
+The runner (`e2e/tools/tab-work.ts`) builds the contracts and the web app, starts its one stack on a clone of the shape's template through `DISPATCH_E2E_SHAPE`, and runs `e2e/tab-work.e2e.ts` in Chromium.
+It migrates no database and runs no seed of its own: the harness makes the shape's template with `dispatch-seed` and clones it into the stack's database (`e2e/README.md`, "The data shapes").
+A shape runs with the binaries provider, `DISPATCH_E2E_PG_BIN`, or, for the runner's one stack, on the server of a `DATABASE_URL` you give it.
+On a supplied `DATABASE_URL`, the harness uses `dispatch-seed --template-on ... --template-out ... --hold` and keeps its live template lease until every clone process has exited.
+Clones inherit the lease pipe's write descriptor and copy the holder's existing process-slot grant, so a harness crash cannot free that grant during a clone.
+The hand-off reports the budget's resolved slot owner, preserving a valid outer holder but not a stale or invalid inherited pid.
+For the binaries provider's private cluster, the harness releases and awaits the holder before stopping, moving or copying, and restarting the run-local cluster, which no other builder can sweep.
+Under `production` and `production-10x` the binaries provider starts the stack's Postgres without `shared_buffers=64MB` and `max_parallel_workers_per_gather=0`, so Postgres's defaults apply to those two, and with `jit=off`, as under every shape; a `DATABASE_URL`'s server keeps its own settings (`e2e/README.md`, "The data shapes").
+Under a shape the image provider, `DISPATCH_E2E_PG_IMAGE`, is refused with a message that names `DISPATCH_E2E_PG_BIN`.
 `bun run shapes:counts -- --shape <name> [--out <file>]` prints the resolved counts of a shape of `e2e/shapes.ts` as JSON, or writes them to `<file>`, the file `dispatch-seed --counts` reads.
 The runner exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), and on a usage error, which includes a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`; an UNKNOWN whose one cause is a renderer crash of its own page that the run names as a breach exits 1, not 2.
 Uncounted list answers are UNKNOWN even beside counted answers for the same read, with a crash as their cause only when that crash prevented counting.
@@ -190,19 +198,20 @@ A failed owner-issue lookup, or one that has no answer, its body included, in th
 A normal answer naming no issue keeps its existing other-owner judgment.
 A failed sign-in operation leaves `sign-in` UNKNOWN with the operation and error, without discarding completed tab observations.
 Each open and close of the sign-in step's contexts, and each of its other lifecycle calls and navigations, waits on the load's 600 s, one call at a time: the step's first failure is the one named, and a close that fails after it is printed apart.
-The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
+The `empty` shape holds no issue, so its run is UNKNOWN and exits 2.
 The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
 Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.
-The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+The run directory holds `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+The subjects file is the stack's (`DISPATCH_E2E_SHAPE_SUBJECTS`), which the template step writes into the harness's own run directory, removed when the stack stops.
 A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
-A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, the runner's Postgres and the Playwright run before the runner ends.
+A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, its Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
 The git subprocesses that read `commit` and `dirty` ignore every inherited `GIT_*` variable, so they read this package's checkout.
 `bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run (normalizing UUIDs and `after=<digits>` in reads for the comparison while printing each breach's real read).
 
-A run at `production` or `production-10x` goes as a Job of the cluster's builds namespace, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
+A seed or a measure of `production` or `production-10x` goes as a Job of the cluster's builds namespace with 4 CPUs and 16 GiB of memory, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
 A run in an issue pod is for `ci` and `empty` alone.
 
 ## Local instance

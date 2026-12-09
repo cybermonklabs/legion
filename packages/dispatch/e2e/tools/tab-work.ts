@@ -12,15 +12,17 @@
  *    directory, which the server then serves (`DISPATCH_E2E_SERVER_WEB_DIST`, made absolute,
  *    since e2e/run-server.sh reads it from packages/envoy); without `--web` it unsets that
  *    variable, so the server serves the build it just made.
- * 4. It writes the shape's counts (`shapes:counts`) into the run directory, starts a Postgres of
- *    its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN`, e2e/harness-postgres.ts), never the pod's
- *    shared server, and seeds it with `go run ./cmd/dispatch-seed --counts --subjects` in
- *    packages/envoy.
- * 5. It starts one stack on that database (`startStacks(1)`, which starts no second Postgres when
- *    `DATABASE_URL` names one) and runs `e2e/tab-work.e2e.ts` in Chromium against it, with
- *    `DISPATCH_E2E_REUSE_SERVERS=1`, `DISPATCH_E2E_TAB_WORK` naming the options file, and
- *    `DISPATCH_E2E_TAB_WORK_CHROMIUM_LOG` naming the file in its scratch directory that Chromium
- *    logs to, where a renderer that crashes writes why (the row quotes it in the crash's breach).
+ * 4. It starts one stack on a clone of the shape's template (`startStacks(1)` with
+ *    `DISPATCH_E2E_SHAPE=<its --shape>`, e2e/harness-shape.ts): the harness makes the template with
+ *    `dispatch-seed`, on the Postgres `DISPATCH_E2E_PG_BIN` names or on the server of a
+ *    `DATABASE_URL` the caller gave, and clones it into the stack's database, so this runner
+ *    migrates no database and seeds none of its own. The subjects file is the stack's
+ *    (`DISPATCH_E2E_SHAPE_SUBJECTS`).
+ * 5. It runs `e2e/tab-work.e2e.ts` in Chromium against that stack, with
+ *    `DISPATCH_E2E_REUSE_SERVERS=1`, `DISPATCH_E2E_TAB_WORK` naming the options file, which names
+ *    the stack's subjects file, and `DISPATCH_E2E_TAB_WORK_CHROMIUM_LOG` naming the file in its
+ *    scratch directory that Chromium logs to, where a renderer that crashes writes why (the row
+ *    quotes it in the crash's breach).
  * 6. It reads `verdict.json`, prints the report (`e2e/tab-work/report.ts`) and exits 0, 1 or 2;
  *    a run that wrote no verdict is UNKNOWN, exit 2.
  * 7. Whatever the outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
@@ -33,13 +35,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startStacks, stopStacks } from "../harness-pool";
-import { pgBinVariable, stackPostgres } from "../harness-postgres";
+import { stackSubjectsFile } from "../harness-shape";
+import { shapeVariable } from "../shape-names";
 import { armsStopListener } from "../signal-ignores";
 import { parseTabWorkArgs, TAB_WORK_USAGE, USAGE_EXIT } from "../tab-work/args";
 import { exitOf, readGitRun, readVerdict, reportLines } from "../tab-work/report";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-const envoyPackage = fileURLToPath(new URL("../../../envoy", import.meta.url));
 
 function refuse(why: string): never {
   console.error(`${TAB_WORK_USAGE}\n${why}`);
@@ -88,21 +90,14 @@ for (const stale of ["verdict.json", "tab-work.jsonl", "raw"]) {
 
 /** The run's exit, which the `finally` below keeps until everything it made is gone. */
 let exit: number = 2;
-// Short, so the Postgres socket's path stays inside a unix socket's 107 bytes.
+// The options file and Chromium's log; the stack's Postgres is the pool's, under its own run
+// directory (e2e/harness-pool.ts).
 const scratch = mkdtempSync(join(tmpdir(), "twr-"));
-let stopDatabase: (() => Promise<void>) | undefined;
 let stacksUp = false;
-/** Stops what this run started that outlives it: each child still running, the run's Postgres
- *  by its data directory (a server mid-start has no `stopDatabase` yet), and the scratch
+/** Stops what this run started that outlives it: each child still running and the scratch
  *  directory. It runs as this process exits, and before a signal ends it. */
 function stopLeftovers(): void {
   for (const child of running) child.kill("SIGKILL");
-  if (!existsSync(scratch)) return;
-  const pgBin = process.env[pgBinVariable] ?? "";
-  if (pgBin !== "") {
-    const dataDir = join(scratch, "worker-0", "pgdata");
-    Bun.spawnSync([join(pgBin, "pg_ctl"), "stop", "-m", "immediate", "-D", dataDir]);
-  }
   rmSync(scratch, { force: true, recursive: true });
 }
 process.on("exit", stopLeftovers);
@@ -120,7 +115,6 @@ const onEndSignal = (signal: (typeof endSignals)[number]): void => {
   ending = true;
   void (async () => {
     if (stacksUp) await stopStacks(false);
-    await stopDatabase?.().catch(() => {});
     stopLeftovers();
     for (const each of endSignals) process.off(each, onEndSignal);
     process.kill(process.pid, signal);
@@ -142,41 +136,14 @@ try {
   } else {
     process.env.DISPATCH_E2E_SERVER_WEB_DIST = web;
   }
-  const countsFile = join(out, "counts.json");
-  const subjectsFile = join(out, "subjects.json");
-  if (
-    (await run(
-      ["bun", "e2e/shapes/counts.ts", "--shape", options.shape, "--out", countsFile],
-      dispatchPackage
-    )) !== 0
-  ) {
-    throw new Error("shapes:counts failed");
-  }
-  const provider = stackPostgres({
-    dir: scratch,
-    env: process.env,
-    run: `tab-work-${process.pid}`,
+  // The stack's server starts on a clone of the shape's template, which the harness makes with
+  // `dispatch-seed` (e2e/harness-shape.ts); this runner seeds and migrates nothing itself.
+  const [stack] = await startStacks(1, {
+    env: { ...process.env, [shapeVariable]: options.shape },
   });
-  if (provider === undefined) {
-    throw new Error(`set ${pgBinVariable} to a directory holding initdb and pg_ctl`);
-  }
-  const database = await provider.start(0);
-  stopDatabase = () => database.stop(false);
-  const seed = [
-    "go",
-    "run",
-    "./cmd/dispatch-seed",
-    "--counts",
-    countsFile,
-    "--database-url",
-    database.url,
-    "--subjects",
-    subjectsFile,
-  ];
-  if ((await run(seed, envoyPackage)) !== 0) throw new Error("dispatch-seed failed");
-  const [stack] = await startStacks(1, { env: { ...process.env, DATABASE_URL: database.url } });
   stacksUp = true;
   if (stack === undefined) throw new Error("the harness started no stack");
+  const subjectsFile = stackSubjectsFile(stack);
   const runMeta = readGitRun(dispatchPackage, options.web === null ? "head build" : options.web);
   const optionsFile = join(scratch, "options.json");
   writeFileSync(
@@ -228,7 +195,6 @@ try {
   exit = 2;
 } finally {
   if (stacksUp) await stopStacks(false);
-  await stopDatabase?.();
   rmSync(scratch, { force: true, recursive: true });
 }
 process.exit(exit);

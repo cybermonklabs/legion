@@ -22,11 +22,32 @@ import (
 // removal appended names them.
 var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
-// OrphanedDocumentNodes answers, in address order, at most limit of the document nodes the
-// project census reads as orphaned at an issue's address: a node at any state but gone at an
-// address no artifacts row holds, whose address names an issue. It reads through the artifacts
-// table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
+// OrphanedDocumentNodes answers, in address order, at most limit of the addresses
+// document_nodes_owed holds (migration 20261207024210) whose node the project census reads as
+// orphaned at an issue's address: a node at any state but gone at an address no artifacts row
+// holds, whose address names an issue (orphanedDocumentNode). It reads every row of the queue,
+// which holds only what is owed, probes each address's node through graph_nodes' primary key and
+// each such node through the artifacts table's unique index on ref_key and the issues table's key,
+// and applies limit to the orphans it finds, so an answer of limit addresses says that at least
+// that many are owed (docs' writeObjectNodesAnotherBuildWrote reads limit+1 to tell whether it
+// leaves any). So a read with nothing owed reads one empty table and no row or index of graph_nodes
+// (TestTheObjectPassOrphanSweepReadsTheQueueAlone). The row of an address it answers stays until
+// StateOrphanedGone states that node gone, or leaves it, in a transaction of its own.
+//
+// In the same statement it deletes each queue row it read whose address is no orphan - the store
+// holds no node there, or holds it gone, or a row stands at the address - where the row still holds
+// the enqueued_at the read saw. A removal that owes the address again while the read runs, as the
+// release before removes a document made again at an owed address, moves enqueued_at and holds the
+// row's lock until it commits (the trigger's `do update`): the delete waits for that lock, and once
+// the removal commits, its recheck of the row finds enqueued_at moved and leaves the row, so the
+// next read finds the orphan the removal left. A removal that committed before the read began is
+// read as it stands, an orphan (TestTheOrphanSweepLosesNoAddressARemovalOwesAgainWhileItReads).
+//
+// The queue holds every orphan there is. A trigger on artifacts owes it the address of each row a
+// delete removes that names an issue, whichever build sends the delete (migration
+// 20261207024210), and migration 20261207024211 owed it the orphans that stood before that
+// trigger. This build's removal deletes, in its own transaction, the row its own delete owed (api's
+// removeArtifact), so only the removals of builds that state nothing leave rows for this read.
 //
 // A document is the one kind of the four whose row any build deletes: no build deletes an issue,
 // an ask or a message, and none of the four tables cascades a delete from another. Only an issue's
@@ -38,10 +59,17 @@ var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // writes its row.
 func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select n.id from graph_nodes n
-		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
-		order by n.id
-		limit $1
+		with owed as (
+			select o.ref_key, o.enqueued_at, exists (
+				select 1 from graph_nodes n
+				where n.kind = '`+graphstore.KindArtifact+`' and n.id = o.ref_key and `+orphanedDocumentNode("n")+`
+			) as orphaned
+			from document_nodes_owed o
+		), settled as (
+			delete from document_nodes_owed o using owed
+			where o.ref_key = owed.ref_key and o.enqueued_at = owed.enqueued_at and not owed.orphaned
+		)
+		select ref_key from owed where orphaned order by ref_key limit $1
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
@@ -52,6 +80,10 @@ func OrphanedDocumentNodes(ctx context.Context, q graphstore.Queryer, limit int)
 	}
 	return orphaned, nil
 }
+
+// settleOwedDocumentNode deletes the row of one address ($1) from document_nodes_owed, which
+// StateOrphanedGone sends in the transaction that decides the address's node.
+const settleOwedDocumentNode = `delete from document_nodes_owed where ref_key = $1`
 
 func orphanedDocumentNode(n string) string {
 	return n + `.state <> '` + graphstore.StateGone + `'
@@ -87,6 +119,14 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // is ErrNotOrphaned, as it is for every node it leaves. An address that names no issue is no
 // removable document's, which only an issue's are, and is left too.
 //
+// In the transaction that decides the node it deletes the address's row of document_nodes_owed,
+// the queue OrphanedDocumentNodes reads, after the locks and the read it decided by, whether it
+// states the node gone or leaves it: either way the address owes the sweep nothing more, and a
+// removal at the address after this transaction owes it again through the queue's trigger
+// (migration 20261207024210). So the answer for a node it leaves comes once that delete has
+// committed. An address that holds no issue key is left with no transaction, since the trigger
+// owes no such address.
+//
 // It stays for good: a rollback to any earlier release, and a write an older build makes in any
 // later roll, still reach it.
 func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) error {
@@ -94,33 +134,17 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 	if !found {
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var isIssue bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
-			return fmt.Errorf("read the issue of %s: %w", ref, err)
-		}
-		if !isIssue {
-			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
-		}
-		owners := events.OwnerRows{}
-		owners.Add(issue, "")
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+	var left error
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		if left, err = lockOrphanedNode(ctx, tx, issue, ref); err != nil {
 			return err
 		}
-		var state string
-		switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
-			graphstore.KindArtifact, ref).Scan(&state); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
-		case err != nil:
-			return fmt.Errorf("lock the node of %s: %w", ref, err)
-		case state == graphstore.StateGone:
-			return fmt.Errorf("%w: the node of %s is gone", ErrNotOrphaned, ref)
+		if _, err := tx.Exec(ctx, settleOwedDocumentNode, ref); err != nil {
+			return fmt.Errorf("delete the queue row of %s: %w", ref, err)
 		}
-		if stands, err := ObjectRowStands(ctx, tx, graphstore.KindArtifact, ref); err != nil {
-			return err
-		} else if stands {
-			return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref)
+		if left != nil {
+			return nil
 		}
 		node, _, err := graphstore.ReadNode(ctx, tx, graphstore.KindArtifact, ref)
 		if err != nil {
@@ -147,7 +171,47 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 			return fmt.Errorf("state the orphaned node of %s gone: %w", ref, err)
 		}
 		return graphstore.Caused(ctx, tx, uncaused, removal)
-	})
+	}); err != nil {
+		return err
+	}
+	return left
+}
+
+// lockOrphanedNode takes in tx the locks StateOrphanedGone decides the node at ref under, in the
+// store's lock order - the owner lock of issue, the issue ref names, then the node's row - and
+// answers why it leaves the node (an ErrNotOrphaned), or nil for an orphan it states gone: issue is
+// no issue, the store holds no node at ref or holds it gone, or, read under the node's lock, a row
+// stands at ref. Its error is a read or a lock that failed.
+func lockOrphanedNode(ctx context.Context, tx pgx.Tx, issue, ref string) (left, err error) {
+	var isIssue bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
+		return nil, fmt.Errorf("read the issue of %s: %w", ref, err)
+	}
+	if !isIssue {
+		return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref), nil
+	}
+	owners := events.OwnerRows{}
+	owners.Add(issue, "")
+	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		return nil, err
+	}
+	var state string
+	switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
+		graphstore.KindArtifact, ref).Scan(&state); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref), nil
+	case err != nil:
+		return nil, fmt.Errorf("lock the node of %s: %w", ref, err)
+	case state == graphstore.StateGone:
+		return fmt.Errorf("%w: the node of %s is gone", ErrNotOrphaned, ref), nil
+	}
+	switch stands, err := ObjectRowStands(ctx, tx, graphstore.KindArtifact, ref); {
+	case err != nil:
+		return nil, err
+	case stands:
+		return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref), nil
+	}
+	return nil, nil
 }
 
 // staleLenses reads the row of each stale lens that is not gone (refs.StaleSQL), as

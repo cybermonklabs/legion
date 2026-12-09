@@ -246,7 +246,7 @@ jobs:
         //packages/envoy/internal/pglisten:pglisten_alone_test
         //packages/envoy/internal/legionagents:legionagents_alone_test
         //packages/envoy/internal/dispatch/delivery:delivery_alone_test
-        //packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+        //packages/envoy/internal/dispatch/xidwindowtest:xidwindowtest_alone_test
         //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
         //packages/envoy/internal/dispatch/api:api_alone_test
         //packages/envoy/internal/dispatch/docs:docs_alone_test

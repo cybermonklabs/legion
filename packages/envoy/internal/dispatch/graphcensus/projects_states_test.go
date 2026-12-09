@@ -348,11 +348,5 @@ func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author 
 // objectKindOf is the backfill's object kind named kind.
 func objectKindOf(t *testing.T, kind string) objectKind {
 	t.Helper()
-	for _, held := range objectKinds {
-		if held.kind == kind {
-			return held
-		}
-	}
-	t.Fatalf("the backfill has no object kind %s", kind)
-	return objectKind{}
+	return objectKindIn(t, objectKinds, kind)
 }

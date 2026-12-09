@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `dispatch-seed --clone-from`, once it made the stack's database, prints one
+  `shape-seed-settings {json}` line after its `shape-seed` line: the shape, the database, and
+  `shared_buffers`, `jit` and `max_parallel_workers_per_gather` as `SHOW` answers them on a
+  connection to that database that carries the store's session settings; a read that fails fails
+  the step, naming the setting. The browser harness
+  (`packages/dispatch/e2e/harness-postgres.ts`) starts its template server and each stack's server
+  under `production` and `production-10x` without `shared_buffers=64MB` and
+  `max_parallel_workers_per_gather=0`, so Postgres's defaults apply to those two and the
+  page-speed loads at `production-10x` run with them; `jit=off` stays under every shape, and under
+  `ci`, `empty` and no shape the harness keeps all three.
+time: 2026-12-07T08:10:49Z
+custom:
+  Issue: pr7469

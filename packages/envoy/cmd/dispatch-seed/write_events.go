@@ -579,26 +579,52 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 // `last_seq` (QueueAppendWithLogins), so a seeded database stands as a deployment does once its
 // fill has run (20261125144002) and the priorities read takes each newest event from the row
 // rather than probing it (api's priorityReadQuery).
+//
+// Each statement rewrites only the rows whose counters differ from the ones it computes (`is
+// distinct from`, under which a null differs from every value but null, where `<>` would answer
+// null and skip a row whose last_event_at was never set), so a row a writer of the run already
+// left at its newest event - an issue or a document the document service appended on - is not
+// written again: rewriting it would change no column, fire no trigger (each trigger on these
+// columns fires only where one moves) and leave a dead row version behind for the vacuum. Each
+// statement's rows and time are printed, and runSteps prints the step's checkpoint apart, so a
+// run's log says which of the four statements or the checkpoint the step spent its time in.
 func (r *seedRun) settleEventCounters(ctx context.Context) error {
-	for _, statement := range []string{
-		`update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
+	_, err := r.settleEventCounterRows(ctx)
+	return err
+}
+
+// settleEventCounterRows is settleEventCounters, answering the rows its four statements rewrote,
+// which a --counts shape's step states (settleShapeEventCounters).
+func (r *seedRun) settleEventCounterRows(ctx context.Context) (int64, error) {
+	var rewritten int64
+	for _, statement := range []struct{ what, sql string }{
+		{"issues' last_seq and newest event", `update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
 		   from (select distinct on (issue_key) issue_key, seq, created_at
 		           from events where issue_key is not null
 		          order by issue_key, seq desc) e
-		  where e.issue_key = i.key`,
-		`update artifacts a set last_seq = coalesce(e.top, 0)
+		  where e.issue_key = i.key
+		    and (i.last_seq, i.last_event_at, i.last_event_at_seq) is distinct from (e.seq, e.created_at, e.seq)`},
+		{"documents' last_seq", `update artifacts a set last_seq = coalesce(e.top, 0)
 		   from (select artifact_id, max(seq) as top from events where artifact_id is not null group by artifact_id) e
-		  where e.artifact_id = a.id`,
-		`update projects p set last_seq = coalesce(e.top, 0)
+		  where e.artifact_id = a.id
+		    and a.last_seq is distinct from coalesce(e.top, 0)`},
+		{"projects' last_seq", `update projects p set last_seq = coalesce(e.top, 0)
 		   from (select project_key, max(seq) as top from events where project_key is not null group by project_key) e
-		  where e.project_key = p.key`,
-		`update projects p set next_number = coalesce(i.top, 0) + 1
+		  where e.project_key = p.key
+		    and p.last_seq is distinct from coalesce(e.top, 0)`},
+		{"projects' next_number", `update projects p set next_number = coalesce(i.top, 0) + 1
 		   from (select project_key, max(number) as top from issues group by project_key) i
-		  where i.project_key = p.key`,
+		  where i.project_key = p.key
+		    and p.next_number is distinct from coalesce(i.top, 0) + 1`},
 	} {
-		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
-			return err
+		started := time.Now()
+		written, err := r.database.Pool.Exec(ctx, statement.sql)
+		if err != nil {
+			return rewritten, fmt.Errorf("settle the %s: %w", statement.what, err)
 		}
+		rewritten += written.RowsAffected()
+		fmt.Fprintf(r.out, "  event counters: %s, %d rows in %s\n", statement.what, written.RowsAffected(),
+			time.Since(started).Round(time.Millisecond))
 	}
-	return nil
+	return rewritten, nil
 }

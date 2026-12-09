@@ -247,8 +247,8 @@ var orphanKindList = func() string {
 // (graphstore.StatementTime), and the backfill dates a statement past every one before it too.
 //
 // ownerKey is the row's issue: a document a removal can take is an issue's, and its create event
-// is its issue's, read through the issue's own events by the index that keys them (the events
-// table's unique (issue_key, seq)).
+// is its issue's. noCreateEvent probes events_artifact_created (migration 20261206200000) by the
+// row's id; its type predicate and payload expression must stay that index's word for word.
 func ownLiveStatement(node, rowID, ownerKey string) string {
 	noCreateEvent := `not exists (
 				select 1 from events o

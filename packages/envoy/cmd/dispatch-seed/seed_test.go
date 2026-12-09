@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,7 +33,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	if os.Getenv(seedBudgetChildEnv) != "" {
+		os.Exit(seedBudgetChild())
+	}
+	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m) }))
+}
 
 // seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.
 // Each database is its test's own (storetest.Open) and each render its own block ids
@@ -116,6 +122,31 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
+	})
+	t.Run("settling event counters again rewrites no owner row", func(t *testing.T) {
+		read := func() []string {
+			t.Helper()
+			rows, err := first.Pool.Query(t.Context(), `
+				select 'issue/' || key || ':' || xmin::text from issues
+				union all select 'artifact/' || id::text || ':' || xmin::text from artifacts
+				union all select 'project/' || key || ':' || xmin::text from projects
+				order by 1`)
+			var versions []string
+			if err == nil {
+				versions, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			}
+			if err != nil {
+				t.Fatalf("read the event owners' row versions: %v", err)
+			}
+			return versions
+		}
+		before := read()
+		if err := firstRun.settleEventCounters(t.Context()); err != nil {
+			t.Fatalf("settle the event counters again: %v", err)
+		}
+		if after := read(); !slices.Equal(before, after) {
+			t.Fatal("settling already-equal event counters changed their owners' row versions")
+		}
 	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
@@ -516,6 +547,41 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	// record did not reach.
 	if behind != 0 {
 		t.Errorf("%d documents holding a mention have no reference_excerpt_freshness row at their latest version, want 0", behind)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
+}
+
+// TestSeedOnTheSchemaBeforeTheObjectQueue seeds a database that holds no object_nodes_owed, the
+// schema of a release before 20261208100000, which the measurement protocol seeds with
+// --no-migrate for the "before" side of a two-commit measurement (cmd/dispatch's README, "A large
+// test database"). The run reads the catalogue for the queue (seedRun.objectNodesOwed), finds
+// none, counts no queued row (checkNoOwedWork), asks graphcensus.AskRowsOwed in place of AsksOwed,
+// whose object reads read the queue (checkNoAsksOwed), and runs to its end owing nothing. As
+// TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that migration made from
+// a database migrated to the head, since a test process has no checkout of that release to migrate
+// from: the two triggers, the two functions they run and the queue, which 20261208100001 fills.
+//
+// Negative control: with checkNoOwedWork counting object_nodes_owed whatever the schema holds, the
+// seed fails on the table the database does not hold.
+func TestSeedOnTheSchemaBeforeTheObjectQueue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger artifacts_object_nodes_owed on artifacts;
+		drop trigger issues_object_nodes_owed on issues;
+		drop function artifact_node_owe();
+		drop function issue_node_owe();
+		drop table object_nodes_owed`); err != nil {
+		t.Fatalf("drop what 20261208100000 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues, documents int
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from issues), (select count(*) from artifacts)`).Scan(&issues, &documents); err != nil {
+		t.Fatalf("count the seeded issues and documents: %v", err)
+	}
+	if issues == 0 || documents == 0 {
+		t.Fatalf("the seed wrote %d issues and %d documents on the schema before the object queue, want some of each", issues, documents)
 	}
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }

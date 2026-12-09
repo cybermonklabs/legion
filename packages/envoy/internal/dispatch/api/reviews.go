@@ -1071,7 +1071,7 @@ func (s *server) openApprovalAsk(
 	}
 	// The request's thread_logins are read by its event's insert, after the row's own insert and
 	// the user_threads trigger it fires.
-	event, err := s.queueLoggedEvent(ledger, owner.event(
+	event, err := queueLoggedEvent(ledger, s.deps.Events, owner.event(
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, scope),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {

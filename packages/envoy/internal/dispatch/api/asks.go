@@ -408,7 +408,7 @@ func (s *server) openAsk(
 	}
 	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
 	// user_threads trigger it fires.
-	event, err := s.queueLoggedEvent(ledger, owner.event(
+	event, err := queueLoggedEvent(ledger, s.deps.Events, owner.event(
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {

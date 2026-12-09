@@ -3,52 +3,52 @@
  * measure reads from the real server, as the fixtures of its harness tests
  * (`e2e/__tests__/fixtures/tab-work/`, `e2e/tab-work/`).
  *
- * It starts a Postgres of its own under `$TMPDIR` with the harness's binaries provider
- * (`DISPATCH_E2E_PG_BIN`, `e2e/harness-postgres.ts`), never the pod's shared server, seeds it at
- * the `ci` shape with `go run ./cmd/dispatch-seed --counts <file> --database-url <url> --subjects
- * <file>` in `packages/envoy`, and starts one stack on that database (`startStacks(1)`, which starts
- * no second Postgres when `DATABASE_URL` names one). It writes the shape's roster into the fake
- * listener, signs in as `alice` and as `bob`, and opens a `/ws/live` socket of `alice` with her
- * session cookie and `Origin`, as `e2e/local-instance-support.ts` does. On it, it subscribes to the
- * events view and to the agent view of one listed session, feeds that session's stream through
- * `publishAgentStreamFrame`, subscribes a view the server refuses, drops the agent's viewers, takes
- * one heartbeat, makes one comment, one ask and one hook publish, rotates the socket, and opens a
- * second socket that resumes the events view. It records every frame each socket sent and
- * received, and reads through `readAsTheTab` (`e2e/api.ts`) shown reads of the measure's pages:
- * issue A, its comments, its events and its spec, the Inbox, the roster, the credential list and
- * `/auth/whoami`, each twice with no write between, the Inbox, A, its comments and `/auth/whoami`
- * across a write, and `/auth/whoami` as two logins.
+ * It starts one stack on a clone of the `ci` shape's template (`startStacks(1)` with
+ * `DISPATCH_E2E_SHAPE=ci`, `e2e/harness-shape.ts`): the harness makes the template with
+ * `dispatch-seed` on the Postgres of its binaries provider (`DISPATCH_E2E_PG_BIN`,
+ * `e2e/harness-postgres.ts`), never the pod's shared server, and clones it into the stack's
+ * database, and the subjects file is the stack's (`DISPATCH_E2E_SHAPE_SUBJECTS`). It writes the
+ * shape's roster into the fake listener, signs in as `alice` and as `bob`, and opens a `/ws/live`
+ * socket of `alice` with her session cookie and `Origin`, as `e2e/local-instance-support.ts` does.
+ * On it, it subscribes to the events view and to the agent view of one listed session, feeds that
+ * session's stream through `publishAgentStreamFrame`, subscribes a view the server refuses, drops
+ * the agent's viewers, takes one heartbeat, makes one comment, one ask and one hook publish,
+ * rotates the socket, and opens a second socket that resumes the events view. It records every
+ * frame each socket sent and received, and reads through `readAsTheTab` (`e2e/api.ts`) shown reads
+ * of the measure's pages: issue A, its comments, its events and its spec, the Inbox, the roster,
+ * the credential list and `/auth/whoami`, each twice with no write between, the Inbox, A, its
+ * comments and `/auth/whoami` across a write, and `/auth/whoami` as two logins.
  *
  * What it writes into `<dir>`: `frames.json` (every frame, in order, with its socket and its
  * direction, and each socket's close), `answers/<name>.<equal|unequal>.json` (two answers of one
  * read, and what came between them: the file name says how the measure's compare must judge them),
- * `subjects.json` (the subjects file the seed wrote) and `README.md` (the command, its date, the head
- * it ran at with whether its working copy held uncommitted changes, and each frame shape it captured
- * and did not). It stops the stack and its Postgres and removes every path it made, whatever the
- * run's outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
- * (`e2e/signal-ignores.ts`). A command line it cannot read prints the usage and exits 2; a run
- * that fails exits 1.
+ * `subjects.json` (the subjects file the template step wrote) and `README.md` (the command, its
+ * date, the head it ran at with whether its working copy held uncommitted changes, and each frame
+ * shape it captured and did not). It stops the stack and its Postgres and removes every path it
+ * made, whatever the run's outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started
+ * ignoring (`e2e/signal-ignores.ts`). A command line it cannot read, and an `--out` outside the
+ * repository, whose formatter lays out what it writes, print the usage and exit 2; a run that
+ * fails exits 1.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
-import type { Subprocess } from "bun";
 import { withoutGitVariables } from "../../web/scripts/census/git";
 import { startStacks, stopStacks } from "../harness-pool";
-import { pgBinVariable, stackPostgres } from "../harness-postgres";
-import { shapeNamed } from "../shapes";
+import { pgBinVariable } from "../harness-postgres";
+import { readShapeSubjects, stackSubjectsFile } from "../harness-shape";
+import { shapeVariable } from "../shape-names";
 import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
 
-const usage = "usage: bun e2e/tools/capture-live.ts --out <dir>";
+const usage = "usage: bun e2e/tools/capture-live.ts --out <dir in the repository>";
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-const envoyPackage = fileURLToPath(new URL("../../../envoy", import.meta.url));
+const repository = resolve(dispatchPackage, "../..");
 
 /** How long a frame the capture asked for may take: the server answers a subscribe at once and
  *  relays an event within a second, and a heartbeat comes every 15 s (`StreamHeartbeat`), so
@@ -59,19 +59,17 @@ function readArguments(): string {
   try {
     const { values } = parseArgs({ options: { out: { type: "string" } }, strict: true });
     if (values.out === undefined || values.out === "") throw new Error(usage);
-    return resolve(values.out);
+    // The repository's formatter lays the files out (`biome format`, below), and it reads only
+    // paths in the repository: on one outside it, its ignore-file walk stops the process.
+    const out = resolve(values.out);
+    const within = relative(repository, out);
+    if (within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within))
+      throw new Error(usage);
+    return out;
   } catch {
     console.error(usage);
     process.exit(2);
   }
-}
-
-function stringAt(object: Readonly<Record<string, unknown>> | undefined, field: string): string {
-  const value = object?.[field];
-  if (typeof value !== "string" || value === "") {
-    throw new Error(`the subjects file holds no ${field}`);
-  }
-  return value;
 }
 
 /** One frame a capture socket sent or received, or its close, in the order the capture saw it. */
@@ -177,12 +175,7 @@ async function main(out: string): Promise<void> {
   }
   // Read before the run writes into `out`, which can be in this checkout.
   const head = headOfCheckout();
-  // Short, so the Postgres socket's path stays inside a unix socket's 107 bytes.
-  const scratch = mkdtempSync(join(tmpdir(), "twc-"));
-  const provider = stackPostgres({ dir: scratch, env: process.env, run: `capture-${process.pid}` });
-  let stopDatabase: (() => Promise<void>) | undefined;
   let stacksUp = false;
-  let seed: Subprocess | undefined;
   // A signal's default action ends this process short of the `finally` below, so each of these
   // stops what the run started, as `e2e/tools/tab-work.ts` does, and then sends the signal again.
   // While the stack is up, the harness pool answers SIGTERM and SIGHUP itself
@@ -192,19 +185,10 @@ async function main(out: string): Promise<void> {
   const endSignals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   let ending = false;
   const onEndSignal = (signal: (typeof endSignals)[number]): void => {
-    seed?.kill("SIGKILL");
     if (ending || process.listenerCount(signal) > 1) return;
     ending = true;
     void (async () => {
       if (stacksUp) await stopStacks(false);
-      await stopDatabase?.().catch(() => {});
-      // A server mid-start has no `stopDatabase` yet: it is stopped by its data directory.
-      const pgBin = process.env[pgBinVariable] ?? "";
-      const dataDir = join(scratch, "worker-0", "pgdata");
-      if (pgBin !== "" && existsSync(dataDir)) {
-        Bun.spawnSync([join(pgBin, "pg_ctl"), "stop", "-m", "immediate", "-D", dataDir]);
-      }
-      rmSync(scratch, { force: true, recursive: true });
       for (const each of endSignals) process.off(each, onEndSignal);
       process.kill(process.pid, signal);
     })();
@@ -213,52 +197,30 @@ async function main(out: string): Promise<void> {
     if (armsStopListener(signal)) process.on(signal, onEndSignal);
   }
   try {
-    if (provider === undefined) {
-      throw new Error(`set ${pgBinVariable} to a directory holding initdb and pg_ctl`);
-    }
-    const database = await provider.start(0);
-    stopDatabase = () => database.stop(false);
-
-    const countsFile = join(scratch, "counts.json");
-    const subjectsFile = join(scratch, "subjects.json");
-    writeFileSync(countsFile, `${JSON.stringify(shapeNamed("ci"), null, 2)}\n`);
-    seed = Bun.spawn(
-      [
-        "go",
-        "run",
-        "./cmd/dispatch-seed",
-        "--counts",
-        countsFile,
-        "--database-url",
-        database.url,
-        "--subjects",
-        subjectsFile,
-      ],
-      { cwd: envoyPackage, stderr: "inherit", stdout: "inherit" }
-    );
-    if ((await seed.exited) !== 0) throw new Error(`dispatch-seed exited ${seed.exitCode}`);
-
-    const [stack] = await startStacks(1, { env: { ...process.env, DATABASE_URL: database.url } });
+    // The stack's server starts on a clone of the `ci` shape's template, which the harness makes
+    // with `dispatch-seed` (e2e/harness-shape.ts); the capture seeds and migrates nothing itself.
+    const env: NodeJS.ProcessEnv = { ...process.env, [shapeVariable]: "ci" };
+    delete env.DATABASE_URL;
+    const [stack] = await startStacks(1, { env });
     stacksUp = true;
     if (stack === undefined) throw new Error("the harness started no stack");
+    const subjectsFile = stackSubjectsFile(stack);
     // The e2e modules read the stack's ports when they are first imported, so only now.
     Object.assign(process.env, stack.env);
     const api = await import("../api");
     const { listedSession, setLiveSessions } = await import("../agents");
 
-    const subjectsText = readFileSync(subjectsFile, "utf8");
-    const subjects = plainObject(JSON.parse(subjectsText));
-    const roster = Array.isArray(subjects?.roster_sessions) ? subjects.roster_sessions : [];
+    const subjects = readShapeSubjects(subjectsFile);
+    const roster = subjects.roster_sessions;
     const session = roster[0];
     if (typeof session !== "string") throw new Error("the subjects file lists no roster session");
-    const a = stringAt(subjects, "subject_issue");
-    const b = stringAt(subjects, "second_issue");
-    const spec = stringAt(subjects, "spec_artifact_id");
-    await setLiveSessions(
-      roster
-        .filter((id): id is string => typeof id === "string")
-        .map((id, index) => listedSession(id, `Roster ${index + 1}`))
-    );
+    for (const field of ["subject_issue", "second_issue", "spec_artifact_id"] as const) {
+      if (subjects[field] === "") throw new Error(`the subjects file holds no ${field}`);
+    }
+    const a = subjects.subject_issue;
+    const b = subjects.second_issue;
+    const spec = subjects.spec_artifact_id;
+    await setLiveSessions(roster.map((id, index) => listedSession(id, `Roster ${index + 1}`)));
     await api.publishAgentStreamFrame(
       session,
       {
@@ -462,7 +424,7 @@ async function main(out: string): Promise<void> {
     // Written first, since it refuses a capture that misses a frame shape for no named reason.
     const readmeText = readme(log, head);
     writeFileSync(join(out, "frames.json"), `${JSON.stringify(log, null, 2)}\n`);
-    writeFileSync(join(out, "subjects.json"), subjectsText);
+    copyFileSync(subjectsFile, join(out, "subjects.json"));
     writeFileSync(join(out, "README.md"), readmeText);
     // The repository's formatter lays the JSON out as the lint of `e2e/` reads it.
     const format = Bun.spawnSync(
@@ -472,8 +434,6 @@ async function main(out: string): Promise<void> {
     if (format.exitCode !== 0) throw new Error(`biome format exited ${format.exitCode}`);
   } finally {
     if (stacksUp) await stopStacks(false);
-    await stopDatabase?.();
-    rmSync(scratch, { force: true, recursive: true });
     for (const signal of endSignals) process.off(signal, onEndSignal);
   }
 }

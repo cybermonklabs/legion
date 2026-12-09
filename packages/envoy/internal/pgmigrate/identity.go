@@ -569,6 +569,10 @@ type VersionCheck struct {
 	Table string
 	// Recorded is the number of rows the table holds.
 	Recorded int
+	// NewestRecorded is the greatest version the table records, including versions with no file.
+	NewestRecorded int
+	// NewestFile is the greatest version of the set's files, whether recorded or pending.
+	NewestFile int
 	// Matching is the number of rows that record what this build's runner records of their file
 	// (Migration.RecordedIdentity), the state of a database this build migrated or filled.
 	Matching int
@@ -650,8 +654,10 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 	versions := make(map[int]bool, len(recorded))
 	for _, row := range recorded {
 		versions[row.Version] = true
+		check.NewestRecorded = max(check.NewestRecorded, row.Version)
 	}
 	for _, migration := range migrations {
+		check.NewestFile = max(check.NewestFile, migration.Version)
 		if !versions[migration.Version] {
 			check.Pending = append(check.Pending, migration.Name)
 		}

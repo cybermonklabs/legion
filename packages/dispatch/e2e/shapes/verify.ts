@@ -1,0 +1,488 @@
+/** `DISPATCH_E2E_SHAPE=<started> bun run shapes:verify --shape <expected> [--subjects <file>]`, in
+ *  `packages/dispatch`: starts one stack of the browser harness on the shape `<started>` and reads
+ *  each count of the shape `<expected>` of `e2e/shapes.ts` back through that stack's server.
+ *
+ *  The stack is `startStacks(1)`'s, whose server starts on a clone of the shape's template that
+ *  `dispatch-seed` makes (`e2e/harness-shape.ts`), so the `shape-seed` lines of the seed and the
+ *  clone are on stderr above this command's own lines, and a log of `2>&1` holds both. It reads the
+ *  stack's subjects file, and copies it to `--subjects` when that is given, an output. It reads
+ *  each kind (`readShape`) through the stack's server with `dispatchReader` of `shapes/read.ts`,
+ *  the census's one request function, with the harness's agent bearer, by the subjects' keys. It
+ *  prints one line for each kind, `shapes-verify <kind> want <n> read <n>`, and then its verdict
+ *  (`compareShape`): it exits 0 when every kind is equal, 1 naming each kind that differs with both
+ *  counts, and 2 with `UNKNOWN` when it read zero rows of a kind the shape holds or read nothing at
+ *  all, a read that failed included. A command line it cannot read, or a `DISPATCH_E2E_SHAPE` that
+ *  names no shape, prints the usage and exits 2. Whatever the outcome, a SIGTERM, SIGINT or SIGHUP
+ *  it was not started ignoring included, it stops the stack. */
+
+import { copyFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+
+import { e2eAgentToken } from "../api";
+import { startStacks, stopStacks } from "../harness-pool";
+import { harnessPort, harnessVariables } from "../harness-ports";
+import { readShapeSubjects, type ShapeSubjects, stackSubjectsFile } from "../harness-shape";
+import { isShapeName, type ShapeName, shapeNames, shapeVariable } from "../shape-names";
+import { type ShapeCounts, shapeNamed } from "../shapes";
+import { armsStopListener } from "../signal-ignores";
+import { LARGEST_ISSUE_KINDS } from "./census";
+import { member } from "./member";
+import {
+  artifactCounts,
+  artifactsOf,
+  countIn,
+  dispatchReader,
+  EVENT_PAGE,
+  eventTime,
+  idValue,
+  keyValue,
+  LIST_PAGE,
+  listIn,
+  pagedItems,
+  type Query,
+  type RequestFunction,
+  ROUTES,
+  readLargestIssue,
+  totalOf,
+} from "./read";
+
+/** A `#` candidate as `shapeCommentBody` writes one: `#` and a question block's id
+ *  (`see #q1 for the decision.`) or an issue number (`the fix landed in #6225.`). */
+const CANDIDATE = /(?:^|\s)#[\w-]+/;
+
+/** The milliseconds of a day. */
+const DAY_MS = 86_400_000;
+
+/** Each kind verify read, by its name in `compareShape`'s lines, with its count. */
+export type ShapeReading = Readonly<Record<string, number>>;
+
+/** The reads of the row `key` names, a project or an issue: each answers what a row that holds
+ *  nothing answers, with no request sent, where `key` is "", as a subject of the `empty` shape is,
+ *  so zero rows are read of each of its kinds. A path that names `{key}` is filled with it. */
+function rowReads(request: RequestFunction, key: string) {
+  const params = (path: string): Readonly<Record<string, string>> =>
+    path.includes("{key}") ? { key } : {};
+  const items = (path: string, query: Query, size: number) =>
+    key === ""
+      ? Promise.resolve({ items: [] as unknown[], total: 0 })
+      : pagedItems(request, path, query, size, params(path));
+  return {
+    items,
+    total: async (path: string, query: Query) =>
+      key === "" ? 0 : totalOf(request, path, query, params(path)),
+    /** Its documents, each with its blocks, and its files, 20 to a page. */
+    artifacts: async (): Promise<unknown[]> => (key === "" ? [] : artifactsOf(request, key)),
+  };
+}
+
+/** Whether `actor` is a session of `roster`. */
+function isRosterSession(actor: unknown, roster: ReadonlySet<string>): boolean {
+  const id = member(actor, "id");
+  return member(actor, "kind") === "session" && typeof id === "string" && roster.has(id);
+}
+
+/** The day's events of a shape: the events from the newest down
+ *  (`GET /api/v2/events?sort=-id&limit=1000`, paged by `before`) while each is dated in the UTC day
+ *  `day` and its actor is one of the sessions of `roster`, stopping at the first that is not, or at
+ *  the end of the log. The seed writes the day's events last, with the newest ids, each dated in its
+ *  `events_day` with a roster session as its actor, and gives no other event of the shape such an
+ *  actor; the document service's events, dated by the database's clock, stop the count whatever
+ *  day the run falls on. A `day` that is "", as the `empty` shape's
+ *  is, holds no event. */
+export async function countRosterDayEvents(
+  request: RequestFunction,
+  { day, roster }: { readonly day: string; readonly roster: readonly string[] }
+): Promise<number> {
+  const start = day === "" ? Number.NaN : Date.parse(`${day}T00:00:00Z`);
+  const sessions = new Set(roster);
+  const query: Query = { limit: EVENT_PAGE, sort: "-id" };
+  let count = 0;
+  for (let before: number | undefined; ; ) {
+    const page = listIn(
+      await request(
+        "GET",
+        ROUTES.events,
+        before === undefined ? query : { ...query, before: idValue(before) }
+      ),
+      "items",
+      ROUTES.events
+    );
+    if (page.length === 0) return count;
+    for (const event of page) {
+      const time = eventTime(event);
+      if (!(time >= start && time < start + DAY_MS)) return count;
+      if (!isRosterSession(member(event, "actor"), sessions)) return count;
+      count += 1;
+    }
+    before = countIn(page.at(-1), "id", ROUTES.events);
+  }
+}
+
+/** The INFRA-3862-shaped subject issue A: its comments, those whose body writes a `#` candidate,
+ *  its asks that no question block opens (its asks, the asks its question blocks open among them,
+ *  less those), the asks its spec's question blocks open (`GET /api/v2/asks?source=artifact:<id>`,
+ *  every state), and its spec's bytes, the markdown of the one document at its slug
+ *  (`include=text`). */
+async function readSubjectIssue(
+  request: RequestFunction,
+  subjects: ShapeSubjects
+): Promise<Record<string, number>> {
+  const key = subjects.subject_issue;
+  const reads = rowReads(request, key);
+  const comments = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
+  const asks = await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" });
+  const blockAsks =
+    subjects.spec_artifact_id === ""
+      ? 0
+      : await totalOf(request, ROUTES.asks, {
+          limit: 1,
+          source: `artifact:${subjects.spec_artifact_id}`,
+        });
+  const specs =
+    key === ""
+      ? []
+      : listIn(
+          await request(
+            "GET",
+            ROUTES.issueArtifacts,
+            { include: "text", slug: subjects.spec_slug },
+            { key }
+          ),
+          "items",
+          ROUTES.issueArtifacts
+        ).filter(
+          (artifact) =>
+            member(artifact, "kind") === "doc" && member(artifact, "slug") === subjects.spec_slug
+        );
+  if (specs.length > 1) {
+    throw new Error(`${key} holds ${specs.length} documents at the slug ${subjects.spec_slug}`);
+  }
+  const markdown = member(specs[0], "markdown");
+  return {
+    comments: comments.total,
+    candidates: comments.items.filter((comment) => {
+      const body = member(comment, "body");
+      return typeof body === "string" && CANDIDATE.test(body);
+    }).length,
+    asks: asks - blockAsks,
+    block_asks: blockAsks,
+    spec_bytes: typeof markdown === "string" ? Buffer.byteLength(markdown) : 0,
+  };
+}
+
+/** Each kind of the copy `key` as the seed wrote it: its comments, and among them the replies to
+ *  its oldest comment, the first the route lists; its asks, and among them those of `waiting`, the
+ *  open asks that wait on the reader; its root messages, those from a session of `roster` being its
+ *  threads and the others its messages; its children; its documents, their blocks and the blocks of
+ *  its largest document; and its files, its uploads of kind `file` or `image`, the last four
+ *  counted as the census counts them (`artifactCounts`). */
+async function readCopy(
+  request: RequestFunction,
+  key: string,
+  waiting: readonly unknown[],
+  roster: ReadonlySet<string>
+): Promise<Record<string, number>> {
+  const reads = rowReads(request, key);
+  const comments = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
+  const oldest = member(comments.items[0], "id");
+  const messages = await reads.items(ROUTES.issueMessages, {}, LIST_PAGE);
+  const threads = messages.items.filter((message) =>
+    isRosterSession(member(message, "author"), roster)
+  ).length;
+  const tally = artifactCounts(await reads.artifacts());
+  return {
+    comments: comments.total,
+    asks: await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" }),
+    messages: messages.total - threads,
+    ...tally,
+    children: await reads.total(ROUTES.issues, { limit: 1, parent: keyValue(key) }),
+    replies: comments.items.filter(
+      (comment) => typeof oldest === "string" && member(comment, "reply_to") === oldest
+    ).length,
+    threads,
+    waiting_asks: key === "" ? 0 : waiting.filter((ask) => member(ask, "issue_key") === key).length,
+  };
+}
+
+/** Each kind of the shape the stack's subjects name, read through the server `request` reaches,
+ *  by the subjects' keys:
+ *
+ *  - `projects`, the projects; P's issues and open issues (`project_issues`,
+ *    `project_open_issues`); each other project's, in the subjects' order
+ *    (`other_projects[<n>].issues`, `.open_issues`); and M's (`marker_project.issues`,
+ *    `.open_issues`);
+ *  - the open asks (`inbox_open_asks`), those of them on no subject issue, which are A, the
+ *    INFRA-1196-shaped issue and the copies (`other_open_asks`), and those waiting on the reader
+ *    (`reader_waiting_asks`, `GET /api/v2/asks?state=open&waiting_on=<reader>`);
+ *  - the roster (`roster_agents`), the day's events (`day_events`, `countRosterDayEvents`) and the
+ *    priorities;
+ *  - each kind of the INFRA-1196-shaped issue (`largest_issue.<kind>`) and of each copy
+ *    (`copies.<name>.<kind>`);
+ *  - and A's comments, `#` candidates, asks, block asks and spec bytes (`subject_issue.<kind>`).
+ *
+ *  A subject the file names as "" holds zero rows of each of its kinds, read with no request. */
+export async function readShape(
+  request: RequestFunction,
+  subjects: ShapeSubjects
+): Promise<ShapeReading> {
+  const reading: [string, number][] = [];
+  const add = (prefix: string, counts: Readonly<Record<string, number>>) => {
+    for (const [kind, count] of Object.entries(counts)) reading.push([`${prefix}${kind}`, count]);
+  };
+  const projectCounts = async (key: string) => {
+    const reads = rowReads(request, key);
+    return {
+      issues: await reads.total(ROUTES.projectIssues, { limit: 1 }),
+      open_issues: await reads.total(ROUTES.projectIssues, { limit: 1, open: true }),
+    };
+  };
+
+  reading.push(["projects", await totalOf(request, ROUTES.projects, { limit: LIST_PAGE })]);
+  const project = await projectCounts(subjects.project);
+  reading.push(["project_issues", project.issues], ["project_open_issues", project.open_issues]);
+  const others = subjects.projects.filter(
+    ({ key }) => key !== subjects.project && key !== subjects.marker_project
+  );
+  for (const [index, { key }] of others.entries()) {
+    add(`other_projects[${index}].`, await projectCounts(key));
+  }
+  add("marker_project.", await projectCounts(subjects.marker_project));
+
+  const subjectIssues = new Set(
+    [subjects.subject_issue, subjects.largest_issue, ...Object.values(subjects.copies)].filter(
+      (key) => key !== ""
+    )
+  );
+  const open = await pagedItems(request, ROUTES.asks, { state: "open" }, LIST_PAGE);
+  const waiting =
+    subjects.reader === ""
+      ? { items: [], total: 0 }
+      : await pagedItems(
+          request,
+          ROUTES.asks,
+          { state: "open", waiting_on: subjects.reader },
+          LIST_PAGE
+        );
+  reading.push(
+    ["inbox_open_asks", open.total],
+    [
+      "other_open_asks",
+      open.items.filter((ask) => {
+        const key = member(ask, "issue_key");
+        return typeof key !== "string" || !subjectIssues.has(key);
+      }).length,
+    ],
+    ["reader_waiting_asks", waiting.total],
+    ["roster_agents", await totalOf(request, ROUTES.agents, { limit: 1 })],
+    [
+      "day_events",
+      await countRosterDayEvents(request, {
+        day: subjects.events_day,
+        roster: subjects.roster_sessions,
+      }),
+    ],
+    ["priorities", await totalOf(request, ROUTES.priorities, { limit: 1 })]
+  );
+
+  const largest =
+    subjects.largest_issue === ""
+      ? (Object.fromEntries(LARGEST_ISSUE_KINDS.map((kind) => [kind, 0])) as Record<
+          (typeof LARGEST_ISSUE_KINDS)[number],
+          number
+        >)
+      : await readLargestIssue(request, subjects.largest_issue);
+  add("largest_issue.", {
+    ...largest,
+    // Each ask is in one of three states; the census reads the other two explicitly.
+    open_asks: largest.asks - largest.answered_asks - largest.resolved_asks,
+  });
+  const roster = new Set(subjects.roster_sessions);
+  for (const [name, key] of Object.entries(subjects.copies)) {
+    add(`copies.${name}.`, await readCopy(request, key, waiting.items, roster));
+  }
+  add("subject_issue.", await readSubjectIssue(request, subjects));
+  return Object.fromEntries(reading);
+}
+
+/** Each kind of `shape` that verify reads, by the name `readShape` gives it, with the count the
+ *  shape holds, in the order `readShape` reads them: the projects, P's issues, each other
+ *  project's and M's, the open asks, the roster, the day's events, the priorities, the
+ *  INFRA-1196-shaped issue, the copies and A. Every shape that holds a row holds M, one open
+ *  issue, beside P and the other projects (`newShapePlan`, packages/envoy/cmd/dispatch-seed); the
+ *  `empty` shape holds no project. The event rate is no row and is not read: it is the day's events
+ *  over 86,400 seconds. */
+export function wantedKinds(shape: ShapeCounts): readonly (readonly [string, number])[] {
+  const projects: [string, number][] = [
+    ["project_issues", shape.project_issues],
+    ["project_open_issues", shape.project_open_issues],
+    ...shape.other_projects.flatMap((other, index): [string, number][] => [
+      [`other_projects[${index}].issues`, other.issues],
+      [`other_projects[${index}].open_issues`, other.open_issues],
+    ]),
+  ];
+  const others: [string, number][] = [
+    ["inbox_open_asks", shape.inbox_open_asks],
+    ["other_open_asks", shape.other_open_asks],
+    ["reader_waiting_asks", shape.reader_waiting_asks],
+    ["roster_agents", shape.roster_agents],
+    ["day_events", shape.day_events],
+    ["priorities", shape.priorities],
+    ...Object.entries(shape.largest_issue).map(([kind, count]): [string, number] => [
+      `largest_issue.${kind}`,
+      count,
+    ]),
+    ...Object.entries(shape.copies).flatMap(([name, copy]) =>
+      Object.entries(copy).map(([kind, count]): [string, number] => [
+        `copies.${name}.${kind}`,
+        count,
+      ])
+    ),
+    ...Object.entries(shape.subject_issue).map(([kind, count]): [string, number] => [
+      `subject_issue.${kind}`,
+      count,
+    ]),
+  ];
+  const holdsRows =
+    shape.other_projects.length > 0 || [...projects, ...others].some(([, count]) => count > 0);
+  return [
+    ["projects", holdsRows ? shape.other_projects.length + 2 : 0],
+    ...projects,
+    ["marker_project.issues", holdsRows ? 1 : 0],
+    ["marker_project.open_issues", holdsRows ? 1 : 0],
+    ...others,
+  ];
+}
+
+/** What `compareShape` makes of a reading: its lines and the exit they mean. */
+export interface Verdict {
+  readonly lines: readonly string[];
+  readonly exit: 0 | 1 | 2;
+}
+
+/** Compares each kind of `expected` (`wantedKinds`) with what `read` holds of it, and each kind
+ *  `read` holds beyond them with 0: one line for each kind, `shapes-verify <kind> want <n> read
+ *  <n>` (`read nothing` where `read` holds none of it), then the verdict. Exit 0 where every kind
+ *  is equal. Exit 2 where a kind the shape holds read zero rows or was not read, each named in a
+ *  `shapes-verify UNKNOWN <kind> want <n> read <n>` line, or where `read` holds no kind at all.
+ *  Else exit 1 where a kind differs. Each kind that differs and is not UNKNOWN is named in a
+ *  `shapes-verify DIFFERS <kind> want <n> read <n>` line. */
+export function compareShape(expected: ShapeCounts, read: ShapeReading): Verdict {
+  if (Object.keys(read).length === 0) {
+    return { exit: 2, lines: ["shapes-verify: UNKNOWN: nothing was read"] };
+  }
+  const wanted = wantedKinds(expected);
+  const named = new Set(wanted.map(([kind]) => kind));
+  const kinds = [
+    ...wanted,
+    ...Object.keys(read)
+      .filter((kind) => !named.has(kind))
+      .map((kind): [string, number] => [kind, 0]),
+  ];
+  const lines: string[] = [];
+  const unknown: string[] = [];
+  const differs: string[] = [];
+  for (const [kind, want] of kinds) {
+    const count = read[kind];
+    const shown = `${kind} want ${want} read ${count ?? "nothing"}`;
+    lines.push(`shapes-verify ${shown}`);
+    if (count === undefined || (want > 0 && count === 0)) unknown.push(shown);
+    else if (count !== want) differs.push(shown);
+  }
+  lines.push(
+    ...unknown.map((shown) => `shapes-verify UNKNOWN ${shown}`),
+    ...differs.map((shown) => `shapes-verify DIFFERS ${shown}`)
+  );
+  if (unknown.length > 0) {
+    lines.push(
+      `shapes-verify: UNKNOWN: ${unknown.length} of ${kinds.length} kinds read zero rows of a ` +
+        "kind the shape holds, or were not read"
+    );
+    return { exit: 2, lines };
+  }
+  if (differs.length > 0) {
+    lines.push(`shapes-verify: ${differs.length} of ${kinds.length} kinds differ`);
+    return { exit: 1, lines };
+  }
+  lines.push(`shapes-verify: each of the ${kinds.length} kinds is equal`);
+  return { exit: 0, lines };
+}
+
+const usage =
+  `usage: ${shapeVariable}=<${shapeNames.join("|")}> bun run shapes:verify ` +
+  `--shape <${shapeNames.join("|")}> [--subjects <file>]`;
+
+/** The expected shape and the `--subjects` file, or the usage and exit 2. `parseArgs` refuses an
+ *  unknown flag, a flag whose value is missing and a positional argument; the stack's shape comes
+ *  from `DISPATCH_E2E_SHAPE`, which must name one. */
+function readArguments(): { expected: ShapeName; subjectsOut: string | undefined } {
+  try {
+    const { values } = parseArgs({
+      options: { shape: { type: "string" }, subjects: { type: "string" } },
+      strict: true,
+    });
+    const { shape, subjects } = values;
+    const started = process.env[shapeVariable] ?? "";
+    if (shape === undefined || !isShapeName(shape) || !isShapeName(started) || subjects === "") {
+      throw new Error(usage);
+    }
+    return { expected: shape, subjectsOut: subjects };
+  } catch {
+    console.error(usage);
+    process.exit(2);
+  }
+}
+
+/** Starts the stack, reads the shape back and prints the lines, and answers the exit. */
+async function main(): Promise<number> {
+  const { expected, subjectsOut } = readArguments();
+  let stacksUp = false;
+  // A signal's default action ends this process short of the `finally` below, so each of these
+  // stops the stack and then sends the signal again. While the stack is up, the harness pool
+  // answers SIGTERM and SIGHUP itself (`e2e/harness-pool.ts`) and sends the signal again, which
+  // then finds this listener alone. A signal this process was started with ignored gets no
+  // listener, as the pool arms none (`e2e/signal-ignores.ts`): `e2e/tools/tab-work.ts`'s rule.
+  const endSignals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  let ending = false;
+  const onEndSignal = (signal: (typeof endSignals)[number]): void => {
+    if (ending || process.listenerCount(signal) > 1) return;
+    ending = true;
+    void (async () => {
+      if (stacksUp) await stopStacks(false);
+      for (const each of endSignals) process.off(each, onEndSignal);
+      process.kill(process.pid, signal);
+    })();
+  };
+  for (const signal of endSignals) {
+    if (armsStopListener(signal)) process.on(signal, onEndSignal);
+  }
+  try {
+    // The stack's server starts on a clone of the shape's template, which the harness makes with
+    // `dispatch-seed` (e2e/harness-shape.ts); this command seeds and migrates nothing itself.
+    const [stack] = await startStacks(1);
+    stacksUp = true;
+    if (stack === undefined) throw new Error("the harness started no stack");
+    const subjectsFile = stackSubjectsFile(stack);
+    if (subjectsOut !== undefined) copyFileSync(subjectsFile, subjectsOut);
+    const { port } = harnessPort(stack.env, harnessVariables.dispatch);
+    const { request } = dispatchReader({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: e2eAgentToken,
+    });
+    const verdict = compareShape(
+      shapeNamed(expected),
+      await readShape(request, readShapeSubjects(subjectsFile))
+    );
+    for (const line of verdict.lines) console.log(line);
+    return verdict.exit;
+  } catch (error) {
+    console.log(
+      `shapes-verify: UNKNOWN: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return 2;
+  } finally {
+    if (stacksUp) await stopStacks(false);
+    for (const signal of endSignals) process.off(signal, onEndSignal);
+  }
+}
+
+if (import.meta.main) process.exit(await main());

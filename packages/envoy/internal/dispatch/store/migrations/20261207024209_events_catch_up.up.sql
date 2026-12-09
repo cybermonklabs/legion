@@ -1,0 +1,44 @@
+-- pgmigrate:non-transactional
+-- 20261207024209_events_catch_up.up.sql: the index on events through which the decisions step's
+-- catch-up reads the events of its types, built concurrently.
+--
+-- Why it exists. A new process owes the decisions step's first catch-up (docs.NewDecisionStep),
+-- whose one read of a pass (docs' caughtUpRead) reads every event above where the window opens of
+-- the catch-up's types: an answer, a resolution, an opening, a follower added or removed. On a
+-- database a build of this release made, the window opens at event 0 (catchUpWindowOpens), so
+-- that first read read every event of the log to answer the few of those types: at production-10x,
+-- a sequential scan of all 1,482,534 events, in 0.885 s to 1.054 s by what was in memory. This
+-- index holds the ids of the events of those types, and only those, so the read reads them alone,
+-- from where it starts: the whole first catch-up took 0.033 s to 0.089 s at production-10x
+-- (docs.TestTheFirstCatchUpReadsItsEventsThroughTheirTypesIndex).
+--
+-- The predicate must stay the read's word for word: caughtUpRead names it as `type in` the list
+-- of docs' caughtUpTypes, in the same order. When they do not agree, the answer stays correct,
+-- but the read does not use this index.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves, and at one replica
+-- the deployment replaces its pod under a Kubernetes Deployment's `strategy: Recreate`
+-- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
+-- events two times. Each insert of an event of those types adds one index entry, and the
+-- outbox's publish update writes a second entry for the event's new row version until vacuum
+-- removes the dead version.
+--
+-- Why it is exempt from the census's size limit. This concurrent index build remains exempt even
+-- when events exceeds pgmigrate.CensusTableLimit (1 GiB). A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
+-- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
+-- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
+-- ordinary read or write of events waits on. It waits for each older snapshot between its two
+-- reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. The catch-up stays correct, but a process's first read of
+-- it reads every event of its window, until the index is built. The runner records the version
+-- only after a build that finished. At the next boot it drops the invalid index with
+-- DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). Do not drop it by hand.
+create index concurrently if not exists events_catch_up
+    on events (id)
+    where type in ('ask.answered', 'ask.resolved', 'ask.opened', 'ask.follower_added', 'ask.follower_removed');

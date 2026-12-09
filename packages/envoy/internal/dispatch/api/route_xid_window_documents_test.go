@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // documentRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
@@ -24,25 +24,25 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	// advisory lock, its settled version and whether an approval request is open.
 	{
 		name: "the review route", route: "POST /api/v1/artifacts/{id}/reviews (createArtifactReview)",
-		ready: readyArtifactReview, window: storetest.XidBatchedWindow,
+		ready: readyArtifactReview, window: xidwindowtest.XidBatchedWindow,
 	},
 	// The review naming the version its caller read shares that handler (recordArtifactReview):
 	// the version it names is compared in the read phase, before anything is queued, so its write
 	// phase is that same batch.
 	{
 		name: "the version review route", route: "POST /api/v1/artifacts/{id}/versions/{number}/reviews (createArtifactVersionReview)",
-		ready: readyArtifactVersionReview, window: storetest.XidBatchedWindow,
+		ready: readyArtifactVersionReview, window: xidwindowtest.XidBatchedWindow,
 	},
 	// Answering the open request adds the ask's answer, its block state, its parts' index and
 	// ask.answered to that batch (closeAskTx queues them on the ledger), and nothing to the
 	// window.
 	{
 		name: "the review route answering an approval request", route: "POST /api/v1/artifacts/{id}/reviews (createArtifactReview, closeAskTx)",
-		ready: readyReviewAnsweringApprovalRequest, window: storetest.XidBatchedWindow,
+		ready: readyReviewAnsweringApprovalRequest, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the title correction route", route: "PATCH /api/v1/artifacts/{id} (renameArtifact)",
-		ready: readyArtifactRename, window: storetest.XidWindowOf(4,
+		ready: readyArtifactRename, window: xidwindowtest.XidWindowOf(4,
 			"the title's update, the one batch reading the versions and the approval the renamed row "+
 				"answers with (loadArtifactDetails), the batch appending artifact.renamed and the COMMIT ending them"),
 	},
@@ -50,33 +50,34 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	// then the document's owner lock (beginArtifactWrite) before the same writes.
 	{
 		name: "the title correction route on a project document", route: "PATCH /api/v1/artifacts/{id} on a project document (renameArtifact)",
-		ready: readyProjectDocumentRename, window: storetest.XidWindowOf(4,
+		ready: readyProjectDocumentRename, window: xidwindowtest.XidWindowOf(4,
 			"the title's update, the one batch reading the versions and the approval the renamed row "+
 				"answers with (loadArtifactDetails), the batch appending artifact.renamed and the COMMIT ending them"),
 	},
 	{
 		name: "the document removal route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)",
-		ready: readyArtifactRemoval, window: storetest.XidWindowOf(16,
+		ready: readyArtifactRemoval, window: xidwindowtest.XidWindowOf(16,
 			"the eleven deletes of the document's rows in other tables - its versions, updates, snapshots, "+
 				"checkpoints, search row, compaction debt, search-term queue, threads, "+
 				"references, grammar debt with its excerpt freshness, and excerpt backoff - the node write "+
 				"stating the document's node gone, the delete of its own row, the dispatch_doc_removed notify, "+
-				"the batch appending artifact.removed and the gone statement it causes, and the COMMIT ending them"),
+				"the batch appending artifact.removed with the gone statement it causes and the delete of the orphan "+
+				"queue row the row's delete owed, and the COMMIT ending them"),
 	},
 	{
 		name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)",
-		ready: readyProjectFileUpload, window: storetest.XidBatchedWindow,
+		ready: readyProjectFileUpload, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the project document upload route", route: "POST /api/v1/projects/{key}/artifacts on a document it has (storeArtifact)",
-		ready: readyProjectDocumentUpload, window: storetest.XidBatchedWindow,
+		ready: readyProjectDocumentUpload, window: xidwindowtest.XidBatchedWindow,
 	},
 	// A Markdown upload under the name of a role document the issue holds as a picture makes it
 	// that document (storeArtifact): the conversion's update joins the version's batch, so the
 	// seed's parse and render of the large spec run before the window opens.
 	{
 		name: "the upload converting a picture into its role's document", route: "POST /api/v1/issues/{key}/artifacts onto a picture under verification.md (storeArtifact, SeedText)",
-		ready: readyConvertingUpload, window: storetest.XidBatchedWindow,
+		ready: readyConvertingUpload, window: xidwindowtest.XidBatchedWindow,
 	},
 	// A version written under an open approval request moves the request to it
 	// (docs.MoveApprovalAsk): the rewording's reads - its references' plan, its parts' plan and
@@ -86,11 +87,11 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	// (docs' writeVersionTx, then MoveApprovalAsk).
 	{
 		name: "the spec upload under an open approval request", route: "POST /api/v1/issues/{key}/artifacts under an open approval request (storeArtifact, docs.MoveApprovalAsk)",
-		ready: readyUploadUnderApprovalRequest, window: storetest.XidBatchedWindow,
+		ready: readyUploadUnderApprovalRequest, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the spec edit under an open approval request", route: "POST /api/v1/artifacts/{id}/edits under an open approval request (editArtifact, docs' writeVersionTx, MoveApprovalAsk)",
-		ready: readyEditUnderApprovalRequest, window: storetest.XidBatchedWindow,
+		ready: readyEditUnderApprovalRequest, window: xidwindowtest.XidBatchedWindow,
 	},
 	// A version that restores the approved text under an open request moves the request and
 	// then answers it in the approver's name (docs' writeCarriedReview, answerApprovalAsk): the
@@ -99,23 +100,23 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	// artifact.approved, join the version's batch.
 	{
 		name: "the spec edit restoring the approved text under an open approval request", route: "POST /api/v1/artifacts/{id}/edits restoring the approved text (docs' carryApproval, writeCarriedReview, answerApprovalAsk)",
-		ready: readyEditRestoringTheApprovedText, window: storetest.XidBatchedWindow,
+		ready: readyEditRestoringTheApprovedText, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the spec upload restoring the approved text under an open approval request", route: "POST /api/v1/issues/{key}/artifacts restoring the approved text (docs.CarryUploadedApproval, writeCarriedReview, answerApprovalAsk)",
-		ready: readyUploadRestoringTheApprovedText, window: storetest.XidBatchedWindow,
+		ready: readyUploadRestoringTheApprovedText, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the agent conversation upload route", route: "POST /api/v1/agents/{session_id}/artifacts (uploadAgentArtifact, storeArtifact)",
-		ready: readyAgentArtifactUpload, window: storetest.XidBatchedWindow,
+		ready: readyAgentArtifactUpload, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the document ask route", route: "POST /api/v1/artifacts/{id}/asks (createArtifactAsk, createAskFor)",
-		ready: readyDocumentAsk, window: storetest.XidBatchedWindow,
+		ready: readyDocumentAsk, window: xidwindowtest.XidBatchedWindow,
 	},
 	{
 		name: "the document comment route", route: "POST /api/v1/artifacts/{id}/comments (createArtifactComment, createCommentFor)",
-		ready: readyDocumentComment, window: storetest.XidBatchedWindow,
+		ready: readyDocumentComment, window: xidwindowtest.XidBatchedWindow,
 	},
 }
 

@@ -175,6 +175,38 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		requireSeedLockCommitted(t, done)
 		f.requireWritten(t, lower, upper)
 	})
+	t.Run("a resolving comment sees an earlier queued comment", func(t *testing.T) {
+		f.nextBatch()
+		target := &f.run.plan.comments[1]
+		target.ID = "abcdefff-0000-4000-8000-000000000001"
+		target.Body = "The earlier comment."
+		reply := *target
+		reply.ID = "fedcbaaa-0000-4000-8000-000000000001"
+		reply.Body = "See dispatch://" + seedLockIssue + "/comment/abcdefff."
+		reply.ResolveMentions = true
+		f.run.plan.comments = append(f.run.plan.comments, reply)
+		if err := f.run.writeComments(ctx); err != nil {
+			t.Fatalf("write the comments: %v", err)
+		}
+		for _, table := range []string{"refs", "comment_block_refs"} {
+			from := "from_kind = 'comment' and from_id = $1"
+			if table == "comment_block_refs" {
+				from = "comment_id = $1::uuid"
+			}
+			var targets []string
+			rows, err := f.database.Pool.Query(ctx,
+				"select to_id from "+table+" where "+from+" and to_kind = 'comment'", reply.ID)
+			if err == nil {
+				targets, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			}
+			if err != nil {
+				t.Fatalf("read %s of the resolving comment: %v", table, err)
+			}
+			if !slices.Equal(targets, []string{target.ID}) {
+				t.Errorf("%s targets = %v, want the earlier queued comment %s", table, targets, target.ID)
+			}
+		}
+	})
 }
 
 // --- the fixture ------------------------------------------------------------------------
@@ -197,15 +229,17 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	// The project and the issue are dated at the seed's base time, as the seed dates its own, so two
+	// fixtures hold the same rows (the grow row compares two).
 	if _, err := database.Pool.Exec(ctx,
-		`insert into projects (key, name, default_assignee) values ($1, 'Seed lock order', $2)`,
-		seedLockProject, seedAuthor.ID); err != nil {
+		`insert into projects (key, name, default_assignee, created_at) values ($1, 'Seed lock order', $2, $3)`,
+		seedLockProject, seedAuthor.ID, baseTime); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, $2, 1, 'The seed''s comments', $3::jsonb, 'n')
-	`, seedLockIssue, seedLockProject, seedActor); err != nil {
+		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
+		values ($1, $2, 1, 'The seed''s comments', $3::jsonb, 'n', $4, $4)
+	`, seedLockIssue, seedLockProject, seedActor, baseTime); err != nil {
 		t.Fatalf("create the issue: %v", err)
 	}
 	kind, author, ok := graphstore.AuthorOf(seedAuthor)
@@ -234,6 +268,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),
+				span:       seedSpan,
 				// The issue is in the project, as the rows above have it, so each comment's
 				// node names the project its issue is in (seedRun.itemProject).
 				projects: []projectPlan{{Key: seedLockProject}},

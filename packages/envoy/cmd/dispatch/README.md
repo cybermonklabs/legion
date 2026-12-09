@@ -1976,43 +1976,96 @@ cd packages/envoy
 go run ./cmd/dispatch-seed --database-url <url> [[--profile expert-press] [--scale <f>] | --counts <file> [--subjects <file>]] [--no-migrate]
 ```
 
-`--database-url` is required.
+`--database-url` is required, except with `--template-on` (below).
 `--scale` defaults to 1 and multiplies the selected profile's row counts.
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 In the default profile, `--scale 0.01` seeds about 200 issues.
-The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
+Either profile's seed migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
+Each issue and document row goes in after its node, so its insert queues nothing in `object_nodes_owed`, and the seed counts every row of that queue and of `document_nodes_owed` as owed work where the schema carries the table; on a schema before them, with `--no-migrate`, it counts none.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
 
 `--counts <file>` seeds one named shape in place of the default data set, the shape a measure of the web app's work runs on (`packages/dispatch/e2e/shapes.ts`).
 `<file>` is the resolved counts of a shape, which `bun run shapes:counts --shape <ci|production|production-10x|empty> --out <file>` writes in `packages/dispatch`.
 The command decodes it strictly, and refuses a field it does not name.
+At `production-10x`, the project count stays fixed and every other count is tenfold, a copy's largest document among them: INFRA-3149's copy's holds 56,000 blocks, more than `pmdoc.MaxDocumentElements` lets a new document weigh.
+The seed grows such a document as browser edits grow a real one (`growLiveDocument`).
+It creates the document with as many paragraphs as a new document may hold, through the upload's shared `docs.QueueNewArtifact`, `docs.WriteDocumentText` and `api.QueueArtifactEvent` steps for a removable document.
+The caller commits the ledger before any settlement is scheduled.
+The seed adds the rest as an editing room's updates through `docs.PgVersioned.AppendUpdatesWithCredit`, the store call a browser's update takes.
+Each update is written with `pmdoc.Update` by an editing client whose id the plan sets.
+Once every update is stored, the seed has the service settle them, which mints the ids of the blocks they added.
+No settlement runs while the updates are still being appended: the shared steps schedule none, and the seed settles the document itself.
+It then reads the stored state back, checks its blocks and its rendering against the plan, and prints one `shape-seed-document {json}` line: the shape (`unnamed counts` for a `--counts` file alone), the document, the blocks read back, the blocks it was made new with, its editing-room updates (their client, how many, and the versions the store stored them at), the seconds to grow and settle it, the seed's peak resident memory in those seconds and how that was read, the structs ygo decoded its stored state into, and its rendering's bytes and weight against the new-document limits.
+A seed that cannot write that line fails, naming the document.
+`grow_test.go`'s `TestTheSeedAloneSettlesTheRemovableDocumentItGrows` holds the seed to settling a removable document it grows itself, over the real document service on a fake clock: past the settle delay after the create and the updates, the document still stands at version 1, and the seed's settlement then writes its whole text as version 2.
 `--counts` takes no `--scale` and no `--profile`, and it refuses a database that already holds a row, as the default data set does.
-The shape holds two people, `alice` (the reader) and `bob`; project `SHAPE` with `project_issues` issues whose default assignee is `bob`, among them the subject issue A (`SHAPE-1`) and `SHAPE-2`; and project `MARK` with one issue, which no measured page shows.
+A `--counts` seed never migrates, whatever `--no-migrate` says, since a measure's data set takes no migration of a seed's own.
+Before any write it refuses a database the migrations of its build have not reached (`refuseUnmigratedDatabase`): one that records no migration, one whose newest applied migration is not the build's newest, naming both, and one where some of the build's migrations below that newest are not applied, naming how many.
+It then prints `dispatch-seed: the seed ran no migration`.
+A clone of the server's migrated template is such a database, and the template step below makes one.
+The shape holds two people, `alice` (the reader) and `bob`; project `SHAPE` with `project_issues` issues, `project_open_issues` of them open, whose default assignee is `bob`, among them the subject issue A (`SHAPE-1`), `SHAPE-2`, the INFRA-1196-shaped issue (`SHAPE-4`) and the three copies (`SHAPE-5` to `SHAPE-7`), whose children follow from `SHAPE-8` on; a project `SHAPE2`, `SHAPE3`, … for each entry of `other_projects`; and project `MARK` with one issue, which no measured page shows.
+A project's open issues are its first by number, and every other issue of it is done.
 A's spec is `subject_issue.spec_bytes` bytes of markdown with `subject_issue.block_asks` question blocks.
-It is written through the document service as an issue's create writes it (`docs.New`, `Join`, `SeedText`, `QueueVersion`, `IndexDocumentReferences`), so it carries its document state and reads back whole, which the documents of the default data set do not (below).
+It is written through the document service in the transaction of A's create, as an issue's create writes its spec (`api`'s `createIssueFrom`: `docs.New`, `Join`, `SeedText`, `QueueVersion`, `IndexDocumentReferences`), so it carries its document state and reads back whole, which the documents of the default data set do not (below).
+That transaction takes A's owner lock first, and once the spec's index is queued appends A's `issue.created` through the server's event broker (`events.Broker.QueueAppend`), stamps the spec's references with it and records what the spec's node write and block index stated under it: A's first event, which names the spec as A's primary document and carries the transaction's time, the time of the spec's version 1, so the keyword fill starts A's first version at its create.
 The service then settles it at once, so the question blocks are asks, and the block index tick (`ReconcileBlockIndex`) drains what that leaves owed.
 A holds `subject_issue.comments` comments by `alice` and `bob` in turn, `subject_issue.candidates` of them with a `#` candidate in the rule of `commentBody` in `e2e/question-map-load.e2e.ts`, one comment that holds a GitHub issue URL alone, which the page draws as a card, and a link to one pull request.
-The next comment without a candidate cites `SHAPE-3`, or `SHAPE-2` where `SHAPE` has two issues, so the issue page reads that issue's summary as it loads.
-Where `SHAPE` has a third issue no comment of A cites `SHAPE-2`, so the measure's own comment that cites it adds a reference the page did not hold.
+The next comment without a candidate cites `SHAPE-3`, so the issue page reads that issue's summary as it loads.
+No comment of A cites `SHAPE-2`, so the measure's own comment that cites it adds a reference the page did not hold.
 A holds `subject_issue.asks` open asks, which wait on `bob`.
-`other_open_asks` more open asks are on other issues of `SHAPE`, and the first `reader_waiting_asks` of those, at most `other_open_asks`, are handed to `alice`, so the Inbox read answers `inbox_open_asks` rows.
-No other issue of the shape holds a document.
+`other_open_asks` more open asks are on the open issues of `SHAPE` from `SHAPE-2` on but `SHAPE-4` to `SHAPE-7`, and the first of those, as many as `reader_waiting_asks` less the copies' `waiting_asks`, are handed to `alice`, so that with the copies' waiting asks she waits on `reader_waiting_asks` and the Inbox read answers `inbox_open_asks` rows; the counts file is refused where `reader_waiting_asks` is below the copies' `waiting_asks`, or less them is above `other_open_asks`.
+The INFRA-1196-shaped issue (`largest_issue`) and the three copies (`copies`) hold each kind of their counts: their documents are written through the document service as A's spec is, a copy's documents in one-sentence paragraphs and a document of no block with empty markdown, the INFRA-1196-shaped spec's question blocks are answered through the ask's own writers in the document service's ledger, and each copy's files are uploads of one image kept in their version's row.
+Its spec holds `largest_issue.decisions` as `decision` blocks (`d1`, `d2`, …), not as a separate decisions document.
+Each decision holds its wording in a code block, so the decision adds no paragraph, heading or table and `ci` keeps its paragraph floor of requirements plus questions.
+Each one's spec is written in the transaction of its issue's create, which appends the issue's `issue.created` as A's does.
+Every removable document (an issue's, not primary, with no role, of kind `doc`) uses the upload's shared `docs.QueueNewArtifact`, `docs.WriteDocumentText` and `api.QueueArtifactEvent` steps.
+The caller holds the issue's owner lock while the first two steps queue the artifact and node, text and version 1.
+`api.QueueArtifactEvent` queues the stamped `artifact.created` event and the block index's and node's statements caused by that event.
+The caller then commits the ledger.
+After commit, the upload route schedules the document's settlement.
+The seed schedules none there, and settles each document itself once every update it plans for that document is stored.
+The plan supplies its fixed document id and the slug in the same field the upload fills; its author is `alice`, not a roster session, so the database-clock create cannot add to `day_events`, even when the seed runs on the census's day.
+A role document (`verification.md`, `plan.md`) and a document no issue owns keep the seed's own path: in a transaction that takes the document's owner lock first (`store.LockOwner` of `store.OwnerOf`: the issue's for a role document, the document's own for one no issue owns) and appends no event, the document's node and row before the document service's version and block index, whose statements carry the sentinel.
+Every document the seed writes through the document service, a spec and a removable document included, takes its owner lock before any node, row, room or ledger write.
+The default data set is unchanged.
+Every other issue holds one primary document of one version, written as rows as the default data set writes its documents, and its own `issue.created` event.
+`priorities` priorities go in as the default data set's do, with no member, and the `day_events` events of the day `2026-12-31`, the last whole day of the seed's span, go last, each with a session of the roster as its actor, so they hold the newest ids.
 Every row goes through the writers and the server's own indexers of the default data set, every event is already published, and the owed work is settled as the default data set's is.
-The rows the document service writes carry the database's clock and the ids it mints for A's block asks, which two seeds of one counts file do not share.
+Each comment and message of a shape settles its rows of `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed` and `refs_grammar_owed` in the transaction that writes it, as the server's write does.
+Before its first write, a shape runs `Store.FillDocumentSearch`, `Store.FillSessionTitles` and `Store.FillEmbeddingProjectKeys` on the empty clone, and the triggers keep those tables after that.
+A shape then settles what a server's start runs on stored data (`cmd/dispatch-seed/settle_start.go`), so a server started on a clone of its template finds none of that work owed and reports its port within the browser harness's start wait.
+First it runs each blocking pass `cmd/dispatch/main.go` runs on stored data before it listens under the harness's default settings, in that order and through the same calls: `delivery.DrainPending`, `Store.FillDocumentSearch`, `Store.FillSessionTitles`, `Store.FillIssueSessions`, `docs.DecisionStep.Boot`, `dashboard.Prune` of the builds `api.LiveDashboardBuilds` does not name, `store.PgPeopleStore.RetirePlainRefreshTokens`, `docs.Service.RestoreDecidedWordings`, `docs.FillReviewContentHashes`, `store.RewriteRenamedRepositories` over the pairs `store.ReadRepoRenames` reads, `store.EnsureProjectOwners` with no fallback, and `api.RepairIssueAsks`.
+Every project of a shape takes its default assignee, `bob`, as its owner as it is inserted, so the owners' pass gives none.
+Then it runs each finite fill the server starts on stored data to its end: `Store.FillEmbeddingProjectKeys`, `Store.FillSearchItems`, `Store.FillPriorityMembers`, `Store.FillPriorityMembersFields`, `Store.FillIssueResolved`, the display tree fill (`texttreefill.FillThrough`), the reference forms drain (`docs.Service.ReconcileRefsForms`) until each of `refs_forms_owed`, `refs_decisions_forms_owed` and `refs_decisions_forms_seed_owed` is empty, in that order, the block index tick that writes the windows of the texts those drains indexed again, the task count reconciliation (`docs.Service.RunTaskProgressReconciliation`) until no issue matches `docs.TaskProgressDrift`, an issue with no primary document among them, the keyword fill (`textversions.FillToHorizonUnpaced`) and the coverage counts fill (`embedqueue.FillCoverage`).
+`texttreefill.FillThrough` is the display tree fill on its caller's own pool, with no lease, no retention and no pool of its own, so the seed's connections stay within one slot (below): it opens the pass of `pmdoc.DisplayTreeVersionNow()` at a cursor past the seed's span and the database's clock, `2099-01-01T00:00:00Z`, stores the tree of every text written before it, moves no cursor between its batches, and records the pass done, so two seeds write one `text_tree_rebuild` row and a server's own fill finds it done.
+`textversions.FillToHorizonUnpaced` writes the same batches and rows as `textversions.FillToHorizon` with no rest after a batch, because the seed owns its database and serves no reader from it.
+The owed work above follows, whose drains take what the passes and fills queued, then the compaction of every document `doc_compaction_owed` names through `docs.NewPgVersioned(database).Compact(ctx, room, 1)`, so the compaction sweep's start tick finds no document to fold, then the term statistics and the vacuum.
+A pass or fill that leaves its record owed fails the seed, naming it, and the `empty` shape settles the same start over its two people.
+Each step of a shape prints its line with `seconds=<s> rows=<n> ms_per_row=<ms>`: the rows the plan sets for a step that writes them, and those a step that settles counted as it settled them, with `-` for the milliseconds of a step of no row; each pass and fill of the start prints a line of its own with the same figures.
+`TestCountsShapeIsSettledForServerStart` holds a `ci` and an `empty` seed to that: it proves `checkNoOwedWork` and `checkNoOwedWindows`, reads every owed-state and completion record before any pass runs, then runs the passes and finds each with nothing to do.
+It also proves the decisions step's restore and conversion owe nothing: both new forms queues are empty, `decisions_documents()` finds no document, no project's `gated_steps` holds `decisions`, `graphcensus.ReadRestoreWork` finds no `RestoreReturns` ask, and `artifact_retirements` is empty.
+The rows the document service writes carry the database's clock and the ids it mints for block asks, blocks and versions, which two seeds of one counts file do not share; so do the upload writer's document `created_at`, its `artifact.created` event and the artifact and version times in its payload, and the times it gives its node and node statements.
+The same applies to the `issue.created` of each issue whose spec the service writes, which the event broker dates at the create transaction's clock, and that issue's `updated_at`, which the append moves to that time.
+So do the times the start's fills record of themselves - when each fill of `priority_members_fill`, `priority_members_fields_fill`, `issue_resolved_fill` and `search_coverage_filled` ended, and the keyword fill's reach and the time it wrote its cursor row - the token the keyword fill's cursor row takes from its column's default, the start of each keyword version at an event the document service dated, and the time of the event at the block index's cursor (`block_index_event_cursors.event_at`) where the service dated that event.
+The durable author record of a decision block (`doc_ask_block_authors`) also dates its `recorded_at` through the column's `now()` default; the repeatability row still compares its document, block id and actor.
+The issues and the documents written as rows commit in batches over four connections at once (`shapeBatchWriters`), each batch one transaction whose rows are drawn in plan order before it is written, so Postgres numbers `graph_tuples.seq` and `search_coverage_deltas.id` in the order those batches run, which two seeds do not share either; the default data set commits its batches one after the other, in plan order.
+`counts_repeatability_test.go`'s `leftOut` names each value left out of the comparison, with the writer that makes it.
 Every other row is the same in both.
+Of a grown document's editing-room updates the seed chooses the client id, the clocks and the blocks' text and order, so `grow_test.go`'s grow row grows the smallest document heavier than a new document may be twice, on two databases, and compares those updates struct by struct, with every other row.
+It compares them before the compaction, which folds them into one state; it then compacts each grow with the seed's own step, finds `doc_compaction_owed` empty and the document whole in its one row of history, and compares every row again.
 The roster is no table of Dispatch: its `roster_agents` session ids go in the subjects file, for the measure to write into the fake Envoy listener.
-`--subjects <file>` writes that file as JSON: the reader's and the other person's logins (`reader`, `other_person`), the keys of the two projects (`project`, `marker_project`), the issue keys (`subject_issue`, `second_issue`, `marker_issue`), the spec's slug, artifact id and block ids (`spec_slug`, `spec_artifact_id`, `block_ids`), the id of A's first open ask (`subject_ask_id`), A's pull request and the URL of its card comment (`pull_request_url`, `github_card_url`), and the roster's session ids (`roster_sessions`, UUIDs).
-At the `empty` shape the command migrates the database and writes no row, and the subjects file holds `"empty": true` with every other field empty.
+`--subjects <file>` writes that file as JSON: the reader's and the other person's logins (`reader`, `other_person`), the keys of the two projects (`project`, `marker_project`), the issue keys (`subject_issue`, `second_issue`, `marker_issue`), the spec's slug, artifact id and block ids (`spec_slug`, `spec_artifact_id`, `block_ids`), the id of A's first open ask (`subject_ask_id`), A's pull request and the URL of its card comment (`pull_request_url`, `github_card_url`), the roster's session ids (`roster_sessions`, UUIDs), every project with its issues and open issues (`projects`), the INFRA-1196-shaped issue and the copies (`largest_issue`, `copies`), the first priority's id (`priority_id`), the day of the events (`events_day`) and A's spec again as a document slug (`document_slug`).
+At the `empty` shape the command writes the two people alone, and the subjects file holds `"empty": true` with every other field empty.
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the state those writes leave owed, so a Dispatch server started on the seeded database rewrites none of it:
 the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
-A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill.
+On either profile's data set a server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill; a shape settles them all (above).
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 The ask read resolves it in the ask's own row statement (`events.AskOpenedEventIDSQL`), and the ask lists, the Inbox and `open_asks` resolve it for all their asks in one statement of their batch (`events.QueueOpenedEventIDs`, the statement of `events.OpenedEventIDs`).
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
@@ -2065,6 +2118,82 @@ and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown f
 `dispatch census` and every statement this tool exists to measure read the rows and are unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
+
+**A shape's template and its clones.**
+The template step, `--template-on`, makes the shape's template: the database a `--counts` seed fills, on the server the URL names.
+The clone step, `--clone-from`, copies that template into the database a stack runs on.
+The browser harness runs both for each run on a shape (`packages/dispatch/e2e/README.md`, "The data shapes").
+
+```sh
+cd packages/envoy
+go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file> [--hold]]
+go run ./cmd/dispatch-seed --clone-from <template> --database-url <url> [--replace]
+```
+
+The template step takes `--counts` and `--shape`, and takes no `--database-url`, `--scale` or `--profile`.
+Its URL is a `postgres://` URL, and the step works in the server's `postgres` database, whatever database the URL names.
+First it finds or makes the server's one migrated template, the template `storetest`'s `Open` clones for the Go tests, through `storetest.ServerTemplate` (`internal/dispatch/store/storetest/shape_template.go`).
+It prints `dispatch-seed: migrated template <name> on <server> found in <d>`, or `made in <d>`, where `<server>` is the effective host or socket directory, with the port where the URL supplies one.
+Connection query parameters override the URL's authority, as pgx/libpq reads them.
+The seed process keeps its hold on that template until it exits, as a test process does (`docs/testing.md`).
+The shape's template is named `dispatch_shape_<shape>_<key>`, with each `-` of the shape written `_`.
+The key is the first 16 hex of a SHA-256 of the counts file's bytes, the digest of the seed's executable and the migrated template's name (`shapeTemplateKey`), so a changed counts file, build or set of migrations makes a new template, and the same three find it again.
+The step takes the template's hold, a shared advisory lock in the server's `postgres` database, and keeps it while it runs.
+Where the template is on the server, the step prints `dispatch-seed: shape template <db> found from migrated template <name>` and writes the subjects file from the counts alone.
+Otherwise it takes the template's build lock, looks again, since another step may have made it meanwhile, and builds it: a file copy of the migrated template named `<template>_building`, with JIT off and the autovacuum settings of `embeddings` put back to the server's, seeded with the counts and no migration, closed to connections and renamed to the template's name last, so a database of that name is always whole.
+It then prints `dispatch-seed: shape template <db> made in <d> from migrated template <name>`.
+`--template-out <file>` writes the hand-off file, found or made: JSON with `template`, `migrated_template`, `server` (the same host or socket address the migrated-template line names) and `found`.
+Only the seed knows the template's name, so the browser harness reads `template` from that file and passes it to `--clone-from`.
+A step that made the template then sweeps: it drops each other template of the shape, and each build of one, that its login owns and no process holds, and writes `dispatch-seed: swept <name>, which no running process holds` for each.
+It takes the hold of each without waiting, so it drops no template that a clone copies or a step uses, and it drops each with no `FORCE` (`docs/testing.md`).
+So a server that outlives runs keeps one template of each shape beside those in use.
+`--hold` requires `--template-out` and adds the actual seed process's `holder_pid` and resolved `slot_holder_pid` to that hand-off.
+The slot owner comes from the existing budget's current locks: a valid outer owner remains the owner, while a stale or invalid inherited value gives way to the seed's own reservation.
+After the hand-off and sweep, the process prints `dispatch-seed: holding shape template <name> until stdin closes` and keeps its shared hold, connection and process-slot grant until stdin EOF or caller cancellation.
+Release confirms the shared advisory unlock succeeded; a lost hold or failed unlock exits nonzero and names the template.
+The seed line measures only the seed step, not this held wait; every clone has its own deadline.
+A one-shot call without `--hold` promises no template lifetime after exit.
+The harness keeps the held process until all supplied-server clones have exited, with each clone inheriting the lease pipe's write descriptor and using the existing `DISPATCH_TEST_SLOT_HOLDER` slot-copy mechanism.
+The step exits 0 where it found or made the template, 1 where it failed or passed a bound, and 2 on a shape or a `DISPATCH_SEED_BOUND_SCALE` it cannot take.
+A `--counts` seed, and the default data set, run `CHECKPOINT` after each step (`checkpoint`, `cmd/dispatch-seed/run.go`), so the server may recycle the write-ahead log the step wrote rather than keep it to its own next checkpoint.
+A seed writes about twice its template's bytes of log, and on a server whose checkpoints are an hour or gigabytes apart, as the harness's template cluster is (`checkpoint_timeout=60min`, `max_wal_size=4GB`, `packages/dispatch/e2e/harness-postgres.ts`), that log was most of the data directory at the seed's peak, and stayed in the stopped data directory each stack takes.
+Measured on such a server at a fifth of `production`'s issues: the data directory peaked at 2.30 GB, 1.53 GB of it `pg_wal`, and kept 1.54 GB of `pg_wal` once stopped; with the checkpoints it peaked at 1.24 GB, at most 0.55 GB of it `pg_wal`, and kept 0.40 GB, and the seed took 154 s against 157 s and 172 s for two runs without them.
+A step that writes more log than the server's `max_wal_size` still meets the server's own checkpoints within it.
+A login that may not checkpoint (neither a superuser nor a member of `pg_checkpoint`) is refused; the seed then prints `dispatch-seed: the server refused CHECKPOINT (<reason>), so the steps leave their write-ahead log to the server's own checkpoints` once, and its steps go on.
+
+The clone step makes the database `--database-url` names a copy of a shape's template that the template step made on the same server, with `CREATE DATABASE <database> TEMPLATE <template> STRATEGY FILE_COPY`: a copy of the template's files, not a copy through the write-ahead log.
+It takes `--database-url` and `--replace` alone, and its URL is a `postgres://` URL that names a database, never a shape's template.
+`--replace` drops that database first, with no `FORCE`; without it the step refuses a database that exists, naming it.
+It takes the template's hold while it copies, so no sweep drops the template under it, and it turns JIT off on the copy, as on each database a seed makes.
+It exits 0 where it made the database, 1 where it failed, refused a database that exists or passed a bound, and 2 where `--clone-from` names no shape's template (`dispatch_shape_<shape>_<16 hex>`) or the URL names no database.
+
+A template step that seeds prints one line, `shape-seed {json}`, once it made the template or passed its time's bound, and a clone step prints one once it made the database.
+The line's fields are `shape`; `step`, `seed` or `clone`; `database`, the template the step made or the clone; `seconds`; `template_bytes`, the template's `pg_database_size`, `null` where the step ended before it made the template; `bound_seconds` and `bound_bytes`, the step's bounds as it was held to them; and `free_before` and `free_after`, the free bytes of the disk that holds the server's data, before and after the step.
+That disk is the server's data directory, as `SHOW data_directory` names it, where the seed can read it, and otherwise the directory `DISPATCH_E2E_SHAPE_DISK` names; where neither can be read, both counts are `null` and `free_unread` says why.
+A template step that found its template seeded nothing, and prints no such line.
+After its `shape-seed` line a clone step prints `shape-seed-settings {json}`, with its `shape`, its `database`, and the `shared_buffers`, `jit` and `max_parallel_workers_per_gather` that `SHOW` answers on a connection to that database carrying the store's session settings (`store.ConnConfig`), and a read that fails fails the step, naming the setting.
+The bounds are the table `shapeBounds` in `cmd/dispatch-seed/shapeline.go`, on the reference machine, the runner of CI's browser `alone` job:
+
+| Shape | Seed | Clone | Template on disk |
+| --- | --- | --- | --- |
+| `ci` | 2 minutes | 30 s | 1 GB |
+| `production` | 15 minutes | 2 minutes | 2 GB |
+| `production-10x` | 60 minutes | 5 minutes | 19 GB |
+| `empty` | 2 minutes | 30 s | 1 GB |
+
+`empty` holds two rows and takes `ci`'s bounds, the smallest of the table.
+A gigabyte is 10^9 bytes, as the runner's 14 GB of disk is.
+A step's time runs from its start, and its bound ends every wait of the step, the wait for the migrated template among them.
+A step past a bound prints its line, then `shape-seed: <shape> <step> over its bound: <what> <value> > <bound>` on stderr, and exits 1.
+`DISPATCH_SEED_BOUND_SCALE` multiplies every bound; only a test sets it, to prove that a step past its bound fails, and the line then carries `bound_scale`.
+
+`connectServer` (`cmd/dispatch-seed/template.go`) opens each step's connection to the server's `postgres` database, on which the step takes its locks and runs its create, alter and drop statements.
+Before either step does database work, `testdb.TakeProcessSlot` reserves one slot when its server shares the Go tests' server (`DISPATCH_TEST_DATABASE_URL`).
+Discovery compares the servers' `pg_control_system()` identifiers, not URL spelling, so socket URLs, aliases and pgx query overrides still share the right budget.
+With that variable unset, or naming a different server, private-server steps take no slot.
+The reservation covers the whole process until exit, including `storetest.ServerTemplate`'s held connection and the seed's pools, and a copy uses its live holder's reservation without taking another slot.
+The seed caps its shared pool at two connections through `store.PoolConfig`: that pool, document rooms (4), room appends (8), compaction (2), horizon (2), and the two held template connections fit `testdb.SlotConnections` (20).
+The budget wait counts inside the step's bound; cancellation frees its partial reservation and gate, and failure names the shape, step, budget wait, requested slots and slots free at cancellation, without printing credentials.
 
 ### Expert press corpus
 
@@ -6361,10 +6490,28 @@ After the orphan sweep the tick states every stale lens `gone` in the store, eac
 So a roll leaves no project-owned row without its node and no such node without its row, with no second `backfill-graph-store` and no other command run by hand.
 No writer of this build commits a node before its row: each writes it in the transaction that writes its row, and the pass writes one only for a row that stands under the owner locks it takes; the sweep takes the issue's owner lock, then the node's row, and reads under that lock whether a row stands, so a create that commits a row meanwhile keeps its node.
 A tick's pass writes at most 4 batches and its sweep states at most 20 orphaned document nodes `gone`; neither bound covers the stale lenses, which the tick states `gone` with their whole subtrees in one transaction however many there are; a kind that fails holds back neither the other kinds nor the sweep; a pass that fails or stops with work left keeps the debt, which only a pass that finishes clears, so whichever process of the build holds the lease next runs it again, and the tick's line carries `object_nodes=`, `orphans_gone=` and `stale_lenses_gone=`.
-A row whose node the store holds in another project, live or gone, which no writer makes since a node's project never moves, is left by the pass and the backfill alike while every other row is written; it holds back no debt, the tick logs it at error, and the census names the row for a person to read.
+Each pass a tick runs also logs a line of its own, `dispatch: block index object pass`, even when it wrote nothing: `seconds=`, the pass's time from `graphcensus.WriteOwedObjectNodes` through the stale sweep, the rows it wrote, `object_nodes=`, `cleared=` (the queued issues and documents that owed nothing whose queue rows it deleted), `orphans_gone=` and `stale_lenses_gone=`, and `more=`, whether it stopped with work left; so the time of a pass at a server's start is read from that server's own log, and a tick that runs no pass logs no such line.
+A row whose node the store holds in another project without marking the row - the node `gone`, or, for a removable document, a live node whose live statement was made for another row (`ownLiveStatement`) - which no writer makes since a node's project never moves, is owed its node but is left by the pass and the backfill alike while every other row is written.
+It holds back no debt, the tick logs it at error (`Moved`), and the census names the row for a person to read.
 Such a row, and a row between a party the store refuses, spends none of the 4 batches and opens no transaction: the pass leaves it before it writes the batch it falls in, and each pass reads it again, two index reads for each 200 of them.
-The pass reads the four tables whole and the document nodes through `artifacts`' and `issues`' unique keys: at production's row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
+The pass reads the asks and the messages whole, and of the issues and the documents only the queue of the rows owed a node, `object_nodes_owed` (migration `20261208100000`), each key joined to its row and tested whole, so with nothing owed it reads one empty table and no issue or document row (`TestTheObjectPassReadsNoIssueOrDocumentWhole`); its sweep reads only the addresses a removal owes it, below.
+An `after insert` trigger on `issues` and one on `artifacts` queue the new row's key where no node that is not `gone` and names a project or parties stands at its address; the one on `artifacts` also queues the row where `document_nodes_owed` holds the address.
+Before either test, the `artifacts` trigger leaves out a document whose address exceeds `graphstore.MaxAddressBytes` (1,024 bytes), which no writer gives a node.
+Every build's insert fires the triggers, and a key already queued takes the new `enqueued_at`.
+Each writer of this build writes the row's node before the row, in the same transaction, so its insert queues nothing, except a document made again at an address `document_nodes_owed` holds, whose queue row the pass clears.
+A row a build before this one, or a fixture loader no request reaches, inserts with no node is queued within that bound; migration `20261208100001`, after the triggers', queued every issue and each document within the bound that stood at deploy.
+The pass deletes the queue row of each node it writes in the transaction that writes it.
+It deletes a queue row that owes nothing only where its `enqueued_at` is still the one it read, in batches of 200 and at most 4 batches a tick beside the 4 of nodes, so an insert that queues the key again meanwhile keeps its row (`TestTheObjectPassWritesEachQueuedNodeAndEmptiesTheQueue`).
+A row whose node stands in another project keeps its queue row.
+Where the row's own node is live and scoped there (for a removable document, a node whose live statement was made for that row), `unmarked` (an issue) or `unmarkedDocument` (a document) is false, so the pass's node read leaves the row out and reports no `Moved` error; its queue row remains, and the census names the mismatch (`differs`).
+Before the queue, at the measured row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
+The check that a removable document's node belongs to it (`ownLiveStatement`) and the issue-owned document's create-event lookup (`ownCreateEvent`) read the document's create event by its id, through `events_artifact_created` (migration `20261206200000`), and never through `events_issue_activity`, which reads every event of its issue (`TestTheObjectPassReadsEachCreateEventThroughItsIndex`).
+The orphan sweep (`graphcensus.OrphanedDocumentNodes`) reads `document_nodes_owed` (migration `20261207024210`), the queue of the addresses it owes a read: an `after delete` trigger on `artifacts` (`artifacts_document_nodes_owed`) inserts the `ref_key` of each row a delete removes that names an issue, whichever build sends the delete, and reads no other table, and a delete of an address already owed owes it again, moving its `enqueued_at` and holding its row until that delete commits; migration `20261207024211`, which runs after it, enqueued the orphans that stood before the trigger, by the sweep's own predicate, with no lock above `ACCESS SHARE` on the tables it reads.
+The sweep reads every row of the queue, which holds only what is owed, probes each address through `graph_nodes_pkey`, answers at most 21 of the addresses whose node is an orphan, in `ref_key` order, so the tick's bound of 20 leaves its debt exactly while more orphans are owed, and deletes in the same statement each row it read whose address is no orphan (no node, the node `gone`, or a row standing there) where the row still holds the `enqueued_at` it read: a removal that owes the address again while the sweep reads holds the row, so the delete waits for it and then leaves the row it owed (`TestTheOrphanSweepLosesNoAddressARemovalOwesAgainWhileItReads`).
+`graphcensus.StateOrphanedGone` deletes the row of the address it states gone, or leaves, in its own transaction, under the issue's owner lock, the node's lock and its read of whether a row stands.
+This build's removal deletes the row its own delete owed, after the delete, in the batch that appends `artifact.removed` (the trigger inserts at the end of the delete's statement), so the queue holds only the removals of builds that state nothing, and with nothing owed the sweep reads one empty table and no row or index of `graph_nodes` (`TestTheObjectPassOrphanSweepReadsTheQueueAlone`); reading every live document node through `graph_nodes_pkey` it took 1,254.574 ms at a server's start at `production-10x`.
 So each process that holds the lease spends one such pass every 10 minutes while this build serves alone, and one on every tick while a process of another build serves.
+The two migrations' censuses answer `0`: the queue is new and holds no row at deploy, the trigger runs only on later deletes, and the orphans the seed enqueues are work owed, not a rewrite.
 The marking rule versions what a block-index pass and the tick owe: which documents a build marks and which comments its tick writes.
 The code declares it once, `refs.BlockIndexMarkingRule`, which is 1, the first rule this code ships, and raises it whenever what a pass owes changes; `TestTheMarkingRuleNamesTheStatementsItMarksWith` pins a digest of the statements that decide it for each value of the rule, so a change to one of them that keeps the rule fails.
 Every statement that marks a document writes its build's rule into `store_owed_rule` and keeps the higher of the stored rule and its own where a mark already stands; one that marks only a document holding no mark reads a mark of a lower rule as none and raises it (`TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States`).

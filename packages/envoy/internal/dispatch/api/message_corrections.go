@@ -211,7 +211,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 			return err
 		}
 		graphstore.QueueNodes(b, messageNode)
-		if err := s.queueLoggedEventOn(b, correction, logins, "message", message.ID, func(appended model.Event) { event = appended }); err != nil {
+		if err := queueLoggedEventOn(b, s.deps.Events, correction, logins, "message", message.ID, func(appended model.Event) { event = appended }); err != nil {
 			return err
 		}
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
@@ -328,7 +328,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 				return err
 			}
 		}
-		if err := s.queueLoggedEventOn(b, correction, logins, "message", message.ID, collect); err != nil {
+		if err := queueLoggedEventOn(b, s.deps.Events, correction, logins, "message", message.ID, collect); err != nil {
 			return err
 		}
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)

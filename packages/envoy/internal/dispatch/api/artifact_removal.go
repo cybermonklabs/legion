@@ -65,7 +65,10 @@ import (
 //
 // The document's node is stated gone before its row goes, in the store's order (node, row, event,
 // facts), and the state tuple is appended in the batch that appends the artifact.removed event
-// (appendCausingEvent).
+// (appendCausingEvent). The row's delete owes the block-index tick's orphan sweep the document's
+// address (document_nodes_owed, through migration 20261207024210's trigger, which every build's
+// delete fires), and that batch deletes the row again: this removal leaves no orphan, so the queue
+// holds only the removals of builds that state nothing (graphcensus's OrphanedDocumentNodes).
 //
 // Each lens invoked on the document records the row it stood on (graphstore.AttributeArtifactID),
 // so the delete of that row leaves it stale (refs.StaleSQL), and every read answers it, and all
@@ -235,6 +238,10 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The delete fires the trigger of migration 20261207024210, which owes the orphan sweep the
+	// document's address (document_nodes_owed) at the end of this statement. This removal states
+	// the node gone itself, so it deletes that row below, in the batch that appends its event: a
+	// delete in this statement would run before the trigger's insert and leave the row.
 	if _, err := tx.Exec(r.Context(), `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -259,10 +266,14 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The event and the gone statement it causes, in one batch (appendCausingEvent).
+	// The event and the gone statement it causes, in one batch (appendCausingEvent), with the
+	// delete of the queue row the document's delete owed the orphan sweep, which costs the
+	// removal no statement more (refs.ForgetDocument says why that counts).
 	event, err := s.appendCausingEvent(r.Context(), tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
-	), goneNode)
+	), goneNode, func(b *store.WriteBatch) {
+		b.Queue("clear the orphan sweep's row of the removed document", `delete from document_nodes_owed where ref_key = $1`, artifact.RefKey)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

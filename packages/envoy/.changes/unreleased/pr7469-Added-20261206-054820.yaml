@@ -1,0 +1,68 @@
+kind: Added
+body: |-
+  `dispatch-seed --counts <file>` seeds every kind of a named shape of the web app's measures
+  (`ci`, `production`, `production-10x` and `empty`, from a dated census of production), runs no
+  migration, and refuses a database the migrations of its build have not reached.
+  At `production-10x` every count but the project count is tenfold, so the largest document of
+  the copy with the most parts holds 56,000 blocks, more than the server lets a new document weigh: the seed
+  makes it new within that limit through the document service. For a removable document, it runs
+  the upload's shared `docs.QueueNewArtifact`, `docs.WriteDocumentText` and `api.QueueArtifactEvent`
+  steps. It adds the rest of its blocks as editing-room updates through `AppendUpdatesWithCredit`
+  and settles them once they are all stored, then prints one `shape-seed-document {json}` line
+  with its blocks, seconds, peak resident memory and struct count.
+  Each ordinary issue's primary document starts at the same time as its `issue.created`
+  event, so its first text version agrees with its creation history. Each subject issue whose
+  documents the document service writes gets its `issue.created` in the transaction that writes
+  its spec, as the issue's create does: under the issue's owner lock, through the server's event
+  broker, as the issue's first event, naming that spec and dated at its version 1, so the keyword
+  fill starts every issue's first version at its create rather than at the issue's rows. Each of
+  its removable documents uses those shared upload steps. Its `artifact.created`, queued by
+  `api.QueueArtifactEvent`, causes both its node's and its block index's statements. The upload
+  route schedules settlement after commit, and the seed settles each document itself once its
+  planned updates are stored. Its role documents keep their own path, under their issue's owner
+  lock, which every document the seed writes through the document service takes before any other
+  write, and no shape count or row of the default data set changes.
+  `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template
+  on that server, a seeded clone of the server's migrated template named from the counts, the
+  build and the migrations, writes its name to `--template-out <file>`, and drops the shape's
+  other templates that no process holds; `--clone-from <template> --database-url <url>
+  [--replace]` makes that database a file copy of the template. Each seed of a template and each
+  clone prints one `shape-seed {json}` line with its seconds, the template's bytes on disk, its
+  bounds and the free disk before and after, and a step past a bound exits 1, naming it.
+  `--hold` requires `--template-on` and `--template-out`. After the hand-off and sweep, it prints
+  readiness and retains the shared template hold, connection and process-slot grant until stdin
+  closes or the caller cancels. The completed seed step's bound does not limit this lease.
+  The hand-off records the seed process's `holder_pid` and the resolved budget association in
+  `slot_holder_pid`, preserving a valid outer slot owner or naming the seed itself.
+  The harness checks readiness against the hand-off and actual holder PID, then retains the lease
+  on a supplied server until every clone exits. Each clone inherits the lease pipe's write
+  descriptor, keeping the hold and budget alive if the harness crashes.
+  The private Postgres provider closes stdin and awaits holder exit before stopping the template
+  server. Only then does it move or copy the data directory and restart Postgres for stacks.
+  On the Go tests' Postgres server, both steps reserve one slot of the shared test connection
+  budget before their database work, inside the step's existing bound. The reservation covers
+  the migrated-template hold and the seed's bounded pools until process exit. Private servers
+  take no slot; server identity, not URL spelling, decides which budget is shared. A cancelled
+  wait frees its partial take and gate and names the shape, step, budget and free slots without
+  printing credentials.
+  Comment batches pipeline their inserts, block indexes and embedding windows in the existing
+  serial 250-comment transactions, preserving edited-comment history and resolving mentions
+  against earlier comments in the batch. Event-counter updates skip unchanged rows and report
+  each statement's rows and time; each step also reports its checkpoint time when permitted.
+  A `--counts` seed, `empty` included, then settles what a server's start runs on stored data,
+  through the server's own calls, so a server started on a clone of the shape's template finds
+  none of it owed: every blocking pass `cmd/dispatch` runs before it listens (the decisions
+  step's backfill and the `session_titles` fill among them), every finite fill it starts (the
+  `project_key`, search items, priority members and `issue_resolved` fills, the display tree
+  fill, the reference forms drain, the task count reconciliation, the keyword fill and the
+  coverage counts fill), and the compaction of every document `doc_compaction_owed` names, a
+  grown document included. The new `texttreefill.FillThrough` is the display tree fill on its
+  caller's own pool at a cursor the caller sets, which it keeps, so two seeds write one
+  `text_tree_rebuild` row and the seed's pools stay within one slot. Each step of a shape, and
+  each pass and fill of its start, states its seconds, rows and milliseconds per row.
+  A `--counts` seed runs the `document_search`, `session_titles` and `project_key` fills on the empty clone before its first write, so a server's start finds them done.
+  Its comments and messages settle both reference re-index queues in their writes, so the forms drain and the block index tick find no text owed.
+  Its keyword fill runs through the new `textversions.FillToHorizonUnpaced`, which writes the rows of `textversions.FillToHorizon` with no rest after a batch, because the seed owns its database.
+time: 2026-12-06T05:48:20Z
+custom:
+  Issue: pr7469

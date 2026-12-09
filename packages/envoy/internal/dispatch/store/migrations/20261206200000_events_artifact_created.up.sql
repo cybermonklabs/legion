@@ -1,0 +1,49 @@
+-- pgmigrate:non-transactional
+-- 20261206200000_events_artifact_created.up.sql: the index on events through which the object
+-- pass finds each document's own create event, built concurrently.
+--
+-- Why it exists. The object pass (graphcensus.WriteOwedObjectNodes, which the block-index tick
+-- runs on each process's first tick and once each objectPassInterval, and graphcensus.AsksOwed,
+-- which the decision step runs at boot) reads the documents whose node is not their own
+-- (unmarkedDocument, in the artifact read of objectKinds). Two of its reads look for a document's
+-- artifact.created event, the event whose payload names the document in
+-- payload->'artifact'->>'id': for each document a removal can take whose node's newest state
+-- statement stands at the sentinel, whether it has none (noCreateEvent in ownLiveStatement), and
+-- for each document the read answers, that event's id (ownCreateEvent). Without this index the
+-- only index that narrowed either read was the owner's, so each one read every event of the
+-- document's issue from the table, once per such document on each pass. The index holds only the
+-- events of that type, keyed by the document's id, in id order, so each read probes the
+-- document's id and finds its first create event first
+-- (graphcensus.TestTheObjectPassReadsEachCreateEventThroughItsIndex).
+--
+-- The predicate and the expression must stay the two readers' word for word: noCreateEvent and
+-- ownCreateEvent name the type as `type = 'artifact.created'` and the document as
+-- `payload->'artifact'->>'id'`. When they do not agree, the answer stays correct, but the reads
+-- do not use this index.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves, and at one replica
+-- the deployment replaces its pod under a Kubernetes Deployment's `strategy: Recreate`
+-- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
+-- events two times. Each insert of an artifact.created event adds one index entry, and the
+-- outbox's publish update writes a second entry for the event's new row version until vacuum
+-- removes the dead version.
+--
+-- Why it is exempt from the census's size limit. This concurrent index build remains exempt even
+-- when events exceeds pgmigrate.CensusTableLimit (1 GiB). A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
+-- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
+-- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
+-- ordinary read or write of events waits on. It waits for each older snapshot between its two
+-- reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. The object pass stays correct, but slow, until the index
+-- is built. The runner records the version only after a build that finished. At the next boot it
+-- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
+-- hand.
+create index concurrently if not exists events_artifact_created
+    on events ((payload->'artifact'->>'id'), id)
+    where type = 'artifact.created';

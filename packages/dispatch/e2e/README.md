@@ -197,8 +197,9 @@ Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
 ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
 its stack's database before every row. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
-`e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
+`e2e/harness-stack.ts` selects its record from the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
+`e2e/harness-ports.ts` consumes the selected record's port variables.
 
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
@@ -214,6 +215,12 @@ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+Either way it also runs with `jit=off` under every shape, and, on no shape and
+under `ci` and `empty`, with `shared_buffers=64MB` and
+`max_parallel_workers_per_gather=0`, which suit many small stacks on one
+runner; under `production` and `production-10x` Postgres's defaults apply to
+those two (`serverSettings`, `e2e/harness-postgres.ts`; "The data shapes",
+below).
 
 ```bash
 cd packages/dispatch
@@ -402,6 +409,105 @@ The script copies no `e2e/__tests__/bounded-subprocess.ts`.
 The fixture runs no leg and imports no `bounded-subprocess.ts`.
 So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
+
+## The data shapes
+
+A measure of the web app runs on a named data shape, and `e2e/shapes.ts` holds the one table of shape counts under `e2e/`.
+`e2e/shape-names.ts` holds the shape names, their predicate, `shapeVariable` and `namedShape`.
+The reset fixture imports this module without loading the shape counts or the census reader.
+Its stack selection comes from `e2e/harness-stack.ts`, whose manifest parser reads no file or environment variable at module load.
+Every shape comes from `e2e/shapes/census.json`, a dated census of production.
+Each entry of the census carries its count, its date and its source, and its `census` field holds the time the census was taken, the commit production served and each read the census made.
+The four shapes are:
+
+- `production`: each count of the census, with the copies' floors (`COPY_FLOORS`), the parts of a copy the census does not count.
+
+- `production-10x`: ten times each count of `production`, with the census's number of projects, so each project holds ten times its issues.
+  A copy's largest document is ten times its production count as well: INFRA-3149's copy's holds 56,000 blocks, more than the server lets a new document weigh.
+  The seed makes such a document new within that limit and adds the rest of its blocks as editing-room updates, as a browser's edits grow a real document (`packages/envoy/cmd/dispatch/README.md`, "A large test database").
+
+- `ci`: the counts the browser lane runs: one hundredth of each count of `production`, at least 1, with the census's number of projects and the subject issue at the counts `e2e/question-map-load.e2e.ts` held before the module.
+  A few counts are then raised so that the parts of the shape hold together, as `shapesFromCensus` says.
+
+- `empty`: every count 0, so a measure that reads nothing prints UNKNOWN rather than passing.
+  Its seed writes the harness's two people, `alice` and `bob`, and no other row.
+
+`e2e/question-map-load.e2e.ts` reads its subject issue from the same module, by a variable of its own, `DISPATCH_E2E_QUESTION_MAP_SHAPE`.
+
+`DISPATCH_E2E_SHAPE=<name>` starts each stack of the run on a clone of the shape's template (`e2e/harness-shape.ts`).
+A name that is no shape is refused before anything starts, and the refusal names the four shapes.
+Every step on the database is `dispatch-seed`'s, which the harness runs as a process (`packages/envoy/cmd/dispatch/README.md`, "A large test database").
+The template step finds or makes the shape's template on a Postgres server.
+The clone step then drops each stack's database and makes it a copy of that template, before the stack's server starts.
+It starts the template command with `--hold`, owns its piped stdin, drains both output streams, and accepts its hand-off only after the held ready line and actual `holder_pid` agree.
+On a supplied `DATABASE_URL`, it retains that live handle until `Promise.allSettled` has observed every clone result, then closes stdin and awaits a successful holder exit.
+Each clone inherits only the explicit lease descriptor, which keeps the holder and its connection budget alive if the harness crashes, and uses the existing holder's process slot.
+The hand-off's `slot_holder_pid` comes from the existing budget's current lock owner, so a valid outer holder is preserved and a stale or invalid inherited association is replaced by the seed's actual slot owner.
+Cancellation stops and awaits clones before releasing their holder; an early holder exit or failed release fails startup by name.
+The harness copies every line the seed writes onto its own stderr, so a run's log holds each `shape-seed {json}` line.
+Among them is the clone step's `shape-seed-settings {json}` line, which names the `shared_buffers`, `jit` and `max_parallel_workers_per_gather` of the stack's database as `SHOW` answers them there through the store's session settings.
+The harness builds `dispatch-seed` once for the run, with `go build` in `packages/envoy` into its run directory, and every step runs that build.
+`DISPATCH_E2E_SEED_BIN` names a built `dispatch-seed` to run in its place; a value that names no executable file is refused.
+`DISPATCH_E2E_SHAPE_COUNTS` names a counts file the template step reads in place of the shape's own counts, so a run can seed counts that differ from the module's.
+Without it, the harness writes the shape's counts into its run directory, with the bytes `bun run shapes:counts` writes.
+
+The template step writes the shape's subjects file on every run, whether it found the template or made it.
+Each stack carries the file's path in `DISPATCH_E2E_SHAPE_SUBJECTS`, beside `DISPATCH_E2E_SHAPE`.
+`shapeSubjects()` and the other readers use `readShapeSubjects` in `e2e/harness-shape.ts`, the one typed parser of that file.
+It reads the people, projects, issues, spec, question blocks, roster, copies and events day, and refuses a missing field.
+At `empty`, every key is `""` and every list is empty.
+The readers resolve `DISPATCH_E2E_SHAPE_SUBJECTS` through the same helper, which refuses a stack that names no subjects file.
+Under a shape, `freshDatabase` (`e2e/test.ts`) resets nothing: the database and the fakes keep what each row did until the run ends, and each run starts on a new clone.
+The roster is the fake Envoy's session list alone, so the harness loads it into each stack's fake listener as the stack starts (`loadShapeRoster`, `e2e/harness-shape.ts`).
+It loads it again after `checkStack` (`e2e/global-setup.ts`), whose preflight empties that listener.
+A stack on a shape gets no file-store bucket, so its server reads the copies' file bytes from Postgres, as the seed wrote them.
+The rows of `e2e/shapes-restore.e2e.ts` check that no row resets the clone, that a second run's clone replaces the database the first run wrote, and that the stack holds the shape's roster; a run that names no shape skips every one of them.
+
+The binaries provider, `DISPATCH_E2E_PG_BIN`, is the way to run a shape.
+It runs the template step on its template cluster, and each stack takes that cluster's data directory: a run's one stack by a rename, each of more by a copy.
+It releases and awaits the holder before stopping that cluster, then moves or copies and restarts it.
+This path is isolated: the fresh cluster listens only on the run-local socket, so no other template builder can sweep its databases while the advisory hold is absent.
+Nested cleanup releases the holder and stops the cluster on a failure too.
+Run the real binaries-provider lease smoke explicitly with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bun e2e/tools/check-template-lease.ts` from `packages/dispatch` (the normal `e2e/__tests__` lane starts no PostgreSQL server).
+Its real `pg_ctl` wrapper pauses at the pre-stop boundary while the driver observes the exited holder and still-running original postmaster; after that barrier, the provider stops, moves and restarts the cluster and the real clone command must succeed.
+With `DISPATCH_TEST_DATABASE_URL` naming a test server, add `--slot-owners` to exercise the real hand-off consumer with stale, invalid and live-but-nonholding inherited pids under a one-slot budget, and with a valid outer holder.
+Under a shape the image provider (`DISPATCH_E2E_PG_IMAGE`) is refused, with a message that names `DISPATCH_E2E_PG_BIN`.
+Under `production` and `production-10x` the binaries provider starts its template server and each stack's server without `shared_buffers=64MB` and `max_parallel_workers_per_gather=0`, which suit many small stacks on one runner, so Postgres's defaults apply to those two: such a shape runs one stack, one worker wide, on a database of up to 15.7 GB.
+Its servers start with `jit=off` under every shape, and with all three settings on no shape and under `ci` and `empty` (`serverSettings`, `e2e/harness-postgres.ts`).
+A run of one stack against a `DATABASE_URL` it was given runs the template step on that database's server instead, where a later run finds the template again.
+A run under a shape that has neither is refused.
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_SHAPE=ci \
+  bun run e2e -- e2e/shapes-restore.e2e.ts --project=chromium
+```
+
+`ci` and `empty` also run in an issue pod.
+A seed or a measure of `production` or `production-10x` runs as a Job of the cluster's builds namespace with 4 CPUs and 16 GiB of memory, never in an issue pod.
+
+Three commands in this package read and check the shapes:
+
+- `bun run shapes:census --out <file>` takes the census of production (`e2e/shapes/census.ts`).
+  It sends GET requests alone, through the one request function of `e2e/shapes/read.ts`, to the server `DISPATCH_URL` names, with the agent bearer in the file `DISPATCH_TOKEN_FILE` names.
+  Where either is unset, or the file holds no token, it sends no request, prints `UNKNOWN <kind>` for each kind, writes no file and exits 2.
+  Otherwise it writes the census to `<file>` and prints each count; it never writes a census the module would refuse.
+  It keeps the subject issue's five entries from the committed file.
+  Its `readLargestIssue` in `e2e/shapes/read.ts` also supplies `shapes:verify`, which adds the open asks from the same three ask-state counts.
+  Both commands also use `artifactCounts` there for each copy's documents, total blocks, largest-document blocks and files.
+
+- `bun run shapes:counts --shape <name> --out <file>` writes the resolved counts of one shape as JSON, the file `dispatch-seed --counts` reads; with no `--out` it prints them.
+  The four files `packages/envoy/cmd/dispatch-seed/testdata/counts-<shape>.json` are its output, which `e2e/__tests__/shapes.test.ts` holds byte for byte.
+
+- `DISPATCH_E2E_SHAPE=<started> bun run shapes:verify --shape <expected> [--subjects <file>]` reads a shape back through the server (`e2e/shapes/verify.ts`).
+  It starts one stack on the shape `DISPATCH_E2E_SHAPE` names, and reads each kind of the shape `--shape` names through that stack's server, with the census's reader (`dispatchReader`) and the harness's agent token, by the keys of the stack's subjects file.
+  `--subjects <file>` is an output: the command copies the stack's subjects file there.
+  It prints the stack's `shape-seed` lines and its `shape-seed-settings` line, then one line for each kind, `shapes-verify <kind> want <n> read <n>`.
+  It exits 0 when every kind is equal, 1 naming each kind that differs with both counts, and 2 with `UNKNOWN` when it read no row of a kind the shape holds, or read nothing at all.
+
+`e2e/tools/capture-live.ts` starts its own `ci` stack on the binaries provider and removes an inherited `DATABASE_URL` from the environment it passes to `startStacks`.
+It never replaces the database that variable names in the caller's shell.
+It refuses an `--out` outside the repository and exits 2: the repository's formatter, `biome format`, lays out the files it writes and reads only paths in the repository.
 
 ## Projects
 
@@ -1072,7 +1178,7 @@ parallelizing tests from this project"
 dispatcher holds a project's running jobs to (`_workerLimitPerProjectId`,
 `playwright/lib/runner/index.js`) - and the run's own `workers` stays what it was given, so
 the rest of the suite runs as wide as ever. A worker here resolves a stack as any other
-worker does (`TEST_PARALLEL_INDEX`, e2e/harness-ports.ts), so these rows run against one
+worker does (`TEST_PARALLEL_INDEX`, e2e/harness-stack.ts), so these rows run against one
 stack's harness while the other stacks stand idle.
 Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `firefox` and
 `webkit`, for the reasons written in the paragraphs of `chromium`, `firefox` and `webkit`, and runs here in all three;

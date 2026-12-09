@@ -2659,7 +2659,7 @@ func (s *Service) ScheduleSettlement(artifactID string) {
 // write unsettled across a window wide enough to land another write in it: once that write has
 // landed, the test settles the document now instead of waiting the window out. cmd/dispatch-seed
 // calls it once it has written a --counts shape's subject spec, so the spec's question blocks are
-// asks before the seed goes on (settleShapeSpec).
+// asks before the seed goes on (settleShapeDocuments).
 func (s *Service) SettleNow(artifactID string) {
 	s.settleAfter(artifactID, 0)
 }

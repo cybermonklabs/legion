@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -17,10 +16,11 @@ import (
 // settleOwedWork leaves the database in the state a settled system is in: nothing a Dispatch
 // server starts up and drains. The writers the seed calls settle most of it as they run -
 // refs.PlanBlocks's plan records the document's blocks at its latest version once the seed runs
-// it, refs.IndexItem clears each item's owed_at and stores its body_sha256, and
-// refs.WriteDocumentWindows and refs.WriteItemWindows write the windows those blocks stand in,
-// which no write of this build writes for itself any more (INFRA-988) - and this settles what
-// is left, then proves the invariant rather than trusting it.
+// it, refs.IndexItem and the comments' queued plans of it clear each item's owed_at and store its
+// body_sha256, and refs.WriteDocumentWindows, refs.WriteItemWindows and its queued form for the
+// comments (refs.ItemIndexing.QueueWindows) write the windows those blocks stand in, which no
+// write of this build writes for itself any more - and this settles what is left,
+// then proves the invariant rather than trusting it.
 //
 // A server that drained owed work would rewrite the seeded rows: its boot's document_search fill
 // (store.FillDocumentSearch) would rewrite every document's document_search row and so queue
@@ -35,7 +35,7 @@ import (
 // issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
 // found its cursor before the newest event would write the keyword table over the seeded log from
 // its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
-// cursor at the newest event.
+// cursor at the newest event, as a --counts shape's own run of the fill does (initialFills).
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
 	// (`#b-`), which the seed has already indexed: the grammar sweep would find nothing to
@@ -119,8 +119,9 @@ func (r *seedRun) keywordFillStanding(ctx context.Context) (cursor, newest int64
 // stands before the newest event (keywordFillCursorAndNewest). A server runs the fill from its
 // boot (textversions.Run) over every event above the cursor, and so would write the keyword table
 // over the seeded log while a measurement read it. settleKeywordFill runs the fill to the newest
-// event before this step, so a step of the seed that wrote an event after it, or a fill that
-// stopped short, fails here, by the table's name, rather than in a measurement.
+// event before this step, as a --counts shape's initialFills does
+// (textversions.FillToHorizonUnpaced), so a step of the seed that wrote an event after it, or a
+// fill that stopped short, fails here, by the table's name, rather than in a measurement.
 func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 	cursor, newest, err := r.keywordFillStanding(ctx)
 	if err != nil {
@@ -140,15 +141,23 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 // node before the server listens, and which over a seed at production's tenfold did not end in 90
 // minutes. writeAsks names each row's node as it writes the row, so a writer of the seed that left
 // an ask or a follower without one fails here, by the probe's name, rather than in a measurement.
+// On a schema a build before 20261208100000 migrated (seedRun.objectNodesOwed false), which holds
+// no object_nodes_owed, it asks the probe's read of the asks and ask_followers rows alone
+// (graphcensus.AskRowsOwed): AsksOwed's object reads read that queue, which such a schema does not
+// hold.
 //
 // kept for one release: decisions-step
 func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
-	owed, err := graphcensus.AsksOwed(ctx, r.database)
+	probe, name := graphcensus.AsksOwed, "graphcensus.AsksOwed"
+	if !r.objectNodesOwed {
+		probe, name = graphcensus.AskRowsOwed, "graphcensus.AskRowsOwed"
+	}
+	owed, err := probe(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask graphcensus.AsksOwed whether the seed left an ask or a follower naming no node: %w", err)
+		return fmt.Errorf("ask %s whether the seed left an ask or a follower naming no node: %w", name, err)
 	}
 	if owed {
-		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
+		return fmt.Errorf("the seed left the asks backfill owed: %s answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served", name)
 	}
 	return nil
 }
@@ -296,12 +305,26 @@ const staleExcerptCountsBeforeFreshness = `
 // is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
+// queuedObjectRows and queuedDocumentAddresses are the rows of object_nodes_owed (20261208100000)
+// and of document_nodes_owed (20261207024210): the issues and documents an insert queued with no
+// node of its own, and the addresses of the documents a delete removed, each of which the
+// block-index tick's object pass reads on a server's first tick (graphcensus.WriteOwedObjectNodes,
+// graphcensus.OrphanedDocumentNodes). The seed writes every row's node before the row and removes
+// no document, so both are 0. Each is a statement of its own for the reason searchItemsOwed is: a
+// schema migrated from a release before either queue has no such table (seedRun.objectNodesOwed,
+// seedRun.documentNodesOwed).
+const (
+	queuedObjectRows        = `select count(*) from object_nodes_owed`
+	queuedDocumentAddresses = `select count(*) from document_nodes_owed`
+)
+
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
-// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems).
+// staleExcerptCountsBeforeFreshness, to searchItemsOwed where the run found the search table's
+// queue (seedRun.searchItems), and to queuedObjectRows and queuedDocumentAddresses where it found
+// the object pass's two queues (seedRun.objectNodesOwed, seedRun.documentNodesOwed).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, queuedObjects, queuedDocuments int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -317,9 +340,19 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d items owed a search table row",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search)
+	if r.objectNodesOwed {
+		if err := r.database.Pool.QueryRow(ctx, queuedObjectRows).Scan(&queuedObjects); err != nil {
+			return fmt.Errorf("count the issues and documents object_nodes_owed holds: %w", err)
+		}
+	}
+	if r.documentNodesOwed {
+		if err := r.database.Pool.QueryRow(ctx, queuedDocumentAddresses).Scan(&queuedDocuments); err != nil {
+			return fmt.Errorf("count the document addresses document_nodes_owed holds: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|queuedObjects|queuedDocuments != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row, %d issues and documents object_nodes_owed holds and %d document addresses document_nodes_owed holds, which the object pass would read",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, queuedObjects, queuedDocuments)
 	}
 	return nil
 }

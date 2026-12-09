@@ -2688,14 +2688,19 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
 // write stated under it, in one batch, the second naming the event's id as the id sequence left it
 // (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
-// it paid for the event alone.
-func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
+// it paid for the event alone. Each of also queues statements of the route's own after those two,
+// in the same batch, so a statement the route owes after its earlier writes costs it no statement
+// more (removeArtifact's delete of the queue row its delete of the document owed).
+func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused, also ...func(*store.WriteBatch)) (model.Event, error) {
 	var appended model.Event
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
 			return err
 		}
 		graphstore.QueueCaused(b, stated, graphstore.LatestEvent)
+		for _, queue := range also {
+			queue(b)
+		}
 		return nil
 	})
 	return appended, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedCatchUpAsk writes project, its issue <project>-1 and an open ask on that issue as the release
@@ -440,13 +442,13 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 }
 
 // The catch-up's reads reach every table through an index keyed on what they bind. The read of a
-// pass (caughtUpRead) reads events through their primary key from the high-water mark on, each
-// event's owner by its key, and each event's tuples through an index of graph_tuples keyed on the
-// ask's node - its kind and its id. The read an ask's catch-up makes under its locks
-// (caughtUpSince) reads its owner's events through the owner's unique (key, seq) index from the
-// sequence the pass's read saw, and each one's tuples the same way. None is a read that no index
-// condition narrows, nor one of every ask's tuples, which on a store of millions of events and
-// tuples is all of them on every tick.
+// pass (caughtUpRead) reads events through events_catch_up, the partial index of the ids of the
+// events of caughtUpTypes, from the high-water mark on, each event's owner by its key, and each
+// event's tuples through an index of graph_tuples keyed on the ask's node - its kind and its id.
+// The read an ask's catch-up makes under its locks (caughtUpSince) reads its owner's events
+// through the owner's unique (key, seq) index from the sequence the pass's read saw, and each
+// one's tuples the same way. None is a read that no index condition narrows, nor one of every
+// ask's tuples, which on a store of millions of events and tuples is all of them on every tick.
 func TestTheCatchUpReadsItsWindowThroughIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -456,7 +458,7 @@ func TestTheCatchUpReadsItsWindowThroughIndexes(t *testing.T) {
 		name, index string
 		plan        func() json.RawMessage
 	}{
-		{"the catch-up's read of the window", "events_pkey", func() json.RawMessage {
+		{"the catch-up's read of the window", catchUpIndex, func() json.RawMessage {
 			return explainPlan(t, database, caughtUpRead, int64(1000), []int64{1001})
 		}},
 		{"the catch-up's read of an issue's ask under its locks", "events_issue_key_seq_key", func() json.RawMessage {
@@ -484,6 +486,259 @@ func TestTheCatchUpReadsItsWindowThroughIndexes(t *testing.T) {
 		if !probed {
 			t.Errorf("%s reads no graph_tuples index, want each event's tuples probed through one:\n%s", read.name, plan)
 		}
+	}
+}
+
+// catchUpPlanEvents and catchUpPlanAnswers size the seed of
+// TestTheFirstCatchUpReadsItsEventsThroughTheirTypesIndex: catchUpPlanEvents issue.updated events
+// of one issue, and then the ask.answered event of each of catchUpPlanAnswers asks, which no tuple
+// states. So the read from event 0 answers the answers alone, and a read of every event has the
+// others to drop, enough of them that reading them all costs the planner more than a probe of the
+// partial index, as an event log of any deployment does.
+const (
+	catchUpPlanEvents  = 4000
+	catchUpPlanAnswers = 20
+)
+
+// catchUpIndex is the partial index of the ids of the events of caughtUpTypes (migration
+// 20261207024209), which caughtUpRead reads events through and the control drops.
+const catchUpIndex = "events_catch_up"
+
+// A process's first catch-up reads caughtUpRead from where the window opens, which is event 0 on a
+// database a build of this release made (catchUpWindowOpens), so the read's bound bounds nothing:
+// through events_pkey from event 0, or in a sequential scan of events, it reads every event of the
+// log to answer the few of caughtUpTypes, 1,482,534 at production-10x in 0.885 s to 1.054 s. It
+// reads events through events_catch_up instead, the partial index of the ids of the events of
+// those types, and reads no event of another type.
+//
+// The database holds the seed the constants above describe, analyzed. The read from event 0 must
+// answer the catchUpPlanAnswers answers, so the plans below are of a read that finds rows. Then,
+// under each plan-cache mode, the read is explained with ANALYZE from event 0, as the first
+// catch-up runs it (explaintest.ExplainAfter), and every node of its plan that reads events must
+// read them through events_catch_up - an Index Scan of it, or a Bitmap Heap Scan whose bitmap is
+// that index's alone (caughtUpEventReads) - and one of them must run. The control is the same read
+// with events_catch_up dropped inside the explaining transaction, as the database stood before its
+// migration: it must plan, run, and fail the check under both modes with a read of every event
+// that ran.
+func TestTheFirstCatchUpReadsItsEventsThroughTheirTypesIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{what: "store project CUP and its issue", sql: `
+			insert into projects (key, name, default_assignee) values ('CUP', 'Catch-up plan', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CUP-1', 'CUP', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`},
+		{what: "append the issue's events of other types", sql: `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'CUP-1', g, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('n', g), false
+			from generate_series(1, $1::int) g`, args: []any{catchUpPlanEvents}},
+		{what: "append an answer of each ask, which no tuple states", sql: `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'CUP-1', $1::int + g, 'ask.answered', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()::text), false
+			from generate_series(1, $2::int) g`, args: []any{catchUpPlanEvents, catchUpPlanAnswers}},
+		{what: "analyze the tables the read plans over", sql: `analyze events, issues, artifacts, graph_tuples`},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+	rows, err := database.Pool.Query(ctx, caughtUpRead, int64(0), []int64{})
+	if err != nil {
+		t.Fatalf("read the events no tuple states from event 0: %v", err)
+	}
+	unstated, err := pgx.CollectRows(rows, scanCaughtUpEvent)
+	if err != nil {
+		t.Fatalf("read the events no tuple states from event 0: %v", err)
+	}
+	if len(unstated) != catchUpPlanAnswers {
+		t.Fatalf("the read from event 0 answered %d event(s), want the %d answers no tuple states, so the plans below would be of a read that finds other events",
+			len(unstated), catchUpPlanAnswers)
+	}
+
+	statement := explaintest.Statement{SQL: caughtUpRead, Args: []any{int64(0), []int64{}}}
+	dropped := []explaintest.Statement{{SQL: "drop index if exists " + catchUpIndex}}
+	// Every transaction a plan is read in runs under the shared wait's bound: the control's drop
+	// index waits for every lock on events, and one held for ever fails it there.
+	ctx = testwait.Context(t)
+	for _, mode := range explaintest.PlanCacheModes {
+		reads := caughtUpEventReads(t, explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "json"))
+		switch {
+		case len(reads.every) > 0:
+			t.Errorf("caughtUpRead from event 0 under %s reads every event:\n  %s\nplan:\n%s", mode, strings.Join(reads.every, "\n  "),
+				explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "text"))
+		case reads.throughLoops == 0:
+			t.Errorf("caughtUpRead from event 0 under %s runs no read of events through %s, so the check holds of nothing:\n%s", mode, catchUpIndex,
+				explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "text"))
+		default:
+			t.Logf("caughtUpRead from event 0 under %s:\n  %s", mode, strings.Join(reads.through, "\n  "))
+		}
+
+		control := caughtUpEventReads(t, explaintest.ExplainAfter(t, ctx, database.Pool, dropped, statement, mode, "json"))
+		if control.everyLoops == 0 {
+			t.Errorf("caughtUpRead with %s dropped, the control, runs no read of every event under %s, so the check cannot tell a read of every event from a read of the events of caughtUpTypes:\n%s",
+				catchUpIndex, mode, explaintest.ExplainAfter(t, ctx, database.Pool, dropped, statement, mode, "text"))
+		} else {
+			t.Logf("caughtUpRead with %s dropped under %s fails the check, as the control must:\n  %s", catchUpIndex, mode,
+				strings.Join(control.every, "\n  "))
+		}
+	}
+}
+
+// catchUpEventReads is what caughtUpEventReads found of a plan's reads of events: each read through
+// events_catch_up (through) and each other read (every), as a failure or a log names it, and how
+// many times the reads of each ran in all.
+type catchUpEventReads struct {
+	through, every           []string
+	throughLoops, everyLoops float64
+}
+
+// caughtUpEventReads judges every node of plan, one "Plan" node of EXPLAIN (ANALYZE, FORMAT JSON),
+// that reads events: an Index Scan of events_catch_up, or a Bitmap Heap Scan whose bitmap is one
+// Bitmap Index Scan of it, reads the events of caughtUpTypes alone; anything else - a Seq Scan, a
+// scan of events_pkey from the read's bound on, a scan of another index of events - reads every
+// event of the window and drops those of other types.
+func caughtUpEventReads(t *testing.T, plan json.RawMessage) catchUpEventReads {
+	t.Helper()
+	var reads catchUpEventReads
+	bitmaps := explaintest.BitmapHeapScans(t, plan, "events")
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != "events" {
+			continue
+		}
+		read := fmt.Sprintf("%s ran %.0f time(s), %.0f row(s) and %.0f removed by its filter each", node, node.Loops, node.Rows, node.RowsRemovedByFilter)
+		through := (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == catchUpIndex
+		if node.Type == "Bitmap Heap Scan" {
+			scan := bitmaps[0]
+			bitmaps = bitmaps[1:]
+			through = scan.Bitmap.Type == "Bitmap Index Scan" && len(scan.BitmapIndexScans) == 1 && scan.BitmapIndexScans[0].Index == catchUpIndex
+			if len(scan.BitmapIndexScans) > 0 {
+				read += " through " + scan.BitmapIndexScans[0].Index
+			}
+		}
+		if !through {
+			reads.every = append(reads.every, read+": caughtUpRead reads every event of its window, not through "+catchUpIndex)
+			reads.everyLoops += node.Loops
+			continue
+		}
+		reads.through = append(reads.through, read)
+		reads.throughLoops += node.Loops
+	}
+	return reads
+}
+
+// catchUpWindowEvents is how many events TestTheCatchUpWindowReadsNoEventWithoutAnAnnouncement
+// seeds, all after the announcement it dates before the migration, so a read of events that walks
+// them has rows to drop.
+const catchUpWindowEvents = 200
+
+// The catch-up's window read (catchUpWindowOpens) reads no event where no build announcement
+// precedes the migration that gives the asks rows their marker, as on a database a build of this
+// release made: its bound is null, and it answers 0 with no read of events that runs. Where an
+// announcement precedes the migration, it still answers the newest event created before that
+// announcement.
+//
+// The database holds catchUpWindowEvents events of one issue and an announcement made after the
+// migration, as every database a build of this release made holds. Under each plan-cache mode the
+// read is explained with ANALYZE and BUFFERS, and every node of its plan that reads events must be
+// one that never ran; the read must answer 0. Then the release before is announced an hour before
+// the migration was applied, and one event is dated before that announcement and one after it,
+// each appended after the rest: the read must answer the one dated before, which is the newest
+// event created before the announcement and not the newest event.
+//
+// Its control is the read as main has it, which tests the null bound against each event: it walks
+// events_pkey backward from the newest event, drops every one, and the row fails naming that read.
+func TestTheCatchUpWindowReadsNoEventWithoutAnAnnouncement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{what: "store project CUW and its issue", sql: `
+			insert into projects (key, name, default_assignee) values ('CUW', 'Catch-up window', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CUW-1', 'CUW', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`},
+		{what: "append the issue's events", sql: `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'CUW-1', g, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('n', g), false
+			from generate_series(1, $1::int) g`, args: []any{catchUpWindowEvents}},
+		{what: "announce this build after the migration", sql: `insert into server_build_announcements (commit) values ($1)`,
+			args: []any{catchUpCommit}},
+		{what: "analyze the tables the read plans over", sql: `analyze events, server_build_announcements, schema_migrations`},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+
+	statement := explaintest.Statement{SQL: catchUpWindowOpens, Args: []any{askNodeMigration}}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+		var planned, ran []string
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "events" {
+				continue
+			}
+			read := fmt.Sprintf("%s ran %.0f time(s), %.0f row(s) and %.0f removed by its filter each, %.0f shared buffers hit and %.0f read",
+				node, node.Loops, node.Rows, node.RowsRemovedByFilter, node.SharedHitBlocks, node.SharedReadBlocks)
+			planned = append(planned, read)
+			if node.Loops > 0 {
+				ran = append(ran, read)
+			}
+		}
+		if len(ran) > 0 {
+			t.Errorf("the window's read under %s, with no announcement before migration %d, reads events:\n  %s\nplan:\n%s",
+				mode, askNodeMigration, strings.Join(ran, "\n  "), explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "text"))
+		} else {
+			t.Logf("the window's read under %s, with no announcement before migration %d, plans %d read(s) of events and runs none:\n  %s",
+				mode, askNodeMigration, len(planned), strings.Join(planned, "\n  "))
+		}
+	}
+	var opens int64
+	if err := database.Pool.QueryRow(ctx, catchUpWindowOpens, askNodeMigration).Scan(&opens); err != nil {
+		t.Fatalf("read where the window opens: %v", err)
+	}
+	if opens != 0 {
+		t.Errorf("the window opens at event %d with no announcement before migration %d, want 0", opens, askNodeMigration)
+	}
+
+	var before, after int64
+	if err := database.Pool.QueryRow(ctx, `
+		with announced as (
+			insert into server_build_announcements (commit, announced_at)
+			select $2, m.applied_at - interval '1 hour' from schema_migrations m where m.version = $1
+			returning announced_at
+		), earlier as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'CUW-1', $3::int + 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{"dated":"before"}', false,
+			       announced.announced_at - interval '1 minute'
+			from announced
+			returning id
+		)
+		select id from earlier
+	`, askNodeMigration, previousReleaseCommit, catchUpWindowEvents).Scan(&before); err != nil {
+		t.Fatalf("announce the release before ahead of migration %d with an event dated before it: %v", askNodeMigration, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'CUW-1', $1::int + 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{"dated":"after"}', false,
+		       a.announced_at + interval '1 minute'
+		from server_build_announcements a where a.commit = $2
+		returning id
+	`, catchUpWindowEvents, previousReleaseCommit).Scan(&after); err != nil {
+		t.Fatalf("append an event dated after the release before's announcement: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, catchUpWindowOpens, askNodeMigration).Scan(&opens); err != nil {
+		t.Fatalf("read where the window opens after the announcement: %v", err)
+	}
+	if opens != before {
+		t.Errorf("with the release before announced ahead of migration %d the window opens at event %d, want %d, the newest event dated before that announcement (event %d is newer and dated after it)",
+			askNodeMigration, opens, before, after)
 	}
 }
 

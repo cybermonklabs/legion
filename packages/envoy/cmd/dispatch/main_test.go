@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -1877,7 +1878,7 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
 // processes kept about a tenth of a core busy (41 CPU-s over 376 s, 4 CPUs, build pod). go test's
 // default, GOMAXPROCS, is four on CI's runner; eight lets the tests that start no process run
-// beside the ones that hold the four process slots (dispatchSlots).
+// beside the ones that hold the process slots (dispatchSlots, at most testlimits.MaxProcessesAtOnce).
 //
 // The memory build sets it to zero, which keeps go test's default (parallelism_memory_test.go):
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
@@ -1885,12 +1886,15 @@ var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and
-// makes Open's template under storetest.MainEager, before running the tests, so no test pays for
-// the template. Only TestMain makes a server of a copy a test starts: without it, such a copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds and
+// resolves Open's template under storetest.RunProcesses before running the tests, so no test
+// pays for the template. RunProcesses takes the binary's slots of the test connection budget for
+// its tests and for up to testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
+// testlimits.FewestProcesses, and sizes dispatchSlots at the processes the take allows, before any
+// test reads it. Only TestMain makes a server of a copy a test starts: without it, such a copy
+// runs the tests, each of which starts copies that run them again. dispatchCopy refuses to start
+// a copy in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in
+// such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1904,7 +1908,10 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m)
+		code := storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
+			dispatchSlots = newProcessSlots(processes)
+			return m.Run()
+		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

@@ -1306,7 +1306,8 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
 // else, in the caller's transaction: it is to an item what WriteDocumentWindows is to a
 // document. Two callers run it: the block-index tick's window arm, for an item whose text was
-// written, and the seed, which writes each item's windows with the item (cmd/dispatch-seed). It
+// written, and the seed, which writes each ask's and each message's windows with the item
+// (cmd/dispatch-seed; its comments' go through QueueWindows, the same statement planned). It
 // takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
 // under it the text the item's blocks were split from - its stored body and its issue's title
 // in one statement, or an ask's parts (AskParts, itemWindowText) - pairs it with the item's
@@ -1316,11 +1317,12 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // reference: the index of this item's blocks stands, and only its windows are missing, so
 // everything it reads is read before it holds a transaction id.
 //
-// It is the one writer of an item's windows, and the delete of a post is the one other remover
-// of them (TombstoneItem). An index of the item's blocks records the blocks and leaves the
-// windows that stand for them to this arm (ItemIndexing.Queue), so every set of windows an item
-// holds was written here: with the item for a seeded one, and one reconciliation tick behind the
-// write of its text otherwise.
+// It is the one writer of an item's windows, with QueueWindows, which queues its statement, and
+// the delete of a post is the one other remover of them (TombstoneItem). An index of the item's
+// blocks records the blocks and leaves the windows that stand for them to this arm
+// (ItemIndexing.Queue), so every set of windows an item holds was written here or queued there:
+// with the item for a seeded one, and one reconciliation tick behind the write of its text
+// otherwise.
 //
 // It reports whether it wrote them. An item gone since it was listed is no longer anyone's to
 // window. An item whose stored text no longer splits into the blocks the index holds - a parser
@@ -1352,6 +1354,34 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		itemblocks.Windows(windowContext, itemWindowBlocks(blocks, ids)), clearItemWindowsOwed(tables, itemID))
 }
 
+// QueueWindows queues, on a write phase's batch, the one statement WriteItemWindows sends for the
+// item of this index, once the index's own statements have run: the windows of the blocks the
+// index leaves current, under windowContext, the text WriteItemWindows reads beside them
+// (itemWindowText) - the title of the item's issue for a comment or a message, empty for one on no
+// issue, and the question for an ask - with the stamp and the clear of the item's marker that
+// statement makes (clearItemWindowsOwed, windowsStatement). It is for a writer that wrote the
+// item's text and planned this index in its own transaction, so holds what WriteItemWindows would
+// read back: the seed, which writes each of its comments' windows with the comment
+// (cmd/dispatch-seed's writeComments), a batch of them in one round trip where WriteItemWindows
+// costs each comment five.
+//
+// The blocks are the plan's rather than a read of the rows: the ones it writes and the ones it
+// keeps, in body order, each with the id, the type and the text it records, which are what
+// currentItemBlockIDs and itemblocks.Split read off the item once Queue's statements have run, so
+// the windows are the ones WriteItemWindows would write then. It reads nothing and takes no lock:
+// the caller holds the item's owner lock, as every writer of the item does (LockItemOwner), and
+// queues this after the index (Queue), which sets the marker this clears.
+func (i ItemIndexing) QueueWindows(b *store.WriteBatch, windowContext string) error {
+	blocks := make([]itemblocks.WindowBlock, len(i.written)+len(i.kept))
+	for _, rows := range [][]itemBlockRow{i.written, i.kept} {
+		for _, row := range rows {
+			blocks[row.position] = itemblocks.WindowBlock{ID: row.id, Type: row.nodeType, Text: row.text}
+		}
+	}
+	return queueWindows(b, i.kind.WindowKind(), i.kind.WindowOwnerKey(i.itemID),
+		itemblocks.Windows(windowContext, blocks), clearItemWindowsOwed(i.tables, i.itemID))
+}
+
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context
 // they are embedded under, read as the item's own index reads the text (IndexItem,
 // PlanAskParts): a comment's or a message's body under its issue's title, so a reader
@@ -1364,11 +1394,12 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 //
 // A comment's and a message's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment, message and ask write now that no write of
-// the text writes its own windows, and the seed pays it per item. Neither read takes a row
-// lock, which would give the transaction a transaction id to hold through everything it then
-// reads and plans: the caller holds the item's owner lock, which every writer of the item takes
-// (WriteItemWindows, LockItemOwner), and the reads come in the statements after it, so each
-// sees what the lock's previous holder committed.
+// the text writes its own windows, and the seed pays it per ask and message (its comments'
+// windows it plans, QueueWindows). Neither read takes a row lock, which would give the
+// transaction a transaction id to hold through everything it then reads and plans: the caller
+// holds the item's owner lock, which every writer of the item takes (WriteItemWindows,
+// LockItemOwner), and the reads come in the statements after it, so each sees what the lock's
+// previous holder committed.
 //
 // main read the comment's or message's row `for no key update` here, which held it against
 // every writer of that row, one holding no owner lock included. This read holds it against the

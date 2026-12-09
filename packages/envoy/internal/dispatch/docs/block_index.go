@@ -220,7 +220,8 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
 		// stated gone, and another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
-		// it owe the object pass (readEventsAfterCursor).
+		// it owe the object pass (readEventsAfterCursor). The object pass logs a line of its own
+		// with its time, also when it wrote nothing (writeObjectNodesAnotherBuildWrote).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,

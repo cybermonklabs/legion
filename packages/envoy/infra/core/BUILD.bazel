@@ -80,6 +80,7 @@ go_test(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",

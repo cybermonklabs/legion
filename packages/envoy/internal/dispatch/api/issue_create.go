@@ -565,7 +565,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// index's projection rows name the spec's node. The node write and the issue's row go to the
 	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
 	// a message's node and row: the node write adds no round trip while the create holds its
-	// transaction id, which the xid window tests count.
+	// transaction id, which the xid window tests count. The nodes stand before the rows, so the
+	// trigger of each row's insert finds its node and queues nothing in object_nodes_owed (migration
+	// 20261208100000), the queue the object pass reads.
 	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),

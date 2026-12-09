@@ -475,10 +475,13 @@ func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence bloc
 // objectPassBatches bounds the batches one tick's object pass writes across the four kinds, so a
 // first deploy's whole backlog never holds the block-index lease in one tick: a pass that stops
 // with rows left leaves its debt and makes the tick full, and the next one runs blockIndexStep
-// later. At the backfill's batch size of 200 it writes the nodes of up to 800 rows a tick. Rows no
-// pass can write - a refused party, a node held in another project, live or gone - spend none of
-// it and open no transaction: each pass leaves them before it writes a batch, and reads them
-// again, two index reads for each 200 of them (graphcensus's writeObjectKind).
+// later. At the backfill's batch size of 200 it writes the nodes of up to 800 rows a tick. Rows the
+// pass reads and cannot write - a refused party, or a node held in another project, gone or, for a
+// removable document, made live for another row - spend none of it and open no transaction: each
+// pass leaves them before it writes a batch, and reads them again, two index reads for each 200 of
+// them (graphcensus's writeObjectKind). It also bounds, apart from those, the batches of queued
+// issues and documents that owe nothing whose queue rows the pass deletes a tick (graphcensus's
+// clearObjectKind): up to 800 of the rows a first deploy queues.
 const objectPassBatches = 4
 
 // orphanedNodesSwept bounds the orphaned document nodes one tick states gone, each in a
@@ -492,9 +495,10 @@ const orphanedNodesSwept = 20
 // long has passed since the process's last pass finished (Service.objectPassFinished). A
 // conversation's file that a build before this one uploads appends no event, so no event a tick
 // reads names it: while that build serves, every tick owes the pass, and once none does, the file
-// waits for its node this long and one tick at most. A pass with nothing to write reads the four
-// tables whole, 97 to 190 ms at production's row counts, so each process spends that once in this
-// interval while this build serves alone, and on every tick while another build serves.
+// waits for its node this long and one tick at most. A pass with nothing to write reads the asks
+// and the messages whole, and of the issues and the documents only object_nodes_owed, which then
+// holds no row (graphcensus's queuing), so each process spends that once in this interval while
+// this build serves alone, and on every tick while another build serves.
 const objectPassInterval = 10 * time.Minute
 
 // objectPassDebt is what a block-index tick owes of the object pass (readEventsAfterCursor): owed
@@ -529,8 +533,11 @@ type objectPassDebt struct {
 // the document states it (api's removeArtifact), under the removal's own event, and nothing beneath
 // it, so the store keeps every statement it held and the history of a removed document is one
 // whichever build served the removal; a node whose row a create of this build commits meanwhile is
-// left, since the sweep reads under its lock of the node whether a row stands. The lenses on such a
-// document are stale, and the stale sweep below takes them gone.
+// left, since the sweep reads under its lock of the node whether a row stands. The sweep reads
+// only the addresses document_nodes_owed holds, which a trigger on artifacts owes it for each
+// delete of an issue's document whichever build sends it and this build's own removal clears in
+// its transaction (graphcensus's OrphanedDocumentNodes), so with nothing owed it reads one empty
+// table. The lenses on such a document are stale, and the stale sweep below takes them gone.
 //
 // Then, in one transaction of its own, it states gone every lens whose recorded row no longer
 // stands at its document's address, each with its whole part_of subtree (graphcensus's
@@ -551,12 +558,20 @@ type objectPassDebt struct {
 // finishes clears, so no row is left without its node, no node without its row and no stale lens
 // live. A node the sweep leaves is logged with the reason.
 //
+// It logs each pass it runs as a line of its own, `dispatch: block index object pass`, also when
+// the pass wrote nothing: seconds=, the pass's time from WriteOwedObjectNodes through the stale
+// sweep, and the rows each step wrote, object_nodes=, cleared= (the queue rows of issues and
+// documents that owed nothing it deleted), orphans_gone= and stale_lenses_gone=, with more=,
+// whether it stopped with work left. So the time of a pass at a server's start is read from that
+// server's own log; a tick that runs no pass logs no such line.
+//
 // The pass and the sweep stay for good: a rollback to any earlier release, and a write an older
 // build makes in any later roll, still reach them.
 func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *BlockIndexTick, debt objectPassDebt) (more bool, err error) {
 	if !debt.owed {
 		return false, nil
 	}
+	started := time.Now()
 	pass, passErr := graphcensus.WriteOwedObjectNodes(ctx, s.store, objectPassBatches)
 	tick.ObjectNodes = int(pass.Rows)
 	more = pass.More
@@ -584,6 +599,9 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 	} else {
 		tick.StaleLensesGone = staleLensesGone
 	}
+	s.log().Info("dispatch: block index object pass", "seconds", time.Since(started).Seconds(),
+		"object_nodes", tick.ObjectNodes, "cleared", pass.Cleared, "orphans_gone", tick.OrphansGone,
+		"stale_lenses_gone", tick.StaleLensesGone, "more", more)
 	switch err := errors.Join(failed...); {
 	case err != nil:
 		return more, fmt.Errorf("write the nodes of the rows another build wrote: %w", err)

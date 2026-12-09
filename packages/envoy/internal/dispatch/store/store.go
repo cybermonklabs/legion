@@ -117,6 +117,16 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	return open(ctx, databaseURL, productionPoolSizes)
 }
 
+// OpenSized is Open with a caller-selected shared pool limit; every separate pool keeps
+// production's size. Like Open, it refuses a DSN's pool_max_conns rather than silently overriding
+// it, installs the store's tracers, and verifies the database is reachable. Minimum connection
+// counts cannot exceed the selected limit.
+func OpenSized(ctx context.Context, databaseURL string, maxConns int32) (*Store, error) {
+	sizes := productionPoolSizes
+	sizes.Shared = maxConns
+	return open(ctx, databaseURL, sizes)
+}
+
 // OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
 // pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
 // starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
@@ -141,14 +151,16 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code. Remove the parameter",
+			poolSizeParam, sizes.Shared)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
 	config.MaxConns = sizes.Shared
+	config.MinConns = min(config.MinConns, config.MaxConns)
+	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

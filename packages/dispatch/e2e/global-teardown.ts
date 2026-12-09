@@ -24,7 +24,7 @@
  *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6896-6915),
  *  and a manifest left behind would name the stopped stacks' ports and databases. */
 import { stopStacks } from "./harness-pool";
-import { stacksVariable } from "./harness-ports";
+import { stacksVariable } from "./harness-stack";
 import { runPassed } from "./run-outcome";
 
 export default async function globalTeardown(): Promise<void> {

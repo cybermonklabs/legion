@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // largeArgumentRows is each way a store write passes a large argument, as a statement that takes
@@ -40,34 +42,52 @@ var largeArgumentRows = []struct {
 // pool's tracer fails here.
 func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 	// Not parallel: it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
-	for _, row := range largeArgumentRows {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool, err := openTestStore(t).Pool.healthPool()
-			if err != nil {
-				t.Fatalf("open the health probe's pool: %v", err)
-			}
-			if size := pool.Config().MaxConns; size != 1 {
-				t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
-			}
-			// The connection is dialled and the statement prepared before the first
-			// measurement, so neither counts as growth.
-			if err := runStatement(ctx, pool, row.batched, row.statement, "a", row.argument("b"), 0); err != nil {
-				t.Fatalf("run the statement with small arguments: %v", err)
-			}
-			made := pool.Stat().NewConnsCount()
+	for _, constructor := range []struct {
+		name string
+		open func(context.Context, string) (*Store, error)
+	}{
+		{"ordinary", Open},
+		{"sized", func(ctx context.Context, databaseURL string) (*Store, error) {
+			return OpenSized(ctx, databaseURL, 2)
+		}},
+	} {
+		t.Run(constructor.name, func(t *testing.T) {
+			for _, row := range largeArgumentRows {
+				t.Run(row.name, func(t *testing.T) {
+					ctx := context.Background()
+					admin := adminDatabaseURL(t)
+					database, err := constructor.open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
+					if err != nil {
+						t.Fatalf("open the store: %v", err)
+					}
+					defer database.Pool.Close()
+					pool, err := database.Pool.healthPool()
+					if err != nil {
+						t.Fatalf("open the health probe's pool: %v", err)
+					}
+					if size := pool.Config().MaxConns; size != 1 {
+						t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
+					}
+					// The connection is dialled and the statement prepared before the first
+					// measurement, so neither counts as growth.
+					if err := runStatement(ctx, pool, row.batched, row.statement, "a", row.argument("b"), 0); err != nil {
+						t.Fatalf("run the statement with small arguments: %v", err)
+					}
+					made := pool.Stat().NewConnsCount()
 
-			before := liveHeap()
-			runWithLargeArgument(ctx, t, pool, row.batched, row.statement, row.argument)
-			after := liveHeap()
+					before := liveHeap()
+					runWithLargeArgument(ctx, t, pool, row.batched, row.statement, row.argument)
+					after := liveHeap()
 
-			if stat := pool.Stat(); stat.IdleConns() != 1 || stat.NewConnsCount() != made {
-				t.Fatalf("after the release the pool holds %d idle connections and made %d new ones, want its one connection kept",
-					stat.IdleConns(), stat.NewConnsCount()-made)
-			}
-			if grown := int64(after) - int64(before); grown > 2<<20 {
-				t.Fatalf("the live heap is %.1f MiB above its level before the statement once its connection is back in the pool, want within 2 MiB",
-					float64(grown)/(1<<20))
+					if stat := pool.Stat(); stat.IdleConns() != 1 || stat.NewConnsCount() != made {
+						t.Fatalf("after the release the pool holds %d idle connections and made %d new ones, want its one connection kept",
+							stat.IdleConns(), stat.NewConnsCount()-made)
+					}
+					if grown := int64(after) - int64(before); grown > 2<<20 {
+						t.Fatalf("the live heap is %.1f MiB above its level before the statement once its connection is back in the pool, want within 2 MiB",
+							float64(grown)/(1<<20))
+					}
+				})
 			}
 		})
 	}

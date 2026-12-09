@@ -9,23 +9,33 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
 var uuidV4Pattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // TestSeedAtTheCiCounts seeds databases from resolved counts files (--counts) and holds every
-// promise of the shape seeder: row counts, live document text through docs.Service, the subjects
-// file, the empty shape, flag and filled-database refusals, repeatability across two databases,
-// and variable block-ask counts.
+// promise of the shape seeder: each kind of the shape counted by SQL against the counts, the
+// documents read back through docs.Service, the subjects file, the empty shape, flag and
+// filled-database refusals, repeatability across two databases, and the owed work. The two seeds
+// of testdata/counts-ci.json and a third of a variant of it (five block asks on A, and a copy of
+// two documents whose blocks are all its largest's) run at once, each on a database of its own.
 func TestSeedAtTheCiCounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -36,17 +46,37 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", ciPath, err)
 	}
+	variant := ciCounts
+	variant.SubjectIssue.BlockAsks = 5
+	variant.InboxOpenAsks += variant.SubjectIssue.BlockAsks - ciCounts.SubjectIssue.BlockAsks
+	variant.Copies.MostComments.Documents = 2
+	variant.Copies.MostComments.DocumentBlocks = variant.Copies.MostComments.LargestDocumentBlocks
 
-	first, second := storetest.Open(t), storetest.Open(t)
+	first, second, third := storetest.Open(t), storetest.Open(t), storetest.Open(t)
 	subjectsFirst := filepath.Join(t.TempDir(), "subjects-first.json")
 	subjectsSecond := filepath.Join(t.TempDir(), "subjects-second.json")
-
-	if err := seedCounts(ctx, first, ciCounts, subjectsFirst, io.Discard); err != nil {
-		t.Fatalf("seed first ci database: %v", err)
+	subjectsThird := filepath.Join(t.TempDir(), "subjects-third.json")
+	seeds := []struct {
+		database *store.Store
+		shape    string
+		counts   ShapeCounts
+		subjects string
+	}{{first, "ci", ciCounts, subjectsFirst}, {second, "ci", ciCounts, subjectsSecond}, {third, "", variant, subjectsThird}}
+	failures := make([]error, len(seeds))
+	started := time.Now()
+	var seeding sync.WaitGroup
+	for index, each := range seeds {
+		seeding.Go(func() {
+			failures[index] = seedCounts(ctx, each.database, each.shape, each.counts, each.subjects, io.Discard)
+		})
 	}
-	if err := seedCounts(ctx, second, ciCounts, subjectsSecond, io.Discard); err != nil {
-		t.Fatalf("seed second ci database: %v", err)
+	seeding.Wait()
+	for index, failure := range failures {
+		if failure != nil {
+			t.Fatalf("seed %d of %d: %v", index+1, len(seeds), failure)
+		}
 	}
+	t.Logf("three seeds of the ci counts at once in %s", time.Since(started).Round(time.Millisecond))
 
 	rawSubjects, err := os.ReadFile(subjectsFirst)
 	if err != nil {
@@ -56,142 +86,110 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 	if err := json.Unmarshal(rawSubjects, &subj); err != nil {
 		t.Fatalf("decode subjects file: %v", err)
 	}
+	count := func(t *testing.T, database *store.Store, query string, args ...any) int {
+		t.Helper()
+		var value int
+		if err := database.Pool.QueryRow(ctx, query, args...).Scan(&value); err != nil {
+			t.Fatalf("%s: %v", strings.Join(strings.Fields(query), " "), err)
+		}
+		return value
+	}
+	want := func(t *testing.T, kind string, found, wanted int) {
+		t.Helper()
+		if found != wanted {
+			t.Errorf("%s: wanted %d, found %d", kind, wanted, found)
+		}
+	}
 
 	t.Run("writes each count of the ci shape", func(t *testing.T) {
-		var projectIssues int
-		if err := first.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1`, subj.Project).Scan(&projectIssues); err != nil {
-			t.Fatalf("count issues of %s: %v", subj.Project, err)
-		}
-		if projectIssues != ciCounts.ProjectIssues {
-			t.Errorf("issues of %s = %d, want %d", subj.Project, projectIssues, ciCounts.ProjectIssues)
-		}
-
-		var markerIssues int
-		if err := first.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1`, subj.MarkerProject).Scan(&markerIssues); err != nil {
-			t.Fatalf("count issues of marker project %s: %v", subj.MarkerProject, err)
-		}
-		if markerIssues != 1 {
-			t.Errorf("issues of marker project %s = %d, want 1", subj.MarkerProject, markerIssues)
-		}
-
-		var comments int
-		if err := first.Pool.QueryRow(ctx, `select count(*) from comments where issue_key = $1`, subj.SubjectIssue).Scan(&comments); err != nil {
-			t.Fatalf("count comments on %s: %v", subj.SubjectIssue, err)
-		}
-		if comments != ciCounts.SubjectIssue.Comments {
-			t.Errorf("comments on %s = %d, want %d", subj.SubjectIssue, comments, ciCounts.SubjectIssue.Comments)
-		}
+		want(t, "comments on "+subj.SubjectIssue, count(t, first, `select count(*) from comments where issue_key = $1`, subj.SubjectIssue),
+			ciCounts.SubjectIssue.Comments)
 
 		// Comments with a `#` candidate follow question-map-load's commentBody rule:
 		// `candidates` comments hold a `#` token, and the even half of them name a block ask of
 		// A's spec and are indexed into `refs` by the server's reference reader.
-		var candidateBodies int
-		if err := first.Pool.QueryRow(ctx, `
+		want(t, "comments with a # candidate on "+subj.SubjectIssue, count(t, first, `
 			select count(*) from comments where issue_key = $1 and body ~ '(^|[[:space:]])#[A-Za-z0-9_-]+'
-		`, subj.SubjectIssue).Scan(&candidateBodies); err != nil {
-			t.Fatalf("count candidate comments on %s: %v", subj.SubjectIssue, err)
-		}
-		if candidateBodies != ciCounts.SubjectIssue.Candidates {
-			t.Errorf("comments with a # candidate on %s = %d, want %d", subj.SubjectIssue, candidateBodies, ciCounts.SubjectIssue.Candidates)
-		}
-
-		var indexedRefs int
-		if err := first.Pool.QueryRow(ctx, `
+		`, subj.SubjectIssue), ciCounts.SubjectIssue.Candidates)
+		want(t, "comments with indexed block-ask refs on "+subj.SubjectIssue, count(t, first, `
 			select count(distinct r.from_id)
 			from refs r
 			join comments c on c.id::text = r.from_id
 			join asks a on a.id::text = r.to_id
-			where r.from_kind = 'comment'
-			  and r.to_kind = 'ask'
-			  and c.issue_key = $1
-			  and a.block_artifact_id = $2::uuid
-		`, subj.SubjectIssue, subj.SpecArtifactID).Scan(&indexedRefs); err != nil {
-			t.Fatalf("count indexed # candidate refs on %s: %v", subj.SubjectIssue, err)
-		}
-		wantResolved := (ciCounts.SubjectIssue.Candidates + 1) / 2
-		if indexedRefs != wantResolved {
-			t.Errorf("comments with indexed block-ask refs on %s = %d, want %d", subj.SubjectIssue, indexedRefs, wantResolved)
-		}
+			where r.from_kind = 'comment' and r.to_kind = 'ask' and c.issue_key = $1 and a.block_artifact_id = $2::uuid
+		`, subj.SubjectIssue, subj.SpecArtifactID), (ciCounts.SubjectIssue.Candidates+1)/2)
 
 		// One comment holds solely the GitHub issue URL so the issue page renders a GitHub card.
-		var cardComments int
-		if err := first.Pool.QueryRow(ctx, `
+		want(t, "GitHub card comments on "+subj.SubjectIssue, count(t, first, `
 			select count(*) from comments where issue_key = $1 and body = $2
-		`, subj.SubjectIssue, subj.GitHubCardURL).Scan(&cardComments); err != nil {
-			t.Fatalf("count GitHub card comments on %s: %v", subj.SubjectIssue, err)
-		}
-		if cardComments != 1 {
-			t.Errorf("GitHub card comments on %s = %d, want 1", subj.SubjectIssue, cardComments)
-		}
+		`, subj.SubjectIssue, subj.GitHubCardURL), 1)
 
 		// The second comment that holds no candidate cites P's third issue, so the issue page reads
 		// that issue's summary as it loads; no comment of A cites B, so the measure's
 		// comment.created, which cites B, adds a reference the page did not hold.
 		companion := shapeProjectKey + "-3"
-		var companionComments, companionRefs, secondRefs int
-		if err := first.Pool.QueryRow(ctx, `
-			select (select count(*) from comments where issue_key = $1 and body ~ ('\m' || $2 || '\M')),
-			       (select count(distinct r.from_id) from refs r join comments c on c.id::text = r.from_id
-			        where r.from_kind = 'comment' and r.to_kind = 'issue' and r.to_id = $2 and c.issue_key = $1),
-			       (select count(*) from refs r join comments c on c.id::text = r.from_id
-			        where r.from_kind = 'comment' and r.to_kind = 'issue' and r.to_id = $3 and c.issue_key = $1)
-		`, subj.SubjectIssue, companion, subj.SecondIssue).Scan(&companionComments, &companionRefs, &secondRefs); err != nil {
-			t.Fatalf("count the comments on %s that cite %s and %s: %v", subj.SubjectIssue, companion, subj.SecondIssue, err)
-		}
-		if companionComments != 1 || companionRefs != 1 {
-			t.Errorf("comments on %s citing %s = %d, indexed as a reference to it = %d, want 1 and 1", subj.SubjectIssue, companion, companionComments, companionRefs)
-		}
-		if secondRefs != 0 {
-			t.Errorf("references from comments on %s to %s = %d, want 0", subj.SubjectIssue, subj.SecondIssue, secondRefs)
-		}
+		want(t, "comments on "+subj.SubjectIssue+" citing "+companion, count(t, first, `
+			select count(*) from comments where issue_key = $1 and body ~ ('\m' || $2 || '\M')
+		`, subj.SubjectIssue, companion), 1)
+		want(t, "comments on "+subj.SubjectIssue+" indexed as a reference to "+companion, count(t, first, `
+			select count(distinct r.from_id) from refs r join comments c on c.id::text = r.from_id
+			where r.from_kind = 'comment' and r.to_kind = 'issue' and r.to_id = $2 and c.issue_key = $1
+		`, subj.SubjectIssue, companion), 1)
+		want(t, "references from comments on "+subj.SubjectIssue+" to "+subj.SecondIssue, count(t, first, `
+			select count(*) from refs r join comments c on c.id::text = r.from_id
+			where r.from_kind = 'comment' and r.to_kind = 'issue' and r.to_id = $2 and c.issue_key = $1
+		`, subj.SubjectIssue, subj.SecondIssue), 0)
 
-		var regularAsks, blockAsks int
-		if err := first.Pool.QueryRow(ctx, `
-			select count(*) filter (where block_id is null),
-			       count(*) filter (where block_id is not null)
-			from asks
-			where issue_key = $1 and state = 'open'
-		`, subj.SubjectIssue).Scan(&regularAsks, &blockAsks); err != nil {
-			t.Fatalf("count asks on %s: %v", subj.SubjectIssue, err)
-		}
-		if regularAsks != ciCounts.SubjectIssue.Asks {
-			t.Errorf("open regular asks on %s = %d, want %d", subj.SubjectIssue, regularAsks, ciCounts.SubjectIssue.Asks)
-		}
-		if blockAsks != ciCounts.SubjectIssue.BlockAsks {
-			t.Errorf("open block asks on %s = %d, want %d", subj.SubjectIssue, blockAsks, ciCounts.SubjectIssue.BlockAsks)
-		}
+		want(t, "open regular asks on "+subj.SubjectIssue, count(t, first, `
+			select count(*) from asks where issue_key = $1 and state = 'open' and block_id is null
+		`, subj.SubjectIssue), ciCounts.SubjectIssue.Asks)
+		want(t, "open block asks on "+subj.SubjectIssue, count(t, first, `
+			select count(*) from asks where issue_key = $1 and state = 'open' and block_id is not null
+		`, subj.SubjectIssue), ciCounts.SubjectIssue.BlockAsks)
+	})
 
-		var inboxOpenAsks, readerWaiting int
-		if err := first.Pool.QueryRow(ctx, `
-			select count(*),
-			       count(*) filter (where coalesce(a.asked_of, i.assignee, p.default_assignee) = $1)
-			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			join projects p on p.key = coalesce(i.project_key, ar.project_key)
-			where a.state = 'open' and (i.key is null or i.closed_at is null)
-		`, subj.Reader).Scan(&inboxOpenAsks, &readerWaiting); err != nil {
-			t.Fatalf("count inbox open asks: %v", err)
+	t.Run("every removable document has its own upload create and caused node state", func(t *testing.T) {
+		rows, err := first.Pool.Query(ctx, `
+			select a.ref_key,
+			       (select count(*) from events e where e.issue_key = a.issue_key
+			          and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = a.id::text),
+			       coalesce((
+			         select t.source_event <> $5 and t.to_kind = $4 and t.to_id = $1 and t.asserted
+			                and e.issue_key = a.issue_key and e.type = 'artifact.created'
+			                and e.payload->'artifact'->>'id' = a.id::text
+			                and exists (select 1 from graph_nodes n where n.kind = $2 and n.id = a.ref_key
+			                              and n.state = $1 and n.source_event = e.id)
+			         from graph_tuples t left join events e on e.id = t.source_event
+			         where t.from_kind = $2 and t.from_id = a.ref_key and t.kind = $3
+			         order by t.seq desc limit 1), false)
+			from artifacts a
+			where a.issue_key is not null and not a.is_primary and a.role is null and a.kind = 'doc'
+			order by a.ref_key
+		`, graphstore.StateLive, graphstore.KindArtifact, graphstore.AttributeState, graphstore.KindValue, graphstore.NoEvent)
+		if err != nil {
+			t.Fatalf("read the removable documents' create events and newest node states: %v", err)
 		}
-		if inboxOpenAsks != ciCounts.InboxOpenAsks {
-			t.Errorf("inbox open asks = %d, want %d", inboxOpenAsks, ciCounts.InboxOpenAsks)
+		var key string
+		var creates int
+		var caused bool
+		documents := 0
+		if _, err := pgx.ForEachRow(rows, []any{&key, &creates, &caused}, func() error {
+			documents++
+			want(t, key+"'s artifact.created events naming its id", creates, 1)
+			if !caused {
+				t.Errorf("%s's newest node state is not live under its own artifact.created (or is missing or at the sentinel)", key)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the removable documents: %v", err)
 		}
-		if readerWaiting != ciCounts.ReaderWaitingAsks {
-			t.Errorf("open asks waiting on %s = %d, want %d", subj.Reader, readerWaiting, ciCounts.ReaderWaitingAsks)
+		// A copy's first three documents are its spec, its Verification document and its plan, and
+		// every other is removable; no other issue of the shape holds a removable document.
+		wanted := 0
+		for _, copy := range ciCounts.Copies.each() {
+			wanted += max(copy.counts.Documents-3, 0)
 		}
-
-		// Every seeded event is already published and no background work remains owed.
-		var unpublished int
-		if err := first.Pool.QueryRow(ctx, `select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
-		}
-		if unpublished != 0 {
-			t.Errorf("unpublished events = %d, want 0", unpublished)
-		}
-		assertNoOwedWork(t, first, staleExcerptCounts)
-		assertEventCountersMatch(t, first)
-		assertEveryAskHasItsOpeningEvent(t, first)
-		assertSearchTableHoldsEveryItem(t, first)
+		want(t, "removable documents checked", documents, wanted)
 	})
 
 	t.Run("the subject issue's spec reads back whole through the document service", func(t *testing.T) {
@@ -205,106 +203,482 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TextWithAsks(%s): %v", subj.SpecArtifactID, err)
 		}
-		if len(got.Markdown) != ciCounts.SubjectIssue.SpecBytes {
-			t.Errorf("len(spec markdown) = %d, want %d", len(got.Markdown), ciCounts.SubjectIssue.SpecBytes)
+		want(t, "bytes of the spec's markdown", len(got.Markdown), ciCounts.SubjectIssue.SpecBytes)
+		want(t, "asks of the spec", len(got.Asks), ciCounts.SubjectIssue.BlockAsks)
+	})
+
+	t.Run("writes each project of the shape with its issues and open issues", func(t *testing.T) {
+		wanted := []ShapeProject{{Key: shapeProjectKey, Issues: ciCounts.ProjectIssues, OpenIssues: ciCounts.ProjectOpenIssues}}
+		for index, other := range ciCounts.OtherProjects {
+			wanted = append(wanted, ShapeProject{Key: fmt.Sprintf("%s%d", shapeProjectKey, index+2), Issues: other.Issues, OpenIssues: other.OpenIssues})
 		}
-		if len(got.Asks) != ciCounts.SubjectIssue.BlockAsks {
-			t.Errorf("len(spec asks) = %d, want %d", len(got.Asks), ciCounts.SubjectIssue.BlockAsks)
+		wanted = append(wanted, ShapeProject{Key: shapeMarkerKey, Issues: 1, OpenIssues: 1})
+		rows, err := first.Pool.Query(ctx, `
+			select p.key, count(i.key)::int, (count(i.key) filter (where i.status <> 'done'))::int,
+			       coalesce(max(i.number) filter (where i.status <> 'done'), 0),
+			       coalesce(min(i.number) filter (where i.status = 'done'), 0),
+			       (count(i.key) filter (where (i.status = 'done') <> (i.closed_at is not null)))::int
+			from projects p left join issues i on i.project_key = p.key
+			group by p.key
+		`)
+		if err != nil {
+			t.Fatalf("count each project's issues: %v", err)
+		}
+		type held struct{ issues, open, lastOpen, firstDone, misclosed int }
+		found := map[string]held{}
+		var key string
+		var each held
+		if _, err := pgx.ForEachRow(rows, []any{&key, &each.issues, &each.open, &each.lastOpen, &each.firstDone, &each.misclosed}, func() error {
+			found[key] = each
+			return nil
+		}); err != nil {
+			t.Fatalf("count each project's issues: %v", err)
+		}
+		for _, project := range wanted {
+			got, ok := found[project.Key]
+			if !ok {
+				t.Errorf("project %s: wanted %d issues, %d open; the database holds no such project", project.Key, project.Issues, project.OpenIssues)
+				continue
+			}
+			want(t, "issues of "+project.Key, got.issues, project.Issues)
+			want(t, "open issues of "+project.Key, got.open, project.OpenIssues)
+			// The open issues are the project's first by number.
+			want(t, "the highest number of an open issue of "+project.Key, got.lastOpen, project.OpenIssues)
+			if project.OpenIssues < project.Issues {
+				want(t, "the lowest number of a done issue of "+project.Key, got.firstDone, project.OpenIssues+1)
+			}
+			want(t, "issues of "+project.Key+" closed but not done or done but not closed", got.misclosed, 0)
+			delete(found, project.Key)
+		}
+		for key := range found {
+			t.Errorf("project %s is in the database and no project of the counts", key)
+		}
+		if !slices.Equal(subj.Projects, wanted) {
+			t.Errorf("the subjects file's projects = %+v, want %+v", subj.Projects, wanted)
 		}
 	})
 
-	t.Run("the subjects file names a row for each route parameter it seeds", func(t *testing.T) {
+	t.Run("writes the open asks with the largest Inbox on the reader", func(t *testing.T) {
+		var inboxOpenAsks, readerWaiting int
+		if err := first.Pool.QueryRow(ctx, `
+			select count(*),
+			       count(*) filter (where coalesce(a.asked_of, i.assignee, p.default_assignee) = $1)
+			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			join projects p on p.key = coalesce(i.project_key, ar.project_key)
+			where a.state = 'open' and (i.key is null or i.closed_at is null)
+		`, subj.Reader).Scan(&inboxOpenAsks, &readerWaiting); err != nil {
+			t.Fatalf("count the Inbox's open asks: %v", err)
+		}
+		want(t, "open asks (inbox_open_asks)", inboxOpenAsks, ciCounts.InboxOpenAsks)
+		want(t, "open asks waiting on "+subj.Reader+" (reader_waiting_asks)", readerWaiting, ciCounts.ReaderWaitingAsks)
+		copies := []string{subj.Copies.MostComments, subj.Copies.MostParts, subj.Copies.P99Parts}
+		want(t, "open asks of the copies asked of "+subj.Reader+" (the copies' waiting_asks)", count(t, first, `
+			select count(*) from asks where issue_key = any($1) and state = 'open' and asked_of = $2
+		`, copies, subj.Reader), ciCounts.Copies.waiting())
+		want(t, "open question-block asks of "+subj.LargestIssue, count(t, first, `
+			select count(*) from asks a join artifacts s on s.id = a.block_artifact_id
+			where s.issue_key = $1 and s.is_primary and a.state = 'open'
+		`, subj.LargestIssue), 0)
+	})
+
+	t.Run("writes the day's events in the day, over issues, asks and the roster's sessions", func(t *testing.T) {
+		day, err := time.Parse(time.DateOnly, shapeEventsDay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if subj.EventsDay != shapeEventsDay || !day.Equal(baseTime.Add(seedSpan-24*time.Hour)) {
+			t.Errorf("events_day = %q, want %s, the last whole UTC day of the seed's span", subj.EventsDay, shapeEventsDay)
+		}
+		const roster = `e.actor->>'kind' = 'session' and e.actor->>'id' = any($1)`
+		want(t, "events whose actor is a roster session (day_events)", count(t, first,
+			`select count(*) from events e where `+roster, subj.RosterSessions), ciCounts.DayEvents)
+		want(t, "events of a roster session dated outside "+shapeEventsDay, count(t, first,
+			`select count(*) from events e where `+roster+` and not (e.created_at >= $2 and e.created_at < $3)`,
+			subj.RosterSessions, day, day.Add(24*time.Hour)), 0)
+		want(t, "the day_events newest events whose actor is a roster session", count(t, first,
+			`select count(*) from (select actor from events order by id desc limit $2) e where `+roster,
+			subj.RosterSessions, ciCounts.DayEvents), ciCounts.DayEvents)
+		if owned := count(t, first, `
+			select count(*) from events e where `+roster+` and exists (select 1 from asks a where a.issue_key = e.issue_key)
+		`, subj.RosterSessions); owned < 1 {
+			t.Errorf("events of a roster session owned by an issue that holds an ask: wanted at least 1, found %d", owned)
+		}
+		// The rows the migrations wrote, which the seed chose nothing of, are read off a database
+		// storetest made from the same migrated template and holding no shape.
+		if late := timesOnOrAfter(t, first, storetest.Open(t), day, subj.RosterSessions); len(late) > 0 {
+			t.Errorf("every time the seed chooses falls before %s, and these columns hold one that does not: %s", shapeEventsDay, strings.Join(late, "; "))
+		}
+	})
+
+	t.Run("writes the INFRA-1196-shaped issue with each kind", func(t *testing.T) {
+		largest, key := ciCounts.LargestIssue, subj.LargestIssue
+		blocksOf := func(where, blockType string) int {
+			return count(t, first, `
+				select count(*) from document_blocks b join artifacts a on a.id = b.artifact_id
+				where a.issue_key = $1 and `+where+` and b.type = $2
+			`, key, blockType)
+		}
+		spec := `a.is_primary`
+		role := func(role string) string { return fmt.Sprintf(`a.role = '%s'`, role) }
+		for _, kind := range []struct {
+			name         string
+			found, count int
+		}{
+			{"requirements", blocksOf(spec, "requirement"), largest.Requirements},
+			{"decisions", blocksOf(spec, "decision"), largest.Decisions},
+			{"questions", blocksOf(spec, "ask"), largest.Questions},
+			{"headings", blocksOf(spec, "heading"), largest.Headings},
+			{"paragraphs", blocksOf(spec, "paragraph"), largest.Paragraphs},
+			{"tables", blocksOf(spec, "table"), largest.Tables},
+			{"checks", blocksOf(role(model.ArtifactRoleVerification), "check"), largest.Checks},
+			{"plan_tasks", blocksOf(role(model.ArtifactRolePlan), "plan_task"), largest.PlanTasks},
+			{"children", count(t, first, `select count(*) from issues where parent_key = $1`, key), largest.Children},
+			{"asks", count(t, first, `select count(*) from asks where issue_key = $1`, key), largest.Asks},
+			{"answered_asks", count(t, first, `select count(*) from asks where issue_key = $1 and state = 'answered'`, key), largest.AnsweredAsks},
+			{"resolved_asks", count(t, first, `select count(*) from asks where issue_key = $1 and state = 'resolved'`, key), largest.ResolvedAsks},
+			{"open_asks", count(t, first, `select count(*) from asks where issue_key = $1 and state = 'open'`, key), largest.OpenAsks},
+			{"posts", count(t, first, `select count(*) from comments where issue_key = $1 and reply_to is null and anchor is null`, key), largest.Posts},
+			{"replies", count(t, first, `select count(*) from comments where issue_key = $1 and reply_to is not null`, key), largest.Replies},
+			{"text_comments", count(t, first, `select count(*) from comments where issue_key = $1 and reply_to is null and anchor is not null`, key), largest.TextComments},
+			{"messages", count(t, first, `select count(*) from messages where issue_key = $1`, key), largest.Messages},
+		} {
+			want(t, key+"'s largest_issue."+kind.name, kind.found, kind.count)
+		}
+		// The question blocks' asks number its questions, each answered, and each block holds the
+		// state answered.
+		want(t, key+"'s question-block asks", count(t, first, `
+			select count(*) from asks a join artifacts s on s.id = a.block_artifact_id where s.issue_key = $1 and s.is_primary
+		`, key), largest.Questions)
+		want(t, key+"'s question-block asks answered", count(t, first, `
+			select count(*) from asks a join artifacts s on s.id = a.block_artifact_id
+			where s.issue_key = $1 and s.is_primary and a.state = 'answered' and a.answer->>'user' = $2
+		`, key, shapeOtherLogin), largest.Questions)
+		var specID string
+		if err := first.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, key).Scan(&specID); err != nil {
+			t.Fatalf("read %s's spec: %v", key, err)
+		}
+		// The state a block holds is in the version the answer's settlement wrote, which keeps an
+		// ask block's state where the ask is not open (docs' keptAskState).
+		var latest string
+		if err := first.Pool.QueryRow(ctx, `
+			select markdown from artifact_versions where artifact_id = $1::uuid order by number desc limit 1
+		`, specID).Scan(&latest); err != nil {
+			t.Fatalf("read %s's spec's latest version: %v", key, err)
+		}
+		openers := regexp.MustCompile(`(?m)^:::ask\{[^\n]*\}$`).FindAllString(latest, -1)
+		answered := 0
+		for _, opener := range openers {
+			if strings.Contains(opener, `state="answered"`) {
+				answered++
+			}
+		}
+		want(t, key+"'s question blocks whose state is answered", answered, largest.Questions)
+		if t.Failed() {
+			t.Logf("%s's spec's latest version:\n%s", key, latest)
+		}
+	})
+
+	t.Run("writes the three copies with each kind and each floor", func(t *testing.T) {
+		for _, copy := range []struct {
+			key    string
+			counts CopyCounts
+		}{{subj.Copies.MostComments, ciCounts.Copies.MostComments}, {subj.Copies.MostParts, ciCounts.Copies.MostParts}, {subj.Copies.P99Parts, ciCounts.Copies.P99Parts}} {
+			key, counts := copy.key, copy.counts
+			blocks := func(aggregate string) int {
+				return count(t, first, `
+					select coalesce(`+aggregate+`, 0)::int from (
+						select (select count(*) from document_blocks b where b.artifact_id = a.id) as blocks
+						from artifacts a where a.issue_key = $1 and a.kind = 'doc') d
+				`, key)
+			}
+			for _, kind := range []struct {
+				name         string
+				found, count int
+			}{
+				{"comments", count(t, first, `select count(*) from comments where issue_key = $1`, key), counts.Comments},
+				{"asks", count(t, first, `select count(*) from asks where issue_key = $1`, key), counts.Asks},
+				{"messages", count(t, first, `select count(*) from messages where issue_key = $1 and author->>'kind' <> 'session'`, key), counts.Messages},
+				{"documents", count(t, first, `select count(*) from artifacts where issue_key = $1 and kind = 'doc'`, key), counts.Documents},
+				{"document_blocks", blocks(`sum(blocks)`), counts.DocumentBlocks},
+				{"largest_document_blocks", blocks(`max(blocks)`), counts.LargestDocumentBlocks},
+				{"files", count(t, first, `select count(*) from artifacts where issue_key = $1 and kind in ('image', 'file')`, key), counts.Files},
+				{"children", count(t, first, `select count(*) from issues where parent_key = $1`, key), counts.Children},
+				{"replies", count(t, first, `
+					select count(*) from comments where issue_key = $1 and reply_to = (
+						select id from comments where issue_key = $1 order by created_at, id limit 1)
+				`, key), counts.Replies},
+				{"threads", count(t, first, `
+					select count(*) from messages where issue_key = $1 and author->>'kind' = 'session' and in_reply_to is null
+					  and author->>'id' = any($2)
+				`, key, subj.RosterSessions), counts.Threads},
+				{"waiting_asks", count(t, first, `select count(*) from asks where issue_key = $1 and state = 'open' and asked_of = $2`, key, subj.Reader), counts.WaitingAsks},
+			} {
+				want(t, key+"'s "+kind.name, kind.found, kind.count)
+			}
+		}
+	})
+
+	t.Run("the copies' documents read back through the document service", func(t *testing.T) {
+		readCopies := func(t *testing.T, database *store.Store, subjects ShapeSubjects, counts ShapeCounts) {
+			docService := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: seedOrigins})
+			defer func() {
+				if err := docService.Shutdown(ctx); err != nil {
+					t.Errorf("shutdown document service: %v", err)
+				}
+			}()
+			for _, copy := range []struct {
+				key    string
+				counts CopyCounts
+			}{{subjects.Copies.MostComments, counts.Copies.MostComments}, {subjects.Copies.MostParts, counts.Copies.MostParts}, {subjects.Copies.P99Parts, counts.Copies.P99Parts}} {
+				rows, err := database.Pool.Query(ctx, `
+					select id::text from artifacts where issue_key = $1 and kind = 'doc' order by created_at, slug
+				`, copy.key)
+				if err != nil {
+					t.Fatalf("list %s's documents: %v", copy.key, err)
+				}
+				ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("list %s's documents: %v", copy.key, err)
+				}
+				want(t, copy.key+"'s documents", len(ids), copy.counts.Documents)
+				total := 0
+				for index, id := range ids {
+					blocks, err := docService.Blocks(ctx, id)
+					if err != nil {
+						t.Fatalf("read the blocks of %s's document %d through the document service: %v", copy.key, index+1, err)
+					}
+					// The last document holds the largest's blocks, and the others share the rest as
+					// evenly as they can, the earlier ones taking the remainder.
+					planned := copy.counts.LargestDocumentBlocks
+					if index < len(ids)-1 {
+						rest, others := copy.counts.DocumentBlocks-copy.counts.LargestDocumentBlocks, len(ids)-1
+						planned = rest / others
+						if index < rest%others {
+							planned++
+						}
+					}
+					want(t, fmt.Sprintf("blocks of %s's document %d of %d", copy.key, index+1, len(ids)), len(blocks), planned)
+					total += len(blocks)
+				}
+				want(t, copy.key+"'s blocks of all its documents together", total, copy.counts.DocumentBlocks)
+			}
+		}
+		readCopies(t, first, subj, ciCounts)
+		// The variant's copy holds two documents and the largest's blocks alone: its first document
+		// holds none, written with empty markdown, and reads back as no block.
+		raw, err := os.ReadFile(subjectsThird)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var subjects ShapeSubjects
+		if err := json.Unmarshal(raw, &subjects); err != nil {
+			t.Fatal(err)
+		}
+		readCopies(t, third, subjects, variant)
+	})
+
+	t.Run("every other issue holds one document of one version and its own events", func(t *testing.T) {
+		subjects := []string{subj.SubjectIssue, subj.LargestIssue, subj.Copies.MostComments, subj.Copies.MostParts, subj.Copies.P99Parts}
+		var others, documents, small, created, foreign, undated int
+		if err := first.Pool.QueryRow(ctx, `
+			with others as (select key, created_at from issues where key <> all($1))
+			select (select count(*) from others),
+			       (select count(*) from others o where (select count(*) from artifacts a where a.issue_key = o.key) <> 1),
+			       (select count(*) from others o where not exists (
+			          select 1 from artifacts a where a.issue_key = o.key and a.is_primary and a.kind = 'doc'
+			            and (select count(*) from artifact_versions v where v.artifact_id = a.id) = 1
+			            and (select count(*) from document_blocks b where b.artifact_id = a.id and b.type = 'paragraph') = $3)),
+			       (select count(*) from others o where (select count(*) from events e where e.issue_key = o.key and e.type = 'issue.created') <> 1),
+			       (select count(*) from events e join others o on o.key = e.issue_key
+			         where e.type <> 'issue.created'
+			           and not (e.type = 'ask.opened' and exists (select 1 from asks a where a.id::text = e.payload->>'id' and a.issue_key = e.issue_key))
+			           and not (e.actor->>'kind' = 'session' and e.actor->>'id' = any($2))),
+			       (select count(*) from others o where not exists (
+			          select 1 from artifacts a
+			          join artifact_versions v on v.artifact_id = a.id and v.number = 1
+			          join events e on e.issue_key = o.key and e.type = 'issue.created'
+			          where a.issue_key = o.key and a.is_primary and v.created_at = o.created_at and e.created_at = o.created_at))
+		`, subjects, subj.RosterSessions, smallDocumentParagraphs).Scan(&others, &documents, &small, &created, &foreign, &undated); err != nil {
+			t.Fatalf("read the other issues' documents and events: %v", err)
+		}
+		if others == 0 {
+			t.Fatal("the shape holds no issue but its subject issues, so this row examined nothing")
+		}
+		want(t, fmt.Sprintf("other issues (of %d) holding other than one document", others), documents, 0)
+		want(t, fmt.Sprintf("other issues (of %d) whose one document is not a primary document of one version in %d paragraphs", others, smallDocumentParagraphs), small, 0)
+		want(t, fmt.Sprintf("other issues (of %d) holding other than one issue.created", others), created, 0)
+		want(t, "events of the other issues that are none of their own: not their issue.created, an opening of an ask they hold or one of the day's events", foreign, 0)
+		// An issue's create writes version 1 of its primary document and appends its issue.created in
+		// one transaction, both dated at its now() (api's createIssueFrom, docs.Ledger.NextVersion),
+		// and the keyword fill takes that version as the text of the issue's first version
+		// (textversions' issueCreated), warning where the two times differ.
+		want(t, fmt.Sprintf("other issues (of %d) whose primary document's version 1 and issue.created are not both dated at the issue's created_at", others), undated, 0)
+	})
+
+	t.Run("each live subject issue's spec is written in the transaction of its issue's create", func(t *testing.T) {
+		// An issue's create appends its issue.created in the transaction that writes version 1 of
+		// its spec (api's createIssueFrom), and the document service writes a live subject issue's
+		// spec, so that transaction appends the issue's one issue.created (createLiveDocument): the
+		// first event of the issue, its seq 1 and the lowest id of its events, as the issue's row
+		// holds it, its title and its author, naming that spec as its primary document and dated at
+		// the spec's version 1, the transaction's now(), which the keyword fill holds the two to
+		// (textversions' issue.created rule).
+		subjects := []string{subj.SubjectIssue, subj.LargestIssue, subj.Copies.MostComments, subj.Copies.MostParts, subj.Copies.P99Parts}
+		rows, err := first.Pool.Query(ctx, `
+			select s.key,
+			       (select count(*) from events e where e.issue_key = s.key and e.type = 'issue.created'),
+			       (select count(*) from events e
+			          join issues i on i.key = e.issue_key
+			          join artifacts a on a.issue_key = i.key and a.is_primary
+			          join artifact_versions v on v.artifact_id = a.id and v.number = 1
+			         where e.issue_key = s.key and e.type = 'issue.created'
+			           and e.seq = 1 and (e.payload->>'last_seq')::integer = 1
+			           and e.id = (select min(f.id) from events f where f.issue_key = s.key)
+			           and e.payload->>'primary_artifact_id' = a.id::text
+			           and e.payload->>'title' = i.title
+			           and e.actor->>'kind' = i.created_by->>'kind' and e.actor->>'id' = i.created_by->>'id'
+			           and e.created_at = v.created_at
+			           and exists (select 1 from doc_updates u where u.artifact_id = a.id))
+			from unnest($1::text[]) as s(key)
+			order by s.key
+		`, subjects)
+		if err != nil {
+			t.Fatalf("read the live subject issues' creates: %v", err)
+		}
+		var key string
+		var created, written int
+		read := 0
+		if _, err := pgx.ForEachRow(rows, []any{&key, &created, &written}, func() error {
+			read++
+			want(t, key+"'s issue.created events", created, 1)
+			want(t, key+"'s issue.created that is its first event, of seq 1, as its row holds it, naming its live spec and dated at that spec's version 1", written, 1)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the live subject issues' creates: %v", err)
+		}
+		want(t, "live subject issues read", read, len(subjects))
+		if t.Failed() {
+			held, err := first.Pool.Query(ctx, `
+				select e.issue_key || ' event ' || e.id || ' seq ' || e.seq || ' ' || e.type || ' at ' || e.created_at
+				       || coalesce(' naming ' || (e.payload->>'primary_artifact_id'), '')
+				       || coalesce(', its spec''s version 1 at ' || (
+				            select v.created_at::text from artifacts a join artifact_versions v on v.artifact_id = a.id and v.number = 1
+				            where a.issue_key = e.issue_key and a.is_primary), '')
+				from events e
+				where e.issue_key = any($1) and e.seq <= 2
+				order by e.issue_key, e.seq
+			`, subjects)
+			if err != nil {
+				t.Fatalf("read the live subject issues' first events: %v", err)
+			}
+			firstEvents, err := pgx.CollectRows(held, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read the live subject issues' first events: %v", err)
+			}
+			t.Logf("the live subject issues' first two events:\n%s", strings.Join(firstEvents, "\n"))
+		}
+	})
+
+	t.Run("writes the priorities", func(t *testing.T) {
+		want(t, "live priorities (priorities)", count(t, first, `
+			select count(*) from priority_nodes where kind = $1 and state = $2
+		`, prioritystore.KindPriority, prioritystore.StateLive), ciCounts.Priorities)
+		want(t, "advances relations", count(t, first, `select count(*) from priority_tuples where kind = $1`, prioritystore.RelationAdvances), 0)
+		want(t, "priorities of the subjects file's priority_id "+subj.PriorityID, count(t, first, `
+			select count(*) from priority_nodes where kind = $1 and id = $2
+		`, prioritystore.KindPriority, subj.PriorityID), 1)
+	})
+
+	t.Run("the subjects file names a row for each route parameter", func(t *testing.T) {
 		if subj.Empty {
 			t.Fatal("ci subjects marked empty")
 		}
-		if subj.Reader != "alice" || subj.OtherPerson != "bob" {
-			t.Errorf("people = (%q, %q), want (alice, bob)", subj.Reader, subj.OtherPerson)
+		if subj.Reader != shapeReaderLogin || subj.OtherPerson != shapeOtherLogin {
+			t.Errorf("people = (%q, %q), want (%s, %s)", subj.Reader, subj.OtherPerson, shapeReaderLogin, shapeOtherLogin)
+		}
+		rowOf := func(what, query string, args ...any) {
+			t.Helper()
+			if found := count(t, first, query, args...); found != 1 {
+				t.Errorf("%s: wanted 1 row, found %d", what, found)
+			}
 		}
 		for _, login := range []string{subj.Reader, subj.OtherPerson} {
-			var exists bool
-			if err := first.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, login).Scan(&exists); err != nil || !exists {
-				t.Errorf("people row for %q missing (err=%v)", login, err)
-			}
+			rowOf("the person "+login, `select count(*) from people where email = $1`, login)
 		}
-		for label, key := range map[string]string{"project": subj.Project, "marker_project": subj.MarkerProject} {
-			var exists bool
-			if err := first.Pool.QueryRow(ctx, `select exists(select 1 from projects where key = $1)`, key).Scan(&exists); err != nil || !exists {
-				t.Errorf("%s %q missing from projects (err=%v)", label, key, err)
-			}
+		projects := []string{subj.Project, subj.MarkerProject}
+		for _, project := range subj.Projects {
+			projects = append(projects, project.Key)
 		}
-		if subj.Project == subj.MarkerProject {
-			t.Errorf("project and marker_project collide on %q", subj.Project)
+		for _, key := range projects {
+			rowOf("the project "+key, `select count(*) from projects where key = $1`, key)
 		}
 		for label, key := range map[string]string{
-			"subject_issue": subj.SubjectIssue,
-			"second_issue":  subj.SecondIssue,
-			"marker_issue":  subj.MarkerIssue,
+			"subject_issue": subj.SubjectIssue, "second_issue": subj.SecondIssue, "marker_issue": subj.MarkerIssue,
+			"largest_issue": subj.LargestIssue, "copies.most_comments": subj.Copies.MostComments,
+			"copies.most_parts": subj.Copies.MostParts, "copies.p99_parts": subj.Copies.P99Parts,
 		} {
-			var exists bool
-			if err := first.Pool.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&exists); err != nil || !exists {
-				t.Errorf("%s %q missing from issues (err=%v)", label, key, err)
-			}
+			rowOf(label+" "+key, `select count(*) from issues where key = $1`, key)
 		}
-		if subj.SubjectIssue == subj.SecondIssue {
-			t.Errorf("subject_issue and second_issue collide on %q", subj.SubjectIssue)
+		rowOf("spec_artifact_id and spec_slug", `select count(*) from artifacts where id = $1::uuid and issue_key = $2 and slug = $3 and is_primary`,
+			subj.SpecArtifactID, subj.SubjectIssue, subj.SpecSlug)
+		rowOf("document_slug", `select count(*) from artifacts where issue_key = $1 and slug = $2`, subj.SubjectIssue, subj.DocumentSlug)
+		rowOf("subject_ask_id", `select count(*) from asks where id = $1::uuid and issue_key = $2 and state = 'open'`, subj.SubjectAskID, subj.SubjectIssue)
+		rowOf("priority_id", `select count(*) from priority_nodes where kind = $1 and id = $2`, prioritystore.KindPriority, subj.PriorityID)
+		rowOf("pull_request_url", `select count(*) from issue_external_links where issue_key = $1 and url = $2 and kind = 'github_pr'`,
+			subj.SubjectIssue, subj.PullRequestURL)
+		for _, block := range subj.BlockIDs {
+			rowOf("the block ask of "+block, `select count(*) from asks where block_artifact_id = $1::uuid and block_id = $2`, subj.SpecArtifactID, block)
 		}
-		var specSlug string
-		if err := first.Pool.QueryRow(ctx, `
-			select slug from artifacts where id = $1::uuid and issue_key = $2 and is_primary
-		`, subj.SpecArtifactID, subj.SubjectIssue).Scan(&specSlug); err != nil {
-			t.Fatalf("read primary spec artifact %s: %v", subj.SpecArtifactID, err)
-		}
-		if specSlug != subj.SpecSlug {
-			t.Errorf("spec_slug = %q, database holds %q", subj.SpecSlug, specSlug)
-		}
-		var askExists bool
-		if err := first.Pool.QueryRow(ctx, `
-			select exists(select 1 from asks where id = $1::uuid and issue_key = $2 and state = 'open')
-		`, subj.SubjectAskID, subj.SubjectIssue).Scan(&askExists); err != nil || !askExists {
-			t.Errorf("subject_ask_id %q missing on %s (err=%v)", subj.SubjectAskID, subj.SubjectIssue, err)
-		}
-		var prKind string
-		if err := first.Pool.QueryRow(ctx, `
-			select kind from issue_external_links where issue_key = $1 and url = $2
-		`, subj.SubjectIssue, subj.PullRequestURL).Scan(&prKind); err != nil || prKind != "github_pr" {
-			t.Errorf("pull_request_url %q not linked as github_pr on %s (kind=%q, err=%v)", subj.PullRequestURL, subj.SubjectIssue, prKind, err)
-		}
-		if len(subj.RosterSessions) != ciCounts.RosterAgents {
-			t.Errorf("len(roster_sessions) = %d, want %d", len(subj.RosterSessions), ciCounts.RosterAgents)
-		}
+		want(t, "roster_sessions", len(subj.RosterSessions), ciCounts.RosterAgents)
 		seen := map[string]bool{}
-		for i, id := range subj.RosterSessions {
+		for index, id := range subj.RosterSessions {
 			if !uuidV4Pattern.MatchString(id) {
-				t.Errorf("roster_sessions[%d] = %q, want a v4 UUID", i, id)
+				t.Errorf("roster_sessions[%d] = %q, want a v4 UUID", index, id)
 			}
 			if seen[id] {
-				t.Errorf("roster_sessions[%d] = %q duplicates an earlier session id", i, id)
+				t.Errorf("roster_sessions[%d] = %q duplicates an earlier session id", index, id)
 			}
 			seen[id] = true
 		}
+		// The roster is no table of Dispatch: each session id is the actor of one of the day's
+		// events at least.
+		want(t, "roster sessions that are the actor of none of the day's events", count(t, first, `
+			select count(*) from unnest($1::text[]) s(id)
+			where not exists (select 1 from events e where e.actor->>'kind' = 'session' and e.actor->>'id' = s.id)
+		`, subj.RosterSessions), 0)
+		if subj.EventsDay != shapeEventsDay {
+			t.Errorf("events_day = %q, want %s", subj.EventsDay, shapeEventsDay)
+		}
 	})
 
-	t.Run("the empty shape writes no row", func(t *testing.T) {
-		// A migrated database, which Seed migrates again as it does any (store.Migrate is a no-op
-		// at the head): dropping the public schema to make it unmigrated would take the `vector`
-		// extension with it, which the test role may not create.
+	t.Run("the empty shape writes the harness's people alone", func(t *testing.T) {
+		// A database storetest made from its migrated template, which --counts fills as it is,
+		// with no migration of its own (the next subtest).
 		emptyDB := storetest.Open(t)
 		emptySubjectsPath := filepath.Join(t.TempDir(), "subjects-empty.json")
 		if err := Seed(ctx, Options{
 			DatabaseURL:  databaseURLOf(t, emptyDB),
 			CountsPath:   emptyPath,
 			SubjectsPath: emptySubjectsPath,
-			Migrate:      true,
 			Out:          io.Discard,
 		}); err != nil {
 			t.Fatalf("Seed empty shape: %v", err)
 		}
-		var projects, issues int
-		if err := emptyDB.Pool.QueryRow(ctx, `select (select count(*) from projects), (select count(*) from issues)`).Scan(&projects, &issues); err != nil {
-			t.Fatalf("count projects and issues after empty seed: %v", err)
+		rows, err := emptyDB.Pool.Query(ctx, `select email from people order by email`)
+		if err != nil {
+			t.Fatalf("read the people: %v", err)
 		}
-		if projects != 0 || issues != 0 {
-			t.Errorf("empty shape wrote %d projects and %d issues, want 0 and 0", projects, issues)
+		people, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the people: %v", err)
+		}
+		if !slices.Equal(people, []string{shapeReaderLogin, shapeOtherLogin}) {
+			t.Errorf("people = %v, want [%s %s]", people, shapeReaderLogin, shapeOtherLogin)
+		}
+		for _, table := range []string{"projects", "issues", "asks", "comments", "events"} {
+			want(t, table+" of the empty shape", count(t, emptyDB, `select count(*) from `+table), 0)
 		}
 		raw, err := os.ReadFile(emptySubjectsPath)
 		if err != nil {
@@ -314,37 +688,68 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		if err := json.Unmarshal(raw, &emptySubj); err != nil {
 			t.Fatalf("decode empty subjects file: %v", err)
 		}
-		if !emptySubj.Empty || emptySubj.Project != "" || emptySubj.SubjectIssue != "" || len(emptySubj.RosterSessions) != 0 {
+		if !emptySubj.Empty || emptySubj.Project != "" || emptySubj.SubjectIssue != "" || len(emptySubj.RosterSessions) != 0 || len(emptySubj.Projects) != 0 {
 			t.Errorf("empty subjects = %+v, want Empty=true and empty fields", emptySubj)
 		}
 	})
 
-	t.Run("--counts refuses --scale and --profile, and --counts refuses a database that holds rows", func(t *testing.T) {
-		var stdout, stderr bytes.Buffer
-		code := run(ctx, []string{
-			"--database-url", databaseURLOf(t, first),
-			"--counts", ciPath,
-			"--scale", "0.01",
-		}, &stdout, &stderr)
-		if code != 2 {
-			t.Errorf("run(--counts + --scale) = %d, want 2; stderr=%q", code, stderr.String())
+	t.Run("the counts seed runs no migration and refuses a database the migrations have not reached", func(t *testing.T) {
+		// A clone of the migrated template records every migration the build embeds, the newest
+		// last.
+		embedded := migrationVersionsOf(t, storetest.Open(t))
+		if len(embedded) < 2 {
+			t.Fatalf("the migrated template records the migrations %v; want two or more", embedded)
 		}
-		if !strings.Contains(stderr.String(), "--counts") || !strings.Contains(stderr.String(), "--scale") {
-			t.Errorf("stderr = %q, want a refusal naming --counts and --scale", stderr.String())
+		newest, older := embedded[len(embedded)-1], embedded[len(embedded)-2]
+
+		// On a clone of the migrated template the seed says it ran no migration, and names none,
+		// though Migrate asks for one.
+		var out bytes.Buffer
+		if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, storetest.Open(t)), CountsPath: emptyPath, Migrate: true, Out: &out}); err != nil {
+			t.Fatalf("Seed the empty shape on a clone of the migrated template: %v", err)
+		}
+		if !strings.Contains(out.String(), "dispatch-seed: the seed ran no migration\n") || strings.Contains(out.String(), "dispatch-seed: migrated ") {
+			t.Errorf("the counts seed of a migrated database wrote %q; want its line that it ran no migration, and no migration's", out.String())
 		}
 
-		stdout.Reset()
-		stderr.Reset()
-		code = run(ctx, []string{
-			"--database-url", databaseURLOf(t, first),
-			"--counts", ciPath,
-			"--profile", expertPressProfile,
-		}, &stdout, &stderr)
-		if code != 2 {
-			t.Errorf("run(--counts + --profile) = %d, want 2; stderr=%q", code, stderr.String())
+		// A database migrated through the migration before the newest is refused before any write
+		// and any migration, naming both.
+		behindURL := storetest.Empty(t)
+		behind, err := store.Open(ctx, behindURL)
+		if err != nil {
+			t.Fatalf("open the database to migrate: %v", err)
 		}
-		if !strings.Contains(stderr.String(), "--counts") || !strings.Contains(stderr.String(), "--profile") {
-			t.Errorf("stderr = %q, want a refusal naming --counts and --profile", stderr.String())
+		defer behind.Pool.Close()
+		if err := behind.MigrateThrough(ctx, older); err != nil {
+			t.Fatalf("migrate through %d: %v", older, err)
+		}
+		before := migrationVersionsOf(t, behind)
+		out.Reset()
+		err = Seed(ctx, Options{DatabaseURL: behindURL, CountsPath: ciPath, Migrate: true, Out: &out})
+		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(older)) || !strings.Contains(err.Error(), strconv.Itoa(newest)) {
+			t.Errorf("the counts seed of a database migrated through %d answered %v; want a refusal naming %d and the build's newest, %d", older, err, older, newest)
+		}
+		if after := migrationVersionsOf(t, behind); !slices.Equal(after, before) {
+			t.Errorf("schema_migrations holds %v after the refusal and held %v before it", after, before)
+		}
+		for _, table := range []string{"people", "projects", "issues"} {
+			want(t, table+" of the refused database", count(t, behind, `select count(*) from `+table), 0)
+		}
+		if out.Len() != 0 {
+			t.Errorf("the refused seed wrote %q", out.String())
+		}
+	})
+
+	t.Run("--counts refuses --scale and --profile, and --counts refuses a database that holds rows", func(t *testing.T) {
+		for _, flag := range [][]string{{"--scale", "0.01"}, {"--profile", expertPressProfile}} {
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, append([]string{"--database-url", databaseURLOf(t, first), "--counts", ciPath}, flag...), &stdout, &stderr)
+			if code != 2 {
+				t.Errorf("run(--counts + %s) = %d, want 2; stderr=%q", flag[0], code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "--counts") || !strings.Contains(stderr.String(), flag[0]) {
+				t.Errorf("stderr = %q, want a refusal naming --counts and %s", stderr.String(), flag[0])
+			}
 		}
 
 		// A shape given a profile is refused before the database is opened: first already holds
@@ -359,7 +764,24 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 			t.Errorf("Seed(CountsPath + Profile %q) = %v, want a refusal naming the profile, not the database's rows", expertPressProfile, err)
 		}
 
-		// Unknown field in counts file is refused strictly.
+		refused := func(name string, counts ShapeCounts, names ...string) {
+			t.Helper()
+			encoded, err := json.Marshal(counts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), name+".json")
+			if err := os.WriteFile(path, encoded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = readShapeCounts(path)
+			for _, want := range names {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("readShapeCounts(%s) = %v, want a refusal naming %s", name, err, want)
+				}
+			}
+		}
+		// An unknown field in the counts file is refused strictly.
 		badPath := filepath.Join(t.TempDir(), "bad-counts.json")
 		if err := os.WriteFile(badPath, []byte(`{"project_issues": 2, "unexpected": 1}`), 0o600); err != nil {
 			t.Fatal(err)
@@ -367,37 +789,26 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		if _, err := readShapeCounts(badPath); err == nil {
 			t.Errorf("readShapeCounts accepted an unknown field")
 		}
-
-		// More asks handed to the reader than other open asks is refused: A's asks wait on bob, so
-		// the reader is handed the other issues' asks alone.
+		// The reader holds the copies' waiting asks and the rest of her Inbox among the other open
+		// asks: a count above that, or below the copies', is refused.
 		handed := ciCounts
-		handed.ReaderWaitingAsks = handed.OtherOpenAsks + 1
-		handedJSON, err := json.Marshal(handed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		handedPath := filepath.Join(t.TempDir(), "handed-counts.json")
-		if err := os.WriteFile(handedPath, handedJSON, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readShapeCounts(handedPath); err == nil || !strings.Contains(err.Error(), "reader_waiting_asks") {
-			t.Errorf("readShapeCounts(reader_waiting_asks %d, other_open_asks %d) = %v, want a refusal naming reader_waiting_asks",
-				handed.ReaderWaitingAsks, handed.OtherOpenAsks, err)
-		}
+		handed.ReaderWaitingAsks = ciCounts.Copies.waiting() + ciCounts.OtherOpenAsks + 1
+		refused("handed", handed, "reader_waiting_asks", "other_open_asks")
+		below := ciCounts
+		below.ReaderWaitingAsks = ciCounts.Copies.waiting() - 1
+		refused("below", below, "reader_waiting_asks", "waiting_asks")
+		// The INFRA-1196-shaped spec's requirements and question blocks each hold a paragraph.
+		paragraphs := ciCounts
+		paragraphs.LargestIssue.Paragraphs = ciCounts.LargestIssue.Requirements + ciCounts.LargestIssue.Questions - 1
+		refused("paragraphs", paragraphs, "largest_issue.paragraphs", "largest_issue.requirements", "largest_issue.questions")
 
 		// A database that already holds rows is refused before migrating or writing.
-		err = Seed(ctx, Options{
-			DatabaseURL: databaseURLOf(t, first),
-			CountsPath:  ciPath,
-			Migrate:     true,
-			Out:         io.Discard,
-		})
-		assertFilledDatabaseRefusal(t, err, "2 projects rows")
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, first), CountsPath: ciPath, Migrate: true, Out: io.Discard})
+		assertFilledDatabaseRefusal(t, err, fmt.Sprintf("%d projects rows", len(ciCounts.OtherProjects)+2))
 	})
 
 	t.Run("two seeds of one counts file write the same rows", func(t *testing.T) {
-		assertSameRowCounts(t, first, second)
-		assertSameShapeChecksums(t, first, second)
+		assertSameShapeRows(t, first, second, nil, nil)
 		secondRawSubjects, err := os.ReadFile(subjectsSecond)
 		if err != nil {
 			t.Fatalf("read second subjects file: %v", err)
@@ -407,17 +818,16 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		}
 	})
 
-	t.Run("the subject issue's block asks follow the counts file", func(t *testing.T) {
-		five := ciCounts
-		five.SubjectIssue.BlockAsks = 5
-		five.InboxOpenAsks = five.SubjectIssue.Asks + five.SubjectIssue.BlockAsks + five.OtherOpenAsks
+	t.Run("no owed work and no unpublished event remain", func(t *testing.T) {
+		want(t, "unpublished events", count(t, first, `select count(*) from events where published_at is null`), 0)
+		assertNoOwedWork(t, first, staleExcerptCounts)
+		assertEventCountersMatch(t, first)
+		assertEveryAskHasItsOpeningEvent(t, first)
+		assertSearchTableHoldsEveryItem(t, first)
+	})
 
-		dbFive := storetest.Open(t)
-		subjPath := filepath.Join(t.TempDir(), "subjects-five.json")
-		if err := seedCounts(ctx, dbFive, five, subjPath, io.Discard); err != nil {
-			t.Fatalf("seed with block_asks=5: %v", err)
-		}
-		raw, err := os.ReadFile(subjPath)
+	t.Run("the subject issue's block asks follow the counts file", func(t *testing.T) {
+		raw, err := os.ReadFile(subjectsThird)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -425,16 +835,10 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		if err := json.Unmarshal(raw, &subjFive); err != nil {
 			t.Fatal(err)
 		}
-		var blockAsks int
-		if err := dbFive.Pool.QueryRow(ctx, `
+		want(t, "open block asks on "+subjFive.SubjectIssue, count(t, third, `
 			select count(*) from asks where issue_key = $1 and block_id is not null and state = 'open'
-		`, subjFive.SubjectIssue).Scan(&blockAsks); err != nil {
-			t.Fatalf("count block asks: %v", err)
-		}
-		if blockAsks != 5 {
-			t.Errorf("open block asks = %d, want 5", blockAsks)
-		}
-		docService := docs.New(docs.Deps{Store: dbFive, Events: events.NewBroker(), Origins: seedOrigins})
+		`, subjFive.SubjectIssue), variant.SubjectIssue.BlockAsks)
+		docService := docs.New(docs.Deps{Store: third, Events: events.NewBroker(), Origins: seedOrigins})
 		defer func() {
 			if err := docService.Shutdown(ctx); err != nil {
 				t.Errorf("shutdown document service: %v", err)
@@ -444,93 +848,57 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TextWithAsks: %v", err)
 		}
-		if len(got.Asks) != 5 {
-			t.Errorf("len(spec asks) = %d, want 5", len(got.Asks))
+		want(t, "asks of the spec", len(got.Asks), variant.SubjectIssue.BlockAsks)
+		want(t, "bytes of the spec's markdown", len(got.Markdown), variant.SubjectIssue.SpecBytes)
+	})
+
+	t.Run("the keyword fill starts every issue's first version at its issue.created", func(t *testing.T) {
+		// The seed runs the fill (textversions.FillToHorizonUnpaced, initialFills), which reads the
+		// seeded log to its newest event, as a server started on the database would. An issue
+		// whose log holds its create starts its first version there, from the event (body_from
+		// 'event'), naming version 1 of its primary document; one whose first event is another
+		// reads the issue's rows instead (textversions' seedIssue), from its title where that
+		// event is an artifact.version (body_from 'row'), and warns that the log never created it.
+		newest := count(t, first, `select coalesce(max(id), 0)::integer from events`)
+		if cursor := textversionstest.Cursor(t, first); newest == 0 || cursor != int64(newest) {
+			t.Fatalf("the keyword fill's cursor stands at event %d, want the newest event %d", cursor, newest)
 		}
-		if len(got.Markdown) != five.SubjectIssue.SpecBytes {
-			t.Errorf("len(spec markdown) = %d, want %d", len(got.Markdown), five.SubjectIssue.SpecBytes)
+		issues := count(t, first, `select count(*) from issues`)
+		if issues == 0 {
+			t.Fatal("the shape holds no issue, so this row examined nothing")
+		}
+		rows, err := first.Pool.Query(ctx, `
+			with firsts as (
+				select distinct on (v.id) v.id, v.event_id, v.body_from, v.spec_artifact_id, v.spec_version
+				from search_text_versions v where v.kind = 'issue'
+				order by v.id, v.event_seq)
+			select i.key || ': ' || coalesce('first version from event ' || f.event_id || ' (' || e.type || ', body from ' || f.body_from
+			       || coalesce(', spec ' || f.spec_artifact_id || ' version ' || f.spec_version, '') || ')', 'no version')
+			from issues i
+			left join firsts f on f.id = i.key
+			left join events e on e.id = f.event_id
+			where not exists (
+				select 1 from artifacts a
+				where e.type = 'issue.created' and e.issue_key = i.key and f.body_from = 'event'
+				  and a.issue_key = i.key and a.is_primary and a.id = f.spec_artifact_id and f.spec_version = 1)
+			order by i.key
+		`)
+		if err != nil {
+			t.Fatalf("read each issue's first keyword version: %v", err)
+		}
+		strays, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read each issue's first keyword version: %v", err)
+		}
+		if len(strays) > 0 {
+			t.Errorf("of %d issues, %d have a first keyword version that is not their issue.created's, from the event and naming version 1 of their primary document:\n%s",
+				issues, len(strays), strings.Join(strays[:min(len(strays), 10)], "\n"))
+		}
+		want(t, "issue versions the fill read off the issue's rows (body_from 'row')", count(t, first, `
+			select count(*) from search_text_versions where kind = 'issue' and body_from = 'row'
+		`), 0)
+		if !t.Failed() {
+			t.Logf("the keyword fill read all %d events and started each of the %d issues' first versions at its issue.created", newest, issues)
 		}
 	})
-}
-
-// shapeChecksums are the content digests compared across two seeds of one counts file. Two things
-// the document service writes, as it writes them in a server, are not a function of the counts:
-// the ids it mints for A's block asks (gen_random_uuid) and the database's clock it dates its rows
-// and events with, which also moves A's updated_at when settlement appends A's events. So a block
-// ask is named by its block id, and no clock of those rows is read; every other column of every
-// row is compared.
-var shapeChecksums = []struct {
-	table string
-	query string
-}{
-	{"people", `select concat_ws(':', email, signed_in_at) as row_text from people`},
-	{"projects", `select concat_ws(':', key, name, default_assignee, default_repo, next_number, created_at, last_seq) as row_text from projects`},
-	{"issues", `select concat_ws(':', key, project_key, number, title, status, parent_key, created_by::text, created_at, closed_at, rank, repo, priority, last_seq, tasks_done, tasks_total, tasks_version, md5(search::text), title_lexemes::text) as row_text from issues`},
-	{"issue_external_links", `select concat_ws(':', issue_key, url, kind) as row_text from issue_external_links`},
-	{"artifacts", `select concat_ws(':', id::text, issue_key, project_key, slug, name, kind, is_primary, created_by::text, created_at, ref_key, last_seq) as row_text from artifacts`},
-	{"artifact_versions", `select concat_ws(':', artifact_id::text, number, md5(markdown), named, md5(search::text)) as row_text from artifact_versions`},
-	{"document_blocks", `select concat_ws(':', artifact_id::text, case when type = 'ask' then block_id else '' end, type, text_sha256, md5(excerpt), changed_version) as row_text from document_blocks`},
-	{"asks", `select concat_ws(':', case when block_id is null then id::text else 'block:' || block_id end, issue_key, artifact_id::text, author::text, md5(question), options::text, state, asked_of, asked_of_by, case when block_id is null then created_at::text else '' end, block_id, block_artifact_id::text, md5(search::text)) as row_text from asks`},
-	{"comments", `select concat_ws(':', id::text, issue_key, artifact_id::text, author::text, md5(body), anchor::text, reply_to::text, answers::text, resolved, created_at, ask_id::text, replies_to_block, edited_at, written_version, md5(search::text)) as row_text from comments`},
-	{"comment_blocks", `select concat_ws(':', comment_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt), made_at, changed_revision, changed_at, removed_at) as row_text from comment_blocks`},
-	{"comment_block_texts", `select concat_ws(':', comment_id::text, block_id, revision, md5(text)) as row_text from comment_block_texts`},
-	{"comment_block_state", `select concat_ws(':', comment_id::text, revision, next_block, body_sha256, owed_at) as row_text from comment_block_state`},
-	{"refs", `select concat_ws(':', from_kind, from_id, to_kind, coalesce((select 'block:' || a.block_id from asks a where r.to_kind = 'ask' and a.id::text = r.to_id and a.block_id is not null), r.to_id), kind) as row_text from refs r`},
-	{"comment_block_refs", `select concat_ws(':', comment_id::text, block_id, from_node, to_kind, coalesce((select 'block:' || a.block_id from asks a where r.to_kind = 'ask' and a.id::text = r.to_id and a.block_id is not null), r.to_id), kind) as row_text from comment_block_refs r`},
-	{"events", `select concat_ws(':', issue_key, artifact_id::text, project_key, seq, type, actor::text, notify, published_at is not null, case when type = 'ask.opened' and payload->>'block_id' is null then payload::text else coalesce(payload->>'block_id', '') end) as row_text from events`},
-	{"search_term_stats", `select concat_ws(':', project_key, lexeme, ndoc) as row_text from search_term_stats`},
-	{"search_term_totals", `select concat_ws(':', project_key, items) as row_text from search_term_totals`},
-	{"search_items", `select concat_ws(':', kind, coalesce((select 'block:' || a.block_id from asks a where s.kind = 'ask' and a.id::text = s.id and a.block_id is not null), s.id), project_key, issue_key, author::text, name, md5(text), md5(search::text)) as row_text from search_items s`},
-}
-
-func assertSameShapeChecksums(t *testing.T, first, second *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	for _, item := range shapeChecksums {
-		query := fmt.Sprintf(`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty') from (%s) sample`, item.query)
-		var firstSum, secondSum string
-		if err := first.Pool.QueryRow(ctx, query).Scan(&firstSum); err != nil {
-			t.Fatalf("checksum first %s: %v", item.table, err)
-		}
-		if err := second.Pool.QueryRow(ctx, query).Scan(&secondSum); err != nil {
-			t.Fatalf("checksum second %s: %v", item.table, err)
-		}
-		if firstSum != secondSum {
-			t.Errorf("%s: the two runs checksum differently (%s and %s); rows only in the first run: %q; rows only in the second: %q",
-				item.table, firstSum, secondSum, rowsOnlyIn(t, first, second, item.query), rowsOnlyIn(t, second, first, item.query))
-		}
-		if firstSum == "empty" {
-			t.Errorf("%s: both runs left the table empty, so its checksum proves nothing", item.table)
-		}
-	}
-}
-
-// rowsOnlyIn is up to three rows of query that database holds and other does not, to say what two
-// seeds that checksum differently differ in.
-func rowsOnlyIn(t *testing.T, database, other *store.Store, query string) []string {
-	t.Helper()
-	ctx := context.Background()
-	read := func(from *store.Store) map[string]bool {
-		rows, err := from.Pool.Query(ctx, `select row_text from (`+query+`) sample`)
-		if err != nil {
-			t.Fatalf("read the rows of %s: %v", query, err)
-		}
-		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the rows of %s: %v", query, err)
-		}
-		set := make(map[string]bool, len(held))
-		for _, row := range held {
-			set[row] = true
-		}
-		return set
-	}
-	mine, theirs := read(database), read(other)
-	var only []string
-	for row := range mine {
-		if !theirs[row] && len(only) < 3 {
-			only = append(only, row)
-		}
-	}
-	return only
 }

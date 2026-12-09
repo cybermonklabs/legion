@@ -24,7 +24,9 @@ const caughtUpAsk = `case when e.type like 'ask.follower_%' then e.payload->>'as
 // caughtUpTypes is the type list of every read of the catch-up, written out so the planner can
 // match it against a partial index's own wherever a read tests it in a condition of its own, as
 // caughtUpRead does and caughtUpSince does not: an answer, a resolution (a decline is one), an
-// opening (a reopen, or settlement's restoration), a follower added or removed.
+// opening (a reopen, or settlement's restoration), a follower added or removed. It is the predicate
+// of events_catch_up (migration 20261207024209) word for word, which caughtUpRead reads through: a
+// change to the list needs a new index whose predicate holds the new list.
 // kept for one release: catch-up
 const caughtUpTypes = `('ask.answered', 'ask.resolved', 'ask.opened', 'ask.follower_added', 'ask.follower_removed')`
 
@@ -39,14 +41,21 @@ const caughtUpColumns = `e.id, e.type, e.payload, e.actor, e.created_at`
 // event, the ask it names and the event's owner, with the owner's last_seq as the read's snapshot
 // holds it: every event of that owner the read could see stands at or below it, which is where
 // catchUpAsk reads on from once it holds the ask (caughtUpSince). The rows come in the order of
-// the asks and, within an ask, of the events' ids. It reads events through their primary key from
-// $1 on, so a pass reads what was appended since the passes before it and not the whole window
-// again, each event's tuples through an index keyed on its ask's node, and each owner's row by its
-// key (TestTheCatchUpReadsItsWindowThroughIndexes). The tuples are looked for by a scalar
-// subquery, `(select … limit 1) is null`, rather than by NOT EXISTS, which Postgres plans as an
-// anti-join over every tuple of every ask, read once and kept beside the events (copied_asks.go's
-// owedCopiesQuery meets the same with a hashed subplan); the subquery runs once for each event,
-// each run one probe of the index.
+// the asks and, within an ask, of the events' ids. It reads events through events_catch_up
+// (migration 20261207024209), the partial index of the ids of the events of caughtUpTypes, from $1
+// on, so a pass reads only the events of those types appended since the passes before it, and not
+// the whole window again, each event's tuples through an index keyed on its ask's node, and each
+// owner's row by its key (TestTheCatchUpReadsItsWindowThroughIndexes). A process's first pass reads
+// from where the window opens, which is event 0 on a database a build of this release made
+// (catchUpWindowOpens): without the index, that read read every event of the log, a sequential
+// scan of 1,482,534 at production-10x in 0.885 s to 1.054 s, and through events_catch_up it reads
+// the events of caughtUpTypes alone (TestTheFirstCatchUpReadsItsEventsThroughTheirTypesIndex). The
+// index's predicate is this read's `e.type in ` caughtUpTypes word for word, and must stay so: when
+// the two do not agree, the answer stays correct, but the read does not use the index. The tuples
+// are looked for by a scalar subquery, `(select … limit 1) is null`, rather than by NOT EXISTS,
+// which Postgres plans as an anti-join over every tuple of every ask, read once and kept beside
+// the events (copied_asks.go's owedCopiesQuery meets the same with a hashed subplan); the subquery
+// runs once for each event, each run one probe of graph_tuples' index.
 // kept for one release: catch-up
 const caughtUpRead = `
 	select ` + caughtUpColumns + `, coalesce(` + caughtUpAsk + `, '') as ask,
@@ -128,14 +137,24 @@ const askNodeMigration = 20261125163550
 // catchUpWindowOpens is the read of where the catch-up's window opens (catchUp): the newest event
 // created before the newest server_build_announcements row announced before the migration $1
 // (askNodeMigration) was applied, 0 where there is none.
+//
+// Where no announcement precedes the migration, as on a database a build of this release made,
+// the bound is null, no event is created before it, and the read answers 0 without reading
+// events: the bound is read once (the bound CTE), and the read of events stands under a test of
+// that bound alone, which Postgres runs once before the scan (a One-Time Filter) and which holds
+// the scan back where the bound is null. Read as a condition on each event alone, a null bound
+// let the read walk events_pkey backward from the newest event and drop every one, 28.9 s at
+// production-10x (TestTheCatchUpWindowReadsNoEventWithoutAnAnnouncement).
 // kept for one release: catch-up
 const catchUpWindowOpens = `
+	with bound (announced_at) as (
+		select a.announced_at from server_build_announcements a
+		where a.announced_at < (select m.applied_at from schema_migrations m where m.version = $1)
+		order by a.seq desc limit 1)
 	select coalesce((
 		select e.id from events e
-		where e.created_at < (
-			select a.announced_at from server_build_announcements a
-			where a.announced_at < (select m.applied_at from schema_migrations m where m.version = $1)
-			order by a.seq desc limit 1)
+		where (select bound.announced_at from bound) is not null
+		  and e.created_at < (select bound.announced_at from bound)
 		order by e.id desc limit 1), 0)`
 
 // catchUp is phase 2, and reports whether an ask failed. Its window opens at the newest

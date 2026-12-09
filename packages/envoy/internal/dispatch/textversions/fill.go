@@ -88,16 +88,15 @@ func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon
 // batch once the one before it commits rather than after waiting as long as that one ran. The
 // rest keeps a fill to at most half of one backend's time on a database a server serves; this is
 // for a database no server serves, where the rest protects nothing and about doubles the fill's
-// time. Its callers are the seed's keyword fill step (cmd/dispatch-seed's settleKeywordFill) and
-// tests.
+// time. Its callers are the seed's keyword fill step (cmd/dispatch-seed's settleKeywordFill), the
+// settled start of a shape (cmd/dispatch-seed's initialFills) and tests.
 func FillToHorizonUnpaced(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
-	fill := newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin)
-	fill.rest = func(context.Context, time.Duration) error { return nil }
-	return fill.toHorizon(ctx)
+	return newUnpacedFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
 }
 
 // txBeginner is what the fill needs of a pool: transactions. *store.Pool, the shared pool
-// FillToHorizon writes through, and *pgxpool.Pool, a lease pool's reservation, both satisfy it.
+// FillToHorizon and FillToHorizonUnpaced write through, and *pgxpool.Pool, a lease pool's
+// reservation, both satisfy it.
 type txBeginner interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
@@ -120,7 +119,7 @@ type filler struct {
 	// the pass with it.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
-	// takes at most half of one backend's time: clock.Sleep, which FillToHorizonUnpaced replaces
+	// takes at most half of one backend's time: clock.Sleep, which newUnpacedFiller replaces
 	// with no wait and a test may replace with its own, such as testFiller's, which waits for
 	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
@@ -177,6 +176,15 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		maxSweepRows:  sweepRows,
 		maxStaleMarks: sweepStaleMarks,
 	}
+}
+
+// newUnpacedFiller is newFiller with no rest after a batch (FillToHorizonUnpaced): its rest waits
+// for nothing on c, and answers ctx's error once ctx has ended, so a fill whose ctx ended stops
+// before its next batch, as a fill whose rest ctx ended does.
+func newUnpacedFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration) *filler {
+	fill := newFiller(pool, horizon, c, reachMargin)
+	fill.rest = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	return fill
 }
 
 // toHorizon runs passes until one leaves no id an observation saw above the horizon it read: a

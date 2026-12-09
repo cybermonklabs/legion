@@ -145,7 +145,7 @@ func Backfill(ctx context.Context, database *store.Store, out io.Writer) (Backfi
 // backfillAt is Backfill as a build of the marking rule rule runs it: its marks and its horizon
 // are that rule's. A test runs a backfill of another rule through it.
 func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
-	report, moved := backfillBeforeAskNodesAt(ctx, database, out, rule)
+	report, moved := backfillBeforeAskNodesAt(ctx, database, out, rule, objectKinds)
 	if moved != nil && !onlyProjectMoved(moved) {
 		return report, moved
 	}
@@ -164,12 +164,19 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 
 // BackfillBeforeAskNodes runs the passes of backfill-graph-store that precede the ask node
 // migration. The migration census uses it to reproduce a store already filled by the earlier
-// release, before it judges the migrations still pending on that store.
+// release, before it judges the migrations still pending on that store. Its object pass reads the
+// object kinds as those releases read them (objectKindsBeforeQueue): it walks issues and artifacts
+// whole, since those releases hold no queue of the rows owed a node (object_nodes_owed,
+// 20261208100000), and it runs on a store migrated only as far as them, which holds no such table.
 func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
-	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
+	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule, objectKindsBeforeQueue)
 }
 
-func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
+// backfillBeforeAskNodesAt is BackfillBeforeAskNodes as a build of the marking rule rule runs it,
+// with its object pass over kinds (backfillObjectKinds): objectKinds for this build's own run
+// (backfillAt), and objectKindsBeforeQueue for the reproduction of the releases before
+// 20261208100000 (BackfillBeforeAskNodes).
+func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io.Writer, rule int, kinds []objectKind) (BackfillReport, error) {
 	report := BackfillReport{}
 	if err := requireBackfillIndexes(ctx, database); err != nil {
 		return report, err
@@ -197,6 +204,9 @@ func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io
 	blocks := func(ctx context.Context, database *store.Store) (KindBackfill, error) {
 		return backfillBlocks(ctx, database, rule)
 	}
+	objects := func(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
+		return backfillObjectKinds(ctx, database, kinds)
+	}
 	for _, write := range []func(context.Context, *store.Store) (KindBackfill, error){
 		blocks, backfillBlockRefs, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns,
 		backfillEndedPreventions, backfillRoles, backfillSessions,
@@ -218,7 +228,7 @@ func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io
 	// after both.
 	var moved error
 	for _, write := range []func(context.Context, *store.Store) ([]KindBackfill, error){
-		backfillObjectNodes, backfillScopes,
+		objects, backfillScopes,
 	} {
 		done, err := write(ctx, database)
 		report.Kinds = append(report.Kinds, done...)

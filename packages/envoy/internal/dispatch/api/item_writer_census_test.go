@@ -77,9 +77,9 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // keeps every entry in one of the two. That any of them still takes or holds it is read off no
 // entry here.
 var itemRowWriters = map[string]map[string]string{
+	"cmd/dispatch-seed/write_comments.go": {"writeComments": seedLoaderException},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
-		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
 	},
 	"internal/cipher/natshold/store.go": {
@@ -608,9 +608,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 
 	// Writers that take no owner lock, each by its census entry's own exception.
+	"cmd/dispatch-seed/write_comments.go": {"writeComments": itemRowNoOwnerLock},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     itemRowNoOwnerLock,
-		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},

@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -15,38 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 )
 
-// SubjectIssueCounts are the counts of the subject issue A in a resolved shape.
-type SubjectIssueCounts struct {
-	Comments   int `json:"comments"`
-	Candidates int `json:"candidates"`
-	Asks       int `json:"asks"`
-	BlockAsks  int `json:"block_asks"`
-	SpecBytes  int `json:"spec_bytes"`
-}
-
-// ShapeCounts are the resolved counts of one named shape, as `bun run shapes:counts` writes them
-// (packages/dispatch/e2e/shapes/counts.ts, from the shapes of e2e/shapes.ts): the names of the
-// JSON fields are e2e/shapes.ts's, and --counts decodes a file strictly, refusing a field it does
-// not name. ReaderWaitingAsks is how many of the OtherOpenAsks are handed to the reader, so at
-// most OtherOpenAsks. InboxOpenAsks is the open asks the seeded Inbox read answers: A's asks and
-// block asks and OtherOpenAsks. RosterAgents is the count of session ids the subjects file holds:
-// the roster lives in the fake Envoy listener, not in a table of Dispatch.
-type ShapeCounts struct {
-	SubjectIssue      SubjectIssueCounts `json:"subject_issue"`
-	ProjectIssues     int                `json:"project_issues"`
-	RosterAgents      int                `json:"roster_agents"`
-	OtherOpenAsks     int                `json:"other_open_asks"`
-	ReaderWaitingAsks int                `json:"reader_waiting_asks"`
-	InboxOpenAsks     int                `json:"inbox_open_asks"`
-}
-
 // ShapeSubjects are the rows of a seeded shape that a measurement binds, as --subjects writes them:
 // the people, the projects, the issues, A's spec and its question blocks, A's first open ask, A's
-// pull request and the card comment's URL, and the session ids of the roster. Nothing in it comes
-// from a draw of the run: every value is a function of the counts, so two seeds of one counts file
-// write one file, except the ask ids of A's block asks, which the document service mints and the
-// file leaves out (the blocks' ids name them). At the `empty` shape Empty is true and every other
-// field is empty.
+// pull request and the card comment's URL, the session ids of the roster, every project with its
+// issues, the INFRA-1196-shaped issue, the three copies, the first priority, the day of the
+// events and A's spec again as the document a route names. Nothing in it comes from a draw of the
+// run: every value is a function of the counts, so two seeds of one counts file write one file,
+// except the ask ids of A's block asks, which the document service mints and the file leaves out
+// (the blocks' ids name them). At the `empty` shape Empty is true and every other field is empty.
 type ShapeSubjects struct {
 	Empty bool `json:"empty"`
 	// Reader is the person whose pages are measured, and OtherPerson the one the open asks of A
@@ -74,6 +47,32 @@ type ShapeSubjects struct {
 	// RosterSessions are the session ids of the roster, UUIDs, since an agent view refuses any
 	// other id.
 	RosterSessions []string `json:"roster_sessions"`
+	// Projects are every project of the shape with its issues and open issues: P, then each
+	// other project in the counts' order, then M.
+	Projects []ShapeProject `json:"projects"`
+	// LargestIssue is the INFRA-1196-shaped issue, and Copies the key of each copy.
+	LargestIssue string        `json:"largest_issue"`
+	Copies       ShapeCopyKeys `json:"copies"`
+	// PriorityID is the first priority's id, a slug as the default data set's priorities take.
+	PriorityID string `json:"priority_id"`
+	// EventsDay is the UTC day the day's events are dated in, YYYY-MM-DD.
+	EventsDay string `json:"events_day"`
+	// DocumentSlug is A's spec, SpecSlug named again for the route table.
+	DocumentSlug string `json:"document_slug"`
+}
+
+// ShapeProject is one project of the shape, by its key, with its issues and its open issues.
+type ShapeProject struct {
+	Key        string `json:"key"`
+	Issues     int    `json:"issues"`
+	OpenIssues int    `json:"open_issues"`
+}
+
+// ShapeCopyKeys are the issue keys of the three copies, by the names their counts carry.
+type ShapeCopyKeys struct {
+	MostComments string `json:"most_comments"`
+	MostParts    string `json:"most_parts"`
+	P99Parts     string `json:"p99_parts"`
 }
 
 const (
@@ -92,101 +91,117 @@ const (
 	// digits grows with the issue's number, where rank.Between's append grows a key a digit for
 	// every 32 issues, which is 2,000 digits at 63,690.
 	shapeRankWidth = 6
+	// shapeSubjectIssues is P's first issues, which are its subject issues and all open: A
+	// (SHAPE-1), B (SHAPE-2), the issue A's second comment cites (SHAPE-3), the INFRA-1196-shaped
+	// issue (SHAPE-4) and the three copies (SHAPE-5 to SHAPE-7). The children of the last four
+	// follow them, from SHAPE-8 on.
+	shapeSubjectIssues = 7
+	// shapeLargestIndex is the INFRA-1196-shaped issue's place among P's issues, and
+	// shapeFirstCopyIndex the first copy's.
+	shapeLargestIndex   = 3
+	shapeFirstCopyIndex = 4
+	// shapeLargestThread is the replies of the INFRA-1196-shaped issue's first post, the one
+	// thread of 20; the other replies go one to a post, in turn.
+	shapeLargestThread = 20
+	// shapeEventsDay is the day the day's events are dated in: 2026-12-31, the last whole UTC day
+	// of seedSpan, which runs from baseTime for 365 days (ids.go).
+	shapeEventsDay = "2026-12-31"
 )
 
 var (
 	shapeReaderActor = model.Actor{Kind: "user", ID: shapeReaderLogin}
 	shapeOtherActor  = model.Actor{Kind: "user", ID: shapeOtherLogin}
-	// shapeAsker is the session that opens every open ask of the shape, as an agent does.
+	// shapeAsker is the session that opens every ask of the shape, as an agent does.
 	shapeAsker = model.Actor{Kind: "session", ID: uuidFor("shape asker", 0)}
-	// shapeOpenStatuses are the statuses P's issues take in turn: every status of the lifecycle
-	// but done, so every issue is open and the Inbox lists the asks on it.
+	// shapeOpenStatuses are the statuses P's open issues take in turn: every status of the
+	// lifecycle but done, so the Inbox lists the asks on each.
 	shapeOpenStatuses = slices.DeleteFunc(slices.Clone(model.IssueStatuses), func(status string) bool { return status == "done" })
+	// shapeEventsDayStart is the start of shapeEventsDay, the last whole day of seedSpan, and
+	// shapeEnd the last second before it: every time the seed chooses for a row of the shape
+	// other than the day's events falls at or before shapeEnd.
+	shapeEventsDayStart = baseTime.Add(seedSpan - 24*time.Hour)
+	shapeEnd            = shapeEventsDayStart.Add(-time.Second)
+	// shapeCommentsStart, shapeMessagesStart and shapeFilesStart are where the comments, messages
+	// and files of the INFRA-1196-shaped issue and of the copies are dated from, a second apart
+	// each, after A's comments (an hour plus a minute each from baseTime) and long before shapeEnd.
+	shapeCommentsStart = baseTime.Add(7 * 24 * time.Hour)
+	shapeMessagesStart = baseTime.Add(21 * 24 * time.Hour)
+	shapeFilesStart    = baseTime.Add(28 * 24 * time.Hour)
 )
 
-func (c ShapeCounts) isEmpty() bool { return c == ShapeCounts{} }
-
-// validate refuses counts the shape cannot be written from.
-func (c ShapeCounts) validate() error {
-	for name, value := range map[string]int{
-		"subject_issue.comments":   c.SubjectIssue.Comments,
-		"subject_issue.candidates": c.SubjectIssue.Candidates,
-		"subject_issue.asks":       c.SubjectIssue.Asks,
-		"subject_issue.block_asks": c.SubjectIssue.BlockAsks,
-		"subject_issue.spec_bytes": c.SubjectIssue.SpecBytes,
-		"project_issues":           c.ProjectIssues,
-		"roster_agents":            c.RosterAgents,
-		"other_open_asks":          c.OtherOpenAsks,
-		"reader_waiting_asks":      c.ReaderWaitingAsks,
-		"inbox_open_asks":          c.InboxOpenAsks,
-	} {
-		if value < 0 {
-			return fmt.Errorf("%s must be 0 or more, not %d", name, value)
-		}
-	}
-	if c.isEmpty() {
-		return nil
-	}
-	if c.ProjectIssues < 1 {
-		return fmt.Errorf("project_issues must be at least 1 in a shape that holds a row, not %d", c.ProjectIssues)
-	}
-	if c.OtherOpenAsks > 0 && c.ProjectIssues < 2 {
-		return fmt.Errorf("other_open_asks is %d and project_issues %d: the other open asks are on other issues of the project", c.OtherOpenAsks, c.ProjectIssues)
-	}
-	if c.SubjectIssue.Candidates > c.SubjectIssue.Comments {
-		return fmt.Errorf("subject_issue.candidates is %d and subject_issue.comments %d", c.SubjectIssue.Candidates, c.SubjectIssue.Comments)
-	}
-	// The reader is handed other issues' asks alone: A's wait on bob (newShapePlan).
-	if c.ReaderWaitingAsks > c.OtherOpenAsks {
-		return fmt.Errorf("reader_waiting_asks is %d and other_open_asks %d: the asks handed to the reader are the other open asks, since A's wait on bob", c.ReaderWaitingAsks, c.OtherOpenAsks)
-	}
-	if want := c.SubjectIssue.Asks + c.SubjectIssue.BlockAsks + c.OtherOpenAsks; c.InboxOpenAsks != want {
-		return fmt.Errorf("inbox_open_asks is %d, and the open asks the counts write are %d (subject_issue.asks, subject_issue.block_asks and other_open_asks)", c.InboxOpenAsks, want)
-	}
-	return nil
+// shapeTimeAt is the instant row n of total rows of a shape is dated: timeAt's spread (spreadAt),
+// from baseTime to shapeEnd rather than over the whole of seedSpan, to the second, so every row the
+// shape dates by it falls before the day of its events.
+func shapeTimeAt(n, total int) time.Time {
+	return spreadAt(n, total, shapeEnd.Sub(baseTime))
 }
 
-// readShapeCounts reads the resolved counts file at path. It decodes strictly: a field the file
-// holds and ShapeCounts does not name, and anything after the one JSON value, is refused.
-func readShapeCounts(path string) (ShapeCounts, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ShapeCounts{}, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var counts ShapeCounts
-	if err := decoder.Decode(&counts); err != nil {
-		return ShapeCounts{}, err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return ShapeCounts{}, errors.New("the counts file holds more than one JSON value")
-	}
-	if err := counts.validate(); err != nil {
-		return ShapeCounts{}, err
-	}
-	return counts, nil
+// isLiveSubjectIssue is whether the issue at index of the plan, one of P's, is a subject issue whose
+// documents the document service writes: A (SHAPE-1), the INFRA-1196-shaped issue (SHAPE-4) and the
+// three copies (SHAPE-5 to SHAPE-7), the last of the subject issues.
+func isLiveSubjectIssue(index int) bool {
+	return index == 0 || index == shapeLargestIndex || (index >= shapeFirstCopyIndex && index < shapeSubjectIssues)
 }
 
-// emptySubjects are the subjects of the `empty` shape: it writes no row, so there is none to name.
+// emptySubjects are the subjects of the `empty` shape: it writes the harness's people alone, so
+// there is no row a route parameter names.
 func emptySubjects() ShapeSubjects {
-	return ShapeSubjects{Empty: true, BlockIDs: []string{}, RosterSessions: []string{}}
+	return ShapeSubjects{Empty: true, BlockIDs: []string{}, RosterSessions: []string{}, Projects: []ShapeProject{}}
 }
 
 // shapePlan is the rows of a shape and the subjects they make: the plan the default data set's
-// writers write (seedPlan), laid out from the counts instead of the sizes.
+// writers write (seedPlan), laid out from the counts instead of the sizes, and the rows of the
+// shape no writer of the default data set writes.
 type shapePlan struct {
 	counts   ShapeCounts
 	plan     *seedPlan
 	subjects ShapeSubjects
+	// largestSpec is the INFRA-1196-shaped issue's spec, a document of plan.documents, and
+	// questions the ids of its question blocks, whose asks the seed answers.
+	largestSpec int
+	questions   []string
+	// liveDocuments are the documents of plan.documents written through the document service
+	// beside A's spec, which is document 0: the INFRA-1196-shaped issue's role documents and every
+	// document of the copies.
+	liveDocuments []int
+	// files are the copies' uploaded images.
+	files []shapeFilePlan
 }
 
-// newShapePlan settles every key, uuid and time of a shape that holds a row: project P with its
-// issues, A the first of them and B the second, project M with its one issue, A's spec (written
-// through the document service), the open asks, and A's comments. The asks of A come first,
-// waiting on the project's default assignee, bob; the other open asks are on the issues of P
-// after A, one on each in turn, and the first reader_waiting_asks of them are handed to the
-// reader.
+// shapeFilePlan is one uploaded image of a copy: its artifact's id, the issue it is on, its name
+// and slug, and its time.
+type shapeFilePlan struct {
+	ID        string
+	Issue     int
+	Name      string
+	Slug      string
+	CreatedAt time.Time
+}
+
+// newShapePlan settles every key, uuid and time of a shape that holds a row.
+//
+// The projects are P (SHAPE), each other project of the counts (SHAPE2, SHAPE3, … in their order)
+// and M (MARK, one issue in triage). P's first seven issues are its subject issues: A (SHAPE-1),
+// B (SHAPE-2), the issue A's second comment cites (SHAPE-3), the INFRA-1196-shaped issue
+// (SHAPE-4) and the three copies (SHAPE-5 to SHAPE-7, most comments, most parts, p99 parts). Their
+// children are P's issues from SHAPE-8 on, the INFRA-1196-shaped issue's first, then each copy's,
+// so every parent has a lower number and a lower place in the plan than each of its children and
+// stands in the first batch of the issues the writer commits (writeIssues, batchRows). A project's
+// open issues are its first by number, and every other issue of it is done. The issues are dated
+// from baseTime to shapeEnd in plan order (shapeTimeAt), M last, at shapeEnd, and a done issue is
+// closed seedSpan/10 after it opens or at shapeEnd, whichever comes first.
+//
+// The documents are A's spec, the INFRA-1196-shaped issue's spec (its decisions included),
+// Verification document and plan, and every document of each copy, all written through the
+// document service; and one primary document of each other issue, written as rows (documentPlan.Small).
+//
+// The asks of A come first, open and waiting on the project's default assignee, bob. The other
+// open asks follow, round-robin over P's open issues from SHAPE-2 on, skipping the
+// INFRA-1196-shaped issue and the copies, and the first of them, as many as the reader waits on
+// beside the copies' waiting asks, are handed to the reader. Then the INFRA-1196-shaped issue's
+// asks the default writer writes - its answered asks but its question blocks', which the seed
+// answers through the document service, its resolved asks and its open asks, which wait on bob -
+// and each copy's, the first waiting_asks of them handed to the reader and the rest answered.
 func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 	blockIDs := make([]string, counts.SubjectIssue.BlockAsks)
 	for index := range blockIDs {
@@ -201,118 +216,190 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 		roster[index] = uuidFor("shape roster session", index)
 	}
 
-	projects := []projectPlan{
-		{Key: shapeProjectKey, Name: "Shape project", Repo: shapeProjectRepo, OwnRepo: shapeProjectRepo, Issues: counts.ProjectIssues},
-		{Key: shapeMarkerKey, Name: "Marker project", Repo: shapeMarkerRepo, OwnRepo: shapeMarkerRepo, FirstIssue: counts.ProjectIssues, Issues: 1},
+	// The projects: P, each other project, M.
+	projects := make([]projectPlan, 0, len(counts.OtherProjects)+2)
+	projects = append(projects, projectPlan{Key: shapeProjectKey, Name: "Shape project", Repo: shapeProjectRepo, OwnRepo: shapeProjectRepo, Issues: counts.ProjectIssues})
+	for index, other := range counts.OtherProjects {
+		key := fmt.Sprintf("%s%d", shapeProjectKey, index+2)
+		repo := "acme/" + strings.ToLower(key)
+		projects = append(projects, projectPlan{Key: key, Name: fmt.Sprintf("Shape project %d", index+2), Repo: repo, OwnRepo: repo, Issues: other.Issues})
 	}
-	total := counts.ProjectIssues + 1
+	projects = append(projects, projectPlan{Key: shapeMarkerKey, Name: "Marker project", Repo: shapeMarkerRepo, OwnRepo: shapeMarkerRepo, Issues: 1})
+	total := 0
+	for _, project := range projects {
+		total += project.Issues
+	}
+
+	// The issues, project by project, each parent before its children.
 	issues := make([]issuePlan, 0, total)
-	for number := 1; number <= counts.ProjectIssues; number++ {
-		index := number - 1
-		issues = append(issues, issuePlan{
-			Key: fmt.Sprintf("%s-%d", shapeProjectKey, number), Project: 0, Number: number,
-			Parent: -1, Depth: 1, Rank: shapeRank(number),
-			Status:    shapeOpenStatuses[index%len(shapeOpenStatuses)],
-			CreatedAt: timeAt(index, total), Primary: -1,
-		})
-	}
-	issues[0].Primary = 0
-	issues = append(issues, issuePlan{
-		Key: fmt.Sprintf("%s-1", shapeMarkerKey), Project: 1, Number: 1, Parent: -1, Depth: 1, Rank: shapeRank(1),
-		Status: model.IssueStatusTriage, CreatedAt: timeAt(counts.ProjectIssues, total), Primary: -1,
-	})
-	subject, marker := issues[0].Key, issues[len(issues)-1].Key
-	second := ""
-	if counts.ProjectIssues >= 2 {
-		second = issues[1].Key
-	}
-
-	specID := uuidFor("shape artifact", 0)
-	documentPlans := []documentPlan{{
-		ID: specID, Issue: 0, Project: 0, Slug: shapeSpecSlug, RefKey: subject + "/" + shapeSpecSlug,
-		Versions: 1, Primary: true, Chain: -1,
-		LiveSpec: &liveSpecPlan{Actor: shapeReaderActor, Markdown: specText},
-	}}
-
-	// The reader is handed the other issues' asks alone (validate holds reader_waiting_asks to
-	// other_open_asks), so A's asks keep waiting on bob.
-	askPlans := make([]askPlan, 0, counts.SubjectIssue.Asks+counts.OtherOpenAsks)
-	subjectAsk := ""
-	open := func(id string, issue, number int, question string, handed bool) askPlan {
-		ask := askPlan{
-			ID: id, Issue: issue, Document: -1, BlockDoc: -1, Options: 2, State: "open",
-			CreatedAt: baseTime.Add(time.Duration(number+1) * time.Minute),
-			Author:    &shapeAsker, Question: question,
+	addIssue := func(project, number, parent int, open bool) {
+		index := len(issues)
+		issue := issuePlan{
+			Key: fmt.Sprintf("%s-%d", projects[project].Key, number), Project: project, Number: number,
+			Parent: parent, Depth: 1, Rank: shapeRank(number),
+			Status:    shapeOpenStatuses[(number-1)%len(shapeOpenStatuses)],
+			CreatedAt: shapeTimeAt(index, total), Primary: -1,
 		}
-		if handed {
-			ask.AskedOf, ask.AskedOfBy = shapeReaderLogin, shapeOtherLogin
+		if parent >= 0 {
+			issue.Depth = issues[parent].Depth + 1
+			issues[parent].Children++
 		}
-		return ask
-	}
-	for index := range counts.SubjectIssue.Asks {
-		id := uuidFor("shape subject ask", index)
-		if index == 0 {
-			subjectAsk = id
-		}
-		askPlans = append(askPlans, open(id, 0, index,
-			fmt.Sprintf("Subject question %d: which path settles this work?", index+1), false))
-	}
-	for index := range counts.OtherOpenAsks {
-		issue := 1 + index%(counts.ProjectIssues-1)
-		askPlans = append(askPlans, open(uuidFor("shape other ask", index), issue, counts.SubjectIssue.Asks+index,
-			fmt.Sprintf("Project question %d on %s: ready to proceed?", index+1, issues[issue].Key), index < counts.ReaderWaitingAsks))
-	}
-
-	// A's comments alternate alice and bob. `candidates` of them hold a `#` candidate, in the
-	// rule of question-map-load.e2e.ts's commentBody. The first of the others holds a GitHub issue
-	// URL and nothing else, which the issue page draws as a card, and the second cites P's third
-	// issue, or B where P has no third, so the issue page reads that issue's summary as it loads.
-	// Where P has a third issue no comment cites B, so the measure's comment.created, which cites
-	// B, adds a reference the page did not hold.
-	companion := second
-	if counts.ProjectIssues > 2 {
-		companion = issues[2].Key
-	}
-	comments := make([]commentPlan, 0, counts.SubjectIssue.Comments)
-	others := 0
-	for index := range counts.SubjectIssue.Comments {
-		author := &shapeReaderActor
-		if index%2 == 1 {
-			author = &shapeOtherActor
-		}
-		body, candidate := shapeCommentBody(counts.SubjectIssue.Comments, counts.SubjectIssue.Candidates, blockIDs, index)
-		if !candidate {
-			switch {
-			case others == 0:
-				body = shapeGitHubCardURL
-			case others == 1 && companion != "":
-				body = fmt.Sprintf("See %s for the companion issue.", companion)
+		if !open {
+			issue.Status = "done"
+			closedAt := issue.CreatedAt.Add(seedSpan / 10)
+			if closedAt.After(shapeEnd) {
+				closedAt = shapeEnd
 			}
-			others++
+			issue.ClosedAt = &closedAt
 		}
-		comments = append(comments, commentPlan{
-			ID: uuidFor("shape comment", index), Issue: 0, Document: -1, ReplyTo: -1, Ask: -1, RepliesTo: -1,
-			CreatedAt: baseTime.Add(time.Hour + time.Duration(index)*time.Minute), MentionTo: -1,
-			Author: author, Body: body, ResolveMentions: true,
+		issues = append(issues, issue)
+	}
+	parents := make([]int, counts.ProjectIssues)
+	for index := range parents {
+		parents[index] = -1
+	}
+	// The children of the INFRA-1196-shaped issue, then each copy's in the order of each(), which
+	// is the order of their places from shapeLargestIndex on.
+	children := []int{counts.LargestIssue.Children}
+	for _, copy := range counts.Copies.each() {
+		children = append(children, copy.counts.Children)
+	}
+	next := shapeSubjectIssues
+	for position, count := range children {
+		for range count {
+			parents[next] = shapeLargestIndex + position
+			next++
+		}
+	}
+	projects[0].FirstIssue = 0
+	for number := 1; number <= counts.ProjectIssues; number++ {
+		addIssue(0, number, parents[number-1], number <= counts.ProjectOpenIssues)
+	}
+	for index, other := range counts.OtherProjects {
+		projects[index+1].FirstIssue = len(issues)
+		for number := 1; number <= other.Issues; number++ {
+			addIssue(index+1, number, -1, number <= other.OpenIssues)
+		}
+	}
+	marker := len(projects) - 1
+	projects[marker].FirstIssue = len(issues)
+	addIssue(marker, 1, -1, true)
+	issues[len(issues)-1].Status = model.IssueStatusTriage
+
+	subject, markerKey := issues[0].Key, issues[len(issues)-1].Key
+	second := issues[1].Key
+	largest := shapeLargestIndex
+	copyIssues := []int{shapeFirstCopyIndex, shapeFirstCopyIndex + 1, shapeFirstCopyIndex + 2}
+
+	// The documents: the live ones first, A's spec at 0, then one primary document of each other
+	// issue, written as rows.
+	documents := make([]documentPlan, 0, total+16)
+	addDocument := func(issue int, slug string, primary bool, live *liveSpecPlan) int {
+		index := len(documents)
+		key := issues[issue].Key
+		documents = append(documents, documentPlan{
+			ID: uuidFor("shape artifact", index), Issue: issue, Project: issues[issue].Project, Slug: slug,
+			RefKey: key + "/" + slug, Versions: 1, Primary: primary, Chain: -1, LiveSpec: live, Small: live == nil,
 		})
+		if primary {
+			issues[issue].Primary = index
+		}
+		return index
+	}
+	specID := uuidFor("shape artifact", 0)
+	addDocument(0, shapeSpecSlug, true, &liveSpecPlan{Actor: shapeReaderActor, Markdown: specText, Name: "spec.md"})
+
+	shape := &shapePlan{counts: counts}
+	largestCounts := counts.LargestIssue
+	questions := make([]string, largestCounts.Questions)
+	for index := range questions {
+		questions[index] = fmt.Sprintf("lq%d", index+1)
+	}
+	shape.questions = questions
+	shape.largestSpec = addDocument(largest, shapeSpecSlug, true, &liveSpecPlan{
+		Actor: shapeReaderActor, Markdown: largestSpecMarkdown(largestCounts, questions), Name: "spec.md",
+		Blocks: largestCounts.Requirements + largestCounts.Questions + largestCounts.Headings +
+			largestCounts.Paragraphs + largestCounts.Tables + 2*largestCounts.Decisions,
+	})
+	shape.liveDocuments = append(shape.liveDocuments, shape.largestSpec,
+		addDocument(largest, model.RoleDocumentSlugs[model.ArtifactRoleVerification], false, &liveSpecPlan{
+			Actor: shapeReaderActor, Markdown: largestVerificationMarkdown(issues[largest].Key, largestCounts),
+			Name: "verification.md", Role: model.ArtifactRoleVerification, Blocks: 2 * largestCounts.Checks,
+		}),
+		addDocument(largest, model.RoleDocumentSlugs[model.ArtifactRolePlan], false, &liveSpecPlan{
+			Actor: shapeReaderActor, Markdown: largestPlanMarkdown(largestCounts),
+			Name: "plan.md", Role: model.ArtifactRolePlan, Blocks: 2 * largestCounts.PlanTasks,
+		}))
+	for position, copy := range counts.Copies.each() {
+		issue := copyIssues[position]
+		for number, blocks := range copyDocumentBlocks(copy.counts) {
+			name, role, primary := copyDocumentName(number)
+			slug := model.ArtifactSlug(name)
+			if primary {
+				slug = shapeSpecSlug
+			}
+			shape.liveDocuments = append(shape.liveDocuments, addDocument(issue, slug, primary, &liveSpecPlan{
+				Actor: shapeReaderActor, Markdown: copyDocumentMarkdown(number+1, blocks), Name: name, Role: role, Blocks: blocks,
+				CopyNumber: number + 1,
+			}))
+		}
+	}
+	for index := range issues {
+		if isLiveSubjectIssue(index) {
+			continue
+		}
+		addDocument(index, shapeSpecSlug, true, nil)
+	}
+	for index := range documents {
+		document := &documents[index]
+		document.CreatedAt = shapeTimeAt(index, len(documents))
+		if document.LiveSpec == nil && document.Primary && document.Issue >= 0 {
+			document.CreatedAt = issues[document.Issue].CreatedAt
+		}
 	}
 
-	return &shapePlan{
-		counts: counts,
-		plan: &seedPlan{
-			vocabulary: newVocabulary(), random: newRandom(), hub: -1,
-			projects: projects, issues: issues, documents: documentPlans, asks: askPlans, comments: comments,
+	askPlans, subjectAsk := planShapeAsks(&counts, issues, copyIssues)
+
+	comments := planShapeComments(&counts, issues, blockIDs, shape.largestSpec, copyIssues)
+
+	messages := planShapeMessages(&counts, roster, copyIssues)
+
+	shape.files = planShapeFiles(&counts, copyIssues)
+
+	shapeProjects := make([]ShapeProject, 0, len(projects))
+	shapeProjects = append(shapeProjects, ShapeProject{Key: shapeProjectKey, Issues: counts.ProjectIssues, OpenIssues: counts.ProjectOpenIssues})
+	for index, other := range counts.OtherProjects {
+		shapeProjects = append(shapeProjects, ShapeProject{Key: projects[index+1].Key, Issues: other.Issues, OpenIssues: other.OpenIssues})
+	}
+	shapeProjects = append(shapeProjects, ShapeProject{Key: shapeMarkerKey, Issues: 1, OpenIssues: 1})
+	priorityID := ""
+	if counts.Priorities > 0 {
+		priorityID = priorityIDOf(0)
+	}
+
+	shape.plan = &seedPlan{
+		vocabulary: newVocabulary(), random: newRandom(), hub: -1, span: shapeEnd.Sub(baseTime),
+		projects: projects, issues: issues, documents: documents, asks: askPlans, comments: comments,
+		messages: messages, sessions: roster,
+	}
+	shape.subjects = ShapeSubjects{
+		Reader: shapeReaderLogin, OtherPerson: shapeOtherLogin,
+		Project: shapeProjectKey, MarkerProject: shapeMarkerKey,
+		SubjectIssue: subject, SecondIssue: second, MarkerIssue: markerKey,
+		SpecSlug: shapeSpecSlug, SpecArtifactID: specID, BlockIDs: blockIDs,
+		SubjectAskID:   subjectAsk,
+		PullRequestURL: shapePullRequestURL, GitHubCardURL: shapeGitHubCardURL,
+		RosterSessions: roster,
+		Projects:       shapeProjects,
+		LargestIssue:   issues[largest].Key,
+		Copies: ShapeCopyKeys{
+			MostComments: issues[copyIssues[0]].Key, MostParts: issues[copyIssues[1]].Key, P99Parts: issues[copyIssues[2]].Key,
 		},
-		subjects: ShapeSubjects{
-			Reader: shapeReaderLogin, OtherPerson: shapeOtherLogin,
-			Project: shapeProjectKey, MarkerProject: shapeMarkerKey,
-			SubjectIssue: subject, SecondIssue: second, MarkerIssue: marker,
-			SpecSlug: shapeSpecSlug, SpecArtifactID: specID, BlockIDs: blockIDs,
-			SubjectAskID:   subjectAsk,
-			PullRequestURL: shapePullRequestURL, GitHubCardURL: shapeGitHubCardURL,
-			RosterSessions: roster,
-		},
-	}, nil
+		PriorityID:   priorityID,
+		EventsDay:    shapeEventsDay,
+		DocumentSlug: shapeSpecSlug,
+	}
+	return shape, nil
 }
 
 // shapeRank is the rank of issue number n of a project: shapeRankWidth base-62 digits, so the
@@ -326,65 +413,38 @@ func shapeRank(n int) string {
 	return string(digits[:])
 }
 
-// specMarkdown is the spec of the subject issue: `size` bytes of markdown, a heading, prose, and
-// the question blocks blockIDs, the `specOf` of question-map-load.e2e.ts. The prose writes no `#`
-// and no word shaped like an issue key, so the spec cites nothing. At 0 bytes it is the question
-// blocks alone.
-func specMarkdown(title string, size int, blockIDs []string) (string, error) {
-	head := "# " + title + "\n\n"
-	asks := make([]string, len(blockIDs))
-	for index, id := range blockIDs {
-		asks[index] = fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\"}\nWhich way does %s settle?\n\n- Yes\n- No\n:::\n", id, id)
+// copyDocumentBlocks is the blocks each document of copy holds, in its order: its last document
+// holds largest_document_blocks, and the others share the rest of document_blocks as evenly as
+// they can, the earlier ones taking the remainder, so a document can hold none (validate holds
+// the rest to at most largest_document_blocks a document).
+func copyDocumentBlocks(copy CopyCounts) []int {
+	if copy.Documents == 0 {
+		return nil
 	}
-	tail := strings.Join(asks, "\n")
-	if size == 0 {
-		return tail, nil
+	blocks := make([]int, copy.Documents)
+	blocks[copy.Documents-1] = copy.LargestDocumentBlocks
+	rest, others := copy.DocumentBlocks-copy.LargestDocumentBlocks, copy.Documents-1
+	for index := range others {
+		blocks[index] = rest / others
+		if index < rest%others {
+			blocks[index]++
+		}
 	}
-	room := size - len(head) - len(tail) - 2
-	if room < 1 {
-		return "", fmt.Errorf("spec_bytes is %d, too few for a heading and %d question blocks", size, len(blockIDs))
-	}
-	filler := strings.TrimRight(strings.Repeat(shapeSpecFiller, 3), " ")
-	var prose strings.Builder
-	for number := 1; prose.Len() < room; number++ {
-		fmt.Fprintf(&prose, "Paragraph %d: %s\n\n", number, filler)
-	}
-	body := strings.TrimRight(prose.String()[:room], " \n")
-	body += strings.Repeat(".", room-len(body))
-	spec := head + body + "\n\n" + tail
-	if len(spec) != size {
-		return "", fmt.Errorf("the spec is %d bytes, not %d", len(spec), size)
-	}
-	return spec, nil
+	return blocks
 }
 
-// shapeCommentBody is the body of comment `index` of `total`, `candidates` of which hold a `#`
-// candidate, and whether this one does: the `commentBody` of question-map-load.e2e.ts. The
-// candidates alternate between a question block of A's spec and an issue number, which names
-// nothing.
-func shapeCommentBody(total, candidates int, blockIDs []string, index int) (string, bool) {
-	before, through := index*candidates/total, (index+1)*candidates/total
-	switch {
-	case through == before:
-		return fmt.Sprintf("Note %d: the ledger and the mirror agree on this one.", index), false
-	case before%2 == 0 && len(blockIDs) > 0:
-		return fmt.Sprintf("Note %d: see #%s for the decision.", index, blockIDs[before/2%len(blockIDs)]), true
-	default:
-		return fmt.Sprintf("Note %d: the fix landed in #%d.", index, 6224+before), true
-	}
-}
-
-// writeSubjectsFile writes subjects as JSON to path, where path names a file.
-func writeSubjectsFile(path string, subjects ShapeSubjects) error {
+// writeJSONFile writes v as indented JSON to path, where path names a file; what names the file in
+// an error (the subjects file, the hand-off file).
+func writeJSONFile(path, what string, v any) error {
 	if path == "" {
 		return nil
 	}
-	encoded, err := json.MarshalIndent(subjects, "", "  ")
+	encoded, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode the subjects: %w", err)
+		return fmt.Errorf("encode %s: %w", what, err)
 	}
 	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write the subjects file: %w", err)
+		return fmt.Errorf("write %s: %w", what, err)
 	}
 	return nil
 }

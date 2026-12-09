@@ -7,12 +7,21 @@
  *  per worker, because `e2e/seed.ts` truncates the database before every row and clears that
  *  stack's fakes with it: two workers on one stack would empty each other's state mid-row. A
  *  worker picks its own out of the manifest `globalSetup` writes, through `TEST_PARALLEL_INDEX`
- *  (`e2e/harness-ports.ts`).
+ *  (`e2e/harness-stack.ts`).
  *
  *  Each stack's Postgres comes from `DISPATCH_E2E_PG_IMAGE` or `DISPATCH_E2E_PG_BIN`
  *  (`e2e/harness-postgres.ts`) and keeps its data under this run's own temporary directory, which
  *  `stopStacks` removes. A run of one stack with `DATABASE_URL` set uses that database and starts
  *  no Postgres, as this harness always has.
+ *
+ *  A run under a shape (`DISPATCH_E2E_SHAPE`, `e2e/harness-shape.ts`) starts each stack's Dispatch
+ *  server on a clone of the shape's template: `dispatch-seed`'s clone step makes the stack's
+ *  database a copy of it before the server starts. The template is the binaries provider's, which
+ *  makes it on its template cluster, or, in a run of one stack against a `DATABASE_URL`, the one
+ *  the template step finds or makes on that URL's server, where a second run finds it again. Such
+ *  a stack gets no file-store bucket, so the copies' file bytes are read from Postgres as the seed
+ *  wrote them, carries `DISPATCH_E2E_SHAPE` and `DISPATCH_E2E_SHAPE_SUBJECTS`, and starts with the
+ *  shape's roster in its fake Envoy (`loadShapeRoster`).
  *
  *  A bus run (`StackPoolOptions.bus`) gives each stack a JetStream server of its own as well
  *  (`e2e/harness-bus.ts`), started after its Postgres and before its harness, whose address the
@@ -46,9 +55,17 @@ import {
   stackPostgres,
 } from "./harness-postgres";
 import { isDispatchProcess } from "./harness-processes";
+import {
+  cloneShapeTemplate,
+  type HeldShapeTemplate,
+  loadShapeRoster,
+  makeShapeTemplate,
+  shapeSubjectsVariable,
+} from "./harness-shape";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
+import { namedShape, shapeVariable } from "./shape-names";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -431,23 +448,41 @@ export async function startStacks(
 
 /** The whole of a start, as the one promise `startStacks` holds it by. */
 async function startPool(count: number, options: StackPoolOptions): Promise<readonly Stack[]> {
+  let givenTemplate: HeldShapeTemplate | undefined;
   const env = options.env ?? process.env;
   watchSignals();
   try {
     const given = (env.DATABASE_URL ?? "").trim();
+    // The shape the stacks start on, where the caller named one: a name that is no shape is
+    // refused here, before anything starts (`namedShape`, e2e/shape-names.ts).
+    const shape = namedShape(env);
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
     // A run of one stack against the database the caller named starts no Postgres, which is what
     // every other user of this harness does (packages/dispatch/e2e/README.md, "End-to-end tests").
     const postgres =
       count === 1 && given !== ""
         ? undefined
-        : stackPostgres({ dir: runDir, env, run: String(process.pid) });
+        : stackPostgres({ dir: runDir, env, run: String(process.pid), stacks: count });
     if (count > 1 && postgres === undefined) {
       throw new Error(
         `${count} Playwright workers run ${count} stacks, each with a Postgres of its own, so ` +
           `one of ${pgImageVariable} (a \`docker run\` of that image per stack) and ` +
           `${pgBinVariable} (a directory holding initdb and pg_ctl) must name one.`
       );
+    }
+    // Under a shape, a run of one stack against the database the caller named finds or makes the
+    // shape's template on that database's server, where a second run finds it again; a provider
+    // makes its own on its template cluster (e2e/harness-postgres.ts). A run with neither has no
+    // server to make one on.
+    if (shape !== undefined && postgres === undefined) {
+      if (given === "") {
+        throw new Error(
+          `The Dispatch e2e harness cannot start: ${shapeVariable}=${shape} starts the stack on a ` +
+            "clone of the shape's template, which needs a Postgres server to make it on: name " +
+            `${pgBinVariable} (a directory holding initdb and pg_ctl), or a DATABASE_URL.`
+        );
+      }
+      givenTemplate = await makeShapeTemplate(shape, given, runDir, env, stopping.signal);
     }
     // A bus run of one stack against the bus the caller named starts none, as one against the
     // database it named starts no Postgres; a run of more stacks that names one is refused
@@ -480,7 +515,19 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         // The stack's own bus, which e2e/run-server.sh hands the server as its NATS_URLS and
         // e2e/fake-envoy.ts reads its frames off, both inheriting it from the harness.
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
-        const bucket = await stackBucket(index, count, env);
+        // Under a shape the stack's database is made a new clone of the shape's template before its
+        // server starts, whatever an earlier run wrote in it, and no row resets it
+        // (`freshDatabase`, e2e/test.ts). The stack gets no file-store bucket and is cut off from
+        // the caller's store, so the copies' file bytes are read from Postgres, as the seed wrote
+        // them.
+        const shaped = database?.shape ?? givenTemplate;
+        if (shaped !== undefined) {
+          await cloneShapeTemplate(shaped, url, env, stopping.signal, givenTemplate);
+          own[shapeVariable] = shaped.shape;
+          own[shapeSubjectsVariable] = shaped.subjects;
+          own.DISPATCH_E2E_FILE_STORE_ENDPOINT = "";
+        }
+        const bucket = shaped === undefined ? await stackBucket(index, count, env) : undefined;
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
         harness = await startHarness({
           env: own,
@@ -492,11 +539,16 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           control = await startControlServer(harness.processControl);
           own[controlPortVariable] = String(control.port);
         }
+        const stackEnv = { ...own, ...harness.env };
+        // The shape's roster, which only the fake listener holds, for the callers that run no
+        // preflight (`e2e/harness-up.ts`, `e2e/tools/tab-work.ts`); `e2e/global-setup.ts`'s
+        // preflight empties the listener and loads it again.
+        await loadShapeRoster({ env: stackEnv, index });
         stacks.push({
           bus: stackOwnBus,
           control,
           database,
-          env: { ...own, ...harness.env },
+          env: stackEnv,
           harness,
           index,
           logDir,
@@ -512,6 +564,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     const started = await Promise.allSettled(
       Array.from({ length: count }, (_, index) => startStack(index))
     );
+    await givenTemplate?.release();
+    givenTemplate = undefined;
     stacks.sort((first, second) => first.index - second.index);
     const failed = started.find((stack) => stack.status === "rejected");
     if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
@@ -553,7 +607,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     unwatchInterrupt();
     return stacks;
   } catch (error) {
-    await stopStacks(true);
+    try {
+      await givenTemplate?.release();
+    } finally {
+      await stopStacks(true);
+    }
     throw error;
   }
 }

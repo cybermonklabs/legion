@@ -314,7 +314,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	payload.RenamedVersion = renamedVersion
-	event, err := s.queueLoggedEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID).event(
+	event, err := queueLoggedEvent(ledger, s.deps.Events, ownerOf(comment.IssueKey, comment.ArtifactID).event(
 		"comment.deleted",
 		actor,
 		payload,

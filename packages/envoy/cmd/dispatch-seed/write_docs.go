@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,25 +20,149 @@ import (
 )
 
 // writeDocuments writes every document and its versions. The latest is always indexed;
-// expert-press also indexes recent historical versions for block-text history.
+// expert-press also indexes recent historical versions for block-text history. A document the
+// document service writes (documentPlan.LiveSpec), which only a --counts shape holds, is
+// writeLiveSpec's.
+//
+// A batch's documents are drawn before it is written (draftDocument, inPreparedBatches). A small
+// document (documentPlan.Small) mentions nothing, so its write reads no row of another document
+// and its batch waits for none; a batch that holds any other document waits for every batch
+// before it, since its mentions name earlier documents, whose blocks and rows the index of its
+// latest version reads. Every document a --counts shape writes as rows is small.
+//
+// The step first analyzes embeddings (analyzeEmbeddings), whose rows the issues' writes made.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
-		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			for index := from; index < to; index++ {
-				if err := r.writeDocument(ctx, tx, index); err != nil {
-					return fmt.Errorf("document %s: %w", r.plan.documents[index].RefKey, err)
+	if err := r.analyzeEmbeddings(ctx); err != nil {
+		return err
+	}
+	return r.inPreparedBatches(ctx, "documents", len(r.plan.documents), batchDocuments, func(from, to int) (preparedBatch, error) {
+		drafts := make([]documentDraft, 0, to-from)
+		var after []int
+		for index := from; index < to; index++ {
+			document := r.plan.documents[index]
+			if document.LiveSpec != nil {
+				continue
+			}
+			if !document.Small && after == nil {
+				for earlier := range from / batchDocuments {
+					after = append(after, earlier)
+				}
+			}
+			draft, err := r.draftDocument(index)
+			if err != nil {
+				return preparedBatch{}, fmt.Errorf("document %s: %w", document.RefKey, err)
+			}
+			drafts = append(drafts, draft)
+		}
+		return preparedBatch{after: after, write: func(ctx context.Context, tx pgx.Tx) error {
+			for _, draft := range drafts {
+				if err := r.writeDocument(ctx, tx, draft); err != nil {
+					return fmt.Errorf("document %s: %w", r.plan.documents[draft.index].RefKey, err)
 				}
 			}
 			return nil
-		})
+		}}, nil
+	})
 }
 
-// writeDocument writes one document, its versions and the index of its latest version. The
-// latest version's markdown is the markdown the renderer wrote (RenderWithBlockOffsets), not the
-// markdown the renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]`
-// and those offsets are into that render: a row holding anything else would index the wrong
-// bytes.
-func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
+// analyzeEmbeddings analyzes embeddings, so the plans the server's triggers cached while the table
+// was near empty are made again at its size. Each version of a primary document, each primary
+// document's row and each issue row of embeddings a write enqueues refreshes the issue's row of
+// search_coverage_issues (search_coverage_issue_refresh), whose update reads the issue's row of
+// embeddings by kind and id. The migrated template's tables have never been analyzed, so the
+// connections that wrote the issues, while embeddings held a few rows, planned that read on
+// embeddings_kind_project, a smaller index of the same kind, and cached the plan as the
+// function's generic one; the documents step writes on the same connections. Read by kind alone,
+// each refresh walked every issue's row of embeddings, three refreshes to a document, so the step's
+// time per document grew with the issues: at a fifth of production the update read 604 buffers a
+// call against 77 at a twentieth. An analyze invalidates the cached plans, and the next plan,
+// made with the table's statistics, reads embeddings_pkey. Analyze reads the table and writes
+// statistics alone, so no row of the data set moves; the run's last step analyzes every table
+// again (vacuum).
+func (r *seedRun) analyzeEmbeddings(ctx context.Context) error {
+	if _, err := r.database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
+		return fmt.Errorf("analyze embeddings: %w", err)
+	}
+	return nil
+}
+
+// documentDraft is one document of the plan as writeDocument writes it, drawn from the run's text
+// source by draftDocument: its name, the markdown of each of its versions in number order, and
+// each version it indexes, from number firstIndexed to the latest, with its markdown as the
+// renderer wrote it and that render's blocks.
+type documentDraft struct {
+	index        int
+	name         string
+	versions     []string
+	firstIndexed int
+	indexed      []indexedVersion
+}
+
+// indexedVersion is one version of a document the seed indexes: its markdown as the renderer
+// wrote it and that render's blocks.
+type indexedVersion struct {
+	markdown string
+	blocks   []model.ArtifactBlock
+}
+
+// draftDocument draws document index from the run's text source and counts its versions in their
+// size bands, writing nothing. Each version it indexes (sizes.firstIndexedVersion on, the latest
+// last) holds the markdown the renderer wrote (RenderWithBlockOffsets), not the markdown the
+// renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]` and those
+// offsets are into that render: a row holding anything else would index the wrong bytes. A small
+// document (documentPlan.Small) is one version of smallDocumentParagraphs paragraphs at
+// versionBandMin (smallDocumentMarkdown, renderSmallDocument).
+func (r *seedRun) draftDocument(index int) (documentDraft, error) {
+	document := r.plan.documents[index]
+	firstIndexed := r.sizes.firstIndexedVersion(index, document.Versions)
+	draft := documentDraft{index: index, name: r.plan.vocabulary.phrase(r.random, 4), firstIndexed: firstIndexed}
+	draft.versions = make([]string, 0, document.Versions)
+	draft.indexed = make([]indexedVersion, 0, document.Versions-firstIndexed+1)
+	for number := 1; number <= document.Versions; number++ {
+		if document.Small {
+			r.bands[band1To5KB]++
+			rendered, offsets, err := renderSmallDocument(r.plan.smallDocumentMarkdown(r.random))
+			if err != nil {
+				return documentDraft{}, err
+			}
+			if number >= firstIndexed {
+				draft.indexed = append(draft.indexed, indexedVersion{rendered, offsets})
+			}
+			draft.versions = append(draft.versions, rendered)
+			continue
+		}
+		bytes, band := r.versionBytes(document, number)
+		r.bands[band]++
+		shouldIndex := number >= firstIndexed
+		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
+		if shouldIndex {
+			rendered, offsets, tableRow, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
+			if err != nil {
+				return documentDraft{}, err
+			}
+			if r.tableRow != "" && r.tableRow != tableRow {
+				return documentDraft{}, fmt.Errorf("the table-row block id moved from %s to %s: every latest version is laid out alike, so an anchor written for one names the same row in each",
+					r.tableRow, tableRow)
+			}
+			r.tableRow = tableRow
+			draft.indexed = append(draft.indexed, indexedVersion{rendered, offsets})
+			markdown = rendered
+		}
+		draft.versions = append(draft.versions, markdown)
+	}
+	return draft, nil
+}
+
+// writeDocument writes one drafted document, its versions and the index of each version it
+// indexes (documentDraft.indexed), the latest among them.
+//
+// The document's planner supplies its CreatedAt. A shape's primary document written as rows
+// shares its issue's time: an issue's create writes version 1 of its primary document and appends
+// its issue.created in one transaction, both at that transaction's now() (api's createIssueFrom,
+// docs.Ledger.NextVersion). The keyword fill takes that version as the text of the issue's first
+// version (textversions' issueCreated), so those times must agree (writeShapeIssueEvents).
+func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDraft) error {
+	index := draft.index
 	document := r.plan.documents[index]
 	var issueKey *string
 	owner := ""
@@ -44,62 +171,45 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		owner = *issueKey
 	}
 	projectKey := r.plan.projects[document.Project].Key
-	created := timeAt(index, len(r.plan.documents))
+	created := document.CreatedAt
 	versionAt := func(number int) time.Time {
 		return created.Add(time.Duration(number-1) * versionStep)
 	}
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
-	// states carries the sentinel.
+	// states carries the sentinel. The node stands before the row, so the row's insert trigger
+	// finds it and queues nothing in object_nodes_owed (migration 20261208100000). Its version rows
+	// follow its row, in number order, in one statement, as one copy of them wrote them: each row's
+	// triggers fire in that order, and the statement's own once. The three go in one round trip.
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", seedAuthor, created)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
-		return fmt.Errorf("artifact node: %w", err)
+	ids := make([]string, len(draft.versions))
+	numbers := make([]int32, len(draft.versions))
+	named := make([]bool, len(draft.versions))
+	at := make([]time.Time, len(draft.versions))
+	for position := range draft.versions {
+		number := position + 1
+		ids[position] = uuidFor("artifact_version", index*versionsPerManyVersionDocument+number)
+		numbers[position], named[position] = int32(number), number%7 == 0
+		at[position] = versionAt(number)
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-		values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
-	`, document.ID, issueKey, projectKey, document.Slug,
-		r.plan.vocabulary.phrase(r.random, 4), document.Primary, seedActor, created); err != nil {
-		return fmt.Errorf("artifact row: %w", err)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueWrite(b, []graphstore.Node{node}, nil)
+		b.Queue("artifact row", `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+			values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
+		`, document.ID, issueKey, projectKey, document.Slug, draft.name, document.Primary, seedActor, created)
+		b.Queue("version rows", `
+			insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
+			select v.id::uuid, $1::uuid, v.number, v.markdown, '[]', v.named, v.created_at
+			from unnest($2::text[], $3::integer[], $4::text[], $5::boolean[], $6::timestamptz[]) with ordinality
+				as v (id, number, markdown, named, created_at, place)
+			order by v.place
+		`, document.ID, ids, numbers, draft.versions, named, at)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("the document's node, row and versions: %w", err)
 	}
-
-	type indexedVersion struct {
-		markdown string
-		blocks   []model.ArtifactBlock
-	}
-	firstIndexed := r.sizes.firstIndexedVersion(index, document.Versions)
-	var versions [3]indexedVersion // latest, plus at most two indexed historical versions
-	indexed := versions[:0]
-	rows := make([][]any, 0, document.Versions)
-	for number := 1; number <= document.Versions; number++ {
-		bytes, band := r.versionBytes(document, number)
-		r.bands[band]++
-		shouldIndex := number >= firstIndexed
-		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
-		if shouldIndex {
-			rendered, offsets, tableRow, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
-			if err != nil {
-				return err
-			}
-			if r.tableRow != "" && r.tableRow != tableRow {
-				return fmt.Errorf("the table-row block id moved from %s to %s: every latest version is laid out alike, so an anchor written for one names the same row in each",
-					r.tableRow, tableRow)
-			}
-			r.tableRow = tableRow
-			indexed = append(indexed, indexedVersion{rendered, offsets})
-			markdown = rendered
-		}
-		rows = append(rows, []any{
-			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
-			document.ID, number, markdown, "[]", number%7 == 0,
-			versionAt(number),
-		})
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
-		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"},
-		pgx.CopyFromRows(rows)); err != nil {
-		return fmt.Errorf("version rows: %w", err)
-	}
+	indexed, firstIndexed := draft.indexed, draft.firstIndexed
 
 	latest := indexed[len(indexed)-1]
 	located := text.ExtractAt(latest.markdown, seedOrigins)
@@ -176,15 +286,52 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	return nil
 }
 
-// writeLiveSpec writes document index, a --counts shape's subject spec (documentPlan.LiveSpec),
-// in a transaction of its own, through the run's document service as an issue's create writes a
-// spec. It takes the spec owner's lock first (store.LockOwner of store.OwnerOf: the issue's for an
-// issue's spec, the artifact's own for a document no issue owns), before any graph, artifact,
-// room or ledger write, as every writer of that owner takes it first. Then it writes the
-// artifact's node and row, then joins the service's ledger to the transaction, which seeds the
-// text, queues its first version, records its task progress, indexes its references and commits
-// the transaction once the block index's queued writes land.
+// writeLiveSpec writes document index, one of a --counts shape's documents of its subject issues
+// (documentPlan.LiveSpec), through the run's document service: as a new document
+// (createLiveDocument) where its markdown is no heavier than a new document may be, and otherwise
+// as a real document grows past that limit (growLiveDocument).
 func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
+	if heavierThanNew(r.plan.documents[index].LiveSpec.Markdown) {
+		return r.growLiveDocument(ctx, index)
+	}
+	return r.createLiveDocument(ctx, index, r.plan.documents[index].LiveSpec.Markdown)
+}
+
+// createLiveDocument writes document index new, holding markdown, in a transaction of its own, by
+// one of three paths. Each takes the document's owner lock first (store.LockOwner of
+// store.OwnerOf: its issue's, or the document's own where no issue owns it), before any node, row,
+// room or ledger write, as every writer of that owner takes it first (the store's lock order, on
+// api/inbox_read.go's markInboxReadThreads). On each the document service seeds the text, queues
+// version 1, records task progress and indexes the references, and its ledger commits the queued
+// writes together. None arms the document's settlement: the seed settles each document it writes
+// here itself, once every update it plans for that document is stored (writeLiveDocuments and
+// growAndSettle, through settleShapeDocuments).
+//
+// A removable document (an issue's, not primary, with no role) is an upload: it uses the upload's
+// steps, docs.QueueNewArtifact, docs.WriteDocumentText and api.QueueArtifactEvent, under the
+// issue's owner lock, with the plan's id and slug. Its artifact.created causes both its node's
+// and its block index's statements. The route schedules settlement after commit; the seed
+// settles the document only after storing every update it plans for it.
+//
+// A primary document of an issue is its spec, a live subject issue's, and its transaction is the
+// issue's create (api's createIssueFrom), of an issue whose row the seed has written already
+// (writeIssues), under the issue's owner lock, which the create takes first too. It holds what the
+// spec's node write states for the issue's event (graphstore.PlanUncaused). Once the index is
+// queued it queues, as the create queues them, the issue's issue.created through the server's
+// broker (events.Broker.QueueAppend), which takes the issue's row and its first seq, 1, and is
+// dated at the transaction's now(), the time the ledger dates the spec's version 1 at
+// (docs.Ledger.NextVersion); the stamp of the spec's new references with that event
+// (refs.QueueStamp); and what the node write and the block index stated, under it
+// (graphstore.QueueCaused). The event's payload is the issue as its create left it, which the
+// issue events step kept (liveCreated), naming the spec as the issue's primary document and the
+// references its index moved, and its actor is the issue's author, the row's created_by.
+//
+// A role document (the issue's Verification document or plan) and a document no issue owns keep
+// the seed's own path, under the owner lock taken first (the issue's for a role document, the
+// document's own for one no issue owns) and with no event: the document's node (graphstore.Write)
+// and then its row before the document service's work, and what the block index stated appended at
+// the sentinel once the ledger's write phase has landed (graphstore.Caused).
+func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown string) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
 	var issueKey *string
@@ -193,28 +340,73 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 		issueKey = &r.plan.issues[document.Issue].Key
 		owner = *issueKey
 	}
-	projectKey := r.plan.projects[document.Project].Key
-	created := timeAt(index, len(r.plan.documents))
-	actorJSON, err := r.actorJSON(live.Actor)
-	if err != nil {
-		return fmt.Errorf("the spec's author: %w", err)
+	creates := document.Primary && issueKey != nil
+	var create model.IssueEventPayload
+	if creates {
+		var kept bool
+		if create, kept = r.liveCreated[owner]; !kept || create.CreatedBy == nil {
+			return fmt.Errorf("issue %s holds no issue.created for the create of its spec %s: the issue events step keeps one, with its author, for each live subject issue (writeShapeIssueEvents)", owner, document.RefKey)
+		}
 	}
+	projectKey := r.plan.projects[document.Project].Key
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if err := store.LockOwner(ctx, tx, *store.OwnerOf(issueKey, &document.ID)); err != nil {
-		return fmt.Errorf("lock spec owner: %w", err)
+		return fmt.Errorf("lock the document's owner: %w", err)
+	}
+	if issueKey != nil && !document.Primary && live.Role == "" {
+		documentCtx, ledger := r.documents.Join(ctx, tx)
+		defer ledger.Discard()
+		// The plan supplies the same slug field the upload fills with nextArtifactSlug, and
+		// fixes the id before the other rows that name this document are drawn. The author is
+		// shapeReaderActor (alice), never a roster session, so the database-clock create cannot
+		// add to the census's day_events even if the seed runs during that day.
+		artifact, node, err := docs.QueueNewArtifact(documentCtx, ledger, docs.NewArtifact{
+			ID: document.ID, IssueKey: issueKey, Project: &projectKey, RefPrefix: owner,
+			Slug: document.Slug, Name: live.Name, Kind: "doc", CreatedBy: live.Actor,
+		})
+		if err != nil {
+			return fmt.Errorf("queue the document's node and row: %w", err)
+		}
+		written, err := docs.WriteDocumentText(documentCtx, r.documents, artifact.ID, markdown, live.Actor, nil, true, nil)
+		if err != nil {
+			return fmt.Errorf("seed the document's text and queue its first version: %w", err)
+		}
+		artifact.Versions = []model.Version{written.Version}
+		event := model.Event{IssueKey: issueKey, Type: "artifact.created", Actor: live.Actor,
+			Payload: docs.ArtifactCreatedEventPayload(artifact, written.Changes)}
+		if _, err := api.QueueArtifactEvent(ledger, r.broker, &event, "artifact", artifact.ID, written.Blocks, node); err != nil {
+			return fmt.Errorf("queue the document's create event: %w", err)
+		}
+		return ledger.Commit(documentCtx)
+	}
+	created := document.CreatedAt
+	actorJSON, err := r.actorJSON(live.Actor)
+	if err != nil {
+		return fmt.Errorf("the document's author: %w", err)
 	}
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+	var nodeWrite graphstore.Uncaused
+	if creates {
+		nodeWrite = graphstore.PlanUncaused([]graphstore.Node{node}, nil)
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, nodeWrite)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("artifact node: %w", err)
+		}
+	} else if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 		return fmt.Errorf("artifact node: %w", err)
 	}
+	// The row follows the node just written, as the issue's create writes its spec's, so its insert
+	// trigger finds the node and queues nothing in object_nodes_owed (migration 20261208100000).
 	if _, err := tx.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-		values ($1, $2, $3, $4, 'spec.md', 'doc', $5, $6::jsonb, $7, 0)
-	`, document.ID, issueKey, projectKey, document.Slug, document.Primary, actorJSON, created); err != nil {
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at, last_seq)
+		values ($1, $2, $3, $4, $5, 'doc', $6, nullif($7, ''), $8::jsonb, $9, 0)
+	`, document.ID, issueKey, projectKey, document.Slug, live.Name, document.Primary, live.Role, actorJSON, created); err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
 	documentCtx, ledger := r.documents.Join(ctx, tx)
@@ -225,7 +417,7 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 		Ref:      refs.ArtifactRef(issueKey, projectKey, nil, document.Slug, "doc", document.Primary),
 		Project:  projectKey,
 	})
-	rendered, err := r.documents.SeedText(documentCtx, document.ID, live.Markdown, live.Actor)
+	rendered, err := r.documents.SeedText(documentCtx, document.ID, markdown, live.Actor)
 	if err != nil {
 		return fmt.Errorf("seed spec text: %w", err)
 	}
@@ -238,15 +430,39 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, document.ID, documentReadBack, rendered); err != nil {
 		return fmt.Errorf("record spec task progress: %w", err)
 	}
-	_, specBlocks, err := r.documents.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
+	specChanges, specBlocks, err := r.documents.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
 	if err != nil {
 		return fmt.Errorf("index spec references: %w", err)
 	}
-	// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
-	// after the block index's queued writes land, then commits tx.
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
-	})
+	if !creates {
+		// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
+		// after the block index's queued writes land, then commits tx.
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
+		})
+	}
+	create.PrimaryArtifactID = document.ID
+	create.ReferenceChangesPayload = model.NewReferenceChangesPayload(specChanges)
+	event := model.Event{IssueKey: issueKey, Type: "issue.created", Actor: *create.CreatedBy, Payload: create}
+	// The issue.created and its stamp of the spec's new edges follow the spec's queued writes, and
+	// what the node write and the block index stated follow the event right after, under it, as
+	// the create queues them (api's queueStampedEvent and its graphstore.QueueCaused).
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		if err := r.broker.QueueAppend(b, event, func(model.Event) {}); err != nil {
+			return err
+		}
+		refs.QueueStamp(b, "artifact", document.ID)
+		graphstore.QueueCaused(b, nodeWrite, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("queue the issue's issue.created: %w", err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return err
+	}
+	delete(r.liveCreated, owner)
+	return nil
 }
 
 // recordExcerptsBeforeFreshness is the statement the release before 20261204150510 queued to record
@@ -384,6 +600,54 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 		return "", nil, "", fmt.Errorf("the first table of the latest version has no body row")
 	}
 	return rendered, blocks, rows[firstTable][1].ID, nil
+}
+
+// smallDocumentParagraphs is the paragraphs a small document holds (documentPlan.Small), the
+// SMALL_DOCUMENT_BLOCKS of e2e/scale-seed.ts.
+const smallDocumentParagraphs = 3
+
+// smallDocumentMarkdown is the one version of a small document: smallDocumentParagraphs
+// paragraphs drawn from random, versionBandMin bytes together, the floor of the ordinary band.
+func (p *seedPlan) smallDocumentMarkdown(random *rand.Rand) string {
+	var builder strings.Builder
+	builder.Grow(versionBandMin + 256)
+	for paragraph := range smallDocumentParagraphs {
+		if paragraph > 0 {
+			builder.WriteString("\n\n")
+		}
+		p.vocabulary.paragraph(&builder, random, versionBandMin/smallDocumentParagraphs)
+	}
+	builder.WriteString("\n")
+	return builder.String()
+}
+
+// renderSmallDocument is renderVersion for a small document: its markdown parsed with the ids b1,
+// b2, b3 and rendered back with its blocks' offsets. It refuses a render that is not
+// smallDocumentParagraphs paragraphs.
+func renderSmallDocument(markdown string) (string, []model.ArtifactBlock, error) {
+	block := 0
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+		block++
+		return fmt.Sprintf("b%d", block)
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("parse the small document's markdown: %w", err)
+	}
+	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return "", nil, fmt.Errorf("render the small document's markdown: %w", err)
+	}
+	blocks := make([]model.ArtifactBlock, len(offsets))
+	for index, offset := range offsets {
+		if offset.Type != "paragraph" {
+			return "", nil, fmt.Errorf("the small document's block %s is of type %s, not a paragraph", offset.ID, offset.Type)
+		}
+		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+	}
+	if len(blocks) != smallDocumentParagraphs {
+		return "", nil, fmt.Errorf("the small document rendered %d blocks, not the %d paragraphs the seed lays out", len(blocks), smallDocumentParagraphs)
+	}
+	return rendered, blocks, nil
 }
 
 // The markdown size bands versionBytes draws a version's size in, by the names the report counts

@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -60,7 +61,7 @@ var openScheme = scheme{
 var openSet = struct {
 	scheme  scheme
 	digest  func() (string, error)
-	migrate func(databaseURL string) error
+	migrate func(context.Context, string) error
 }{openScheme, sync.OnceValues(templateDigest), migrateWithThisTree}
 
 // templateForm names each step storetest adds to Open's template outside the migrations, one a
@@ -143,10 +144,33 @@ type templateConn struct {
 	held map[string]bool
 }
 
+// lockTemplate waits for a template mutex under the caller's context, without leaving a
+// goroutine waiting for the mutex after cancellation. Uncontended callers allocate no timer.
+func lockTemplate(ctx context.Context, mu *sync.Mutex) error {
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
+	if mu.TryLock() {
+		return nil
+	}
+	tick := time.NewTicker(testwait.Poll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-tick.C:
+			if mu.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
 // openTemplateConn opens a template connection on server, its connect bounded by end
 // (testdb.WithConnectEnd), or by testdb.NoDeadlineConnectTimeout without bounded.
-func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateConn, error) {
-	conn, err := connectTemplate(server, end, bounded)
+func openTemplateConn(ctx context.Context, server url.URL, end time.Time, bounded bool) (*templateConn, error) {
+	conn, err := connectTemplate(ctx, server, end, bounded)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +179,7 @@ func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateCon
 
 // connectTemplate opens the connection a templateConn holds: to server's postgres database, named
 // templateApplicationName of this process, its connect bounded by end.
-func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, error) {
+func connectTemplate(ctx context.Context, server url.URL, end time.Time, bounded bool) (*pgx.Conn, error) {
 	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
 	if err != nil {
 		return nil, err
@@ -165,7 +189,12 @@ func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, er
 		return nil, fmt.Errorf("parse the template connection's URL: %w", err)
 	}
 	config.RuntimeParams["application_name"] = templateApplicationName(os.Getpid())
-	conn, err := pgx.ConnectConfig(context.Background(), config)
+	// Cancel the server's statement too: closing a socket alone can leave a backend waiting on
+	// a lock until its holder ends. pgx joins its cancellation worker before returning.
+	config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+		return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: time.Second}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open the template connection: %w", err)
 	}
@@ -182,15 +211,17 @@ func templateApplicationName(pid int) string {
 // within the seconds left until end (testdb.TimeoutUntil), as a connection whose backend the server
 // ended does not: its holds went with it, so the new one holds none until serverTemplate takes
 // them again.
-func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
-	c.mu.Lock()
+func (c *templateConn) reconnectWhereLost(ctx context.Context, end time.Time, bounded bool) error {
+	if err := lockTemplate(ctx, &c.mu); err != nil {
+		return err
+	}
 	defer c.mu.Unlock()
 	if !c.conn.IsClosed() {
-		ctx, cancel := context.Background(), func() {}
+		pingCtx, cancel := ctx, func() {}
 		if bounded {
-			ctx, cancel = context.WithTimeout(ctx, testdb.TimeoutUntil(end))
+			pingCtx, cancel = context.WithTimeout(ctx, testdb.TimeoutUntil(end))
 		}
-		err := c.conn.Ping(ctx)
+		err := c.conn.Ping(pingCtx)
 		cancel()
 		if err == nil {
 			return nil
@@ -199,7 +230,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 		_ = c.conn.Close(closing) // a connection that failed its ping has nothing left to say
 		cancelClose()
 	}
-	conn, err := connectTemplate(c.server, end, bounded)
+	conn, err := connectTemplate(ctx, c.server, end, bounded)
 	if err != nil {
 		return err
 	}
@@ -242,17 +273,23 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // neither answers it nor writes a line. A sweep that fails otherwise writes why and leaves the
 // rest: the template is made all the same.
 //
-// The wait for the build lock ends by end, or a second from now where less is left
-// (testdb.TimeoutUntil, the rule adminExecUntil's wait follows), or lockTimeoutMax from now where
-// more is left, through the connection's lock_timeout, which ends the wait and leaves the
-// connection, and with it the hold, open; its error names the build lock. Without bounded it has no
-// bound. Every other statement runs with no bound of this package's, as each admin statement does
-// (adminExecUntil says why), and the wait for the build's last sessions to end is testwait's
-// (InHelper).
-func serverTemplate(c *templateConn, s scheme, digest string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
-	c.mu.Lock()
+// The wait for the build lock also takes end through the connection's lock_timeout, retaining
+// the connection and its hold when that timeout fires. Every operation takes ctx; cancellation
+// stops its database work and closes this connection, releasing its holds. The ordinary test
+// entry supplies its binary's deadline less the testwait margin.
+func serverTemplate(ctx context.Context, c *templateConn, s scheme, digest string, migrate func(context.Context, string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
+	if err := lockTemplate(ctx, &c.mu); err != nil {
+		return "", false, nil, err
+	}
 	defer c.mu.Unlock()
-	ctx := context.Background()
+	defer func() {
+		if ctx.Err() != nil {
+			closing, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err = errors.Join(err, context.Cause(ctx), c.conn.Close(closing))
+			clear(c.held)
+		}
+	}()
 	var login string
 	if err := c.conn.QueryRow(ctx, "select current_user").Scan(&login); err != nil {
 		return "", false, nil, fmt.Errorf("read the login: %w", err)
@@ -264,20 +301,20 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 		}
 		c.held[name] = true
 	}
-	found, err := c.exists(name)
+	found, err := c.exists(ctx, name)
 	if err != nil {
 		return "", false, nil, err
 	}
 	if found {
 		return name, false, nil, nil
 	}
-	if made, err = c.buildUnderLock(s, name, login, migrate, end, bounded); err != nil {
+	if made, err = c.buildUnderLock(ctx, s, name, login, migrate, end, bounded); err != nil {
 		return "", false, nil, err
 	}
 	if !made {
 		return name, false, nil, nil
 	}
-	return name, true, c.sweep(s, name, login), nil
+	return name, true, c.sweep(ctx, s, name, login), nil
 }
 
 // exists reports whether a valid database named name is on c's server. A drop database stopped
@@ -285,9 +322,9 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 // each clone of it then fails ("cannot use invalid database … as template", not SQLSTATE 3D000, so
 // createFrom does not resolve it again): an invalid template counts as none, and the next process
 // that asks for it drops it under the build lock and makes it again (buildUnderLock).
-func (c *templateConn) exists(name string) (bool, error) {
+func (c *templateConn) exists(ctx context.Context, name string) (bool, error) {
 	var found bool
-	if err := c.conn.QueryRow(context.Background(), "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&found); err != nil {
+	if err := c.conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&found); err != nil {
 		return false, fmt.Errorf("look for the template %s: %w", name, err)
 	}
 	return found, nil
@@ -298,19 +335,18 @@ func (c *templateConn) exists(name string) (bool, error) {
 // its login's unfinished builds (dropUnfinishedBuilds), builds it, and answers whether it did. A
 // step that fails returns its error and leaves its build on the server, for the next maker to drop.
 // It releases the build lock before it returns.
-func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func(databaseURL string) error, end time.Time, bounded bool) (made bool, err error) {
-	if err := c.waitForBuildLock(s, end, bounded); err != nil {
+func (c *templateConn) buildUnderLock(ctx context.Context, s scheme, name, login string, migrate func(context.Context, string) error, end time.Time, bounded bool) (made bool, err error) {
+	if err := c.waitForBuildLock(ctx, s, end, bounded); err != nil {
 		return false, err
 	}
 	defer func() {
-		if unlockErr := c.releaseBuildLock(s); unlockErr != nil {
+		if unlockErr := c.releaseBuildLock(ctx, s); unlockErr != nil {
 			err = errors.Join(err, unlockErr)
 		}
 	}()
-	if found, err := c.exists(name); err != nil || found {
+	if found, err := c.exists(ctx, name); err != nil || found {
 		return false, err
 	}
-	ctx := context.Background()
 	// Under the build lock a database of the template's name that is not a valid one is one a drop
 	// left invalid (exists), and the rename that ends the build would fail on it. Running processes
 	// may still keep the hold on its name, but Postgres clones no invalid database, so none of them
@@ -318,7 +354,7 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	if _, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
 		return false, fmt.Errorf("drop the invalid template %s: %w", name, err)
 	}
-	if err := c.dropUnfinishedBuilds(s, login); err != nil {
+	if err := c.dropUnfinishedBuilds(ctx, s, login); err != nil {
 		return false, err
 	}
 	suffix, err := randomSuffix()
@@ -337,10 +373,10 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	if err != nil {
 		return false, err
 	}
-	if err := migrate(connect); err != nil {
+	if err := migrate(ctx, connect); err != nil {
 		return false, fmt.Errorf("migrate the template's build %s: %w", build, err)
 	}
-	if err := c.endSessionsOn(build); err != nil {
+	if err := c.endSessionsOn(ctx, build, end, bounded); err != nil {
 		return false, err
 	}
 	// Postgres refuses to clone a database another session is connected to, and to rename one,
@@ -370,8 +406,8 @@ const (
 )
 
 // releaseBuildLock releases s's build lock on c.
-func (c *templateConn) releaseBuildLock(s scheme) error {
-	if _, err := c.conn.Exec(context.Background(), buildLockRelease, s.buildClass); err != nil {
+func (c *templateConn) releaseBuildLock(ctx context.Context, s scheme) error {
+	if _, err := c.conn.Exec(ctx, buildLockRelease, s.buildClass); err != nil {
 		return fmt.Errorf("release the template build lock %s: %w", buildLock(s), err)
 	}
 	return nil
@@ -379,13 +415,12 @@ func (c *templateConn) releaseBuildLock(s scheme) error {
 
 // waitForBuildLock takes s's build lock on c, its wait bounded by end where bounded
 // (serverTemplate). The bound is the connection's lock_timeout, set for the wait alone, which
-// fails the statement and leaves the connection open: a context's end would close it, since pgx
-// answers one by setting the socket's deadline (pgconn's DeadlineContextWatcherHandler, its
-// default at v5.13.0), and the hold would end with it. The bound is at most lockTimeoutMax. A
+// fails the statement and leaves the connection and its hold open. Caller cancellation instead
+// ends the server's statement and closes the connection (serverTemplate).
+// The lock_timeout bound is at most lockTimeoutMax. A
 // failed wait says how long it waited and the bound it set, as an admin connection's wait does
 // (acquireAdminUntil).
-func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) error {
-	ctx := context.Background()
+func (c *templateConn) waitForBuildLock(ctx context.Context, s scheme, end time.Time, bounded bool) error {
 	bound := "no"
 	if bounded {
 		timeout := min(testdb.TimeoutUntil(end), lockTimeoutMax)
@@ -400,7 +435,7 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 	if bounded {
 		if _, resetErr := c.conn.Exec(ctx, "reset lock_timeout"); resetErr != nil && err == nil {
 			// The build lock is held: release it, since no build follows.
-			_ = c.releaseBuildLock(s)
+			_ = c.releaseBuildLock(ctx, s)
 			err = fmt.Errorf("reset lock_timeout after the wait: %w", resetErr)
 		}
 	}
@@ -428,8 +463,7 @@ const lockTimeoutMax = 2147483647 * time.Millisecond
 // the drop ends no build that could still finish. Only the login's own are read (datdba), since
 // only a database's owner or a superuser may drop it, and another login's builds are that login's
 // to drop when it next builds.
-func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {
-	ctx := context.Background()
+func (c *templateConn) dropUnfinishedBuilds(ctx context.Context, s scheme, login string) error {
 	rows, err := c.conn.Query(ctx, `select datname from pg_database
 		where datdba = (select oid from pg_roles where rolname = current_user) and starts_with(datname, $1)`, s.buildPrefix(login))
 	if err != nil {
@@ -448,30 +482,22 @@ func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {
 }
 
 // endSessionsOn ends each client session of c's login still connected to build, and waits until
-// Postgres lists no client session on it, through testwait (InHelper, whose one bound is the
-// binary's deadline less testwait's margin). A migrate closes its connections before it returns,
-// but Postgres ends a backend a moment after its client closes the connection, so one can still be
-// listed; and one a migrate left open would make every clone of the template fail. Postgres itself
-// ends an autovacuum worker on the build where the rename needs it to, and a non-superuser may not.
-// A session of another login, which this login may not end, is waited for, and the wait then fails
-// naming the build.
-func (c *templateConn) endSessionsOn(build string) error {
-	ctx := context.Background()
-	var listed int
-	var readErr error
-	if err := testwait.InHelper("storetest", "the client sessions on the template's build "+build+" to end", func() bool {
-		if _, readErr = c.conn.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend' and usename = current_user`, build); readErr != nil {
-			return true
-		}
-		readErr = c.conn.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend'`, build).Scan(&listed)
-		return readErr != nil || listed == 0
-	}); err != nil {
-		return err
+// Postgres lists no client session on it (testdb.EndSessions, every testwait.Poll), bounded by the
+// caller's end. A migrate closes its connections before it returns, but Postgres ends a backend a
+// moment after its client closes the connection, so one can still be listed; and one a migrate left
+// open would make every clone of the template fail. Postgres itself ends an autovacuum worker where
+// the rename needs it to, and a non-superuser may not. A session of another login is waited for
+// under the same bound.
+func (c *templateConn) endSessionsOn(ctx context.Context, build string, end time.Time, bounded bool) error {
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
 	}
-	if readErr != nil {
-		return fmt.Errorf("end the sessions on the template's build %s: %w", build, readErr)
+	tick := time.NewTicker(testwait.Poll)
+	defer tick.Stop()
+	if err := testdb.EndSessions(ctx, c.conn, build, func() <-chan time.Time { return tick.C }); err != nil {
+		return fmt.Errorf("the template's build: %w", err)
 	}
 	return nil
 }
@@ -481,8 +507,7 @@ func (c *templateConn) endSessionsOn(build string) error {
 // says why). It writes one line to stderr for each it drops, and one for each drop that fails for
 // any reason but that the database is already gone (SQLSTATE 3D000, which sweepEach passes over),
 // which leaves the rest unswept where the connection failed.
-func (c *templateConn) sweep(s scheme, name, login string) []string {
-	ctx := context.Background()
+func (c *templateConn) sweep(ctx context.Context, s scheme, name, login string) []string {
 	rows, err := c.conn.Query(ctx, `select datname from pg_database
 		where datdba = (select oid from pg_roles where rolname = current_user) and starts_with(datname, $1) and datname <> $2
 		order by datname`, s.prefix, name)
@@ -490,7 +515,7 @@ func (c *templateConn) sweep(s scheme, name, login string) []string {
 		var names []string
 		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		if err == nil {
-			return c.sweepEach(s, names, loginKey(login))
+			return c.sweepEach(ctx, s, names, loginKey(login))
 		}
 	}
 	fmt.Fprintf(os.Stderr, "storetest: could not list the templates to sweep after making %s: %v\n", name, err)
@@ -502,8 +527,7 @@ func (c *templateConn) sweep(s scheme, name, login string) []string {
 // second then takes its free hold key once the first dropped it: its drop, with no if exists,
 // fails as gone (SQLSTATE 3D000), and it neither answers the name nor writes a line, since it
 // dropped nothing.
-func (c *templateConn) sweepEach(s scheme, names []string, key string) []string {
-	ctx := context.Background()
+func (c *templateConn) sweepEach(ctx context.Context, s scheme, names []string, key string) []string {
 	var swept []string
 	for _, other := range names {
 		if !s.namesTemplate(other, key) || c.held[other] {
@@ -579,7 +603,19 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	}
 	// serverFromEnv refused a URL that does not parse.
 	server, _ := url.Parse(raw)
-	c, err := templateConnection(*server, end, bounded)
+	ctx := context.Background()
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	return findOrMakeOpenOn(ctx, server, end, bounded)
+}
+
+// findOrMakeOpenOn is findOrMakeOpen on server, which a caller names: DISPATCH_TEST_DATABASE_URL's
+// for findOrMakeOpen, the seed's for ServerTemplate.
+func findOrMakeOpenOn(ctx context.Context, server *url.URL, end time.Time, bounded bool) (name string, made bool, host string, err error) {
+	c, err := templateConnection(ctx, *server, end, bounded)
 	if err != nil {
 		return "", false, server.Host, err
 	}
@@ -587,19 +623,21 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	if err != nil {
 		return "", false, server.Host, err
 	}
-	name, made, _, err = serverTemplate(c, openSet.scheme, digest, openSet.migrate, end, bounded)
+	name, made, _, err = serverTemplate(ctx, c, openSet.scheme, digest, openSet.migrate, end, bounded)
 	return name, made, server.Host, err
 }
 
 // templateConnection answers the process's template connection (openConn): opened on server where
 // none is yet, and opened again where it was lost.
-func templateConnection(server url.URL, end time.Time, bounded bool) (*templateConn, error) {
-	openConn.Lock()
+func templateConnection(ctx context.Context, server url.URL, end time.Time, bounded bool) (*templateConn, error) {
+	if err := lockTemplate(ctx, &openConn.Mutex); err != nil {
+		return nil, err
+	}
 	defer openConn.Unlock()
 	if openConn.conn != nil {
-		return openConn.conn, openConn.conn.reconnectWhereLost(end, bounded)
+		return openConn.conn, openConn.conn.reconnectWhereLost(ctx, end, bounded)
 	}
-	c, err := openTemplateConn(server, end, bounded)
+	c, err := openTemplateConn(ctx, server, end, bounded)
 	if err != nil {
 		return nil, err
 	}

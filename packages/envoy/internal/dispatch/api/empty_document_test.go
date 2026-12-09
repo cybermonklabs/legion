@@ -295,18 +295,26 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		}
 	}
 
+	// Each create states the document's node before its row, so neither queues its row for the
+	// object pass (object_nodes_owed, migration 20261208100000).
 	for _, document := range []struct {
 		what, id string
 	}{{what: "the document made with no content", id: empty.Artifact.ID}, {what: "the uploaded document", id: uploaded.Artifact.ID}} {
 		var events int
+		var queued bool
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from events
-			where issue_key = $1 and type = 'artifact.created' and payload->'artifact'->>'id' = $2
-		`, issue.Key, document.id).Scan(&events); err != nil {
-			t.Fatalf("count the artifact.created events of %s: %v", document.what, err)
+			select (select count(*) from events
+			        where issue_key = $1 and type = 'artifact.created' and payload->'artifact'->>'id' = $2),
+			       exists (select 1 from object_nodes_owed q join artifacts a on a.ref_key = q.key
+			               where q.kind = 'artifact' and a.id = $2::uuid)
+		`, issue.Key, document.id).Scan(&events, &queued); err != nil {
+			t.Fatalf("count the artifact.created events and the queue rows of %s: %v", document.what, err)
 		}
 		if events != 1 {
 			t.Fatalf("%s carries %d artifact.created events, want one", document.what, events)
+		}
+		if queued {
+			t.Errorf("%s is queued in object_nodes_owed, want no queue row: its create states its node before its row", document.what)
 		}
 	}
 }

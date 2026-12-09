@@ -70,6 +70,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import * as api from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { readShapeSubjects } from "./harness-shape";
 import { issueDetailsButton } from "./issue-details";
 import { railAgentRow } from "./rail";
 import { shapeNamed } from "./shapes";
@@ -259,44 +260,23 @@ interface Subjects {
 }
 
 function readSubjects(file: string): Subjects {
-  const read: unknown = JSON.parse(readFileSync(file, "utf8"));
-  const strings = (key: string) =>
-    list(field(read, key)).filter((item) => typeof item === "string");
-  if (field(read, "empty") === true) {
-    return {
-      blockIds: [],
-      empty: true,
-      githubCardUrl: "",
-      markerIssue: "",
-      markerProject: "",
-      other: "",
-      project: "",
-      pullRequestUrl: "",
-      reader: "",
-      roster: [],
-      secondIssue: "",
-      specArtifactId: "",
-      specSlug: "",
-      subjectAskId: "",
-      subjectIssue: "",
-    };
-  }
+  const read = readShapeSubjects(file);
   return {
-    blockIds: strings("block_ids"),
-    empty: false,
-    githubCardUrl: text(read, "github_card_url"),
-    markerIssue: text(read, "marker_issue"),
-    markerProject: text(read, "marker_project"),
-    other: text(read, "other_person"),
-    project: text(read, "project"),
-    pullRequestUrl: text(read, "pull_request_url"),
-    reader: text(read, "reader"),
-    roster: strings("roster_sessions"),
-    secondIssue: text(read, "second_issue"),
-    specArtifactId: text(read, "spec_artifact_id"),
-    specSlug: text(read, "spec_slug"),
-    subjectAskId: text(read, "subject_ask_id"),
-    subjectIssue: text(read, "subject_issue"),
+    blockIds: read.block_ids,
+    empty: read.empty,
+    githubCardUrl: read.github_card_url,
+    markerIssue: read.marker_issue,
+    markerProject: read.marker_project,
+    other: read.other_person,
+    project: read.project,
+    pullRequestUrl: read.pull_request_url,
+    reader: read.reader,
+    roster: read.roster_sessions,
+    secondIssue: read.second_issue,
+    specArtifactId: read.spec_artifact_id,
+    specSlug: read.spec_slug,
+    subjectAskId: read.subject_ask_id,
+    subjectIssue: read.subject_issue,
   };
 }
 

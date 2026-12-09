@@ -34,7 +34,9 @@ type objectKind struct {
 	// document or an ask on one; the root columns are a message's on no issue alone: the author and
 	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
 	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
-	// none; the row's node is stated under it.
+	// none; the row's node is stated under it. For an issue and a document of objectKinds it reads
+	// only the keys object_nodes_owed holds of the kind (queuing), each joined to its row, in the
+	// order of the queue's key; objectKindsBeforeQueue's reads walk the tables themselves.
 	read string
 	// rows answers each address of ids $1 with its stable row identity. A document's UUID
 	// distinguishes replacements even when their created_at values are equal.
@@ -44,6 +46,11 @@ type objectKind struct {
 	// else (api's removeArtifact takes its document's issue's). It is empty for a kind no writer
 	// deletes a row of.
 	owners string
+	// dequeue, clear and clearLeft are, for a kind object_nodes_owed holds (queuing), the delete of
+	// the queue rows of the nodes a batch wrote (writeObjectBatch), the pass's delete of one batch of
+	// the queue rows that owe nothing, and its read of whether such a row is left (clearObjectKind);
+	// all three are empty for an ask and a message, and for every kind of objectKindsBeforeQueue.
+	dequeue, clear, clearLeft string
 }
 
 // unmarked is the backfill's marker for these kinds, unset: the store holds no node of kind at the
@@ -53,7 +60,8 @@ type objectKind struct {
 // and is owed a live node as much as a row with none (classGone), while a state a later release
 // adds, such as a requirement's proposed, is a node there as live is; and one naming a project or
 // parties, since a node naming neither is the census's unscoped class, which this pass cures by
-// stating them.
+// stating them. The triggers of object_nodes_owed (migration 20261208100000) queue an inserted
+// issue or document by this test word for word.
 func unmarked(kind, id string) string {
 	return `not exists (select 1 from graph_nodes n where n.kind = '` + kind + `' and n.id = ` + id +
 		` and n.state <> '` + graphstore.StateGone + `' and ` + scopedNode + `)`
@@ -80,9 +88,10 @@ func unmarkedDocument(a string) string {
 // payload names the row, or null for a row that has none: a document no create recorded an event
 // of (an issue's spec, which issue.created records, a conversation's file, whose owner records no
 // event) and one made before Dispatch recorded artifact.created. An issue's document's event is its
-// issue's, and a project's document's is its own (events.artifact_id), each read by the index that
-// keys that owner's events (the events table's unique (issue_key, seq) and (artifact_id, seq)),
-// whose rows hold every event, published or not.
+// issue's, read through events_artifact_created (migration 20261206200000) by the row's id, whose
+// type predicate and payload expression must stay this read's word for word. A project's
+// document's event is its own (events.artifact_id), read through the events table's unique
+// (artifact_id, seq). Both indexes hold every matching event, published or not.
 func ownCreateEvent(a string) string {
 	return `(case when ` + a + `.issue_key is not null then (
 			select e.id from events e
@@ -95,30 +104,72 @@ func ownCreateEvent(a string) string {
 		end)`
 }
 
-// objectKinds are the kinds the backfill writes a node for from their rows.
-var objectKinds = []objectKind{
-	{kind: graphstore.KindIssue, read: `
+// documentOwed is the backfill's test of a document row a owed its node: one whose address is
+// within the store's bound (graphstore.AddressFits), since every writer of the store leaves an
+// address past it out and no node stands there, and whose marker is unset (unmarkedDocument).
+func documentOwed(a string) string {
+	return `octet_length(` + a + `.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + ` and ` + unmarkedDocument(a)
+}
+
+// objectKinds are the kinds the backfill writes a node for from their rows, on a store whose
+// issues and documents owed a node object_nodes_owed holds (migration 20261208100000, queuing).
+var objectKinds = objectKindsOf(true)
+
+// objectKindsBeforeQueue are objectKinds as the releases before object_nodes_owed
+// (20261208100000) read them: the issue and the document reads walk issues and artifacts by their
+// own keys and test every row, and neither kind settles a queue row (an empty dequeue, clear and
+// clearLeft, so clearObjectKind clears nothing). BackfillBeforeAskNodes runs the object pass over
+// them, since it reproduces the backfill of those releases on a store of theirs: cmd/dispatch's
+// tests run it on a store migrated through 20261121060636 (backfillVersion), which holds no
+// object_nodes_owed, so the reads of objectKinds fail there on a table the store does not hold.
+var objectKindsBeforeQueue = objectKindsOf(false)
+
+// objectKindsOf is the one definition of objectKinds (queued true) and objectKindsBeforeQueue
+// (queued false), so the two lists test their rows by the same text and differ only in the rows
+// they walk: where queued holds, the issue's and the document's reads walk the keys
+// object_nodes_owed holds of their kind, each joined to its row, and each of the two kinds holds
+// the statements that settle its queue rows (queuing); where it does not, the two reads walk their
+// tables and neither kind settles a queue row. An ask's and a message's reads walk their tables
+// either way.
+func objectKindsOf(queued bool) []objectKind {
+	// walk is the from clause and the opening test of a read of one batch of the rows of table,
+	// aliased alias, after the key $1 held in its column key, with the order the batch is read in:
+	// where queued holds, the keys object_nodes_owed holds of the node kind kind, each joined to its
+	// row, in the queue's key order; where it does not, the table's rows, in its key's order.
+	walk := func(kind, table, alias, key string) (from, order string) {
+		column := alias + "." + key
+		if !queued {
+			return `from ` + table + ` ` + alias + `
+		where ` + column + ` > $1`, column
+		}
+		return `from object_nodes_owed q join ` + table + ` ` + alias + ` on ` + column + ` = q.key
+		where q.kind = '` + kind + `' and q.key > $1`, `q.key`
+	}
+	issues, issueOrder := walk(graphstore.KindIssue, "issues", "i", "key")
+	issue := objectKind{kind: graphstore.KindIssue, read: `
 		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key
-		from issues i
-		where i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
-		order by i.key limit $2`,
-		rows: `select key, key from issues where key = any($1::text[])`},
-	{kind: graphstore.KindArtifact, read: `
+		` + issues + ` and ` + unmarked(graphstore.KindIssue, "i.key") + `
+		order by ` + issueOrder + ` limit $2`,
+		rows: `select key, key from issues where key = any($1::text[])`}
+	documents, documentOrder := walk(graphstore.KindArtifact, "artifacts", "a", "ref_key")
+	document := objectKind{kind: graphstore.KindArtifact, read: `
 		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text
-		from artifacts a
-		where a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
-		  and ` + unmarkedDocument("a") + `
-		order by a.ref_key limit $2`,
+		` + documents + ` and ` + documentOwed("a") + `
+		order by ` + documentOrder + ` limit $2`,
 		rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
-		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
-	{kind: graphstore.KindAsk, start: zeroUUID, read: `
+		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`}
+	if queued {
+		issue = queuing(issue, "issues", "i", "key", unmarked(graphstore.KindIssue, "i.key"))
+		document = queuing(document, "artifacts", "a", "ref_key", documentOwed("a"))
+	}
+	ask := objectKind{kind: graphstore.KindAsk, start: zeroUUID, read: `
 		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
 		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::jsonb, null::text, null::bigint, k.id::text
 		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 		where k.id > $1::uuid and ` + unmarked(graphstore.KindAsk, "k.id::text") + `
 		order by k.id limit $2`,
-		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`},
-	{kind: graphstore.KindMessage, start: zeroUUID, read: `
+		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`}
+	message := objectKind{kind: graphstore.KindMessage, start: zeroUUID, read: `
 		with recursive batch as (
 			select m.id, m.issue_key, m.in_reply_to, m.created_at, m.author
 			from messages m
@@ -136,7 +187,8 @@ var objectKinds = []objectKind{
 		left join walk on walk.message = batch.id and walk.in_reply_to is null
 		left join messages root on root.id = walk.at
 		order by batch.id`,
-		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`},
+		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`}
+	return []objectKind{issue, document, ask, message}
 }
 
 // ObjectRowStands answers whether a row of kind stands at id, for a kind the backfill writes a
@@ -204,15 +256,31 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // written again one row at a time. No writer makes such a node - a document's address holds its
 // issue's key and an issue's project never changes - so it is a store a person has to read. The
 // run answers every such row joined, after writing all the others.
+//
+// Of the issues and the documents it walks only the keys object_nodes_owed holds (queuing), and it
+// deletes the queue row of each one it writes the node of, in the transaction that writes it
+// (writeObjectBatch). After each kind's nodes it deletes, with no bound, every queue row of the kind
+// that owes nothing (clearObjectKind).
 func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
+	return backfillObjectKinds(ctx, database, objectKinds)
+}
+
+// backfillObjectKinds is backfillObjectNodes over kinds, objectKinds or objectKindsBeforeQueue
+// (backfillBeforeAskNodesAt): over objectKindsBeforeQueue, whose kinds settle no queue row, it
+// walks issues and artifacts whole and reads and writes no queue, as the releases before
+// 20261208100000 did.
+func backfillObjectKinds(ctx context.Context, database *store.Store, kinds []objectKind) ([]KindBackfill, error) {
 	var done []KindBackfill
 	var moved []error
-	for _, kind := range objectKinds {
+	for _, kind := range kinds {
 		report, _, refused, err := writeObjectKind(ctx, database, kind, nil)
 		if err != nil {
 			return done, err
 		}
 		moved = append(moved, refused...)
+		if _, _, err := clearObjectKind(ctx, database, kind, nil); err != nil {
+			return done, err
+		}
 		var remaining int64
 		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, kind.start, nil).Scan(&remaining); err != nil {
 			return done, fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
@@ -224,14 +292,15 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 	return done, errors.Join(moved...)
 }
 
-// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for,
-// whether it stopped at its batch budget with rows of its kinds still to read (More), and every
-// row it left because the store holds its node in another project (Moved, nil where there is
-// none).
+// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for, how
+// many queue rows of issues and documents that owe nothing it deleted (Cleared), whether it stopped
+// at its batch budget with rows of its kinds still to read or queue rows to clear (More), and every
+// row it left because the store holds its node in another project (Moved, nil where there is none).
 type ObjectPass struct {
-	Rows  int64
-	More  bool
-	Moved error
+	Rows    int64
+	Cleared int64
+	More    bool
+	Moved   error
 }
 
 // WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
@@ -242,29 +311,44 @@ type ObjectPass struct {
 // and once a process has finished no pass for docs' objectPassInterval. That build
 // creates an issue, a document, an ask and a message with no node, and a conversation's file with
 // no event either, so the pass reads rows, not events: it writes, through writeObjectBatch alone,
-// the node of every row its marker does not mark, as the backfill does.
+// the node of every row its marker does not mark, as the backfill does. Of the issues and the
+// documents it reads the queue alone (queuing): each key object_nodes_owed holds, joined to its row
+// and tested whole, which is the row an insert queued with no node of its own. It deletes the queue
+// row of each node it writes in the transaction that writes it, and after each kind's nodes the
+// queue rows that owe nothing (clearObjectKind), so with nothing owed it reads one empty table and
+// no issue or document.
 //
 // It writes at most batches batches across the four kinds, zero being no bound, so one tick never
 // holds the block-index lease for the whole backlog a first deploy leaves: it answers More where it
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
-// rows the last one marked. A kind that fails holds back none of the others: the run goes on to
-// them and answers every failure joined, and the next run reads the failed kind's rows again. A
-// row the store refuses because it holds the row's node in another project is left, before any
+// rows the last one wrote. It clears at most batches batches more across the two kinds the queue
+// holds, a bound of their own, so the rows 20261208100001 queues at a first deploy, nearly all of
+// which hold their nodes, take no batch of the nodes owed, and it answers More where it stopped
+// with queue rows left to clear too. A kind that fails holds back none of the others: the run goes
+// on to them and answers every failure joined, and the next run reads the failed kind's rows again.
+// A row the store refuses because it holds the row's node in another project is left, before any
 // transaction opens, and answered in Moved, and every other row of its batch is written
-// (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
-// row until a person reads it.
+// (writeObjectKind): no second run cures it, so it holds back no run, and the census names that row
+// until a person reads it. Such a row keeps its queue row.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
 	var pass ObjectPass
 	var failed, moved []error
-	budget := &batches
+	clears := batches
+	budget, clearBudget := &batches, &clears
 	if batches <= 0 {
-		budget = nil
+		budget, clearBudget = nil, nil
 	}
 	for _, kind := range objectKinds {
 		report, more, refused, err := writeObjectKind(ctx, database, kind, budget)
 		pass.Rows += report.Rows
 		pass.More = pass.More || more
 		moved = append(moved, refused...)
+		if err != nil {
+			failed = append(failed, err)
+		}
+		cleared, clearLeft, err := clearObjectKind(ctx, database, kind, clearBudget)
+		pass.Cleared += cleared
+		pass.More = pass.More || clearLeft
 		if err != nil {
 			failed = append(failed, err)
 		}
@@ -279,9 +363,10 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 // spent the walk reads whether a row a pass can write is left for the next run (more) and writes
 // nothing more.
 //
-// A row no pass can write - between a party the store refuses, or whose node the store holds in
-// another project, live or gone - stays unmarked, so every run reads it again from the start of
-// the key. So the walk writes only the rows of each batch a pass can write (writableRows), and
+// A row the walk reads that no pass can write - between a party the store refuses, or whose node
+// the store holds in another project, gone or, for a removable document, made live for another
+// row (unmarkedDocument) - stays unmarked, so every run reads it again from the start of the
+// key. So the walk writes only the rows of each batch a pass can write (writableRows), and
 // leaves the rest before any transaction opens: a refused party counted in Skipped, a node in
 // another project answered in moved. A batch that writes nothing spends no budget, and the read
 // past the budget skips such rows (writableRowLeft). Otherwise those rows would take the budget
@@ -561,7 +646,9 @@ func derefText(value *string) string {
 //
 // It is handed only the rows writableRows answers, so no row between a party
 // graphstore.PartiesValue refuses reaches it: a row's parties are its own content, which the
-// read under the locks does not change.
+// read under the locks does not change. For a kind object_nodes_owed holds (objectKind.dequeue) it
+// deletes the queue row of each node it writes, last, in the same transaction; each row it leaves
+// keeps its queue row, which a later run reads again or clears (clearObjectKind).
 func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKind, nodes []objectRow) (KindBackfill, error) {
 	ids := make([]string, len(nodes))
 	for index, node := range nodes {
@@ -642,6 +729,17 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			}
 			written.Tuples += appended
 			start = end
+		}
+		// The queue rows of the nodes it wrote go with them, in this transaction, so a key the
+		// pass settles is never read again; a row it left keeps its queue row for the next run.
+		if kind.dequeue != "" && len(write) > 0 {
+			settled := ids[:len(write)]
+			for index, node := range write {
+				settled[index] = node.ID
+			}
+			if _, err := tx.Exec(ctx, kind.dequeue, settled); err != nil {
+				return fmt.Errorf("delete the queue rows of the batch's %s nodes: %w", kind.kind, err)
+			}
 		}
 		return nil
 	}); err != nil {

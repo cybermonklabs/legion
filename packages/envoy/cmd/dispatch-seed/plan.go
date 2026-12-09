@@ -47,6 +47,14 @@ type seedPlan struct {
 	chainHead int
 	anchored  int
 	deepest   int
+
+	// span is how far rowTime spreads rows from baseTime. A shape ends before its events' day.
+	span time.Duration
+}
+
+// rowTime is the instant row n of total rows is dated, spread over the plan's span.
+func (p *seedPlan) rowTime(n, total int) time.Time {
+	return spreadAt(n, total, p.span)
 }
 
 // projectPlan is one project with its default repository and the second repository the issues
@@ -74,6 +82,9 @@ type issuePlan struct {
 	OwnRepo   bool
 	CreatedAt time.Time
 	Primary   int // index into documents
+	// ClosedAt, when set, is when a done issue was closed, which a --counts shape sets; nil for
+	// the default data set, whose done issues close seedSpan/10 after they open (writeIssues).
+	ClosedAt *time.Time
 }
 
 // closed is whether the seed writes the issue closed: a done issue is the one writeIssues writes
@@ -87,29 +98,42 @@ func (issue issuePlan) closed() bool {
 // when Issue is -1), its slug and ref_key, how many versions it holds and whether its latest
 // version is one of the large ones.
 type documentPlan struct {
-	ID       string
-	Issue    int
-	Project  int
-	Slug     string
-	RefKey   string
-	Versions int
-	Primary  bool
-	Large    bool
-	Tail     int // paragraphs after the two tables
+	ID        string
+	Issue     int
+	Project   int
+	Slug      string
+	RefKey    string
+	Versions  int
+	Primary   bool
+	Large     bool
+	CreatedAt time.Time
+	Tail      int // paragraphs after the two tables
 	// Chain is the document this one's text mentions, for the chains main's eight-hop closure
 	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
 	// LiveSpec, when non-nil, is written through docs.Service so it carries live ygo state
-	// (writeLiveSpec), and never by writeDocument; only a --counts shape's subject spec sets it.
+	// (writeLiveSpec), and never by writeDocument; only a --counts shape's documents of its
+	// subject issues set it.
 	LiveSpec *liveSpecPlan
+	// Small, which a --counts shape sets on the primary document of each other issue, is a
+	// document of one version at the floor of the ordinary band, versionBandMin, in
+	// smallDocumentParagraphs paragraphs (writeDocument).
+	Small bool
 }
 
-// liveSpecPlan carries what writeLiveSpec writes a spec through the run's document service with
-// (seedRun.documents): the author the issue-create steps credit, and the markdown seeded as the
-// document.
+// liveSpecPlan carries what writeLiveSpec writes a document through the run's document service
+// with (seedRun.documents): the author the issue-create steps credit, the markdown seeded as the
+// document, its name and the role it plays (model.ArtifactRoleVerification or
+// model.ArtifactRolePlan, "" for none), the blocks it holds, which bound the wait for its
+// settlement, and, for a copy's document, the document number copyDocumentMarkdown writes it as,
+// zero for none.
 type liveSpecPlan struct {
-	Actor    model.Actor
-	Markdown string
+	Actor      model.Actor
+	Markdown   string
+	Name       string
+	Role       string
+	Blocks     int
+	CopyNumber int
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask
@@ -132,13 +156,15 @@ type askPlan struct {
 	CreatedAt time.Time
 	Follower  string
 	// Optional overrides a --counts shape sets; every one is zero for the default data set, which
-	// then writes the rows it always wrote.
+	// then writes the rows it always wrote. Closer is who answered or resolved an ask that is not
+	// open, where it is not the seed's person.
 	Author    *model.Actor
 	Question  string
 	AskedOf   string
 	AskedOfBy string
 	EventID   int64
 	EventSeq  int
+	Closer    *model.Actor
 }
 
 // commentPlan is one comment. Exactly one of Issue and Document owns it; the rest of the fields
@@ -162,10 +188,20 @@ type commentPlan struct {
 	CreatedAt  time.Time
 	MentionTo  int // the mention kind this comment writes, or -1 for none
 	MentionNth int
-	// Optional overrides a --counts shape sets; zero for the default data set.
+	// Optional overrides a --counts shape sets; zero for the default data set. AnchorAt anchors a
+	// comment its issue owns on a block of a document, as a comment on an issue's spec is
+	// anchored: owned by the issue, its anchor naming the document.
 	Author          *model.Actor
 	Body            string
 	ResolveMentions bool
+	AnchorAt        *commentAnchor
+}
+
+// commentAnchor is the document (an index into documents) and the block of it an issue's comment
+// is anchored on.
+type commentAnchor struct {
+	Document int
+	Block    string
 }
 
 // messagePlan is one message of an issue thread: a root, or a reply to a root, and for some a
@@ -180,6 +216,9 @@ type messagePlan struct {
 	CreatedAt  time.Time
 	MentionTo  int
 	MentionNth int
+	// Author, when set, is who wrote the message, which a --counts shape sets; nil for the
+	// default data set, whose messages are the seed's person's.
+	Author *model.Actor
 }
 
 // componentPlan is one component of a project's architecture snapshot, with its parent and the
@@ -207,7 +246,7 @@ const childCap = 30
 
 // newPlan settles every key, uuid and time of the run.
 func newPlan(s sizes) *seedPlan {
-	p := &seedPlan{sizes: s, vocabulary: newVocabulary(), random: newRandom(), hub: -1}
+	p := &seedPlan{sizes: s, vocabulary: newVocabulary(), random: newRandom(), hub: -1, span: seedSpan}
 	p.planProjects()
 	p.planSessions()
 	p.planIssues()
@@ -346,11 +385,12 @@ func (p *seedPlan) planDocuments() {
 	p.documents = make([]documentPlan, s.Documents)
 	for index := range p.documents {
 		document := documentPlan{
-			ID:       uuidFor("artifact", index),
-			Issue:    -1,
-			Versions: s.versions(index),
-			Large:    index < s.LargeDocuments,
-			Chain:    -1,
+			ID:        uuidFor("artifact", index),
+			Issue:     -1,
+			Versions:  s.versions(index),
+			Large:     index < s.LargeDocuments,
+			Chain:     -1,
+			CreatedAt: p.rowTime(index, len(p.documents)),
 		}
 		if s.expertPress {
 			document.Tail = share(index, s.Documents, s.DocumentBlocks-s.Documents*blocksPerLatestVersion)

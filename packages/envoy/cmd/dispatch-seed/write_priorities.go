@@ -174,18 +174,22 @@ func (r *seedRun) priorityPlans() []priorityPlan {
 		r.plan.vocabulary.paragraph(&description, r.random, priorityDescriptionBytes)
 		order = rank.Between(order, "")
 		priorities[index] = priorityPlan{
-			// The id is a slug of lowercase letters, digits and single hyphens, which is what
-			// the route holds a caller's own id to (api/priorities.go), numbered so the ids sort
-			// as the priorities are written.
-			ID:          fmt.Sprintf("priority-%03d", index+1),
+			ID:          priorityIDOf(index),
 			Title:       r.plan.vocabulary.phrase(r.random, 5),
 			Description: description.String(),
 			Owner:       seedAuthor.ID,
 			Rank:        order,
-			MadeAt:      timeAt(index, len(priorities)),
+			MadeAt:      r.plan.rowTime(index, len(priorities)),
 		}
 	}
 	return priorities
+}
+
+// priorityIDOf is the id of priority index of priorityPlans: a slug of lowercase letters, digits
+// and single hyphens, which is what the route holds a caller's own id to (api/priorities.go),
+// numbered so the ids sort as the priorities are written.
+func priorityIDOf(index int) string {
+	return fmt.Sprintf("priority-%03d", index+1)
 }
 
 // advancesLinks is every (issue, priority) pair the seed states, in the order it states them: the
