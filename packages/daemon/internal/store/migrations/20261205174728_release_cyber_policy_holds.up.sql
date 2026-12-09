@@ -56,7 +56,7 @@
 -- 20261205212853_claim_launch_failure_times,
 -- then this release-holds way back, before
 -- 20261205154717_claim_starting_since, 20261204085751_cap_prompt and the older releases,
--- in that order. Newest means the newest to reach main, not the largest migration stamp.
+-- in that order, not in migration-stamp order.
 --
 -- begin;
 -- delete from schema_version where version = 20261205174728;

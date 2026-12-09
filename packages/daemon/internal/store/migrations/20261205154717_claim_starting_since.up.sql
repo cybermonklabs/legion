@@ -26,7 +26,7 @@
 -- 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- 20261205174728_release_cyber_policy_holds, this claim-start way back,
 -- 20261204085751_cap_prompt, then the older releases.
--- Newest means the newest to reach main, not the largest migration stamp.
+-- Run the ways back in the order this header gives, not in the order of their migration stamps.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

@@ -30,9 +30,9 @@
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
 -- with every daemon of the database stopped and before the release before starts, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration the
--- store recorded and the destination release does not hold, newest release first; newest means the
--- newest to reach main, not the largest migration stamp. This release reached main after every
--- other release whose way back a rollback runs, so this way back runs first, before
+-- store recorded and the destination release does not hold, in the order below.
+-- This release reached main after every other release whose way back a rollback runs, so this way
+-- back runs first, before
 -- 20261208143936_step_commits', then 20261207052802_status_write_ids' for each project that rolls
 -- back, then 20261206053940_sign_off_wake's, then every older one. It
 -- touches only production_checks.result_floor and this migration's version row, which no other way

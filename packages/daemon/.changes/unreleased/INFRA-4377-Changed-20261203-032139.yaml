@@ -16,7 +16,7 @@ body: |-
     `20261205212853_claim_launch_failure_times`, release
     holds, claim start, cap prompt and the older releases' ways back in the guide's order;
     `20261203110224_claim_session_agent`, which takes `agent` off each such row, follows those newer
-    releases. Newest means the newest to reach main, not the largest migration stamp.
+    releases. The rollback uses the guide's order, not the order of migration stamps.
 time: 2026-12-03T03:21:39Z
 custom:
     Issue: INFRA-4377
