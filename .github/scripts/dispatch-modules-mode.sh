@@ -20,9 +20,9 @@
 # to the map, and a pull request that adds a manifest would skip check --exact.
 #
 # On a pull request the commit the run checked out is GitHub's merge commit, whose first parent is
-# the base it merges onto. actions/checkout leaves the run's tree one commit deep, so the script
-# fetches that commit with its parents through fetch-depth-if-shallow.sh --depth=2, as
-# edited-migrations-base.sh does. When it cannot fetch or read the first parent, it prints an
+# the base it merges onto. A prepared checkout reads that parent without a fetch.
+# When it is absent, fetch-depth-if-shallow.sh --depth=2 obtains it.
+# When it cannot fetch or read the first parent, it prints an
 # ::error and exits 2, a choice that could not be made: it never falls back to check, which would
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
 # that command's status, so the target fails closed.
@@ -36,7 +36,6 @@
 # Its tests are in dispatch-modules-mode.test.sh, whose target
 # //.github/scripts:dispatch_modules_mode_test the arm64 configuration's test/test set holds.
 set -euo pipefail
-shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
@@ -55,13 +54,15 @@ registry_test=tools/moves/registry/registry_test.go
 
 head=$(git rev-parse --verify 'HEAD^{commit}')
 unknown="so whether the change is a move, or changes $config or $list, is unknown"
-if ! "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$head" >&2; then
-  echo "::error file=.github/scripts/dispatch-modules-mode.sh::the fetch of $head, the commit this pull_request run checked out, with its first parent failed, $unknown" >&2
-  exit 2
-fi
 if ! parent=$(git rev-parse --verify --quiet "$head^1^{commit}"); then
-  echo "::error file=.github/scripts/dispatch-modules-mode.sh::$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown" >&2
-  exit 2
+  if ! "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$head" >&2; then
+    echo "::error file=.github/scripts/dispatch-modules-mode.sh::the fetch of $head, the commit this pull_request run checked out, with its first parent failed, $unknown" >&2
+    exit 2
+  fi
+  if ! parent=$(git rev-parse --verify --quiet "$head^1^{commit}"); then
+    echo "::error file=.github/scripts/dispatch-modules-mode.sh::$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown" >&2
+    exit 2
+  fi
 fi
 
 manifests=$(git diff --name-only --no-renames --diff-filter=A "$parent" "$head" -- ':(glob)tools/moves/registry/*/manifest.json')

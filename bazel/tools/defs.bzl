@@ -38,7 +38,7 @@ TOOLS = {
     "chromium": struct(dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium//:browsers"}),
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
     "crane": struct(path = ["@crane//:crane"]),
-    "conftest": struct(path = ["@conftest//:conftest"]),
+    "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.json"),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"]),
@@ -48,13 +48,14 @@ TOOLS = {
     "jj": struct(path = ["@jj//:jj"]),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
     "legion_carry": struct(files = {"LEGION_CARRY_BIN": "//tools/moves/cmd/legion-carry"}),
+    "lint_inputs": struct(files = {"LINT_INPUTS_BIN": "//tools/bazelci/cmd/lint-inputs"}),
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "patch": struct(path = ["@patch//:patch"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),
     "quint": struct(path = ["@quint//:quint"], dirs = {"QUINT_HOME": "@quint_evaluator//:root"}),
-    "shellcheck": struct(path = ["@shellcheck//:shellcheck"]),
+    "shellcheck": struct(path = ["@shellcheck//:shellcheck"], resolution = "@shellcheck//:resolution.json"),
     "tmux": struct(path = ["@tmux//:tmux"]),
     "uv": struct(files = {"LEGION_TEST_UV": "@uv//:uv"}),
     "zsh": struct(path = ["@zsh//:zsh"], files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
@@ -91,12 +92,18 @@ def tool_attributes(tools):
     path = []
     files = {}
     dirs = {}
+    native_tools = {}
     for name in tools:
         tool = TOOLS.get(name)
         if tool == None:
             fail("no tool %s: bazel/tools/defs.bzl's TOOLS names %s" % (name, ", ".join(sorted(TOOLS.keys()))))
         data.extend(getattr(tool, "data", []))
         path.extend(getattr(tool, "path", []))
+        if hasattr(tool, "resolution"):
+            native_tools[name] = struct(
+                executable = tool.path[0],
+                resolution = tool.resolution,
+            )
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
     env = {}
@@ -113,7 +120,7 @@ def tool_attributes(tools):
     for label in path + files.values() + dirs.values():
         if label not in data:
             data.append(label)
-    return struct(data = data, env = env)
+    return struct(data = data, env = env, native_tools = native_tools)
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk

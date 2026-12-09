@@ -4,8 +4,9 @@ import rego.v1
 
 # check:census runs Conftest without --combine, so input is the one JSON document itself.
 # Git's outputs remain NUL-separated: paths may contain spaces, colons and newlines.
-# A change that writes a class table into the root ARCHITECTURE.md adds it to this interface;
-# until then, base_gitattributes is the comparison base's .gitattributes, not a second class list.
+# class_table optionally holds the committed root ARCHITECTURE.md.
+# The native adapter parses it with Goldmark and supplies source-bound AST facts
+# as data.census_markdown. Policy owns class comparisons and all refusals.
 valid_document if {
 	is_object(input)
 	every field in {"paths", "attrs", "nested", "gitattributes", "base_gitattributes", "base_ref"} {
@@ -14,6 +15,75 @@ valid_document if {
 	input.base_ref != ""
 }
 
+deny contains "preparation error: class_table must be a string" if {
+	"class_table" in object.keys(input)
+	not is_string(input.class_table)
+}
+
+# Do not read Markdown syntax here. The adapter records the first real matching
+# heading and its first table before the next heading, excluding code and HTML.
+class_table_parse := data.census_markdown
+
+valid_table_parse if {
+	is_string(document.class_table)
+	is_object(class_table_parse)
+	class_table_parse.schema == 1
+	class_table_parse.source_sha256 == crypto.sha256(document.class_table)
+	is_boolean(class_table_parse.heading_found)
+	is_boolean(class_table_parse.table_found)
+	is_array(class_table_parse.rows)
+	[class_table_parse.heading_found, class_table_parse.table_found] in {[true, true], [true, false], [false, false]}
+	not rows_without_table
+	every row in class_table_parse.rows {
+		is_object(row)
+		is_array(row.nodes)
+		every node in row.nodes { is_string(node) }
+		is_string(row.text)
+	}
+}
+
+rows_without_table if {
+	not class_table_parse.table_found
+	count(class_table_parse.rows) > 0
+}
+
+deny contains "preparation error: class_table requires source-bound Markdown AST facts" if {
+	is_string(document.class_table)
+	not valid_table_parse
+}
+
+has_table_heading if {
+	valid_table_parse
+	class_table_parse.heading_found
+}
+
+valid_table if {
+	valid_table_parse
+	class_table_parse.table_found
+	count(class_table_parse.rows) > 0
+	every row in class_table_parse.rows {
+		row.nodes == ["CodeSpan"]
+		regex.match("^[^\\t\\r\\n ]+$", row.text)
+	}
+}
+deny contains "ARCHITECTURE.md File classes: expected a table with class values in single code spans and at least one body row" if {
+	has_table_heading
+	not valid_table
+}
+table_classes := {row.text | some row in class_table_parse.rows}
+
+deny contains sprintf("ARCHITECTURE.md File classes declares %s, which the root .gitattributes does not declare", [value]) if {
+	has_table_heading
+	valid_table
+	some value in table_classes
+	not value in declared
+}
+deny contains sprintf(".gitattributes declares %s, which ARCHITECTURE.md File classes does not declare", [value]) if {
+	has_table_heading
+	valid_table
+	some value in declared
+	not value in table_classes
+}
 deny contains "preparation error: expected one JSON document with string paths, attrs, nested, gitattributes, base_gitattributes and base_ref fields" if not valid_document
 
 document := input if valid_document
@@ -95,7 +165,8 @@ deny contains sprintf(".gitattributes line %d: %q leaves quality-class with no v
 	regex.match(`^([-!]*quality-class|quality-class=)$`, token)
 }
 
-listed := {value | some [_, value] in declarations(document.base_gitattributes)}
+listed := table_classes if has_table_heading
+else := {value | some [_, value] in declarations(document.base_gitattributes)}
 declared := {value | some [_, value] in declarations(document.gitattributes)}
 
 deny contains "preparation error: the root .gitattributes declares no class value" if count(declared) == 0

@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "lint-inputs_lib",
+    srcs = [
+        "census.go",
+        "check.go",
+        "collect.go",
+        "git.go",
+        "main.go",
+        "schema.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/lint-inputs",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/pins",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//extension/ast",
+        "@com_github_yuin_goldmark//text",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_binary(
+    name = "lint-inputs",
+    data = [
+        "//.github/scripts:dispatch-modules-mode.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+    ],
+    embed = [":lint-inputs_lib"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)

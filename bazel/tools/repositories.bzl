@@ -105,13 +105,13 @@ def _checker_resolution(rctx, row_name, row, url, machine, files):
     for name, path in files.items():
         executable = rctx.path(path)
         checked = rctx.execute([str(executable), "--version"])
-        tokens = (checked.stdout + checked.stderr).replace(",", " ").split()
+        tokens = [token for token in (checked.stdout + " " + checked.stderr).replace(",", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") if token]
         if checked.return_code or (row["version"] not in tokens and "v" + row["version"] not in tokens):
             fail("ci_tool %s: %s did not report version %s:\n%s%s" % (rctx.attr.name, path, row["version"], checked.stdout, checked.stderr))
         hashed = rctx.execute(([str(sha256sum)] if sha256sum else [str(shasum), "-a", "256"]) + [str(executable)])
         if hashed.return_code:
             fail("ci_tool %s: cannot hash executable %s: %s" % (rctx.attr.name, path, hashed.stderr))
-        executables[name] = {"path": path, "sha256": hashed.stdout.split()[0]}
+        executables[name] = {"path": path, "sha256": hashed.stdout.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip().split(" ")[0]}
     rctx.file("resolution.json", json.encode_indent({
         "row": row_name,
         "version": row["version"],

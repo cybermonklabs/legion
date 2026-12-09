@@ -1,5 +1,6 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
+load("//bazel/quality:defs.bzl", "quality_check")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
 # named after its file, its data what the harness's own lines source, run, copy or read (the
@@ -786,6 +787,30 @@ harness_test(
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
     ],
+)
+
+# Committed input preparation on real Git fixtures, without a checkout-wide action.
+harness_test(
+    name = "census_input_test",
+    src = "census-input.test.sh",
+    data = [
+        "dispatch-modules-mode.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+    tools = ["lint_inputs"],
+)
+
+harness_test(
+    name = "check_shellcheck_test",
+    src = "check-shellcheck.test.sh",
+    data = [
+        "check-shellcheck.sh",
+        "dispatch-modules-mode.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+    tools = ["lint_inputs"],
 )
 
 # Job test: the fetch of main's history and the release tags that the two-build jobs and the
@@ -1588,52 +1613,22 @@ step_test(
     tools = ["go", "go_licenses"],
 )
 
-# "Check every tracked path has a quality class": git reads each tracked path's class off the root
-# .gitattributes (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate).
-step_test(
+# Census verifies the retained policy/tests, then tests committed raw facts.
+quality_check(
     name = "quality_class_check",
-    command = [
-        "bash",
-        "-c",
-        "unclassified=$$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)') && " +
-        "nested=$$(git ls-files ':(glob)**/.gitattributes' | grep -vx .gitattributes || true) && " +
-        "if [ -n \"$$unclassified\" ]; then " +
-        "echo '::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in " +
-        ".gitattributes (the root declarations list the classes):' >&2; " +
-        "printf '%s\\n' \"$$unclassified\" >&2; exit 1; fi && " +
-        "if [ -n \"$$nested\" ]; then " +
-        "echo \"::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:\" >&2; " +
-        "printf '%s\\n' \"$$nested\" >&2; exit 1; fi && " +
-        "echo \"every tracked path has a quality class ($$(git ls-files | wc -l) paths)\"",
-    ],
-    data = ["//:tree"],
-    tags = [
-        "manual",
-        "no-sandbox",
-    ],
+    check = "census",
+    inputs = "@lint_inputs//:census",
+    policy = ["//rules/conftest/census:policy"],
+    fixtures = "//rules/conftest/census:fixtures.json",
+    tags = ["manual"],
 )
 
-# "Check every shell file the change adds or edits with ShellCheck at error severity":
-# check-shellcheck.sh against CI_BASE_SHA, which the lint-base configuration passes, so its key
-# follows the base, with the pinned ShellCheck first on its PATH. It fetches the base from origin
-# where the checkout lacks it.
-step_test(
+# ShellCheck reads only selected committed blobs and the explicit S/event projection.
+quality_check(
     name = "shellcheck_check",
-    command = [
-        ".github/scripts/check-shellcheck.sh",
-        "$${CI_BASE_SHA}",
-    ],
-    data = ["//:tree"],
-    tags = [
-        "exclusive",
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = [
-        "bazel_pins",
-        "shellcheck",
-    ],
+    check = "shellcheck",
+    inputs = "@lint_inputs//:shellcheck",
+    tags = ["exclusive", "manual"],
 )
 
 # The public private-name scan, the second job of the lint job's workflow before (it walks every
@@ -1866,6 +1861,7 @@ exports_files(
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-target.sh",
         "dispatch-browser-visual-suite.sh",
+        "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "fetch-main-history.sh",
@@ -1912,6 +1908,7 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
         "//tests/models:__pkg__",
+        "//tools/bazelci/cmd/lint-inputs:__pkg__",
         "//tools/moves/registry:__pkg__",
     ],
 )

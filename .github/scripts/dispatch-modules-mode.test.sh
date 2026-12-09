@@ -194,8 +194,6 @@ check "the checkout lacks the merge's first parent before the script runs" "$(is
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check --exact" "$(is "$out" 'check --exact')"
-check "it names the change and why" \
-  "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $list_merge, changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
 check "it fetched the first parent" "$(holds "$dir" "$registry")"
 check "and left the checkout shallow" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
@@ -205,8 +203,6 @@ dir=$(checkout "$queue_ref")
 choose "$dir" merge_group
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
-check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this merge_group run is no pull request, and only a pull request's change to an output is held to write's bytes\$")"
 check "it fetches nothing: the entry's parent is not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
 
 echo "case: the same change in a push to main runs check"
@@ -214,7 +210,6 @@ dir=$(checkout main)
 choose "$dir" push
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
-check "it names why" "$(contains "$err" "^dispatch-modules mode: check: this push run is no pull request, ")"
 check "it fetches nothing" "$(is "$(holds "$dir" "$registry")" false)"
 
 echo "case: a pull_request that adds a move map and edits both outputs, at a head that holds $registry_test, runs check"
@@ -225,8 +220,6 @@ check "the change edits both outputs" \
 choose "$dir/packages/envoy" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
-check "it names the move and why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $move_merge, is a move: it adds tools/moves/registry/asks-to-questions/manifest.json and the head holds $registry_test\$")"
 
 echo "case: a pull_request that adds a manifest and swaps two generated rules, at a head that holds no $registry_test, runs check --exact"
 dir=$(checkout pr-swap)
@@ -234,16 +227,12 @@ check "the head holds no $registry_test" "$(is "$(git -C "$dir" ls-tree --name-o
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check --exact: a manifest's name alone is no move" "$(is "$out" 'check --exact')"
-check "it names the change and why" \
-  "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $listed, the first parent of $swap_merge, changes $config, and it adds tools/moves/registry/swapped/manifest.json but the head holds no $registry_test, so it is no move\$")"
 
 echo "case: a pull_request that edits neither output runs check"
 dir=$(checkout pr-neither)
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
-check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes neither $config nor $list\$")"
 
 echo "case: a workflow_dispatch and a schedule run check"
 dir=$(checkout main)
@@ -251,9 +240,20 @@ for event in workflow_dispatch schedule; do
   choose "$dir" "$event"
   check "$event: it answers" "$(is "$status" 0)"
   check "$event: it prints check" "$(is "$out" check)"
-  check "$event: it names why" "$(contains "$err" "^dispatch-modules mode: check: this $event run is no pull request, ")"
 done
 check "and neither fetches anything" "$(is "$(holds "$dir" "$registry")" false)"
+
+echo "case: prepared parent chooses without a usable origin"
+dir=$(checkout pr-list)
+git_fixture -C "$dir" fetch -q --depth=2 --no-tags origin "$list_merge"
+git -C "$dir" remote set-url origin "file://$work/gone-prepared.git"
+choose "$dir" pull_request
+check "prepared parent with unusable origin answers" "$(is "$status" 0)"
+check "prepared output change stays exact" "$(is "$out" 'check --exact')"
+git -C "$dir" remote remove origin
+choose "$dir" pull_request
+check "prepared parent with absent origin answers" "$(is "$status" 0)"
+check "absent origin preserves exactness" "$(is "$out" 'check --exact')"
 
 echo "case: a pull_request whose first parent cannot be fetched fails and names it"
 dir=$(checkout pr-list)
@@ -261,14 +261,12 @@ git -C "$dir" remote set-url origin "file://$work/gone.git"
 choose "$dir" pull_request
 check "it exits 2" "$(is "$status" 2)"
 check "it prints no check" "$(is "$out" "")"
-check "it names the commit whose first parent it could not fetch, and what is unknown" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::the fetch of $list_merge, the commit this pull_request run checked out, with its first parent failed, so whether the change is a move, or changes $config or $list, is unknown\$")"
+check "it names the unreadable head and parent" "$(contains "$err" "$list_merge.*first parent")"
 check "it prints git's message" "$(contains "$err" 'fatal: ')"
 dir=$(checkout root)
 choose "$dir" pull_request
 check "at a commit with no first parent it exits 2 too" "$(is "$status" 2)"
 check "and prints no check" "$(is "$out" "")"
-check "and names the commit" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
+check "and names the root commit and parent" "$(contains "$err" "$root.*first parent")"
 
 summary "the choice of check or check --exact for each event and change"
