@@ -20,21 +20,28 @@ import (
 // corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
-// change to what the renderer writes of a document the corpus already held raises it, and a change
-// to the parser can be one: the writer keeps a run's spelling only where the run reads back as
-// written (inlineWithEscapes), so a parser change that moves what a run reads back as moves what
-// the renderer writes of it, and raises this number too.
+// change to what the renderer writes of a document raises it, whether or not the corpus holds such
+// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
+// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
+// reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 6 writes a text `<` that opens no tag and no autolink, and a backtick that no other
+// backtick closes, with no backslash before it; a typed block's attribute with its `<`, `>` and `&`
+// as themselves wherever neither reader would read another character there; a bold or italic span
+// that runs across text whose link mark changes with the emphasis outside the link, where written
+// inside it a space beside its delimiter run is a character reference; and a hard break that ends
+// a textblock as nothing. A rendering stamped 5 holds none of these.
+//
+// Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
+// reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
+// later line of such a value after the line above it (writeInlineHTML). Earlier builds at version 4
+// wrote every one of those lines as the tree holds them and later ones as version 5 does, so a
+// rendering stamped 4 can hold either.
 //
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
-// space after it. Version 2 was that change alone, on a build without version 3's. Version 5
-// writes a text `<` that opens no tag and no autolink, and a backtick that no other backtick
-// closes, with no backslash before it, and a typed block's attribute with its `<`, `>` and `&` as
-// themselves wherever neither reader would read another character there (INFRA-4345 R11, R12,
-// R17), and a bold or italic span that runs across text whose link mark changes with the emphasis
-// outside the link, where written inside it a space beside its delimiter run is a character
-// reference (R6), and a hard break that ends a textblock as nothing (R23).
-const RendererVersion = 5
+// space after it. Version 2 was that change alone, on a build without version 3's.
+const RendererVersion = 6
 
 type renderer struct {
 	b                bytes.Buffer

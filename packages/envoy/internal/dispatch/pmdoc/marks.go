@@ -753,8 +753,8 @@ func (at TextblockAt) writesOnSpace(r Range, inline []*Node) bool {
 		standIn := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}}}
 		doc.Children = append(doc.Children, &Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: []*Node{standIn}})
 	}
-	read, misread, refused, err := documentMisread(doc)
-	if err != nil || refused != nil || misread != "" {
+	read, found, refused, err := documentMisread(doc)
+	if err != nil || refused != nil || found.reason != "" {
 		return true
 	}
 	// markdown is the textblock's own, before the line feed that ends the document and the
