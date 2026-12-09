@@ -10,6 +10,7 @@ import (
 	sdk "github.com/1password/onepassword-sdk-go"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
@@ -57,7 +58,13 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 		t.Fatal(err)
 	}
 	prefix := onepasswordtest.LivePrefix(t)
-	rig := ciphertest.NewRig(t, append(options, ciphertest.WithSecretsPrefix(prefix), ciphertest.WithOpenedSecretStore(onepassword.Name))...)
+	// The registry's entry, as cipherd mounts it: the lookup is the test's, so ciphertest links no
+	// store of its own.
+	backend, err := backends.Lookup(onepassword.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := ciphertest.NewRig(t, append(options, ciphertest.WithSecretsPrefix(prefix), ciphertest.WithOpenedSecretStore(backend))...)
 	writer, err := onepassword.NewSDKClient(ctx, readWrite, vault)
 	if err != nil {
 		t.Fatal(err)
