@@ -2611,6 +2611,49 @@ test("a key that moves the focus to a statement taller than the screen moves no 
   }
 });
 
+// The stage gives the focus of a view opened at no node to the view's first statement, which
+// places itself neither as it takes that focus nor as it grows with it, until the reader acts
+// (`tree-focus.ts`'s `focusUnplaced`): the page's rule puts a statement taller than the screen at
+// its top under the band, and the page opened scrolled past its header. After the reader's act,
+// here a turn of the wheel, the statement places itself again as it grows. happy-dom lays nothing
+// out, so the boxes are given - the heads from 0 to 31 px, the first statement from 300 px to
+// three screens down, and every other at 200 px - and the page's size observers are called by
+// hand, as the browser calls them as they start and as the page grows.
+test("the Spec view the stage opens gives its first statement the focus and moves no page until the reader acts", async () => {
+  const page = layOutPage((element) =>
+    element.dataset.nodeId === "spec#b-r1" && element.hasAttribute("data-spec-statement")
+      ? new DOMRect(0, 300, 600, 3 * window.innerHeight)
+      : undefined
+  );
+  (document.activeElement as HTMLElement | null)?.blur();
+  const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]), [], {
+    stage: true,
+  });
+  try {
+    const first = await waitFor(() => rowOf(view, "spec#b-r1"));
+    await waitFor(() => expect(first, "the stage gave the first statement no focus").toHaveFocus());
+    // The frame in which the stage takes the focus again where nothing holds it.
+    await act(() => nextFrame());
+    page.resize(first);
+    page.resize(document.body);
+    expect(page.scrolledBy(), "the opening placed its first statement").toEqual([]);
+
+    await act(async () => window.dispatchEvent(new Event("wheel")));
+    expect(first, "the wheel moved the focus").toHaveFocus();
+    expect(page.scrolledBy(), "the reader's act itself placed the statement").toEqual([]);
+    page.resize(first);
+    // Brought to the screen's top by the rule's 8 px, under the band nothing publishes here.
+    expect(
+      page.scrolledBy(),
+      "the statement grown after the reader's act was not placed"
+    ).toContainEqual(300 - 8);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    page.restore();
+  }
+});
+
 // Rows drawn above the statement a key moved the focus to push it down the page, and the hold
 // scrolls the page by as far, so the statement stands where it stood (`holdWhereItStands`).
 // happy-dom lays nothing out, so the boxes are given: the heads from 0 to 31 px, each statement on

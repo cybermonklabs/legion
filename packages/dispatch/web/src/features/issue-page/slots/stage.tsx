@@ -8,7 +8,7 @@ import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
+import { focusIsLoose, focusUnplaced, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -112,7 +112,7 @@ export function StageSlot({
           <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
         </StageBox>
       ) : (
-        <ViewStage box={viewBox} key={preset}>
+        <ViewStage box={viewBox} key={preset} named={address.target !== undefined}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
@@ -199,6 +199,16 @@ const SLOT_TREE = '[role="tree"]';
  * are drawn a focus on the tree stays there, since a press on what the tree draws outside its
  * rows focuses the tree and moves no row's focus.
  *
+ * Where the address names no node, the focus the stage takes is given unplaced
+ * (`focusUnplaced`): the row does not place itself on screen while it holds it, until the
+ * reader's first act, the focus leaving it or the view leaving the page, as the outline's first
+ * row does not (`IssueTree.tsx`'s `openingRow`). The row's body opens with the focus, and the
+ * page's rule for placing a focused row scrolled the page as the view opened: the Spec view at
+ * 1279 px opened 16 px down, its header condensed. Where the address names a node (`named`), the
+ * tab-stop row the focus goes to is that node's where the view draws it (`SpecFilterBody.tsx`,
+ * `PlanFilterBody.tsx`), which the view's landing brings on screen, so its focus is placed as
+ * every row's is; and a take the tree's focus started again brings what it focuses on screen.
+ *
  * A failed read's line that leaves the page with the focus in it gives the focus back as every
  * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
@@ -206,13 +216,21 @@ const SLOT_TREE = '[role="tree"]';
 export function ViewStage({
   box: given,
   children,
+  named = false,
 }: {
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  /** Whether the address names a node, which the view lands on (`IssueAddress.target`); a view
+   *  drawn without the stage's address opens on none. */
+  named?: boolean;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  // Read as the take places the focus and not as a cause of taking it, which the stage does once
+  // for the view, so an address that names a node by then is read as it stands.
+  const naming = useRef(named);
+  naming.current = named;
   useEffect(() => {
     const stage = box.current;
     if (stage === null) return;
@@ -229,10 +247,17 @@ export function ViewStage({
     // The frames that end `placed`, which go with the stage: one left to run after the view is
     // gone would focus what the take placed the focus on, off the page.
     const ending = new Set<number>();
-    // Puts the focus on `to`, and brings it on screen too once `bring`.
+    // What holds the focus the take gave unplaced (`focusUnplaced`), which the next placing and
+    // the stage leaving the page end.
+    let unplaced: AbortController | undefined;
+    // Puts the focus on `to`, and brings it on screen too once `bring`; unplaced where the
+    // address names no node.
     const place = (to: HTMLElement): void => {
+      unplaced?.abort();
+      unplaced = undefined;
       if (bring) focusOn(to);
-      else to.focus({ preventScroll: true });
+      else if (naming.current) to.focus({ preventScroll: true });
+      else unplaced = focusUnplaced(to);
     };
     // True once the focus is placed, or once something other than the view's tree holds it.
     // Nothing holds it on the page itself, or on an element that holds the stage
@@ -289,6 +314,7 @@ export function ViewStage({
       drawn.disconnect();
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
+      unplaced?.abort();
     };
   }, [box]);
   return <StageBox box={box}>{children}</StageBox>;

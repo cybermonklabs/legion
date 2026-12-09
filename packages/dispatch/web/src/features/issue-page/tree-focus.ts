@@ -1,4 +1,5 @@
 import { focusOnDocument } from "../shell/roving";
+import { abortOnReaderAct } from "./reader-acts";
 
 /**
  * What the page's trees share about where the focus is, kept apart from the stage and the
@@ -26,6 +27,39 @@ export function nodeRowSelectorOf(id: string): string {
  *  the focus there, and no reader put it there. */
 export function focusIsLoose(tree: HTMLElement | null): boolean {
   return focusOnDocument() || (tree !== null && document.activeElement?.contains(tree) === true);
+}
+
+/** The hold of the last focus given each element unplaced (`focusUnplaced`), which lasts until
+ *  its signal aborts: weak, so nothing here keeps an element taken off the page, and nothing the
+ *  hold leaves listening holds the element. */
+const UNPLACED = new WeakMap<Element, AbortSignal>();
+
+/**
+ * Puts the focus on `to` without scrolling, and keeps `to` from placing itself on screen while it
+ * holds that focus (`focusIsUnplaced`, which `NodeRow.tsx`'s `useRowOnScreen` reads). It is the
+ * stage's focus of a view's tab-stop row as the view opens on no node (`slots/stage.tsx`'s
+ * `ViewStage`), held as the outline holds its first row as the page opens (`IssueTree.tsx`'s
+ * `openingRow`): the row's body opens with the focus, and the page's one rule puts a row taller
+ * than the screen at its top under the band, so the page opened scrolled past its header.
+ *
+ * The reader's first act (`abortOnReaderAct`), the focus leaving `to`, a focus `to` did not take
+ * and the caller aborting the answer each end the hold. From then `to` places itself as every row
+ * does, at its next placing and not at that moment.
+ */
+export function focusUnplaced(to: HTMLElement): AbortController {
+  const hold = abortOnReaderAct();
+  UNPLACED.set(to, hold.signal);
+  to.addEventListener("focusout", () => hold.abort(), { signal: hold.signal });
+  to.focus({ preventScroll: true });
+  if (document.activeElement !== to) hold.abort();
+  return hold;
+}
+
+/** Whether the focus is on an element given it unplaced (`focusUnplaced`) that is `element` or
+ *  holds it, so `element` is not to be placed on screen. */
+export function focusIsUnplaced(element: Element): boolean {
+  const active = document.activeElement;
+  return active !== null && UNPLACED.get(active)?.aborted === false && active.contains(element);
 }
 
 /** The row of `tree` that holds the focus, on the row itself or on a control inside it; null

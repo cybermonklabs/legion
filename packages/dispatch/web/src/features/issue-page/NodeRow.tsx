@@ -76,6 +76,7 @@ import {
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { titleReading } from "./statement-rules";
+import { focusIsUnplaced } from "./tree-focus";
 
 /**
  * One row of the issue's outline, and the body it opens on focus (R1, R6, R9, R34, and the
@@ -535,6 +536,9 @@ function stillInView(element: Element): boolean {
  * focus, so a row taller than the screen would be put at its top under the band and the
  * page would open scrolled past its header. Read when the row is placed rather than as a
  * cause of placing it, so the row turning back to placing itself moves nothing at that moment.
+ * Nor while the row holds a focus given it unplaced (`focusIsUnplaced`), for the same reason: the
+ * stage's focus of a view's tab-stop row as the view opens on no node (`slots/stage.tsx`), until
+ * the reader's first act or the focus leaving the row. That is read as the row is placed too.
  *
  * A growth under a row the reader can no longer see moves nothing: the row keeps a place only
  * while part of it stands in the band the page places content in (`overlaps`, the rule every
@@ -571,6 +575,7 @@ export function useRowOnScreen(
     const place = () => {
       if (!placing.current) return;
       if (pressed.current) return;
+      if (focusIsUnplaced(element)) return;
       bringOnScreen(element);
       belowWhatStays(element, below);
       placeAfter?.(element);
