@@ -21,7 +21,7 @@
   Run from a full checkout with `go`, `git`, `tar` and `jj`.
   Set `LEGION_TEST_PG_DSN` to dedicated loopback PostgreSQL where the test can create and drop databases.
   Never use a sessions database.
-  Leave both NATS URLs unset to use Docker, or start your own loopback JetStream server:
+  Leave both NATS URLs unset to use Docker, or run your own loopback JetStream server in its own terminal:
 
   ```bash
   nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")
@@ -29,8 +29,10 @@
   ```
 
   The test empties that server's streams.
-  Use nats-server 2.15.3 or later for the normal `this-build` leg: this checkout's daemon `testnats` refuses an older server, naming the version its `/varz` reports.
-  The normal `base-alone` and `earlier-daemon-loses` legs, and the legacy mode, run the archived base's fixture instead.
+  The server must be nats-server 2.15.3 or later.
+  In the `this-build` case, this checkout's `testnats` refuses an older server and names the version that its `/varz` reports.
+  It reads that version once and fails the case when the read fails, so start the proof only once `curl -fsS http://127.0.0.1:8222/varz` succeeds.
+  The `base-alone`, `earlier-daemon-loses` and `--legacy-case` cases use the `testnats` of the `--base-commit` tree, not this checkout's, so this refusal and this one read are not assumed for them.
   Never use a shared server or a local port forward to one.
   Both URLs must use `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
 
