@@ -934,6 +934,8 @@ This tool binding changes neither affected-target selection nor CI's test-result
 `tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
 The artifact-pair readers, `Bundle`, `bazel-cache ran`, uploads and daily comparisons keep that strict behavior, including refusal of a cut compact log or files from two invocations.
 `bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
+On a non-EOF read error, it discards the unterminated suffix, even valid JSON, and preserves the error for `errors.Is`.
+Only EOF accepts a complete final JSON object without a newline.
 It is for retaining native failure evidence, not accepting partial cache artifacts.
 
 `bazel-cache verdict --requested LABELS BEP` reads one native BEP file without an execution log, reports or credentials.

@@ -396,6 +396,9 @@ func ReadPrefix(r io.Reader) (*Stream, error) {
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return s, err
+		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			if s.LastMessage {
 				return s, fmt.Errorf("event %d: an event after lastMessage", s.Events)
@@ -405,11 +408,8 @@ func ReadPrefix(r io.Reader) (*Stream, error) {
 			}
 			s.Events++
 		}
-		if errors.Is(err, io.EOF) {
-			return s, nil
-		}
 		if err != nil {
-			return s, err
+			return s, nil
 		}
 	}
 }

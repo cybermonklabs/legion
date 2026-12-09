@@ -48,6 +48,8 @@ func TestReadPrefixKeepsValidEventsOnFailure(t *testing.T) {
 		{name: "invalid event is atomic", suffix: []byte(`{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{"timingMetrics":{"actionsExecutionStartInMs":"-1"}}}`)},
 		{name: "duplicate result before later summary", suffix: append(append([]byte{}, lines[end-1]...), append([]byte("\n"), lines[end]...)...)},
 		{name: "reader interruption", err: readErr},
+		{name: "reader interruption after complete unterminated event", suffix: lines[end], err: readErr},
+		{name: "reader interruption after malformed unterminated event", suffix: lines[end][:len(lines[end])/2], err: readErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
