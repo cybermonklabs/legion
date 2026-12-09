@@ -14,7 +14,7 @@ A build older than a map's kind or one of its fields refuses that map as `bad-mo
 ## Build `legion-carry`
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
-Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema.
+Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 
 Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
 When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
@@ -376,7 +376,7 @@ bin=$(command -v legion-carry) || bin=
 ```
 
 If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
-If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema, build it the same way and run the same command again with the new `"$bin"`.
+If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, build it the same way and run the same command again with the new `"$bin"`.
 Build at most once for one carry.
 For any other refusal, failure or conflict, follow the handling below, and do not build.
 

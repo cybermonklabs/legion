@@ -682,9 +682,8 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # whole image build with `unable to resolve git version: failed to execute git version: exec:
 # "git": executable file not found in $PATH` (cybermonklabs/legion#3536, run 43047193527), where
 # the same layer had built from the proxy an hour earlier. git is installed here rather than at
-# the layer that met it, because every `go` command of this stage reads that same GOPROXY. It
-# stays in this stage: the runtime base is debian:trixie-slim, whose own git is what the workers
-# run (/usr/bin/git, above), and nothing of this stage but the three static binaries is copied out.
+# the layer that met it, because every `go` command of this stage reads that same GOPROXY.
+# Workers use the runtime base's own git (/usr/bin/git, above); no runtime layer copies this git.
 # The package carries no version pin, for the reason the apt packages above carry none (DL3008,
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
