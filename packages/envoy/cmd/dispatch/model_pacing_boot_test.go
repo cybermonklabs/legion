@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -107,6 +110,84 @@ func TestTheServerKeepsTheWholeChatQuotaWhenItsQuarterCannotServeACall(t *testin
 					}
 					requireQuotaBootExit(t, process, boot)
 				})
+			}
+		})
+	}
+}
+
+// queuedRunEndsWithin is how long a run queued before the restart may stay queued under a server
+// whose agent is unavailable: a Fast run's whole working time (90 s) and the sweep's tick, so a
+// fix may end it at boot, at a read, at a sweep or once its level's time is spent.
+const queuedRunEndsWithin = 2 * time.Minute
+
+// A run that a build with its agent left queued - one no agent took yet, or one whose agent the
+// build stopped at its shutdown (AgentExited, which queueGoingRuns makes ready again) - must not
+// stay queued once the next server's agent is unavailable. That server starts no agent and no
+// hand-off reaches the run, so it fails with the capability's reason and its terminal frame, as
+// a run handed off there fails (TestEveryAgentWorkerHandoffEndsUnavailableWorkAtomically).
+func TestARunQueuedBeforeARestartWithAnUnavailableAgentEnds(t *testing.T) {
+	t.Parallel()
+	for name, chat := range map[string]map[string]string{
+		"no model": {},
+		"quota missing": endpointChatEnvironment(map[string]string{
+			"DISPATCH_CHAT_TOKENS_PER_MINUTE": "",
+			"DISPATCH_CHAT_ENDPOINT":          "http://127.0.0.1:1/v1",
+			"DISPATCH_CHAT_TOKEN_FILE":        filepath.Join(t.TempDir(), "absent-token"),
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			database := storetest.Open(t)
+			databaseURL := databaseURLOf(t, database)
+			// The row the run's route writes on a server whose agent is available.
+			run := agentServer{database: database}.begin(t, agentRun{login: dispatchTestLogin, words: "What changed?", level: "fast"})[0]
+			chat["DISPATCH_TEST_EMBEDDER_OFF"] = "1"
+			chat["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = "1s"
+			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: quotaBootEnvironment(databaseURL, chat)})
+			process.waitHealthy(t)
+			var capability struct {
+				ModelConfigured  bool   `json:"model_configured"`
+				AgentUnavailable string `json:"agent_unavailable"`
+			}
+			if err := json.Unmarshal(process.call(t, http.MethodGet, "/api/v1/going/capability", "", http.StatusOK), &capability); err != nil {
+				t.Fatal(err)
+			}
+			reason := capability.AgentUnavailable
+			if !capability.ModelConfigured {
+				reason = contracts.GoingErrorNoModelConfigured
+			}
+			if reason == "" {
+				t.Fatalf("capability = %+v, want an unavailable agent", capability)
+			}
+			var stored struct {
+				State      string     `json:"state"`
+				StopReason *string    `json:"stop_reason"`
+				FinishedAt *time.Time `json:"finished_at"`
+			}
+			for deadline := time.Now().Add(queuedRunEndsWithin); ; time.Sleep(time.Second) {
+				if err := json.Unmarshal(process.call(t, http.MethodGet, "/api/v1/going/runs/"+run, "", http.StatusOK), &stored); err != nil {
+					t.Fatal(err)
+				}
+				if stored.State != "queued" && stored.State != "working" {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("run %s is still %s %s after a server whose agent is unavailable (%s) started; want it failed with that reason and its end frame",
+						run, stored.State, queuedRunEndsWithin, reason)
+				}
+			}
+			if stored.State != agentwire.StateFailed || stored.StopReason == nil || *stored.StopReason != reason || stored.FinishedAt == nil {
+				t.Fatalf("run %s ended %+v, want failed with %q and a finish time", run, stored, reason)
+			}
+			stream := string(process.call(t, http.MethodGet, "/api/v1/going/runs/"+run+"/events", "", http.StatusOK))
+			want, err := json.Marshal(agentwire.EndFrame{State: agentwire.StateFailed, Reason: reason, Offers: []string{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var end agentwire.EndFrame
+			at := strings.LastIndex(stream, "event: "+agentwire.FrameEnd+"\ndata: ")
+			if at < 0 || json.Unmarshal([]byte(strings.TrimSpace(stream[at+len("event: "+agentwire.FrameEnd+"\ndata: "):])), &end) != nil ||
+				end.State != agentwire.StateFailed || end.Reason != reason {
+				t.Fatalf("run %s streamed %q, want its end frame %s", run, stream, want)
 			}
 		})
 	}
