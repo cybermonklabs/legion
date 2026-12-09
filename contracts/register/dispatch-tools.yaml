@@ -89,3 +89,6 @@ readers:
   - {path: packages/envoy-client/src/dispatch-commands/check.ts, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
 report_off: {}
 compatibility: {none: "dispatch-tools.test.ts holds the TypeScript specs to the Go copy"}
+copies: []
+kept_names: []
+kept_matches: []

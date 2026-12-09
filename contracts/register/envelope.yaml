@@ -77,3 +77,21 @@ notes: >-
   names packages/contracts/src/dispatch-api.ts exports): into packages/envoy/internal/contracts/generated.go,
   and into packages/daemon/internal/dispatch/keyed_generated.go for the daemon's own Go module,
   which cannot import envoy's internal packages.
+copies:
+  - {path: "packages/contracts/src/envelope.ts", symbol: "Envelope", schema: "Envelope", child: "envelope"}
+  - {path: "packages/contracts/src/envelope.ts", symbol: "EnvelopeSchema", schema: "Envelope", child: "envelope"}
+  - {path: "packages/daemon/internal/daemon/state_events_test.go", symbol: "listenerEnvelope", schema: "Envelope", child: "envelope"}
+  - {path: "packages/daemon/internal/intake/decode.go", symbol: "envoyEnvelope", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy-client/src/__tests__/transport.test.ts", symbol: "released", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy-client/src/transport.ts", symbol: "EnvelopeResponseSchema", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy-client/src/transport.ts", symbol: "PublishResponseSchema", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/legion_handoff_test.go", symbol: "handedRepeatAnswer", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/role_keep_test.go", symbol: "keptPublishAnswer", schema: "Envelope", child: "envelope"}
+  - {path: "packages/envoy/cmd/listener/stored_copy_answer_test.go", symbol: "ownCopyAnswer", schema: "Envelope", child: "envelope"}
+kept_names:
+  - {path: "packages/envoy/internal/dispatch/startup/started.go", symbol: "Envelope", reason: "Builds `contracts.Envelope{EventID, Source, SourceEventID, Topic, DedupeKey, IssuedAt, PayloadSummary, Payload, TraceID}`, then `item.Validate()`. `contracts.Envelope = listenerwire.Envelope` (internal/contracts/generated.go:20), generated in listenerwire/envelope_generated.go:10"}
+kept_matches:
+  - {path: "packages/envoy/cmd/listener/finished_role_handoff_test.go", symbol: "handedPublishAnswer", schema: "Envelope", reason: "handedPublishAnswer is the listener's publish acknowledgement, adding kept state, recipient and warnings to the directly embedded canonical contracts.Envelope. The Envelope association comes from reuse of that canonical type, not a second declaration of its members."}
+  - {path: "packages/envoy/listenerwire/listenerwire.go", symbol: "KeptSendResponse", schema: "Envelope", reason: "Compose / keep — embeds generated Envelope, then adds keep/holder response fields; does not hand-declare the envelope."}
+  - {path: "packages/envoy/listenerwire/listenerwire.go", symbol: "PublishResponse", schema: "Envelope", reason: "Compose / keep — embeds generated Envelope, adding publish/recipient/keep results."}
+  - {path: "packages/envoy/listenerwire/listenerwire.go", symbol: "SendResponse", schema: "Envelope", reason: "Compose / keep for the envelope pair — embedded envelope."}

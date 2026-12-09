@@ -28,3 +28,6 @@ compatibility:
     Only Go performs redaction: the daemon's cleanDetail cleans every detail a session reports, and
     the Legion plugin sends its rows as its checks found them, so no second implementation remains
     to compare with these case tables.
+copies: []
+kept_names: []
+kept_matches: []
