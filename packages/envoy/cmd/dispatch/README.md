@@ -1418,7 +1418,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Reads are held under the App's scope and the installation's.
   The pass records no limit of its own beyond that: the App client records GitHub's own answer, as every process's App call does.
 
-- A pass is bound at the interval its loop runs it on, so it always ends before the pass after it is due and always logs its one line; a pass its bound ends leaves the heads and the CI-results runs it did not reach for the next.
+- A deployment bounds each pass at the interval its loop runs it on.
+  A pass its bound ends logs its line and leaves the heads and CI-results runs it did not reach for the next.
+  A test process can replace that bound with `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`, without changing the loop's period.
 
 - Every pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `read_requests_read` and `read_request_requests`.
   `heads_unread` is the heads the pass took up: the open heads an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head it took up, stamped or not; `heads_recorded` is those of them whose record carried them already, which cost no GitHub call, and `heads` those it read from GitHub whole; `first_head` and `last_head` name the first and the last of those, each `owner/repo#number`.
@@ -1430,7 +1432,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   `ci_results_runs_failed` counts the runs whose read failed and those whose record of a read the pass could not ask Postgres for, and `ci_results_runs_capped` the runs no read was recorded of that the pass left unread once it had read 100; each waits for a later pass.
   `read_requests_read` and `read_request_requests` are the read requests this process's verify loop answered with a whole read since the line before, and the GitHub requests those reads sent.
   A process that answers read requests and runs no pass writes no pass line, so each answer's requests are also on its own line, `ci verify read a held head from GitHub`, and the hourly App check's requests are counted only in the rate reading, under `ci_reconcile`.
-  `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and a deployment never sets it; it is the pass's bound as well as the loop's period.
+  `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and a deployment never sets it.
+  It is the pass's bound as well as the loop's period unless `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` replaces the bound.
+  That setting accepts an RFC 3339 moment or `none` for no end, and requires `DISPATCH_TEST_HOOKS=1`.
+  A test that waits for a complete pass sets its own give-up moment, so a slow pass can finish despite the short interval.
 
 - Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and one thing the line does not carry: how the pass ended.
   The pass writes its row when it starts, with its process's `server_processes` instance id and the moment it started, and fills the rest in when it ends: the end time, four counts its line carries (`rest_requests`, the line's `requests`; `records`; `heads`; and `heads_known`, the line's `heads_unread`) and how it ended (`complete`, `deadline`, `rate_limit` or `cancelled`, which are the whole set the column's check allows).
@@ -2094,6 +2099,8 @@ What the two processes share, and what each keeps to itself:
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
+  A Define's side question that a process left unsent, which has no attempt, is the sweep's too: it is sent once under the definition's key within its 60-second wait.
+  The first delivery sweep pass after that wait clears a question still owed with no answer ("Rewrite and Define", below).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
   Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
   The delivery sweep retries the original attempt.
@@ -2805,6 +2812,7 @@ A process that finds it held tries again
   It records only the check suites whose App can hold a head, GitHub Actions' or one naming no App (`contracts.GithubSuiteCanHold`), whatever that App setting holds.
   Its tick records its period in `duty_passes`, so one process serves each period however many run, and `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test.
   That interval is the pass's own bound too: a pass that cannot take up every head it set out to take up and read every CI-results run within it ends there, logs its line and leaves the rest for the pass after it, so the lease is free when the next pass is due (CI reconcile, above).
+  A test process can replace the pass bound with `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`, while the loop keeps its interval.
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each installation of the App at start, then every 10 minutes (`githubrate.Interval`), and in the last minute before each counter reset of any installation (`githubrate.LastMinute`): the next pass is due at the earliest of the interval and, for each counter reset the reading knows and has not yet tried in its last minute, 45 s before it (`githubrate.BeforeReset`), or at once when that reset is already inside its last minute (`githubrate.Next`).
   So a pass that read an installation outside a counter's last minute and ended inside it is followed at once by a pass that reads that installation there.
@@ -2835,6 +2843,32 @@ A process that finds it held tries again
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
+
+- Native GitHub receipts (`githubrate.ReceiptStream`) are a separate stream of `github-native-cost-receipt/v1` JSON records on stderr, enabled before the process's installation-sending clients are constructed.
+  One immutable execution ID survives across the interval; a restart is a new participant even on the same host.
+  The stream emits an opening receipt, contiguous sequences for every attempt and answer, a checkpoint every minute even with no requests, and a close at orderly shutdown.
+  Keep the full stream from opening through its close or its first checkpoint after the approved interval, including boundary-spanning requests and their later prices.
+  HTTP attempts remain counts; answered REST requests are `rest_requests`, including 304 and `/rate_limit`, not charged REST points; GraphQL prices are the explicit received integer `data.rateLimit.cost`, including zero.
+  These units and each caller's and installation's totals stay separate.
+  A GraphQL price is retained before pacing or an early error return, even when a reset change conflicts with the legacy own-call accumulator.
+  Build and invoke the one shared reader from its pinned checkout root:
+
+  ```sh
+  BIN=/absolute/owned/scratch/github-native-cost
+  MANIFEST=/absolute/path/manifest.json
+  go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+  "$BIN" --manifest "$MANIFEST"
+  ```
+
+  The `github-native-cost-manifest/v1` manifest fixes the prospectively approved half-open interval, revision, App, judged caller, repositories, sending installations and separate native budgets.
+  Its independent deployment/process membership includes every eligible execution, zero-request senders, joins and leaves; it must not be inferred from the processes that emitted logs.
+  The reader checks that supplied population against opening/closing coverage, contiguous sequences and attempt pairing, but does not authenticate the census or its approval.
+  Missing evidence, unknown installations, unfinished or unpriced judged-caller attempts and unbounded timeout penalties stay `UNKNOWN`/exit 4, without a passing budget verdict.
+  With complete priced evidence, `PASS`/exit 0 requires every upper amount within budget; `FAIL`/exit 3 requires a lower amount above budget.
+  A boundary range whose upper exceeds but lower does not is UNKNOWN, not an exact exceeded total.
+  Run the binary directly, not `go run`, to preserve those exits.
+  Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
+  `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
 
 - The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
@@ -3152,6 +3186,32 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
+
+Dispatch's migration runner requires `current_schema()` to be `public` after it resets `session_authorization`, `role` and `search_path` to their connection defaults.
+It refuses another schema, or a null schema when no usable schema is on the path, before creating or changing `schema_migrations` or applying any migration.
+This applies to server startup, operator commands that migrate, and `dispatch-seed` unless `--no-migrate` is set.
+Some migrations name `public` explicitly.
+Allowing unqualified objects in another schema can leave the database partially migrated before a public-qualified statement fails.
+
+Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
+Keep any other startup option that sets `search_path` consistent with it.
+Without a connection override, the login and database defaults decide the path.
+The default `"$user", public` selects the effective user's own schema first when it exists and is usable.
+A session `SET search_path` alone is not a remedy: the runner resets it.
+Check a fresh connection made as the service login with the same startup options:
+
+```sql
+begin read only;
+set local session_authorization to default;
+set local role to default;
+set local search_path to default;
+select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
+rollback;
+```
+
+`migration_schema` must be `public`.
+Another value or SQL null will refuse migration.
+Correcting the connection does not move or remove objects left by an earlier partial migration.
 
 After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the server's default version (`offered`) and this database's installed version (`installed`).
 Either field is `none` if that version is absent.
@@ -3642,7 +3702,7 @@ an inline check would read every row of the table while it held that lock, and `
 Nothing validates it later — every row below the migration carries no sequence at all — so the constraint stays `not valid` for good.
 
 `0120` also creates `artifact_reviews_by_artifact_event_seq` on `(artifact_id, event_seq desc nulls
-last, created_at desc, id desc)`, `docs.ReviewOrder` per document, so the newest-review reads (`docs.LatestApprovedReview`, `latestReviewBy`) take one index entry rather than sort every review of the document.
+last, created_at desc, id desc)`, `docs.ReviewOrder` per document, so the newest-review reads (`docs.LatestApprovedReview`, `docs.NewestReview`) take one index entry rather than sort every review of the document.
 It is a plain `create index`, not `concurrently`:
 this unmarked migration runs inside one transaction (`internal/dispatch/store/store.go`, `pgmigrate.Exec`), where `concurrently` cannot run.
 The build takes no lock the migration does not already hold
@@ -5194,7 +5254,8 @@ Migration `0009_project_artifacts` deletes malformed derived artifact references
 It aborts server boot before a migration record or schema change only when an existing artifact has no owning issue.
 On success it backfills each artifact's project and generated `ref_key`.
 
-Migration `20261111210103_projects_default_assignee_not_null` fills every project's `default_assignee` and then makes the column not null, so the last step of the chain that decides who a question reaches — the person the ask was handed to, then the issue's assignee, then the project's default — always lands on a person (INFRA-3090).
+Migration `20261111210103_projects_default_assignee_not_null` fills every project's `default_assignee` and makes the column not null.
+The last step of the chain that decides who a question reaches — its explicit recipient, the issue's assignee, then the project's default — therefore always lands on a person.
 `0116_project_default_assignee` added the column nullable and nothing ever filled it, so an ask on an unassigned issue of a project nobody had set a default on reached nobody's Inbox, which is the defect this change ends.
 The fill reads two sources and takes the first that names somebody who has signed in:
 the login holding most of that project's issues (`issues.project_key`, `issues.assignee`), a tie broken by the most recent issue among the tied logins (`issues.created_at`, then `issues.key`);
@@ -5311,6 +5372,12 @@ as a Kubernetes Job from the new image, or by hand as the one-off pod in `packag
 ```bash
 DATABASE_URL=postgres://... envoy-dispatch census
 ```
+
+Neither `envoy-dispatch census` (`store.Census`) nor `envoy-dispatch versions` (`store.CheckVersions`) applies the migration runner's public-schema guard.
+Both reject a null `current_schema()`, but an existing non-public schema is not itself a refusal.
+The census can report a fresh database for an empty unintended schema, and the versions check judges recorded identities rather than requiring `public`.
+A passing preflight does not establish the runner's public-schema requirement.
+Check the effective schema separately as described under "Database migrations".
 
 The census is one `repeatable read, read only` transaction over the migrations this binary carries that the database has not applied:
 every migration whose version `schema_migrations` does not record, the rule the runner applies them by (a database without that table records none, so everything is pending).
@@ -6222,8 +6289,8 @@ A mention in a comment or issue message starts at the block holding it, so `?to=
 a comment's or message's own read lists the links at its blocks, each naming its block as `block`.
 A direct message writes no mention.
 An edit of a comment keeps each block's id:
-with the ids the dashboard editor carried (`blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it;
-without them, or against a revision another save replaced, ids follow the text.
+with the ids the dashboard editor carried (`blocks` on `PUT /api/v2/comments/{id}/body`, at the revision its `If-Match` names, or `blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it, and a link to it stays on it;
+without them, or on a `PATCH` against a revision another save replaced, ids follow the text.
 Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since;
 a message numbers no revisions, so nothing holds its blocks as an earlier reading left them and a message block takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text).
 A reply names the block it answers with `reply_to_block` (a comment) or `in_reply_to_block` (a message), a `replies_to` edge to that block, and every comment and message a route or event returns carries `reply_block`, `null` when it names none.
@@ -7851,9 +7918,18 @@ Each item below names a status and code, then its meaning.
   A reply must target a thread-root comment.
   A reply's `quote` and `occurrence` are refused with it too, the message naming the field: an `occurrence` without `quote`, a `quote` without `reply_to_block`, an empty `quote`, and an `occurrence` below 0.
 
+- `400 PRECONDITION_REQUIRED`
+
+  A `PUT /api/v2/comments/{id}/body` with no `If-Match`, or with `*`, which names no body its editor read; nothing is written.
+
 - `403 NOT_AUTHOR`
 
   Only a comment's author may edit it.
+
+- `409 PRECONDITION_FAILED`
+
+  A `PUT /api/v2/comments/{id}/body` whose `If-Match` names no `ETag` of the body the comment holds now: another save changed the comment, or an index of its blocks changed its block ids, after its editor read it.
+  The message names the `ETag` the body holds now, and nothing is written; `GET /api/v2/comments/{id}/body` gives that body.
 
 ## Tests
 

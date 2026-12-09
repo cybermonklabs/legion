@@ -99,11 +99,16 @@
 // If-None-Match matches is answered 304 with no body, carrying the ETag, Cache-Control and Vary of
 // the 200 and no Content-Type, Content-Encoding or Content-Length.
 //
-// A route that sets its own ETag keeps it and answers its own 304: the comment lists of an issue
-// and of a document and an issue's events read their validators from metadata before they read
-// their rows, and an issue's references and GET /api/v2/reference-targets hash their own answer
-// once they have read it. GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's
-// bytes, inline or with download=true, and a document's Markdown download with the quoted hex
+// A route that sets its own ETag keeps it: the comment lists of an issue and of a document and
+// an issue's events read their validators from metadata before they read their rows, and an
+// issue's references and GET /api/v2/reference-targets hash their own answer once they have read
+// it. GET /api/v2/comments/{id}/body joins the comment's revision its answer was read at to the
+// hex SHA-256 of that whole answer: the comment's id, whether its blocks are indexed, its body,
+// and each block's id, from and to. Its tag is "<revision>-<digest>", one tag for every content
+// coding. These six routes answer their own 304.
+//
+// GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's bytes, inline or with
+// download=true, and a document's Markdown download with the quoted hex
 // SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that
 // Content-Disposition names, another newline and the Content-Type the 200 sends. A rename or a
 // type change, such as a JavaScript type answered as text/plain; charset=utf-8, moves the tag.
@@ -431,6 +436,10 @@
 //
 // On creation, changed lists all fields with a value. ancestors lists the parent chain from the
 // immediate parent to the root. It is empty on a root issue.
+//
+// issue.claimed and issue.released carry ancestors too, read in the transaction of the claim,
+// release or close that releases the claim. A reader showing the issues above the claimed issue
+// can refresh those ancestors after the claim changes.
 //
 // If a priority edit, reparent or detach changes a descendant’s inherited priority or source, the
 // write appends issue.updated for that descendant regardless of status or project. It writes each

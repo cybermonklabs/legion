@@ -19,7 +19,9 @@ var _ = declareRoute(routeDecl{
 		"instead. blocks without base_revision returns 400 INVALID_COMMENT. At the current revision, a " +
 		"nonexistent or repeated block ID, an offset outside body or an offset out of order returns the same " +
 		"error and names the field. The successor is PATCH /api/v2/comments/{id}. It also returns 403 " +
-		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment.",
+		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. This PATCH " +
+		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
+		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
 	Handler:    (*server).editComment,
 	Successor:  successorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: scopeProject,

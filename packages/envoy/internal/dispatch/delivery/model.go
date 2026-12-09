@@ -142,6 +142,9 @@ const (
 	DeliveryRunKindPRChecks DeliveryRunKind = "pr_checks"
 )
 
+// DeliveryRunKinds are the kinds of workflow run the delivery store keeps.
+var DeliveryRunKinds = []DeliveryRunKind{DeliveryRunKindDeploy, DeliveryRunKindPRChecks}
+
 // DeliveryRunConclusion is a concluded run's result as delivery_runs stores it: the column's check
 // constraint accepts these three, and a run stores no other conclusion (mapRunConclusion). A job's
 // result is the wider DeliveryJobConclusion, a type of its own so that the compiler, and not only
@@ -153,6 +156,10 @@ const (
 	DeliveryRunConclusionFailure   = DeliveryRunConclusion(githubapp.ConclusionFailure)
 	DeliveryRunConclusionCancelled = DeliveryRunConclusion(githubapp.ConclusionCancelled)
 )
+
+// DeliveryRunConclusions are the non-null conclusions delivery_runs stores (mapRunConclusion).
+// The table's check constraint accepts this set.
+var DeliveryRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
 
 // DeliveryJobConclusion is a concluded job's result as delivery_run_jobs stores it: the column's
 // check constraint accepts these five, and a job stores no other conclusion (mapJobConclusion).
@@ -166,15 +173,11 @@ const (
 	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(githubapp.ConclusionTimedOut)
 )
 
-// storedRunConclusions and storedJobConclusions are what the check constraints of delivery_runs and
-// delivery_run_jobs accept.
-var (
-	storedRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
-	storedJobConclusions = []DeliveryJobConclusion{
-		DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled,
-		DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
-	}
-)
+// DeliveryJobConclusions are the non-null conclusions delivery_run_jobs stores (mapJobConclusion).
+// The table's check constraint accepts this set.
+var DeliveryJobConclusions = []DeliveryJobConclusion{
+	DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled, DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
+}
 
 // CICaseNotCompleted is the case of a check whose CI run has not concluded (ProofOfCheckRun).
 const CICaseNotCompleted = "not_completed"
