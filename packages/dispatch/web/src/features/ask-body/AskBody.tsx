@@ -35,7 +35,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import type { OwnedAsk } from "../inbox/ask-name";
@@ -248,6 +248,7 @@ export function AskBody({
   // left. The body holds nothing of its own but its handles on the elements it draws.
   const {
     answerFailure,
+    answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal,
@@ -300,7 +301,6 @@ export function AskBody({
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
-  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   const answerPress = usePressCapture();
   // Picking Request changes moves the person straight to the field the server insists on. The
   // form keeps whether the field stood for a reason at the last commit

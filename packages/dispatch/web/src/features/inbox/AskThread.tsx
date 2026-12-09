@@ -24,6 +24,7 @@ import {
 } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { appendInFocusedTextarea } from "../conversation/textarea-edit";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -334,17 +335,30 @@ export function AskReplyComposer({
   const tooltips = useTooltips();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
+  const fieldHandle = useRef<MentionFieldHandle | null>(null);
   // The uploads behind the reply, held by the composer rather than by the box it writes in, as
   // the ask card holds its answer's (`AskCard.tsx`): the send is this composer's, so what holds
   // the send is too. A file's text joins the draft of the ask it was pasted or dropped under,
   // which its press carries (`useDraftUpload`): a host may draw this composer for another ask
   // before it lands.
   const upload = useDraftUpload(
-    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) =>
-      setReplyDraft(askId, (current) => ({
-        text: appendToDraft(current.text, text),
-        writtenSettled: pastedSettled,
-      }))
+    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
+      // Several uploads can settle before React renders their owner writes.
+      const field = fieldHandle.current?.textarea() ?? null;
+      const current = field?.value ?? draft.text;
+      const append = () =>
+        setReplyDraft(askId, (current) => ({
+          text: appendToDraft(current.text, text),
+          writtenSettled: pastedSettled,
+        }));
+      if (
+        askId === ask.id &&
+        appendInFocusedTextarea(field, current, appendToDraft(current, text), append)
+      ) {
+        return;
+      }
+      append();
+    }
   );
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
@@ -356,7 +370,6 @@ export function AskReplyComposer({
   // under them once the field holds them (`useQuotePlacement`): one handed over while this box
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
   // mounts.
-  const fieldHandle = useRef<MentionFieldHandle | null>(null);
   const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), draft.text);
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => {

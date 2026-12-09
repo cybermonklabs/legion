@@ -74,7 +74,12 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
-import { refusesTyping, replaceInTextarea, type TextareaEdit } from "../conversation/textarea-edit";
+import {
+  appendAsTypedInFocusedTextarea,
+  refusesTyping,
+  replaceInTextarea,
+  type TextareaEdit,
+} from "../conversation/textarea-edit";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -1084,6 +1089,7 @@ export function AgentThread({
   // Each press carries this opening of the view, so a Close in the meantime takes its reference.
   const views = useLiveViews();
   const attachmentTarget = views.attachmentTarget(sessionId);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachmentsPending = useSyncExternalStore(views.subscribe, () =>
     views.pendingAttachments(sessionId)
   );
@@ -1093,12 +1099,32 @@ export function AgentThread({
   const upload = useDraftUploadWithCounter<AttachmentTarget>({
     add: (count, target) => views.startAttachments(sessionId, count, target),
     pending: attachmentsPending,
-    settle: (reference, target) =>
+    settle: (reference, target) => {
+      if (
+        reference !== undefined &&
+        front &&
+        target === attachmentTarget &&
+        target === views.attachmentTarget(sessionId) &&
+        views.pendingAttachments(sessionId) > 0
+      ) {
+        const current = views.draft(sessionId);
+        const next = appendToDraft(current, reference);
+        // assistant-ui's input takes the edit into its store as it takes a key, and that store's
+        // subscriber hands it to the view's draft (`AgentRuntimeThread`). The view's draft written
+        // here first would reach React before assistant-ui's store, which writes the box in a
+        // later task, and React would write the old text back. So the draft takes the same text
+        // whether or not that subscriber has run yet, and this upload's count goes once.
+        if (appendAsTypedInFocusedTextarea(inputRef.current, current, next)) {
+          views.finishAttachment(sessionId, target, () => next);
+          return;
+        }
+      }
       views.finishAttachment(
         sessionId,
         target,
         reference === undefined ? undefined : (text) => appendToDraft(text, reference)
-      ),
+      );
+    },
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A file's reference joins the draft only once the upload succeeds. The Send control says
@@ -1123,7 +1149,6 @@ export function AgentThread({
   // it back, and so does the control while the box holds a draft. Only below `md`, where the box
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const node = inputRef.current;
     return () => cancelListTabExit(node);

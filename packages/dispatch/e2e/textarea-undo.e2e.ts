@@ -1,9 +1,11 @@
 /** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
- *  undo, as in a plain textarea in the same browser, and a row picked from the reference list or
- *  the slash list is a step of its own, as the same edit is in a plain textarea: each row drives
- *  one cause that cut a run short, in a box the server seeds. */
-import { publishAgentStreamFrame, requestApproval } from "./api";
+ *  undo, as in a plain textarea in the same browser. A picked reference, slash command or focused
+ *  attachment append is a step of its own, and undo updates the saved draft. An attachment that
+ *  arrives without focus leaves focus and native history alone. */
+import { answerAsk, publishAgentStreamFrame, requestApproval } from "./api";
+import { askCard } from "./inbox-pane";
 import { refPicker } from "./ref-picker";
+import { holdPosts, pasteFile, pastePicture } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { OFF_ISSUE_PERSON, SESSION, seedWritingBoxes } from "./writing-boxes";
 
@@ -252,3 +254,126 @@ test("agent live composer: a picked delivery mode is an undo step of its own", a
   const plain = await plainEdit(browser, "/bt", { end: 3, start: 0, text: "" });
   expect([edited, await reading(field)]).toEqual(plain);
 });
+
+for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] as const) {
+  // Native insertText, historyUndo and React's recognition of that undo differ by engine.
+  // SLOW(>=2s): uploads to a real draft, compares native undo, then loads the saved draft again.
+  test(`${box}: focused attachment undo survives reload @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    if (box === "ask reply") {
+      await answerAsk(world.ask, { expected_edited_at: null, selected: ["Ship"] });
+    }
+    const open = async () => {
+      if (box === "agent live composer") {
+        await page.goto(`/agents/${SESSION.session_id}/live`);
+        return liveComposer(page);
+      }
+      if (box === "ask answer") {
+        await page.goto("/");
+        return (await askCard(page, world.ask)).locator("[data-ask-answer]");
+      }
+      await page.goto(`/issues/${world.host}/conversation`);
+      if (box === "comment") return commentBox(page);
+      const turn = page.locator(`[data-turn="ask:${world.ask}"]`);
+      await turn.getByRole("button", { exact: true, name: "Write a reply" }).click();
+      return turn.getByRole("textbox", { exact: true, name: "Reply" });
+    };
+    const field = await open();
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    const typed = "See these notes.";
+    await field.pressSequentially(typed);
+    const path =
+      box === "agent live composer"
+        ? `/api/v1/agents/${SESSION.session_id}/artifacts`
+        : `/api/v1/issues/${world.host}/artifacts`;
+    const held = await holdPosts(page, `**${path}`);
+    // An agent's conversation refuses a Markdown document (`agentOwnsFilesOnly`) and takes a
+    // picture, so the live composer uploads one, as the comment box does.
+    const picture = box === "comment" || box === "agent live composer";
+    const name = picture ? "undo-shot.png" : "undo-notes.md";
+    const owner = box === "agent live composer" ? `agent/${SESSION.session_id}` : world.host;
+    const reference = `dispatch://${owner}/artifact/${picture ? "undo-shot-png" : "undo-notes-md"}`;
+    const added = picture ? `![${name}](${reference}@v1)` : reference;
+    try {
+      if (picture) await pastePicture(field, name);
+      else await pasteFile(field, name, "Notes for the review.\n");
+      await expect.poll(held.posts).toBe(1);
+      await expect(field).toBeFocused();
+      // A native append undoes to its insertion point, not this earlier caret.
+      await field.evaluate((node) => {
+        if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+        node.setSelectionRange(2, 2);
+      });
+      held.release();
+      await expect(field).toHaveValue(`${typed} ${added}`);
+      const edited = await reading(field);
+      await field.press("ControlOrMeta+z");
+      const undone = await reading(field);
+      expect(undone.value).toBe(typed);
+      const plain = await plainEdit(browser, typed, {
+        end: typed.length,
+        start: typed.length,
+        text: ` ${added}`,
+      });
+      expect([edited, undone]).toEqual(plain);
+      // This loads the actual saved draft, not a textarea whose DOM alone undid the append.
+      await expect(await open()).toHaveValue(typed);
+    } finally {
+      held.release();
+    }
+  });
+}
+
+for (const focus of ["another control", "none"] as const) {
+  // A background append must not enter another control's native history in any engine.
+  // SLOW(>=2s): holds a real upload while focus leaves its box, then reloads its saved draft.
+  test(`attachment: ${focus} keeps focus and undo @webkit @firefox`, async ({ page }) => {
+    await seedWritingBoxes();
+    await page.goto(`/agents/${SESSION.session_id}/live`);
+    const field = liveComposer(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    const held = await holdPosts(page, `**/api/v1/agents/${SESSION.session_id}/artifacts`);
+    try {
+      await field.focus();
+      // A picture, since an agent's conversation refuses a Markdown document.
+      await pastePicture(field, "background.png");
+      await expect.poll(held.posts).toBe(1);
+      const mode = page.getByRole("combobox", { name: "Delivery mode" });
+      const modeBefore = await mode.inputValue();
+      if (focus === "another control") await mode.focus();
+      else await field.blur();
+      const before = await page.evaluateHandle(() => {
+        const snapshot = { active: document.activeElement, events: [] as string[] };
+        const record = (event: Event) => snapshot.events.push(event.type);
+        document.addEventListener("focusin", record);
+        document.addEventListener("focusout", record);
+        return snapshot;
+      });
+      held.release();
+      const stored = `dispatch://agent/${SESSION.session_id}/artifact/background-png@v1`;
+      const reference = `![background.png](${stored})`;
+      await expect(field).toHaveValue(reference);
+      expect(
+        await before.evaluate((snapshot) => ({
+          events: snapshot.events,
+          sameFocus: snapshot.active === document.activeElement,
+        }))
+      ).toEqual({ events: [], sameFocus: true });
+      await expect(mode).toHaveValue(modeBefore);
+      await before.dispose();
+      await field.focus();
+      await field.press("ControlOrMeta+z");
+      // With no typed run before the background append, main's state write is no undo step.
+      await expect(field).toHaveValue(reference);
+      await page.reload();
+      await expect(field).toHaveValue(reference);
+    } finally {
+      held.release();
+    }
+  });
+}

@@ -3,6 +3,7 @@ import {
   type Dispatch,
   type FormEvent,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -38,6 +39,8 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import type { MentionFieldHandle } from "../conversation/MentionField";
+import { appendInFocusedTextarea } from "../conversation/textarea-edit";
 import {
   type FormRefusalPress,
   pressOn,
@@ -154,6 +157,8 @@ interface ClarificationPress extends AskPress {
  *  form after its record, or its record after its form - draws what the one before it drew. */
 export interface AskAnswerForm {
   readonly answerFailure: AskAnswerFailure | null;
+  /** The mounted answer box of this form, cleared by MentionField when the body unmounts. */
+  readonly answerFieldRef: RefObject<MentionFieldHandle | null>;
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
   readonly answers: AskAnswerWithTrees[];
@@ -848,12 +853,25 @@ export function useAskAnswerForm({
   // this: it left as a draft the moment the server recorded it.
   const unsentAnswer = completed !== null && justAnswered === null ? answerText : "";
   const reasonFieldShownBefore = useRef(false);
+  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // A file's text joins the answer of the ask it was pasted or dropped under, which its press
   // carries (`useDraftUpload`, `setAnswerTextOf`); only text added to the field on screen puts its
   // question choice away.
   const upload = useDraftUpload((text: string, askId: string) => {
-    setAnswerTextOf(askId, (current) => appendToDraft(current, text));
-    if (askId === ask.id) setQuestionChoice(false);
+    // Several uploads can settle before React renders their owner writes.
+    const field = answerFieldRef.current?.textarea() ?? null;
+    const current = field?.value ?? answerText;
+    const append = () => {
+      setAnswerTextOf(askId, (current) => appendToDraft(current, text));
+      if (askId === ask.id) setQuestionChoice(false);
+    };
+    if (
+      askId === ask.id &&
+      appendInFocusedTextarea(field, current, appendToDraft(current, text), append)
+    ) {
+      return;
+    }
+    append();
   });
   const tooltips = useTooltips();
   // The form refuses itself from the press of an answer or a clarification until that write is
@@ -936,6 +954,7 @@ export function useAskAnswerForm({
         ? null
         : answerFailure({ error: formRefusal, method: undefined })) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
+    answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,

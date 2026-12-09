@@ -1228,7 +1228,7 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
-  const appendToField = useAppendToField(setBody, previousBody);
+  const appendToField = useAppendToField(field, setBody, previousBody);
   // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;

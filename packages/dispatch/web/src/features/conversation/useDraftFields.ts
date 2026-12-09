@@ -14,6 +14,7 @@ import {
 import type { ComposerOwner } from "./composer-model";
 import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
+import { appendInFocusedTextarea } from "./textarea-edit";
 
 interface DraftFieldsInput {
   readonly body: string;
@@ -155,17 +156,30 @@ export function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDra
  *  shows (`useDraftHomes`) - where the reader did not type them, so their next edit is measured
  *  from here (`previousBody`). A pick is the field's own edit, which `onBodyChange` measures. */
 export function useAppendToField(
+  field: RefObject<MentionFieldHandle | null>,
   setBody: Dispatch<SetStateAction<string>>,
   previousBodyRef: RefObject<string>
 ) {
   return useCallback(
     (texts: readonly string[]) => {
-      setBody((current) => {
-        const next = texts.reduce((text, added) => appendToDraft(text, added), current);
-        previousBodyRef.current = next;
-        return next;
-      });
+      for (const text of texts) {
+        const current = previousBodyRef.current;
+        const next = appendToDraft(current, text);
+        if (
+          appendInFocusedTextarea(field.current?.textarea() ?? null, current, next, () => {
+            previousBodyRef.current = next;
+            setBody(next);
+          })
+        ) {
+          continue;
+        }
+        setBody((body) => {
+          const appended = appendToDraft(body, text);
+          previousBodyRef.current = appended;
+          return appended;
+        });
+      }
     },
-    [previousBodyRef, setBody]
+    [field, previousBodyRef, setBody]
   );
 }
