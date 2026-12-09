@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Upload a project document or file, which no issue holds; its events are its own. " +
 			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +
 			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
-			"not exist. " + earlierVersionIndexOwedText,
+			"not exist.",
 		Handler:  s.uploadProjectArtifactV2,
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
@@ -22,6 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
-		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, earlierVersionIndexOwedRefusal)...),
+		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal)...),
 	}
 })

@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Apply edit ops with an optional optimistic-concurrency precondition to a project document, by slug or unambiguous filename. A batch that is not a person's own and drops or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, and an edit of a retired document, which only its slug finds, 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/edits answers them. A write of a document's next version first pays the block index the document's latest version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: send the same write again.",
+    "description": "Apply edit ops with an optional optimistic-concurrency precondition to a project document, by slug or unambiguous filename. A batch that is not a person's own and drops or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, and an edit of a retired document, which only its slug finds, 409 DOCUMENT_RETIRED, as POST /api/v1/artifacts/{id}/edits answers them.",
     "operationId": "postApiV1ProjectsByKeyArtifactsBySlugEdits",
     "parameters": [
       {

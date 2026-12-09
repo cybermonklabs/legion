@@ -62,7 +62,7 @@
     "x-auth": "any"
   },
   "post": {
-    "description": "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. A write of a document's next version first pays the block index the document's latest version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: send the same write again.",
+    "description": "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing.",
     "operationId": "postApiV1ProjectsByKeyArtifacts",
     "parameters": [
       {

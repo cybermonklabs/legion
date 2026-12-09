@@ -431,10 +431,6 @@ var (
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
 	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
-	// EarlierVersionIndexUnpaid is a version write whose document's latest version still owes its
-	// block index, where the payment the write makes first failed, or another write left an owed
-	// version at each of its tries.
-	EarlierVersionIndexUnpaid = Condition{"earlier version index unpaid"}
 )
 
 // The conditions of an issue's write and of the members of an issue's body.

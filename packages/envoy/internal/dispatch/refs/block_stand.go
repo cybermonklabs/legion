@@ -222,13 +222,11 @@ const BlockIndexMarkingRule = 1
 // a higher rule on a document whose stand is at its version is that rule's alone: a pass of a
 // lower rule that listed it would index it, lose the fence's equal-version arm (queueStand) and
 // list it again on every pass, and would count it in a backlog that only grows. The owed listing
-// (docs' owedDocuments), its re-read under the owner's lock (docs' indexOwedDocument), a version
-// write's read of whether its document owes an index it pays first (docs' owedVersionStatement),
-// both readers of the backlog (OwedBlockIndexDebts, the count docs' ReconcileBlockIndex logs) and
-// the revision fence at the version the row stands at (RevisionFenceStatement) read this one
-// condition, so a build counts as its backlog exactly the documents it lists, a write pays exactly
-// the documents a pass would index, and a pass wins the fence at that version exactly where a
-// build of its rule lists the document.
+// (docs' owedDocuments), its re-read under the owner's lock (docs' indexOwedDocument), both
+// readers of the backlog (OwedBlockIndexDebts, the count docs' ReconcileBlockIndex logs) and the
+// revision fence at the version the row stands at (RevisionFenceStatement) read this one
+// condition, so a build counts as its backlog exactly the documents it lists, and a pass wins the
+// fence at that version exactly where a build of its rule lists the document.
 func OwedMarkListed(row, rule string) string {
 	return row + `.store_owed_at is not null and (` + row + `.store_owed_rule <= ` + rule +
 		` or ` + row + `.store_version is null or ` + row + `.store_version < ` + row + `.version)`

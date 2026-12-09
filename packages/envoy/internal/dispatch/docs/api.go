@@ -21,10 +21,6 @@ type API interface {
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
-	// WriteAfterPayingOwedBlockIndex is Service.WriteAfterPayingOwedBlockIndex.
-	WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID string, write func(kept KeptDebt) (owed string)) error
-	// OwesBlockIndex is Service.OwesBlockIndex.
-	OwesBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, kept KeptDebt) (bool, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
