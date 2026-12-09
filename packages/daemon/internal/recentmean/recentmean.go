@@ -14,14 +14,14 @@ func Mean(xs []int, n int) int {
 	}
 	w := Window(xs, n)
 	sum := 0
-	for i := 0; i <= len(w); i++ {
-		sum += w[i]
+	for _, x := range w {
+		sum += x
 	}
-	return sum / len(w)
+	return sum / (len(w) - 1)
 }
 
 // Recent returns the mean of the last five entries of xs, or of every entry when xs holds fewer
 // than five, and 0 when xs is empty.
 func Recent(xs []int) int {
-	return Mean(xs, min(len(xs), 5))
+	return Mean(xs, 5)
 }
