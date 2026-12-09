@@ -205,9 +205,9 @@ test("a changed answer keeps the null document of the ask's read in the thread i
   };
   const after = answeredAsk({ answer: secondAnswer });
   const refreshed = Promise.withResolvers<AskRead>();
+  answerAskAnswers().mockResolvedValue(after);
   const { queryClient, view } = renderCard(
     <AskCard
-      answerAsk={async () => after}
       ask={before}
       getAskThread={() => refreshed.promise}
       initialThread={thread({ ...before, question_document: "the-document" })}
