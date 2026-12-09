@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
@@ -1115,7 +1116,7 @@ const sessionConsumerRecordsBucket = "envoy_session_consumers"
 // measureStream is the measurement job's stream, the one stream no client depends on, which the
 // operator creates only inside a hold (envoy-infra streams update): a create carries a
 // configuration of the caller's choosing, whose republish or source can write any subject.
-const measureStream = "ENVOY_MEASURE"
+const measureStream = topology.MeasureStream
 
 // copiedBuckets are the buckets envoy-infra buckets copies: their infos are read outside a hold,
 // and their streams are snapshotted, made, changed, removed and restored only inside one, since a
