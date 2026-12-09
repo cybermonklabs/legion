@@ -178,6 +178,24 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
+      - name: 'Make and print the diagnostic temporary root'
+        run: |
+          root='/var/tmp/b\c'
+          mkdir -p "$root"
+          printf 'TMPDIR=%q\n' "$root"
+          printf 'TMPDIR bytes:'
+          printf '%s' "$root" | od -An -tx1
+          TMPDIR="$root" go env -json GOTMPDIR GOCACHE GOMODCACHE
+          TMPDIR="$root" python3 - <<'PY'
+          import os
+          import tempfile
+          root = os.environ["TMPDIR"]
+          with tempfile.NamedTemporaryFile(prefix="g2-root-probe-") as probe:
+              if os.path.dirname(probe.name) != root:
+                  raise SystemExit(f"temporary file escaped TMPDIR: {probe.name!r}")
+              print(f"tempfile probe={probe.name!r}")
+          PY
+
       # The tmux runtime's tests drive a real tmux server and skip without one, and the daemon
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
@@ -252,6 +270,8 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
         working-directory: packages/daemon
+        env:
+          TMPDIR: '/var/tmp/b\c'
 
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,
       # starts Postgres16Image, PostgreSQL 16.16, with docker, directly and behind PoolImage, which
@@ -461,6 +481,24 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
+      - name: 'Make and print the diagnostic temporary root'
+        run: |
+          root='/var/tmp/b\c'
+          mkdir -p "$root"
+          printf 'TMPDIR=%q\n' "$root"
+          printf 'TMPDIR bytes:'
+          printf '%s' "$root" | od -An -tx1
+          TMPDIR="$root" go env -json GOTMPDIR GOCACHE GOMODCACHE
+          TMPDIR="$root" python3 - <<'PY'
+          import os
+          import tempfile
+          root = os.environ["TMPDIR"]
+          with tempfile.NamedTemporaryFile(prefix="g2-root-probe-") as probe:
+              if os.path.dirname(probe.name) != root:
+                  raise SystemExit(f"temporary file escaped TMPDIR: {probe.name!r}")
+              print(f"tempfile probe={probe.name!r}")
+          PY
+
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -616,6 +654,8 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
         working-directory: packages/daemon
+        env:
+          TMPDIR: '/var/tmp/b\c'
 
       - name: Report the service's peak connections
         if: always()

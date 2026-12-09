@@ -114,6 +114,23 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: 'Make and print the diagnostic temporary root'
+        run: |
+          root='/var/tmp/b\c'
+          mkdir -p "$root"
+          printf 'TMPDIR=%q\n' "$root"
+          printf 'TMPDIR bytes:'
+          printf '%s' "$root" | od -An -tx1
+          TMPDIR="$root" go env -json GOTMPDIR GOCACHE GOMODCACHE
+          TMPDIR="$root" python3 - <<'PY'
+          import os
+          import tempfile
+          root = os.environ["TMPDIR"]
+          with tempfile.NamedTemporaryFile(prefix="g2-root-probe-") as probe:
+              if os.path.dirname(probe.name) != root:
+                  raise SystemExit(f"temporary file escaped TMPDIR: {probe.name!r}")
+              print(f"tempfile probe={probe.name!r}")
+          PY
       # Each `harness-pool.sh start` step below queues its go test and returns: the call runs in
       # the step's own directory and environment, beside the others, and "Wait for the script
       # harnesses and judge them" is their verdict and prints each one's log. A call is queued as
@@ -125,6 +142,8 @@ jobs:
       - name: Check the text packages/envoy/infra pins
         run: ../../../.github/scripts/harness-pool.sh start text-infra gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-infra.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
         working-directory: packages/envoy/infra
+        env:
+          TMPDIR: '/var/tmp/b\c'
       - name: Check the text packages/daemon pins
         run: ../../.github/scripts/harness-pool.sh start text-daemon gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-daemon.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
         working-directory: packages/daemon
@@ -195,6 +214,8 @@ jobs:
       - name: Test the tools module
         run: ../.github/scripts/harness-pool.sh start tools gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
         working-directory: tools
+        env:
+          TMPDIR: '/var/tmp/b\c'
 
       # The verdict on the go test calls the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming
