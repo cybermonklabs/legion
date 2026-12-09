@@ -26,21 +26,19 @@ func directPersonLogin(actor model.Actor) string {
 // thread back, unread, and the person's own write leaves it dismissed (migration 20261105093501).
 //
 // ownReplyDismissal dismisses the person's Reply row of the ask's thread at $3, the moment of the
-// close: the answer's own `at`, or the decline's. Queue it after the close's row write, under the
-// ask's owner lock. An answer's user_threads trigger has moved the answerer's read mark to the
-// answer's time, the transaction's now() (answerTransition, migration 0096); a decline writes no
-// answer, so the statement moves the read mark itself, as a Dismiss does, to the transaction's
-// now(). That now() is the clock at the close's transaction start, and another writer's reply is
-// stamped at its own transaction's start (migration 20261105093501), so a reply that committed
-// while the close waited for the lock need not carry a later time than the read mark. The clock
-// does not keep such a reply unread; three things do together. Every writer of the ask's thread
-// takes the ask's owner lock first, and the close holds it exclusively: no other write commits
-// between this statement and the close's commit, and one that waited for the close clears the
-// dismissal in its own trigger. The statement reads a fresh snapshot, taken after the lock was
-// granted, so it sees each reply that committed while the close waited. And it dismisses the row
-// only where replied_at is at or before the read mark it writes, greatest(read_through, now()): a
-// reply stamped at or before that mark is marked read with the thread, and one stamped after it
-// leaves the row in the Inbox, unread.
+// close: the answer's own `at` or the decline's, each the close transaction's now()
+// (answerTransition, recordDecline). Queue it after the close's row write, under the ask's owner
+// lock. An answer's user_threads trigger has moved the answerer's read mark to that time
+// (migration 0096); a decline writes no answer, so the statement moves the read mark itself, as a
+// Dismiss does, to the transaction's now(). That now() is the time the close's transaction began,
+// before it waited for the lock. Every writer of the ask's thread takes that lock first, so no
+// other write commits between this statement and the close's commit, and a reply that waited for
+// the close clears the dismissal in its own trigger. A reply that committed while the close waited
+// is in this statement's snapshot, which is taken after the lock was granted. Its time is the
+// moment its insert ran (migration 0065), which can be before or after the close's now(). A reply
+// stamped at or before the read mark this statement writes, greatest(read_through, now()), is
+// marked read and dismissed with the thread. One stamped later keeps the thread in the Inbox,
+// unread, and the statement dismisses nothing.
 // It answers how many threads it dismissed, 0 or 1: a row it updated that was already dismissed
 // (a close sent from the Dismissed view) was not in the Inbox, so it is not counted. The count
 // reads the row as the statement's snapshot holds it, from before the update, and that snapshot

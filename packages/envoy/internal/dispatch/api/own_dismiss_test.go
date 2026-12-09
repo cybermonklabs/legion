@@ -157,6 +157,65 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 	})
 }
 
+// A decline is dated by the database's clock, as an answer is: its transaction's now(), which
+// the dismissal it writes for the person and the read mark it moves take too. The decline waits
+// here for the issue's owner lock after its transaction began, so a time this process read once
+// the decline held the lock would be later than the database's clock read while it waited.
+func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "OWNK", "A decline that waits", "A spec")
+	assignIssue(t, handler, issue.Key, "bob")
+	f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
+	ask := f.createAsk(t, "bob", "v1")
+	f.seedAskWithReaderThread(t, issue.Key, ask.ID)
+
+	ctx := t.Context()
+	callHandler, callPID := oneConnectionHandler(t, deps)
+	hold := beginGateHold(t, database, "the issue's owner lock")
+	if err := store.LockOwner(ctx, hold.tx, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+ask.ID+"/decline",
+		map[string]any{"note": "Not mine to answer."}, "alice")
+	declined := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		callHandler.ServeHTTP(response, request.WithContext(ctx))
+		declined <- response
+	}()
+	if response, early := storetest.WaitForQueuedBehind(t, hold.tx, callPID, declined); early {
+		t.Fatalf("the decline answered before it waited on the owner lock: status=%d body=%s",
+			response.Code, response.Body.String())
+	}
+	var waiting time.Time
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&waiting); err != nil {
+		t.Fatalf("read the database's clock while the decline waits: %v", err)
+	}
+	hold.release()
+	requireOwnWriteStatus(t, awaitResponse(t, declined), http.StatusOK)
+
+	resolved := readBlockAsk(t, handler, ask.ID)
+	if resolved.Resolution == nil || resolved.Resolution.Kind != model.AskResolutionDeclined {
+		t.Fatalf("ask %s = state %q resolution %#v, want alice's decline", ask.ID, resolved.State, resolved.Resolution)
+	}
+	var dismissedAt, readThrough *time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select dismissed_at, read_through from user_threads where login = 'alice' and thread_id = $1::uuid
+	`, ask.ID).Scan(&dismissedAt, &readThrough); err != nil {
+		t.Fatalf("read alice's row of the ask's thread: %v", err)
+	}
+	if dismissedAt == nil || !dismissedAt.Before(waiting) {
+		t.Errorf("alice's dismissal = %v, want a time before %s, the database's clock while the decline waited", dismissedAt, waiting)
+	}
+	if dismissedAt == nil || readThrough == nil || !readThrough.Equal(*dismissedAt) {
+		t.Errorf("alice's read mark = %v, want her dismissal's time %v", readThrough, dismissedAt)
+	}
+	if dismissedAt == nil || !resolved.Resolution.At.Equal(*dismissedAt) {
+		t.Errorf("the decline's time = %s, want the time of alice's dismissal %v", resolved.Resolution.At, dismissedAt)
+	}
+}
+
 type ownDismissFixture struct {
 	handler  http.Handler
 	database *store.Store

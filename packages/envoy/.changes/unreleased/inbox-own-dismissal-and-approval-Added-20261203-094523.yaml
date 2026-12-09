@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   A person's own answer, approval, request for changes or decline of an ask takes the ask's thread out of their Inbox in the same transaction.
+  A decline is dated by the database's clock, as an answer is, so the time it records, its dismissal and its read mark agree.
   A person's own reply keeps its thread in their Inbox, read.
   A later write by somebody else brings a dismissed thread back unread.
   Each issue row of the Inbox and Dismissed reads shows the approval state of its spec and Verification document.
