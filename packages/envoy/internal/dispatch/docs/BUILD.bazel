@@ -439,6 +439,9 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
+        # block_path_visits_test.go resolves packages/envoy/go.mod through the runfiles and builds
+        # this package's tests with the host go in that module.
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd:tree",  # keep
         "//packages/envoy/internal/dispatch:tree",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
