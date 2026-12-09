@@ -30,7 +30,9 @@ func treeTestSender(t *testing.T, handler http.Handler) apitest.TreeSend {
 	t.Helper()
 	return func(method, path string, body any, session string) apitest.TreeAnswer {
 		var response *httptest.ResponseRecorder
-		if session == "" {
+		if upload, ok := body.(apitest.TreeUpload); ok {
+			response = multipartRequest(t, handler, path, map[string]string{"name": upload.Name}, upload.Name, upload.ContentType, upload.Content, "alice")
+		} else if session == "" {
 			response = dispatchRequest(t, handler, method, path, body, "alice")
 		} else {
 			response = sessionRequest(t, handler, method, path, apitest.TreeActorBody(t, body, session))

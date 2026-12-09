@@ -30,23 +30,36 @@ import (
 
 // treeBuildSender uses the named build's real HTTP process and saves both sides of every request,
 // including writes and refusals. Its answers also enter the named-build manifest.
-func treeBuildSender(t *testing.T, run *namedBuildRun, role buildRole, trees bool) apitest.TreeSend {
+func treeBuildSender(t *testing.T, run *namedBuildRun, role buildRole, trees bool, users ...string) apitest.TreeSend {
 	t.Helper()
+	build := run.build(t, role)
+	process := build.process
+	login := dispatchTestLogin
+	if len(users) != 0 {
+		login = users[0]
+	}
 	return func(method, path string, body any, session string) apitest.TreeAnswer {
 		input := ""
-		header := asUser(dispatchTestLogin)
+		header := asUser(login)
+		contentType := "application/json"
 		if session != "" {
 			body = apitest.TreeActorBody(t, body, session)
 			header = http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 		}
-		if body != nil {
+		if upload, ok := body.(apitest.TreeUpload); ok {
+			data, mime, err := apitest.MultipartUpload(map[string]string{"name": upload.Name}, upload.Name, upload.ContentType, upload.Content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input, contentType = data.String(), mime
+			header.Set("Content-Type", contentType)
+		} else if body != nil {
 			input = encodeJSON(t, body)
 		}
 		if trees {
 			header.Set("Dispatch-Trees", "1")
 		}
-		build := run.build(t, role)
-		answer := build.process.send(t, method, path, input, header)
+		answer := process.send(t, method, path, input, header)
 		sum := sha256.Sum256(answer.body)
 		kept := namedAnswer{Sequence: len(run.answers) + 1, Role: role.name, Commit: build.Commit, Method: method, Path: path, Status: answer.status, ContentType: answer.header.Get("Content-Type"), BodySHA256: hex.EncodeToString(sum[:])}
 		if run.evidence != "" {
@@ -58,12 +71,13 @@ func treeBuildSender(t *testing.T, run *namedBuildRun, role buildRole, trees boo
 			// The secret stand-in token authenticates this owned test process only. Evidence keeps
 			// the author and body, never the Authorization header.
 			var request bytes.Buffer
-			fmt.Fprintf(&request, "%s %s HTTP/1.1\r\nContent-Type: application/json\r\n", method, path)
+			fmt.Fprintf(&request, "%s %s HTTP/1.1\r\nContent-Type: %s\r\n", method, path, contentType)
+			fmt.Fprintf(&request, "Host: 127.0.0.1:%d\r\n", process.port)
 			if trees {
 				request.WriteString("Dispatch-Trees: 1\r\n")
 			}
 			if session == "" {
-				fmt.Fprintf(&request, "X-Dispatch-User: %s\r\n", dispatchTestLogin)
+				fmt.Fprintf(&request, "X-Dispatch-User: %s\r\n", login)
 			}
 			request.WriteString("\r\n")
 			request.WriteString(input)
@@ -90,7 +104,7 @@ func keepTreeFixture(t *testing.T, builds *namedBuildRun, name string, value any
 	}
 }
 
-// TestNodeReadTree checks the unswitched read. Its two subtests use the named-build fixture,
+// TestNodeReadTree checks the unswitched read. Its subtests use the named-build fixture,
 // real Dispatch processes and an owned Postgres database. A missing build identity or baseline
 // binary fails in prepareNamedBuilds; no prerequisite is skipped.
 func TestNodeReadTree(t *testing.T) {
@@ -181,6 +195,9 @@ func TestNodeReadTree(t *testing.T) {
 			}
 		})
 	})
+	t.Run("legacy-views", func(t *testing.T) { nodeReadLegacyViews(t, builds, conn, databaseURL, send) })
+	t.Run("legacy-kind", func(t *testing.T) { nodeReadLegacyKinds(t, builds, conn, databaseURL, send) })
+	t.Run("query-errors", func(t *testing.T) { nodeReadTreeQueryErrors(t, builds, conn, databaseURL, send) })
 	t.Run("legacy-paging", func(t *testing.T) {
 		// Wide default-cap pages are byte-first, not a test-only count limit. A person's comment
 		// on the spec makes the spec's document a context node, which every block's part_of and

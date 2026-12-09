@@ -108,6 +108,11 @@ func typedBlockNames() []string {
 	return names
 }
 
+// TypedBlockNames is every typed block name declared by the installed schema, sorted.
+func TypedBlockNames() []string {
+	return typedBlockNames()
+}
+
 func validateBlockSchema(value BlockSchema) error {
 	if value.Version <= 0 {
 		return fmt.Errorf("version must be positive")

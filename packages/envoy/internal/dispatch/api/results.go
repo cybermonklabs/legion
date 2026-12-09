@@ -797,8 +797,17 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if !held {
 		return body, nil, nil
 	}
+	return s.readDocumentChecks(ctx, issueKey, artifact, at, trees)
+}
+
+// readDocumentChecks answers the same checks/results read for one already-selected visible
+// document of issueKey. The issue tree also uses it for descendant evidence in non-role documents;
+// comparison, CI derivation, retractions and display-tree handling remain one implementation.
+func (s *server) readDocumentChecks(ctx context.Context, issueKey string, artifact model.Artifact, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+	body := issueCheckResults{Checks: []model.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	_, atCut := asof.CutFrom(ctx)
 	var checks []model.CheckBlock
+	var err error
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {

@@ -8,6 +8,8 @@ import "time"
 //
 // Issue is the issue read. Converted is false for a legacy issue whose documents remain artifacts.
 // Documents holds its role-document ids (IssueTreeDocuments). The issue's own node carries both again.
+// View is present only for spec, verification or decisions selection. Without view or kind the
+// response is the retained skeleton. Kind filters use the same builder and ordering.
 //
 // Nodes is the page's nodes: first the nodes of the tree, each before its children, in the walk's
 // order, then the context nodes the page's nodes name - a parent the read holds no tree node of,
@@ -36,6 +38,7 @@ type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	Converted      bool                    `json:"converted"`
 	Documents      *IssueTreeDocuments     `json:"documents"`
+	View           string                  `json:"view,omitempty" enum:"spec,verification,decisions"`
 	Nodes          []IssueTreeNode         `json:"nodes" nullable:"false"`
 	DocumentNodes  []IssueTreeDocumentNode `json:"document_nodes" nullable:"false"`
 	Tuples         []IssueTreeTuple        `json:"tuples" nullable:"false"`
@@ -68,12 +71,14 @@ type IssueTreeDocumentNode struct {
 // message's uuid, a document's ref_key, and a block's address in its document, `<ref_key>#<block
 // id>` (refs.BlockAddress); BlockID is a block's id within its document alone, which another
 // document's block may share. Supertag is a typed block's type, and every other node's kind. Role
-// is `tree` for a node of the tree and `context` for a node the page answers because a node of
-// the page names it, as its parent or at a tuple's far end.
+// is `tree` for no-view membership, `query` for a view's members and `context` for required context.
+// Every own requirement in Verification is a pageable context walk entry, including a zero-check
+// requirement. Other context is delivered on its first reference page.
 //
 // Parent is the node it stands under, its store kind and id, its supertag and the first line of
-// its words, null on the issue's own node and on a context node. A message stands under the
-// message it answers (in_reply_to), else the issue; a comment under the comment it answers
+// its words, null on the issue's own node, detached context and text comments admitted as context.
+// Compulsory context walk entries may name parents already held by the selection. A message stands
+// under the message it answers (in_reply_to), else the issue; a comment under the comment it answers
 // (answers), else its reply_to, else its ask, else the node the existing comment loader gives it. A
 // node whose parent the reader may not see, or that no source holds any longer, stands under the
 // nearest node above it the reader may see, and names that node; nothing of the hidden one is
@@ -98,12 +103,15 @@ type IssueTreeDocumentNode struct {
 // Document is where a typed block stands, and an ask written in a block. Ask is an ask's wording
 // and answer, on a question alone: an approval request carries none, and a declined question no
 // answer. Converted and Documents are the issue's, on the issue's own node alone.
+// Checks is the existing coverage reader's count, present even at zero on a requirement. Check
+// retains the existing result reader's comparison and pass_stands, and each result is one separate
+// node with singular Result, the complete CheckResult. Issue and ReadOnly identify foreign evidence.
 type IssueTreeNode struct {
 	Kind           string              `json:"kind"`
 	ID             string              `json:"id"`
 	BlockID        string              `json:"block_id,omitempty"`
 	Supertag       string              `json:"supertag"`
-	Role           string              `json:"role" enum:"tree,context"`
+	Role           string              `json:"role" enum:"tree,query,context"`
 	Parent         *IssueTreeParent    `json:"parent"`
 	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
 	Rank           *string             `json:"rank"`
@@ -121,6 +129,11 @@ type IssueTreeNode struct {
 	Document       *IssueTreeDocument  `json:"document,omitempty"`
 	Decision       *IssueTreeDecision  `json:"decision,omitempty"`
 	Ask            *IssueTreeAsk       `json:"ask,omitempty"`
+	Check          *IssueTreeCheck     `json:"check,omitempty"`
+	Result         *CheckResult        `json:"result,omitempty"`
+	Checks         *int                `json:"checks,omitempty"`
+	Issue          string              `json:"issue,omitempty"`
+	ReadOnly       bool                `json:"read_only,omitempty"`
 	Converted      *bool               `json:"converted,omitempty"`
 	Documents      *IssueTreeDocuments `json:"documents,omitempty"`
 }
@@ -129,8 +142,28 @@ type IssueTreeNode struct {
 // decision node. A declined ask and an approval request carry no decision.
 type IssueTreeDecision struct {
 	Decision
-	Uncertainty       *string `json:"uncertainty"`
-	UncertaintyReason *string `json:"uncertainty_reason"`
+	Uncertainty       *string           `json:"uncertainty"`
+	UncertaintyReason *string           `json:"uncertainty_reason"`
+	DecidedBy         *IssueTreeDecider `json:"decided_by"`
+}
+
+// IssueTreeDecider names the Decisions reader's decider. Title is absent unless that session
+// actually stamped a title on something it wrote.
+type IssueTreeDecider struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	Title string `json:"title,omitempty"`
+}
+
+// IssueTreeCheck retains the results reader's comparison and verdict. Its results are separate
+// result nodes, each carrying the complete CheckResult once, under this check.
+type IssueTreeCheck struct {
+	TextSHA256      string          `json:"text_sha256"`
+	ChangedVersion  int             `json:"changed_version"`
+	ComparedWith    []CheckBasis    `json:"compared_with"`
+	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged"`
+	PassStands      CheckPassStands `json:"pass_stands"`
+	CI              *CheckCI        `json:"ci,omitempty"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
@@ -140,6 +173,7 @@ type IssueTreeParent struct {
 	ID        string `json:"id"`
 	Supertag  string `json:"supertag"`
 	FirstLine string `json:"first_line"`
+	Issue     string `json:"issue,omitempty"`
 }
 
 // IssueTreeEnd names a node by its store kind and id: an end of a tuple.
@@ -169,14 +203,16 @@ type IssueTreeDocument struct {
 // answer's words, the options it selected, who answered and when, each null where the ask holds
 // none, as on an open or a declined ask. Declined marks an ask the person declined to answer.
 type IssueTreeAsk struct {
-	Options     []AskOption `json:"options" nullable:"false"`
-	Urgency     string      `json:"urgency"`
-	Multiple    bool        `json:"multiple"`
-	AnswerState string      `json:"answer_state"`
-	Answer      *string     `json:"answer"`
-	AnswerTree  DisplayTree `json:"answer_tree,omitempty"`
-	Selected    []string    `json:"selected"`
-	AnsweredBy  *string     `json:"answered_by"`
-	AnsweredAt  *time.Time  `json:"answered_at"`
-	Declined    bool        `json:"declined"`
+	Options      []AskOption    `json:"options" nullable:"false"`
+	Urgency      string         `json:"urgency"`
+	Multiple     bool           `json:"multiple"`
+	AnswerState  string         `json:"answer_state"`
+	Answer       *string        `json:"answer"`
+	AnswerTree   DisplayTree    `json:"answer_tree,omitempty"`
+	Selected     []string       `json:"selected"`
+	AnsweredBy   *string        `json:"answered_by"`
+	AnsweredAt   *time.Time     `json:"answered_at"`
+	Declined     bool           `json:"declined"`
+	Resolution   *AskResolution `json:"resolution"`
+	DeclinedNote *string        `json:"declined_note"`
 }

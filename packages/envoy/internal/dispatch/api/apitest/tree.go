@@ -23,9 +23,15 @@ type TreeAnswer struct {
 	Body   []byte
 }
 
-// TreeSend sends JSON to Dispatch. An empty session acts as alice; a nonempty session uses the
-// harness's agent credential and names that session in the body. The caller records the exchange.
+// TreeSend sends JSON or a TreeUpload to Dispatch. An empty session acts as alice; a nonempty
+// session uses the harness's agent credential and names that session in the body.
 type TreeSend func(method, path string, body any, session string) TreeAnswer
+
+// TreeUpload carries real file bytes through the artifact upload route.
+type TreeUpload struct {
+	Name, ContentType string
+	Content           []byte
+}
 
 // TreeExpected is an independently enumerated node, its parent and, on a reply that names one,
 // the block of its parent it names (replies_to_block). IDs come from write receipts or the
@@ -525,7 +531,13 @@ func TreeActorBody(t testing.TB, body any, session string) map[string]any {
 			t.Fatal(err)
 		}
 	}
-	input["actor"] = map[string]string{"kind": "session", "id": session}
+	actor := map[string]any{"kind": "session", "id": session}
+	if supplied, ok := input["actor"].(map[string]any); ok {
+		if origin, held := supplied["origin"]; held {
+			actor["origin"] = origin
+		}
+	}
+	input["actor"] = actor
 	return input
 }
 

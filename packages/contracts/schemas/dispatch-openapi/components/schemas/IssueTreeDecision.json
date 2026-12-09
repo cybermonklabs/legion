@@ -22,6 +22,16 @@
     "changed_version": {
       "type": "integer"
     },
+    "decided_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueTreeDecider"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "heading": {
       "type": "string"
     },
@@ -107,7 +117,8 @@
     "kept",
     "waiting_review",
     "uncertainty",
-    "uncertainty_reason"
+    "uncertainty_reason",
+    "decided_by"
   ],
   "type": "object"
 }

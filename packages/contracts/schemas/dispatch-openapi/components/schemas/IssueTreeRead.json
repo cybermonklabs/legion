@@ -51,6 +51,14 @@
         "$ref": "#/components/schemas/IssueTreeTuple"
       },
       "type": "array"
+    },
+    "view": {
+      "enum": [
+        "spec",
+        "verification",
+        "decisions"
+      ],
+      "type": "string"
     }
   },
   "required": [

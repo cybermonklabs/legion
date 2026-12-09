@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -33,6 +34,8 @@ type treeQuery struct {
 	reader string
 	before *treeCommentPosition
 	cursor *treeCursor
+	view   string
+	kinds  []string
 }
 
 // parseIssueTreeQuery reads GET /api/v1/issues/{key}/tree's query for who, refusing 400
@@ -40,10 +43,13 @@ type treeQuery struct {
 // one answered to another reader and one answered beside another comments_before.
 func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) {
 	asked := treeQuery{reader: treeReaderDigest(who)}
-	for _, name := range []string{"cursor", "comments_before"} {
+	for _, name := range []string{"view", "v", "version", "cursor", "comments_before", "session"} {
 		if len(values[name]) > 1 {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "%s is given once", name)
 		}
+	}
+	if err := asked.selectQuery(values); err != nil {
+		return treeQuery{}, err
 	}
 	if values.Has("comments_before") {
 		position, ok := parseTreeCommentPosition(values.Get("comments_before"))
@@ -60,6 +66,8 @@ func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) 
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor is no cursor a page of the tree answered: read the first page again")
 		case cursor.Reader != asked.reader:
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor was answered to another reader: read the first page again")
+		case cursor.View != asked.view || !slices.Equal(cursor.Kinds, asked.kinds):
+			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor was answered for another view or kind filter: read the first page again")
 		case cursor.Before != asked.beforeText():
 			return treeQuery{}, errorf(apicode.InvalidQuery,
 				"cursor was answered beside comments_before %q and the request gives %q: send it back beside the comments_before its page was read with", cursor.Before, asked.beforeText())
@@ -195,6 +203,8 @@ type treeCursor struct {
 	Kind    string      `json:"k"`
 	ID      string      `json:"i"`
 	Owed    [][2]string `json:"o,omitempty"`
+	View    string      `json:"view,omitempty"`
+	Kinds   []string    `json:"kinds,omitempty"`
 
 	floor, ceiling *treeCommentPosition
 }
@@ -218,8 +228,19 @@ func parseTreeCursor(written string) (treeCursor, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var cursor treeCursor
-	if err := decoder.Decode(&cursor); err != nil || decoder.More() || cursor.Reader == "" || cursor.Issue == "" || cursor.Source == "" || cursor.Kind == "" || cursor.ID == "" {
+	if err := decoder.Decode(&cursor); err != nil || cursor.Reader == "" || cursor.Issue == "" || cursor.Source == "" || cursor.Kind == "" || cursor.ID == "" {
 		return treeCursor{}, false
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return treeCursor{}, false
+	}
+	if !validTreeView(cursor.View) || cursor.View != "" && len(cursor.Kinds) != 0 {
+		return treeCursor{}, false
+	}
+	for index, kind := range cursor.Kinds {
+		if !validTreeKind(kind) || index > 0 && cursor.Kinds[index-1] >= kind {
+			return treeCursor{}, false
+		}
 	}
 	if cursor.Before != "" {
 		if _, ok := parseTreeCommentPosition(cursor.Before); !ok {
@@ -592,6 +613,11 @@ func registerTreeNodeText(trees *displayTreeReader, node *model.IssueTreeNode, s
 		ask := *node.Ask
 		node.Ask = &ask
 		trees.textOf(&ask.AnswerTree, ask.Answer)
+	}
+	if node.Result != nil {
+		result := *node.Result
+		node.Result = &result
+		trees.text(&result.ObservedTree, result.Observed)
 	}
 }
 
