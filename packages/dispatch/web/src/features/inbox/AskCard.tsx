@@ -1,5 +1,14 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -31,7 +40,8 @@ import {
 } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+import { useNearScreen } from "../shell/useNearScreen";
+import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -120,7 +130,8 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
  * thread above it where the reader's thread order puts the answer box at the foot (Oldest first),
  * else below it. The urgency is the card's coloured edge alone, and its name for a screen reader:
  * no label on the card repeats it, in a phone's reading view either. It also holds the form that
- * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread.
+ * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread while the card stands
+ * on screen or near it (`useNearScreen`).
  */
 export function AskCard({
   artifactSlug,
@@ -144,6 +155,10 @@ export function AskCard({
   currentReplyId,
   threadOn,
 }: AskCardProps): ReactNode {
+  // Only a card on screen or near it reads its thread, so a refresh of every query (an
+  // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
+  // keeps the thread it holds, which the refresh marks stale, and reads it once it comes near.
+  const [nearScreen, nearRef] = useNearScreen();
   const form = useAskAnswerForm({
     answer,
     ask,
@@ -153,6 +168,7 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    readThread: nearScreen,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -176,6 +192,9 @@ export function AskCard({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
   const [article, setArticle] = useState<HTMLElement | null>(null);
+  // The element whose place says whether the card is near the screen: an open card's own, and a
+  // settled card's record (`recordRef` below), since a settled card draws no element of its own.
+  useEffect(() => nearRef(article), [article, nearRef]);
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -249,6 +268,19 @@ export function AskCard({
       ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
       : null
   );
+  // The record's Quote reply ref, which the body puts on the record's element, and with it the
+  // card's watch of where that element stands.
+  const recordRef = useCallback<QuoteRef>(
+    (element) => {
+      const unwatch = nearRef(element);
+      const unquote = answeredQuoteRef(element);
+      return () => {
+        unwatch?.();
+        unquote();
+      };
+    },
+    [answeredQuoteRef, nearRef]
+  );
   const threadQuote = {
     key: replyQuoteKey,
     ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
@@ -301,7 +333,7 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
-      quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
+      quote={{ answer: answerQuoteKey, record: recordRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
     />

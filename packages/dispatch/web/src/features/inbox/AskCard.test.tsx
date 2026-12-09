@@ -19,6 +19,7 @@ import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   AnswerAskInput,
   ArtifactVersionContent,
@@ -282,6 +283,63 @@ test("a read of the thread asked before the card's seed does not put back the as
   }
 });
 
+/** A card seeded with `ask`'s thread, and how many reads of that thread it has sent. */
+function renderCountingReads(ask: Ask) {
+  let reads = 0;
+  const drawn = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={async () => {
+        reads += 1;
+        return thread(ask);
+      }}
+      initialThread={thread(ask)}
+    />
+  );
+  return { ...drawn, reads: () => reads };
+}
+
+// A card reads its thread only while it stands on screen or near it, so the refresh of every query
+// after a replay that missed events asks nothing for the cards a long Conversation holds out of
+// sight. Such a card keeps the thread it holds, which the refresh marks stale, and reads it once
+// it comes near. An open card is watched by its own element, a settled one by its record.
+for (const state of ["open", "answered"] as const) {
+  test(`an ${state} card off screen reads its thread on a refresh only once it is on screen`, async () => {
+    const screen = installIntersectionObserver();
+    const drawn = renderCountingReads(
+      state === "open" ? answeredAsk({ answer: null, state }) : answeredAsk()
+    );
+    try {
+      const card = drawn.view.getByTestId("ask-ask-1");
+      act(() => screen.hide(card));
+      await act(async () => refreshQueries(drawn.queryClient));
+      expect(drawn.reads()).toBe(0);
+
+      act(() => screen.show(card));
+      await waitFor(() => expect(drawn.reads()).toBe(1));
+    } finally {
+      drawn.view.unmount();
+      screen.restore();
+    }
+  });
+}
+
+test("with no IntersectionObserver, a card counts as on screen and reads its thread on a refresh", async () => {
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver;
+  try {
+    const drawn = renderCountingReads(answeredAsk());
+    try {
+      await act(async () => refreshQueries(drawn.queryClient));
+      await waitFor(() => expect(drawn.reads()).toBe(1));
+    } finally {
+      drawn.view.unmount();
+    }
+  } finally {
+    globalThis.IntersectionObserver = original;
+  }
+});
+
 test("Change answer is offered only to the person who gave a non-approval answer", async () => {
   const bob = renderCard(
     <AskCard
@@ -521,7 +579,9 @@ for (const shape of ["inline", "collapsed"] as const) {
     try {
       const newest = (await card.view.findByText("Reply reply-2")).closest("li");
       if (newest === null) throw new Error("expected the newest reply's item");
-      expectSameElements(card.screen.observed(), [newest]);
+      // The record is watched for whether the card is near the screen (`useNearScreen`), and
+      // the newest reply alone for the mark.
+      expectSameElements(card.screen.observed(), [card.view.getByTestId("ask-ask-1"), newest]);
       await dwellOn(card.screen, newest);
       expect(card.mark.mock.calls).toEqual([
         ["ask-1", { read_through: "2026-10-08T04:00:00.5Z" }, keyedAttempt],
@@ -535,7 +595,8 @@ for (const shape of ["inline", "collapsed"] as const) {
     const card = await renderUnreadAsk({ markRead: false, thread: shape });
     try {
       await card.view.findByText("Reply reply-2");
-      expect(card.screen.observed().length).toBe(0);
+      // The record is watched for whether the card is near the screen, and no reply is.
+      expectSameElements(card.screen.observed(), [card.view.getByTestId("ask-ask-1")]);
       expect(card.mark).not.toHaveBeenCalled();
     } finally {
       card.cleanup();
@@ -556,7 +617,8 @@ test("an answer given after every reply is what the mark watches and reads throu
   try {
     const record = await card.view.findByTestId("ask-ask-1");
     await card.view.findByText("Reply reply-2");
-    expectSameElements(card.screen.observed(), [record]);
+    // Once for whether the card is near the screen, and once for the mark.
+    expectSameElements(card.screen.observed(), [record, record]);
     await dwellOn(card.screen, record);
     expect(card.mark.mock.calls).toEqual([["ask-1", { read_through: answer.at }, keyedAttempt]]);
   } finally {
