@@ -573,6 +573,7 @@ filegroup(
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

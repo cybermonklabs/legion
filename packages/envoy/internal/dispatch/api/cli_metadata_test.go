@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json cliMembersFixture (the literal extensions the Go emitter writes and the TypeScript generator reads)
-
 import (
 	"bytes"
 	"encoding/json"

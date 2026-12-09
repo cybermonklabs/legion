@@ -336,6 +336,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/cipher-client:tree",  # keep
+        # openapi_document_e2e_test.go compares the hooked server's document with the one the
+        # committed /api/v2 entries assemble to (openapifiles.Read).
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
