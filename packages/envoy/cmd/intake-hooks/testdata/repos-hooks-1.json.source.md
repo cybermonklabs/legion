@@ -25,3 +25,10 @@ Link: <https://api.github.com/repositories/1300192/hooks?per_page=1&page=2>; rel
 ## Redactions
 
 None; the one changed value is named above.
+
+## Local fake's page order
+
+The shared handler in `../internal/hookstest` serves these two reference bodies in reverse order for `octocat/Hello-World`.
+It serves `repos-hooks-2.json` first and this receiver-addressed hook on page 2, with its own `Link` headers.
+The body bytes stay unchanged.
+A reader that stops after the first page therefore loses a matching hook.

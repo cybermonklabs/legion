@@ -25,3 +25,9 @@ No `rel="next"`: the list ends here. A last page's `rel="prev"` and `rel="first"
 ## Redactions
 
 None; the changed values are named above.
+
+## Local fake's page order
+
+The shared handler in `../internal/hookstest` serves this body first and `repos-hooks-1.json` second for `octocat/Hello-World`, with its own `Link` headers.
+The body bytes stay unchanged.
+The receiver-addressed hook is on page 2 so a reader that stops after the first page loses it.

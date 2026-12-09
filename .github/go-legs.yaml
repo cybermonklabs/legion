@@ -256,6 +256,8 @@ packages/envoy:
       - internal/intake/stores
       - cmd/intake-receiver
       - cmd/intake-processor
+      - cmd/intake-hooks
+      - cmd/intake-hooks/internal/hookstest
       - internal/serviceboot
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
