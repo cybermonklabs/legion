@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -243,6 +244,16 @@ type rigConfig struct {
 	secretStore secretstore.Store
 	storeName   string
 	storeFields map[string]string
+	// storePrefix, when set (WithSecretsPrefix), is the prefix the broker reads its store's
+	// secrets under and GET /v1/settings names, in place of policytest.Prefix.
+	storePrefix string
+	// openStore, when set (WithOpenedSecretStore), is the registry name of the store the broker
+	// opens as cipherd does, in place of secretStore.
+	openStore string
+	// rereadBudget, when set (WithRereadBudget, WithOpenedSecretStore), is the store's whole fleet
+	// reread budget the broker's reread buckets derive from (api.NewRereadRate), as cipherd's do;
+	// unset, the api's default limits.
+	rereadBudget *ratelimit.Limit
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -410,6 +421,34 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 	return func(c *rigConfig) { c.secretStore, c.storeName, c.storeFields = store, name, fields }
 }
 
+// WithSecretsPrefix has the broker read its store's secrets under prefix, and GET /v1/settings
+// name it, in place of policytest.Prefix: a store that refuses that prefix, such as 1Password,
+// whose prefix is a title prefix of lowercase letters, digits and hyphens, holds its secrets under
+// a prefix of its own.
+func WithSecretsPrefix(prefix string) Option {
+	return func(c *rigConfig) { c.storePrefix = prefix }
+}
+
+// WithRereadBudget has the broker derive its reread buckets from budget, a store's whole fleet
+// reread budget (secretstore.Backend.RereadBudget), through api.NewRereadRate, as cipherd does
+// for the store it mounts, in place of the api's default limits: a test of a store whose budget is
+// tighter than the default meets the limits that store runs at.
+func WithRereadBudget(budget ratelimit.Limit) Option {
+	return func(c *rigConfig) { c.rereadBudget = &budget }
+}
+
+// WithOpenedSecretStore has the broker open its store as cipherd does (cmd/cipherd/main.go): the
+// registry's entry named name (backends.Lookup), its configuration parsed from this process's
+// environment under the rig's prefix (WithSecretsPrefix), as BROKER_SECRETS_PREFIX, and opened
+// with the broker's logger, the rig's database (store.Store.SecretStoreDatabase) and the wall
+// clock. GET /v1/settings names the store and the parsed configuration's settings fields
+// (secretstore.Config.Settings), and the reread buckets derive from the entry's RereadBudget, as
+// cipherd wires both. A test of a real store thus meets the broker's own path to it. Any refusal
+// fails t; the store is closed when t ends.
+func WithOpenedSecretStore(name string) Option {
+	return func(c *rigConfig) { c.openStore = name }
+}
+
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
 // TEST_SECRET, human-tier, which a request from any session makes an approval request to her,
 // and TEST_AUTO_SECRET, agent-tier, which her own sessions get at once; WithSecretStore gives it
@@ -442,10 +481,22 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
 		policytest.Secret("TEST_AUTO_SECRET", operator, policy.TierAgent, "test-auto-secret-v1"),
 	}
-	// The broker's store: WithSecretStore's, or a memory store holding the two fixtures.
+	// The broker's store: WithOpenedSecretStore's, opened as cipherd opens it, WithSecretStore's,
+	// or a memory store holding the two fixtures; each under the rig's prefix.
+	prefix := policytest.Prefix
+	if config.storePrefix != "" {
+		prefix = config.storePrefix
+	}
 	var local *memory.Store
 	secretStore, storeName, storeFields := config.secretStore, config.storeName, config.storeFields
-	if secretStore == nil {
+	switch {
+	case config.openStore != "" && secretStore != nil:
+		t.Fatal("ciphertest: WithSecretStore and WithOpenedSecretStore each give the broker its store; give one")
+	case config.openStore != "":
+		var budget ratelimit.Limit
+		secretStore, storeName, storeFields, budget = openSecretStore(t, config.openStore, prefix, st)
+		config.rereadBudget = &budget
+	case secretStore == nil:
 		local = memory.New(fixtures...)
 		secretStore, storeName = local, memory.Name
 	}
@@ -461,6 +512,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
+	loader.Prefix = prefix
 	loader.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
@@ -589,9 +641,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
+		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
+	}
+	// The reread buckets of WithRereadBudget's or the opened store's budget, as cipherd builds
+	// them from the store it mounts; otherwise the api's default limits.
+	if config.rereadBudget != nil {
+		deps.RereadRate = api.NewRereadRate(*config.rereadBudget, slog.Default())
 	}
 	api.Register(mux, deps)
 	if config.edge {
@@ -617,6 +674,35 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	return rig
+}
+
+// openSecretStore opens the store the registry names name as cmd/cipherd opens it: its Backend
+// (backends.Lookup), its configuration parsed from this process's environment under prefix, and
+// OpenStore lent the broker's logger, st's database and the wall clock. It answers the store, its
+// name, the configuration's settings fields and the entry's reread budget, closes the store when
+// t ends, and fails t on any refusal.
+func openSecretStore(t *testing.T, name, prefix string, st *store.Store) (secretstore.Store, string, map[string]string, ratelimit.Limit) {
+	t.Helper()
+	backend, err := backends.Lookup(name)
+	if err != nil {
+		t.Fatalf("ciphertest: WithOpenedSecretStore(%q): %v", name, err)
+	}
+	cfg, err := backend.ParseConfig(prefix, os.Getenv)
+	if err != nil {
+		t.Fatalf("ciphertest: WithOpenedSecretStore(%q): %v", name, err)
+	}
+	opened, err := backend.OpenStore(testwait.Context(t), cfg, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
+	if err != nil {
+		t.Fatalf("ciphertest: WithOpenedSecretStore(%q): open the store: %v", name, err)
+	}
+	if opened.Close != nil {
+		t.Cleanup(func() {
+			if err := opened.Close(); err != nil {
+				t.Errorf("ciphertest: close the %s store: %v", name, err)
+			}
+		})
+	}
+	return opened.Store, backend.Name(), cfg.Settings(), backend.RereadBudget()
 }
 
 // Caller is the account a caller name carries, for an api.Deps a test wires itself as well as for
