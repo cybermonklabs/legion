@@ -916,6 +916,9 @@ test("each row draws its kind, its first line, who is in it, its last activity a
   test.setTimeout(420_000);
   await phase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
+    const listQuery = [
+      ...new URL(threadsPath(key, undefined, "all"), "http://dispatch").searchParams,
+    ];
     for (const width of rowWidths()) {
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
@@ -929,7 +932,14 @@ test("each row draws its kind, its first line, who is in it, its last activity a
         const expected = expectedRow(known.record, known.thread, reads, key, seed.project);
         const where = `the row of ${row.id} ${at}`;
         expect(row.hrefs, `${where} is not one link to its record`).toHaveLength(1);
-        expect(row.hrefs[0] ?? "", `${where} links elsewhere`).toMatch(endsWith(expected.href));
+        // Plan v61's address table: a row's link keeps the list's query (its choice, search,
+        // filters and sort), and this list is All with none of the others, so the link holds
+        // exactly `?choice=all`.
+        const link = new URL(row.hrefs[0] ?? "", "http://dispatch");
+        expect(link.pathname, `${where} links elsewhere`).toMatch(endsWith(expected.href));
+        expect([...link.searchParams], `${where} keeps other than the list's query`).toEqual(
+          listQuery
+        );
         // ROW-1, ROW-2: the kind in the card's words, whole in its title, then the state.
         expect(row.kindWhole, `${where} names another kind`).toBe(expected.kind);
         expect(
