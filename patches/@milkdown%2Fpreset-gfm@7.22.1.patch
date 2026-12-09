@@ -5,12 +5,13 @@ index ab0e21c0f2408c7790ba08fc9696dcda1ccd42ce..9922b11f3b76e663d38a3abfac82b12d
 @@ -90,9 +90,9 @@ var originalSchema = tableNodes({
  	cellContent: "paragraph",
  	cellAttributes: { alignment: {
- 		default: "left",
+-		default: "left",
 -		getFromDOM: (dom) => dom.style.textAlign || "left",
-+		getFromDOM: (dom) => dom.dataset.proofTextAlign || dom.style.textAlign || "left",
++		default: null,
++		getFromDOM: (dom) => dom.dataset.proofTextAlign || dom.style.textAlign || null,
  		setDOMAttr: (value, attrs) => {
 -			attrs.style = `text-align: ${value || "left"}`;
-+			attrs["data-proof-text-align"] = value || "left";
++			if (value) attrs["data-proof-text-align"] = value;
  		}
  	} }
  });

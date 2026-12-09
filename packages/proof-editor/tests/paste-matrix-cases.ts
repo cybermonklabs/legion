@@ -9,9 +9,13 @@ import type { Clipboard } from "./paste";
  * (INFRA-1415), and the editor-side half of each of those is here too.
  *
  * Each case's `stored` is the markdown the e2e row asserted the *server* had stored, kept
- * verbatim so a reviewer can diff it against the deleted literal. Here the editor's own
- * serializer writes that same document, and the two writers spell it differently, so
- * paste-matrix.test.ts compares through a normaliser. That normaliser collapses a row's padding,
+ * verbatim so a reviewer can diff it against the deleted literal, but for the delimiter of each
+ * column a paste fills from cells that set no alignment.
+ * The e2e row recorded such a column as `:---` (left), and it is `---` here, since a cell with no
+ * alignment reads as none (patches/@milkdown%2Fpreset-gfm@7.22.1.patch, hunk 1).
+ * Here the editor's own serializer writes that same document, and the two writers spell it
+ * differently, so paste-matrix.test.ts compares through a normaliser.
+ * That normaliser collapses a row's padding,
  * the editor's `<br />` for an empty cell, its `&#x20;` against the engine's `&#32;`, its `*`
  * bullet against the engine's `-`, a directive attribute left bare against the engine's
  * `title=""`, and the blank line the engine writes after a table in a list item. It keeps each
@@ -186,11 +190,11 @@ for (const [name, clipboard, target, stored] of [
 // nothing.
 const copiedCells = "<table><tr><th>one</th><th>two</th></tr><tr><td>1</td><td>2</td></tr></table>";
 for (const [cell, quote, stored] of [
-  ["a header cell", "alpha", "| one | two |\n| :--- | :--- |\n| 1 | 2 |\n"],
+  ["a header cell", "alpha", "| one | two |\n| --- | --- |\n| 1 | 2 |\n"],
   [
     "a body cell",
     "delta",
-    "| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | one | two |\n|  | 1 | 2 |\n",
+    "| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | one | two |\n|  | 1 | 2 |\n",
   ],
 ] as const) {
   cases.push({
@@ -219,7 +223,7 @@ for (const [source, sheetHtml] of [
     clipboard: { html: sheetHtml, text: "S1\tS2\nT1\tT2" },
     name: `a copy from ${source} pasted into a header cell fills the table from there`,
     spec: table,
-    stored: "| S1 | S2 |\n| :--- | :--- |\n| T1 | T2 |\n",
+    stored: "| S1 | S2 |\n| --- | --- |\n| T1 | T2 |\n",
     target: { caretAfter: "alpha" },
   });
 }
@@ -247,7 +251,7 @@ for (const how of ["drag", "shift-click"] as const) {
     clipboard: { html: "", text: "H1\tH2\nB1\tB2" },
     name: `tab-separated text pasted onto four cells selected by ${how} fills them as a grid`,
     spec: table,
-    stored: "| H1 | H2 |\n| :--- | :--- |\n| B1 | B2 |\n",
+    stored: "| H1 | H2 |\n| --- | --- |\n| B1 | B2 |\n",
     target: { cells: ["alpha one", "delta four"] },
   });
 }
@@ -266,31 +270,31 @@ for (const [name, clipboard, target, stored] of [
     "HTML with a line break",
     lineBreakHtml,
     ["alpha one", "gamma three"],
-    "| one two | beta two |\n| :--- | --- |\n| one two | delta four |\n",
+    "| one two | beta two |\n| --- | --- |\n| one two | delta four |\n",
   ],
   [
     "HTML with a line break",
     lineBreakHtml,
     ["alpha one", "delta four"],
-    "| one two | one two |\n| :--- | :--- |\n| one two | one two |\n",
+    "| one two | one two |\n| --- | --- |\n| one two | one two |\n",
   ],
   [
     "a code block's HTML",
     { html: "<pre><code>line1\nline2</code></pre>", text: "line1\nline2" },
     ["alpha one", "delta four"],
-    "| line1 line2 | line1 line2 |\n| :--- | :--- |\n| line1 line2 | line1 line2 |\n",
+    "| line1 line2 | line1 line2 |\n| --- | --- |\n| line1 line2 | line1 line2 |\n",
   ],
   [
     "cells holding a line break",
     lineBreakCells,
     "delta",
-    "| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | b1 b2 | c |\n",
+    "| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | b1 b2 | c |\n",
   ],
   [
     "cells holding a line break",
     lineBreakCells,
     "alpha",
-    "| b1 b2 | c |\n| :--- | :--- |\n| gamma three | delta four |\n",
+    "| b1 b2 | c |\n| --- | --- |\n| gamma three | delta four |\n",
   ],
   [
     "cells holding a line break",
@@ -302,7 +306,7 @@ for (const [name, clipboard, target, stored] of [
     "cells holding a line break",
     lineBreakCells,
     ["alpha one", "delta four"],
-    "| b1 b2 | c |\n| :--- | :--- |\n| b1 b2 | c |\n",
+    "| b1 b2 | c |\n| --- | --- |\n| b1 b2 | c |\n",
   ],
 ] as const) {
   const where = targetAt(target);
@@ -339,15 +343,15 @@ for (const [blocks, cellHtml, joined] of cellBlocks) {
   for (const [target, stored] of [
     [
       "delta",
-      `| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | ${joined} | z |\n`,
+      `| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | ${joined} | z |\n`,
     ],
-    ["alpha", `| ${joined} | z |\n| :--- | :--- |\n| gamma three | delta four |\n`],
+    ["alpha", `| ${joined} | z |\n| --- | --- |\n| gamma three | delta four |\n`],
     [
       ["delta four", "delta four"],
       `| alpha one | beta two |\n| --- | --- |\n| gamma three | ${joined} |\n`,
     ],
     [["gamma three", "delta four"], `| alpha one | beta two |\n| --- | --- |\n| ${joined} | z |\n`],
-    [["alpha one", "delta four"], `| ${joined} | z |\n| :--- | :--- |\n| ${joined} | z |\n`],
+    [["alpha one", "delta four"], `| ${joined} | z |\n| --- | --- |\n| ${joined} | z |\n`],
   ] as const) {
     const where = targetAt(target);
     cases.push({
@@ -416,15 +420,15 @@ for (const [clipboard, target, stored] of [
   [
     emptyFirstRow,
     "delta",
-    "| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | a | b |\n",
+    "| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | a | b |\n",
   ],
-  [emptyFirstRow, "alpha", "| a | b |\n| :--- | :--- |\n| gamma three | delta four |\n"],
+  [emptyFirstRow, "alpha", "| a | b |\n| --- | --- |\n| gamma three | delta four |\n"],
   [
     emptyFirstRow,
     ["gamma three", "delta four"],
     "| alpha one | beta two |\n| --- | --- |\n| a | b |\n",
   ],
-  [emptyLastRow, ["alpha one", "delta four"], "| a | b |\n| :--- | :--- |\n| a | b |\n"],
+  [emptyLastRow, ["alpha one", "delta four"], "| a | b |\n| --- | --- |\n| a | b |\n"],
 ] as const) {
   const row = clipboard === emptyFirstRow ? "first" : "last";
   const where = targetAt(target);
@@ -447,7 +451,7 @@ cases.push({
   clipboard: { html: "<table><tr></tr></table>", text: "" },
   name: "a table with no cells, pasted onto the whole table, empties its cells",
   spec: table,
-  stored: "|  |  |\n| :--- | :--- |\n|  |  |\n",
+  stored: "|  |  |\n| --- | --- |\n|  |  |\n",
   target: { cells: ["alpha one", "delta four"] },
 });
 
@@ -566,7 +570,7 @@ cases.push({
 // run again, forever, hanging the page. With an empty last row, preset-gfm's paste rule would count
 // the table's columns in that row, find none, and replace the table with an empty paragraph.
 const tableRows = (header: readonly string[], body: readonly string[], indent = "") =>
-  [header, header.map(() => ":---"), body]
+  [header, header.map(() => "---"), body]
     .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
     .join("");
 for (const [row, clipboard, header, body] of [
@@ -608,18 +612,16 @@ for (const [row, clipboard, header, body] of [
 // A `|` after an even run of backslashes ends a table cell, and one after an odd run is the cell's
 // text, to Go as to the browser editor: `| a \\| b |` is the cells `a \` and `b`, and `| a \| b |`
 // the one cell `a | b`, which Go pads to the header's width with an empty cell, as the editor
-// shows it. Go stores a document written through the API as it reads it, so a Go that read the
+// writes it. Go stores a document written through the API as it reads it, so a Go that read the
 // even run as the cell's text would store, and the editor show, the one cell `a \| b` in its place.
 // The e2e row keeps Go's half; this is the editor's: the cells it draws, and the markdown it
 // writes for them. That row asserted its cells rather than the stored bytes, so `stored` here is
 // the table those same cells make, the only case whose `stored` the e2e file did not spell out.
 cases.push({
   name: "a pipe after two backslashes ends a table cell in the editor",
-  rows: [
-    ["one", "two"],
-    ["a \\", "b"],
-    ["a | b", ""],
-  ],
+  // A load keeps a short row as written until the reader's first edit of the table
+  // (src/table-editing.ts), so the editor draws the last row's one cell alone.
+  rows: [["one", "two"], ["a \\", "b"], ["a | b"]],
   spec: "| one | two |\n| --- | --- |\n| a \\\\| b |\n| a \\| b |\n",
   stored: "| one | two |\n| --- | --- |\n| a \\\\ | b |\n| a \\| b |  |\n",
   target: { noPaste: true },

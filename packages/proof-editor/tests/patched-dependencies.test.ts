@@ -118,7 +118,7 @@ test("every editor and parser patch in root package.json is listed in docs/upstr
 
 test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline style and round-trips through DOMParser", async () => {
   const { parseMarkdown, schema } = await createHeadlessProof();
-  const doc = parseMarkdown("| a | b |\n| ---: | --- |\n| c | d |\n");
+  const doc = parseMarkdown("| a | b | c |\n| ---: | --- | :--- |\n| d | e | f |\n");
   await withDomWindow((window) =>
     withHTMLElementGlobal(() => {
       const document = window.document as unknown as Document;
@@ -126,11 +126,18 @@ test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline s
       drawn.appendChild(
         DOMSerializer.fromSchema(schema).serializeFragment(doc.content, { document })
       );
-      const header = drawn.querySelector("th");
       // An inline style is what a strict style-src policy refuses, so the alignment is a data
-      // attribute the stylesheet reads.
-      expect(header?.getAttribute("data-proof-text-align")).toBe("right");
-      expect(header?.getAttribute("style")).toBeNull();
+      // attribute the stylesheet reads. A column that aligns nowhere (`---`) holds `null`, as the
+      // preset's own Markdown parser reads it, and is drawn with neither.
+      const headers = [...drawn.querySelectorAll("th")].map((header) => ({
+        align: header.getAttribute("data-proof-text-align"),
+        style: header.getAttribute("style"),
+      }));
+      expect(headers).toEqual([
+        { align: "right", style: null },
+        { align: null, style: null },
+        { align: "left", style: null },
+      ]);
 
       const alignments: unknown[] = [];
       DOMParser.fromSchema(schema)
@@ -139,7 +146,7 @@ test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline s
           if (node.type.name === "table_header") alignments.push(node.attrs.alignment);
           return true;
         });
-      expect(alignments).toEqual(["right", "left"]);
+      expect(alignments).toEqual(["right", null, "left"]);
     })
   );
 });

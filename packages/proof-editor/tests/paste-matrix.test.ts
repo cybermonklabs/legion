@@ -277,46 +277,6 @@ function columnAlignments(view: EditorView): ColumnAlignment[][] {
   return tables;
 }
 
-/**
- * Gives every seeded cell the alignment its spec's delimiter row spells, which is the alignment
- * the document the e2e row pasted into carried.
- *
- * Production seeds the room from the stored markdown with the document service's parser, which
- * leaves a `---` column with no alignment (parse.go) and writes it into the Y.Doc as `"none"`
- * (`liveNulls`, update.go), which `treeAttrs` (read.go) reads back as no alignment. The editor's
- * own parser reads `---` as no alignment too, but `withMarksEditor` seeds through
- * `prosemirrorToYXmlFragment`, which drops a null attribute - and reading the fragment back fills
- * the gap with the schema's default, `left` (@milkdown/preset-gfm's `cellAttributes`). So without
- * this every seeded column would arrive left-aligned, where the stored markdown the case compares
- * against aligns it nowhere, and a paste that reset a column to left would change nothing. This
- * seeds `null` where production's editor holds `"none"`: the two serialize alike, and they differ
- * only where a cell goes through the DOM, whose `setDOMAttr` writes a `null` as `left`.
- */
-function seedColumnAlignments(view: EditorView, spec: string): void {
-  const tables = storedAlignments(spec);
-  const transaction = view.state.tr;
-  let table = -1;
-  view.state.doc.descendants((node, pos) => {
-    if (node.type.name === "table") {
-      table += 1;
-      return true;
-    }
-    if (!node.type.name.endsWith("_row")) return true;
-    const alignments = tables[table];
-    if (alignments === undefined)
-      throw new Error(`the spec spells no delimiter row for table ${table + 1}`);
-    let at = pos + 1;
-    for (const [column, cell] of node.children.entries()) {
-      const alignment = alignments[column] ?? null;
-      if (cell.attrs.alignment !== alignment)
-        transaction.setNodeAttribute(at, "alignment", alignment);
-      at += cell.nodeSize;
-    }
-    return false;
-  });
-  if (transaction.steps.length > 0) view.dispatch(transaction);
-}
-
 test("the writer normaliser collapses the padding of a row and of a delimiter row", () => {
   expect(
     withoutWriterStyle(
@@ -383,20 +343,16 @@ test("the writer normaliser leaves a body cell reading --- and a cell's escaped 
 
 const [firstCase] = pasteCases;
 
-test("a seeded column carries the alignment its spec spells, not the schema's default", async () => {
+test("a seeded column carries the alignment its spec spells", async () => {
   if (firstCase === undefined) throw new Error("the matrix holds no cases");
   const { spec } = firstCase;
   expect(storedAlignments(spec)).toEqual([[null, null]]);
   await withMarksEditor(
     spec,
     ({ handle, view }) => {
-      // What the Y.Doc round trip of the seed leaves behind: the schema's default, where the
-      // spec - and the document service's parser - align the column nowhere.
-      expect(columnAlignments(view)).toEqual([["left", "left"]]);
-      expect(withoutWriterStyle(handle.getMarkdown())).not.toBe(withoutWriterStyle(spec));
-
-      seedColumnAlignments(view, spec);
-
+      // The seed reaches the editor through the Y.Doc (`prosemirrorToYXmlFragment`), which stores
+      // no `null` attribute, and the editor reads a cell that stores no alignment as aligned
+      // nowhere, as the spec and the document service's parser do.
       expect(columnAlignments(view)).toEqual([[null, null]]);
       expect(withoutWriterStyle(handle.getMarkdown())).toBe(withoutWriterStyle(spec));
     },
@@ -408,7 +364,6 @@ function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target 
   return withMarksEditor(
     spec,
     ({ handle, view }) => {
-      seedColumnAlignments(view, spec);
       withDomGlobals(DOM_GLOBALS, () => {
         const pasted = copyCells === undefined ? clipboard : copyOfCells(view, copyCells);
         selectTarget(view, target);
