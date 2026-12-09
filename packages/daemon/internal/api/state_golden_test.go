@@ -674,33 +674,25 @@ func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T)
 }
 
 // A session that registered with the controller capability learns the project's controller token
-// and role, the capability's generation, its registration's secret and the project's watched
-// workflows, here one workflow watching two events — no tree and no issue.
+// and role, the capability's generation and its registration's secret — no tree, no issue and no
+// watched workflows.
 func TestControllerRegisterResponseGolden(t *testing.T) {
 	golden(t, "register-controller.json", ControllerRegisterResponse{
-		ClaimToken:       "legion-legion-controller",
-		Role:             claim.RoleController,
-		Generation:       2,
-		Secret:           "Q29udHJvbGxlZEJ5TGVnaW9u",
-		WatchedWorkflows: goldenWatchedWorkflows,
+		ClaimToken: "legion-legion-controller",
+		Role:       claim.RoleController,
+		Generation: 2,
+		Secret:     "Q29udHJvbGxlZEJ5TGVnaW9u",
 	})
 }
 
-// goldenWatchedWorkflows is the project's watched workflows the controller goldens carry: one
-// workflow, watching its scheduled runs and the ones a person starts.
-var goldenWatchedWorkflows = []WatchedWorkflow{
-	{Owner: "acme", Repo: "widgets", Workflow: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
-}
-
 // What `legion controller start` fetches with the operator's bearer: the capability, the
-// design-gate steps the deployment gates, in the order it gates them, the project's watched
-// workflows, and the controller's repository role file and its repository's skills, which only a
-// project on the rebuilt role profile whose default repository holds them is answered.
+// design-gate steps the deployment gates, an empty watched-workflow list, and the controller's
+// repository role file and skills where its default repository holds them.
 func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-		WatchedWorkflows: goldenWatchedWorkflows,
+		WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile:      "rebuilt",
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
 		RepositorySkills: goldenRepositorySkills,

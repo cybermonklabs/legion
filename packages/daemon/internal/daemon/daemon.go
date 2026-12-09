@@ -3912,7 +3912,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
-	// Watched workflows belong to intake's alert route, so controller answers name none.
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:          consumerLag,

@@ -609,6 +609,12 @@ func stateFixtures(t *testing.T) []State {
 	return states
 }
 
+// describedWatchedWorkflows exercises the optional wire key retained in the contract records.
+// The controller routes leave it out, but the declared shape and its serving-down stay covered.
+var describedWatchedWorkflows = []WatchedWorkflow{
+	{Owner: "acme", Repo: "widgets", Workflow: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
+}
+
 // answerFixtures is one fixture per answer of the table. Every answer needs one: a row with no
 // body here is an answer no record can be taken of, which the cases below fail by name. The
 // numbered entries' fixtures are written below, and then each entry's test file adds, in the
@@ -659,18 +665,17 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			PromptAgents: []string{"deep-worker", "oracle", "plan-gap-analyst"},
 			Replaces:     "ses_architect_before",
 		}}},
-		// The controller registration golden's own value (TestControllerRegisterResponseGolden),
-		// and richer than it in the same way: this body carries the session the daemon's own
-		// controller's new session replaces and the skills of its default repository
-		// (repositoryRoleContract), which only that controller is answered, beside the project's
-		// watched workflows (watchedWorkflowsContract) the golden carries too.
+		// The controller registration golden's value, with the replaced session and the default
+		// repository's skills added. The optional watched-workflow key remains declared in the
+		// contract records and exercises its strip band, although neither registration route
+		// writes it.
 		AnswerRegisterController: {roots: typesOf(ControllerRegisterResponse{}), bodies: []any{ControllerRegisterResponse{
 			ClaimToken:       "legion-legion-controller",
 			Role:             claim.RoleController,
 			Generation:       2,
 			Secret:           "Q29udHJvbGxlZEJ5TGVnaW9u",
 			Replaces:         "ses_controller_before",
-			WatchedWorkflows: goldenWatchedWorkflows,
+			WatchedWorkflows: describedWatchedWorkflows,
 			RepositorySkills: goldenRepositorySkills,
 		}}},
 		// 204 and nothing after the headers. The four routes write the status themselves

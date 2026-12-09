@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -43,19 +41,20 @@ type ControllerSecretRequest struct {
 // controller's Oh My Pi registers with, the design-gate steps the project gates
 // (`gates.design`), in the order it gates them, which `legion controller start` tells the
 // controller so its take comment promises a design approval only where the deployment gates a
-// step, and the project's watched workflows (`projects.<KEY>.watched_workflows`), which it tells
-// the controller in the same prompt (watchedWorkflowsContract). Each list is empty for a
-// deployment that names none and is never absent: `legion controller start` refuses an answer
-// that omits the steps, which is a daemon from before contract 55, and one that omits the
-// workflows, which is a daemon from before watchedWorkflowsContract.
+// step, and the watched workflows, which this daemon answers as the empty list, since it sends
+// each failed run of the project's `watched_workflows` to its alert route itself
+// (watchedWorkflowsAlertRouteContract). Neither list is ever absent: `legion controller start`
+// refuses an answer that omits the steps, which is a daemon from before contract 55, and one that
+// omits the workflows, which is a daemon from before watchedWorkflowsContract.
 // `legion controller start` reads it; the plugin never does.
 type ControllerSecretResponse struct {
 	Secret string `json:"secret"`
 	// DesignGateSteps is the deployment's list, never nil, so a deployment that gates no step
 	// answers `[]` and only a daemon that does not know the field answers nothing at all.
 	DesignGateSteps []record.DesignStep `json:"designGateSteps"`
-	// WatchedWorkflows is the project's list, never nil, as DesignGateSteps is: a project that
-	// watches none answers `[]`.
+	// WatchedWorkflows is the empty list, never nil, whatever the project names: the daemon tells
+	// no controller a watched workflow (watchedWorkflowsAlertRouteContract), and the key stays
+	// because `legion controller start` refuses an answer without it.
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
 	// RoleProfile records the rebuilt catalog for clients of the existing controller-secret API.
 	RoleProfile string `json:"roleProfile,omitempty"`
@@ -96,30 +95,17 @@ type ControllerRepository struct {
 	Skills []RepositorySkillFile
 }
 
-// WatchedWorkflow is one entry of the project's `watched_workflows` (config.WatchedWorkflow) as
-// the controller's registration and the controller secret's answer carry it: the owner, the
-// repository and the workflow file, each as the configuration spells it, which is the spelling
-// Envoy names the run's topic with when it is GitHub's, and the trigger events whose completed runs
-// on that repository's default branch the controller hears, in the entry's order, never empty.
-// The controller's plugin subscribes one topic for each event
-// (`notifications.github.<owner>.<repo>.default_branch.workflow.<file>.completed.<event>`).
+// WatchedWorkflow is an entry of the `watchedWorkflows` the controller's registration and the
+// controller secret's answer declare (watchedWorkflowsContract): the owner, the repository and the
+// workflow file, each as the project's `watched_workflows` spells it, and the trigger events whose
+// completed runs on that repository's default branch count, in the entry's order, never empty.
+// This daemon writes none (watchedWorkflowsAlertRouteContract): the secret's list is empty and the
+// registration leaves the key out.
 type WatchedWorkflow struct {
 	Owner    string   `json:"owner"`
 	Repo     string   `json:"repo"`
 	Workflow string   `json:"workflow"`
 	Events   []string `json:"events"`
-}
-
-// WatchedWorkflowsOf is a project's watched workflows as the controller's answers carry them, in
-// the file's order, never nil: the empty list for a project that watches none.
-func WatchedWorkflowsOf(entries []config.WatchedWorkflow) []WatchedWorkflow {
-	watched := make([]WatchedWorkflow, 0, len(entries))
-	for _, entry := range entries {
-		watched = append(watched, WatchedWorkflow{
-			Owner: entry.Repository.Owner(), Repo: entry.Repository.Name(), Workflow: entry.File, Events: slices.Clone(entry.Events),
-		})
-	}
-	return watched
 }
 
 // ControllerCredentialRequest is `POST /legion/v1/controller/github-credential`'s body: the
@@ -178,9 +164,9 @@ type ControllerRename struct {
 // ControllerRegisterResponse is `POST /legion/v1/claims/register`'s answer to a session that
 // registered as the project's controller: the project's controller role token
 // (claim.ControllerToken), the role claim.RoleController, a generation, the secret its
-// controller grants authenticate with, the session it replaces, if any, the project's watched
-// workflows, and the daemon's own controller's repository skills. It has no tree and no issue; a
-// claim's registration is claim.RegisterResponse.
+// controller grants authenticate with, the session it replaces, if any, and the daemon's own
+// controller's repository skills. It has no tree and no issue; a claim's registration is
+// claim.RegisterResponse.
 type ControllerRegisterResponse struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	Role       claim.Role  `json:"role"`
@@ -194,9 +180,9 @@ type ControllerRegisterResponse struct {
 	// its Envoy role claim. Only the daemon's own controller has a claim that abandons a session
 	// (replacedSession); the operator's controller registers on no claim and is answered none.
 	Replaces string `json:"replaces,omitempty"`
-	// WatchedWorkflows is the list supplied through Options.WatchedWorkflows
-	// (watchedWorkflowsContract), absent when empty. The daemon leaves it empty because its
-	// intake routes failed workflow runs to its alert route, not to the controller.
+	// WatchedWorkflows remains an optional declared key for the frozen records from
+	// watchedWorkflowsContract onward. Both registration routes leave it unset because intake
+	// handles the alerts (watchedWorkflowsAlertRouteContract).
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows,omitempty"`
 	// RepositorySkills are the files of the skill directories of the project's default
 	// repository that the daemon read with the launch's repository role file, at the same commit
@@ -269,7 +255,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows,
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
@@ -417,9 +403,7 @@ func (s *server) controllerCapabilityCurrent(r *http.Request, secret string) (bo
 // whose plugin speaks another daemon API contract is refused here, naming both, and nothing is
 // recorded. The registration is issued a secret of its own, persisted by its hash before this
 // answers, which the session's controller grants authenticate with. It answers no `replaces`:
-// the operator's controller holds no claim, so no forget records a session it left behind. It
-// answers the project's watched workflows, as registerLaunchedController does, which the
-// session's plugin subscribes once its claim is done (watchedWorkflowsContract).
+// the operator's controller holds no claim, so no forget records a session it left behind.
 func (s *server) registerController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest) {
 	ctx := context.WithoutCancel(r.Context())
 	s.controllerMu.Lock()
@@ -456,11 +440,10 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	s.log.Info("api: controller registered", "claim", token, "generation", stored.Generation,
 		"session", req.SessionID, "agent", req.AgentID)
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
-		ClaimToken:       token,
-		Role:             claim.RoleController,
-		Generation:       stored.Generation,
-		Secret:           secret,
-		WatchedWorkflows: s.watchedWorkflows,
+		ClaimToken: token,
+		Role:       claim.RoleController,
+		Generation: stored.Generation,
+		Secret:     secret,
 	})
 }
 
@@ -516,7 +499,6 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 		Generation:       launch.Generation,
 		Secret:           secret,
 		Replaces:         replaced,
-		WatchedWorkflows: s.watchedWorkflows,
 		RepositorySkills: skills,
 	})
 }

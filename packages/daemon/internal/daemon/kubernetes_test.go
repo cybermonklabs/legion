@@ -23,7 +23,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1227,35 +1226,6 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	cfg.Projects[cfg.Project] = project
 	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
 		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
-// Watched workflows belong to intake's alert route, never to the controller launch.
-func TestSandboxOptionsGiveNoWatchedWorkflowsToTheController(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.WatchedWorkflows = []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v with no alert topic, want none", opts.ControllerWatchedWorkflows)
-	}
-	topic := lookup(map[string]string{alertline.TopicVariable: "projects/scratch-project/topics/alerts-to-slack"})
-	if opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, topic, quietLogger()); err != nil ||
-		len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v, %v with an alert topic, want none: the daemon alerts on the runs", opts.ControllerWatchedWorkflows, err)
-	}
-	project.WatchedWorkflows = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v with no entry, want none", opts.ControllerWatchedWorkflows)
 	}
 }
 

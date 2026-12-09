@@ -2463,11 +2463,10 @@ export const LegionReleaseRecordsResponse = z.object({
 
 export type LegionReleaseRecords = z.output<typeof LegionReleaseRecordsResponse>;
 
-/** One entry of the project's watched workflows (`api.WatchedWorkflow`, contract entry
- * 20261127193422): the owner, the repository and the workflow file as the project's
- * `legion.yaml` spells them, and the trigger events whose completed runs on that repository's
- * default branch count, never empty. The controller's secret answers them, which
- * `legion controller start` names in the controller's prompt. */
+/** An entry of the declared watched-workflow wire shape (`api.WatchedWorkflow`, contract entry
+ * 20261127193422): the configured owner, repository, workflow file and trigger events.
+ * The controller secret now answers an empty list and the registration omits the key
+ * (contract entry 20261209115026); the shape remains readable for answers that carry entries. */
 const legionWatchedWorkflow = z.object({
   owner: nonEmptyString,
   repo: nonEmptyString,
@@ -2492,9 +2491,9 @@ const legionRepositorySkillFile = z.object({
  * grants authenticate with. No tree, no issue. `replaces` (contract entry 20261125170509) is the session this
  * registration replaces, as on a claim's registration: the session names it as
  * `previous_session_id` in its Envoy role claim. `watchedWorkflows` (contract entry
- * 20261127193422) is the project's watched workflows, which the daemon still answers: the
- * plugin follows no watched workflow and reads none of the list, so each part of an entry is
- * optional, and an entry that lacks one does not refuse the registration. `repositorySkills`
+ * 20261127193422) stays optional, but this daemon omits it (contract entry 20261209115026).
+ * The plugin follows no watched workflow and reads none of the list, so each part of an entry
+ * is optional, and an entry that lacks one does not refuse the registration. `repositorySkills`
  * (contract entry 20261205222410) is the files of the default repository's skills the daemon read
  * with its own controller's repository role file, which the plugin writes where it offers the
  * session its skills; only the daemon's own controller is answered them, and absence reads as
@@ -2514,10 +2513,11 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
 /** `api.ControllerSecretResponse`, the body of `POST /legion/v1/controller/secret`: the controller
  * capability the operator's bearer bought, the design-gate steps the project gates
  * (`gates.design`), in the order it gates them, which `legion controller start` tells the
- * controller (contract 55), and the watched workflows an older daemon tells the controller in
- * the same prompt (contract entry 20261127193422). This daemon answers an empty workflow list
- * because it handles the alerts itself; neither list is ever absent. `repositoryRole` is the
- * text of `.legion/roles/controller.md` of the project's default repository, front matter included
+ * controller (contract 55), and `watchedWorkflows` (contract entry 20261127193422).
+ * The workflow list is always empty because the daemon handles the alerts itself (contract entry
+ * 20261209115026). The key remains required because `legion controller start` refuses its absence.
+ * `repositoryRole` is the text of `.legion/roles/controller.md` of the project's default
+ * repository, front matter included
  * (contract entry 20261205222410), and `repositorySkills` the files of that repository's skills at
  * the same commit; each is absent where there is none and on an older daemon, and reads as none.
  * The CLI reads them; the plugin never does. */

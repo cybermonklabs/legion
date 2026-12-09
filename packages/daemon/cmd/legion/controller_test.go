@@ -167,7 +167,6 @@ func newControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *control
 // directories its bundle holds beside the ones of the owners the fake says the App is installed on.
 type controllerDaemonOptions struct {
 	steps        []record.DesignStep
-	watched      []config.WatchedWorkflow
 	tokens       appauth.Source
 	repos        []ghrepo.Repository
 	renames      ghrepo.Renames
@@ -268,7 +267,7 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
-		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.controllerRepository,
 		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
 		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
@@ -1319,53 +1318,24 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 }
 
-// `legion controller start` names the project's watched workflow identities in the prompt it
-// composes, from the controller secret's answer. A
-// project that watches none gets no line. A daemon whose secret answers no `watchedWorkflows` at
-// all is one from before the list, and is refused before anything starts, never read as a
-// project that watches none: the controller would then hear nothing the project names.
-func TestControllerStartNamesTheWatchedWorkflows(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
-	for _, tc := range []struct {
-		name    string
-		watched []config.WatchedWorkflow
-	}{
-		{"two workflows", []config.WatchedWorkflow{
-			{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-			{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-		}},
-		{"no workflow", nil},
+// The empty watched-workflow list this daemon answers lets the command start, but an answer with
+// no list or a null list is refused before starting the controller.
+func TestControllerSecretWithoutTheWatchedWorkflowListIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`{"secret":"s","designGateSteps":[]}`,
+		`{"secret":"s","designGateSteps":[],"watchedWorkflows":null}`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), watched: tc.watched})
-			c := newControllerStart(t, d, controllerOptions{})
-			if code, _, errb := c.run(); code != 0 {
-				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-			}
-			prompt := c.systemPrompt()
-			for _, identity := range []string{"acme/widgets/x.yaml", "acme/widgets/y.yml"} {
-				if strings.Contains(prompt, identity) != (len(tc.watched) != 0) {
-					t.Errorf("controller prompt has the wrong presence of %s", identity)
-				}
-			}
-		})
-	}
-	t.Run("an answer without the list", func(t *testing.T) {
-		for _, body := range []string{
-			`{"secret":"s","designGateSteps":[]}`,
-			`{"secret":"s","designGateSteps":[],"watchedWorkflows":null}`,
-		} {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(body))
-			}))
-			_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
-			server.Close()
-			if want := "answered no watched workflows (watchedWorkflows); upgrade the daemon"; err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("fetchControllerSecret(%s) error = %v; want it to name %q", body, err, want)
-			}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
+		server.Close()
+		if err == nil {
+			t.Errorf("fetchControllerSecret(%s) accepted an absent or null watched-workflow list", body)
 		}
-	})
+	}
 }
 
 func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) {

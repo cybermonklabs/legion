@@ -183,8 +183,8 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 
 // A registration that carries no key a band moves is the same body at every contract, so
 // writeAnswer reads no claims to place its caller; one that carries `replaces`, a role's or the
-// controller's, or a controller's that carries the project's watched workflows or its default
-// repository's skills, is placed by its pod, as every answer a band moves is.
+// controller's, or a controller's that carries `watchedWorkflows` or its default repository's
+// skills, is placed by its pod, as every answer a band moves is.
 func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
 	for _, tc := range []struct {
 		id     AnswerID
@@ -195,7 +195,7 @@ func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
 		{AnswerRegister, claim.RegisterResponse{Replaces: "ses_first"}, true},
 		{AnswerRegisterController, ControllerRegisterResponse{}, false},
 		{AnswerRegisterController, ControllerRegisterResponse{Replaces: "ses_first"}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{WatchedWorkflows: WatchedWorkflowsOf(testWatchedWorkflows)}, true},
+		{AnswerRegisterController, ControllerRegisterResponse{WatchedWorkflows: describedWatchedWorkflows}, true},
 		{AnswerRegisterController, ControllerRegisterResponse{RepositorySkills: goldenRepositorySkills}, true},
 	} {
 		if got := placedByPod(tc.id, tc.body); got != tc.placed {

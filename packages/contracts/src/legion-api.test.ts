@@ -5304,12 +5304,10 @@ test("a claim's registration and the controller's name the session they replace,
   }
 });
 
-// Contract entry 20261127193422: the controller's registration names the project's watched
-// workflows, and an answer without the key, which a daemon before the entry writes, reads as
-// none. The controller follows no watched workflow and reads none of the list, so an entry that
-// lacks any of its four parts still registers. The secret's answer carries the same list for
-// `legion controller start` and always writes it.
-test("LegionControllerRegisterResponse reads watchedWorkflows, and an entry missing a part registers", () => {
+// Current registrations omit the workflow list and secret answers carry [], while the declared
+// schemas still accept lists from a daemon that supplies them. Registration entries are unused
+// by the plugin, so a missing part must not refuse the registration.
+test("controller workflow schemas read current empty answers and retained entry shapes", () => {
   const golden = fixture("register-controller.json") as Record<string, unknown>;
   const entry = {
     owner: "acme",
@@ -5317,10 +5315,12 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an entry miss
     workflow: "nightly.yaml",
     events: ["schedule", "workflow_dispatch"],
   };
-  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toEqual([entry]);
-
-  const { watchedWorkflows: _watched, ...before } = golden;
-  expect(LegionControllerRegisterResponse.parse(before).watchedWorkflows).toBeUndefined();
+  expect(golden).not.toHaveProperty("watchedWorkflows");
+  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toBeUndefined();
+  expect(
+    LegionControllerRegisterResponse.parse({ ...golden, watchedWorkflows: [entry] })
+      .watchedWorkflows
+  ).toEqual([entry]);
 
   for (const field of ["owner", "repo", "workflow", "events"] as const) {
     const { [field]: _dropped, ...partial } = entry;
@@ -5331,7 +5331,11 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an entry miss
   }
 
   const secret = fixture("controller-secret.json") as Record<string, unknown>;
-  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
+  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([]);
+  expect(
+    LegionControllerSecretResponse.parse({ ...secret, watchedWorkflows: [entry] })
+      .watchedWorkflows
+  ).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
 });
