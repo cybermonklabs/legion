@@ -449,9 +449,10 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         ...options,
         other,
         body.locator(ANSWER),
-        button(body, surface.changing ? "Save answer" : "Answer"),
-        // The split button's chevron, whose menu holds Ask back and Decline to answer;
-        // a change of a recorded answer is saved or cancelled alone.
+        // Every surface's ask offers options and none is picked, so its action asks back in one
+        // press; a change of a recorded answer is saved or cancelled alone.
+        button(body, surface.changing ? "Save answer" : "Ask back"),
+        // The split button's chevron, whose menu holds Decline to answer and the hand-on.
         button(body, surface.changing ? "Cancel" : "More actions"),
       ]);
 
