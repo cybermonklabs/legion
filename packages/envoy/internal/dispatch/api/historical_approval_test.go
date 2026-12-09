@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
@@ -271,4 +272,131 @@ func seedUnrelatedApprovalHistory(t testing.TB, database *store.Store, key strin
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Present reads keep each request's complete documents and turn for narrow and wide target sets,
+// whether the caller supplies document IDs or asks the approval gate to resolve them.
+func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "ACME")
+	database := world.served.deps.Store
+	issue := asOfIssue(t, world.handler, map[string]any{
+		"project": "ACME", "title": "Present approval membership", "spec": "# Spec\n\nReview this version.\n",
+	})
+	owner := "/api/v1/issues/" + issue.Key
+	verification := uploadDocument(t, world.handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	unrelated := uploadDocument(t, world.handler, owner, "notes.md", "# Notes\n\nNot requested.\n")
+	publishGatedSteps(t, world.handler, "ACME", []string{model.GatedStepCriteria})
+	plans := []struct {
+		name     string
+		database *store.Store
+	}{
+		{"custom", planCacheStore(t, database, "force_custom_plan", 1)},
+		{"generic", planCacheStore(t, database, "force_generic_plan", 1)},
+	}
+	missing := make([]string, 4096)
+	for i := range missing {
+		missing[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+	}
+	wide := func(ids ...string) []string {
+		return append(append([]string(nil), missing...), ids...)
+	}
+	request := func(both bool) model.Ask {
+		t.Helper()
+		ask := decodeBody[struct {
+			Ask model.Ask `json:"ask"`
+		}](t, asOfSessionWrite(t, world.handler, http.MethodPost,
+			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			map[string]any{"include_verification": both})).Ask
+		want := 1
+		if both {
+			want = 2
+		}
+		if ask.Approval == nil || len(ask.Approval.Documents) != want {
+			t.Fatalf("approval request = %#v, want %d documents", ask, want)
+		}
+		return ask
+	}
+	check := func(name string, ask model.Ask, turn string, documents []model.AskApprovalDocument, open bool) {
+		t.Helper()
+		world.settle(t)
+		for _, plan := range plans {
+			for _, targets := range []struct {
+				name, statement string
+				arguments       []string
+				matches         []string
+			}{
+				{"nil", openApprovalAsksStatement, nil, nil},
+				{"empty", openApprovalAsksStatement, []string{}, nil},
+				{"unrelated", openApprovalAsksStatement, []string{unrelated.Artifact.ID}, nil},
+				{"missing", openApprovalAsksStatement, missing[:1], nil},
+				{"wide missing", openApprovalAsksStatement, missing, nil},
+				{"primary", openApprovalAsksStatement, []string{issue.PrimaryArtifactID}, []string{issue.PrimaryArtifactID}},
+				{"secondary", openApprovalAsksStatement, []string{verification.Artifact.ID}, []string{verification.Artifact.ID}},
+				{"both repeated", openApprovalAsksStatement,
+					[]string{verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID, issue.PrimaryArtifactID},
+					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
+				{"wide secondary repeated", openApprovalAsksStatement,
+					wide(verification.Artifact.ID, verification.Artifact.ID), []string{verification.Artifact.ID}},
+				{"wide both repeated", openApprovalAsksStatement,
+					wide(verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID),
+					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
+				{"gate secondary", gateOpenAsksStatement, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
+				{"gate missing", gateOpenAsksStatement, []string{"ACME-999999"}, nil},
+			} {
+				want := map[string]openApprovalRequest{}
+				if open {
+					for _, id := range targets.matches {
+						for _, document := range documents {
+							if document.ArtifactID == id {
+								expected := openApprovalRequest{id: ask.ID, author: ask.Author, waitingOn: turn}
+								if len(documents) > 1 {
+									expected.documents = documents
+								}
+								want[id] = expected
+							}
+						}
+					}
+				}
+				got := historicalApprovalRequests(t, plan.database, targets.statement, targets.arguments)
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s / %s / %s: requests = %#v, want %#v", name, plan.name, targets.name, got, want)
+				}
+			}
+		}
+	}
+
+	opened := request(false)
+	check("one document", opened, "human", opened.Approval.Documents, true)
+	// A request that waits on the human takes no new document (APPROVAL_WAITS_ON_HUMAN): a new
+	// spec version hands the turn to the agent, which may then add the verification document.
+	uploadDocument(t, world.handler, owner, "spec.md", "# Spec\n\nReview the second version.\n")
+	check("spec version moved", opened, "agent", opened.Approval.Documents, true)
+	expanded := request(true)
+	if expanded.ID != opened.ID {
+		t.Fatalf("expanded request = %s, want original %s", expanded.ID, opened.ID)
+	}
+	check("two documents", expanded, "human", expanded.Approval.Documents, true)
+	moved := uploadDocument(t, world.handler, owner, "verification.md", "# Verification\n\nTwo.\n")
+	documents := append([]model.AskApprovalDocument(nil), expanded.Approval.Documents...)
+	documents[1].Version = moved.Version.Number
+	check("secondary version moved", expanded, "agent", documents, true)
+	handedBack := request(true)
+	check("version handback", handedBack, "human", handedBack.Approval.Documents, true)
+	asOfWrite(t, world.handler, http.MethodPost, owner+"/comments", map[string]any{
+		"body": "Please check the rollback too.", "ask_id": opened.ID,
+	}, "alice")
+	check("human reply", handedBack, "agent", handedBack.Approval.Documents, true)
+	handedBack = request(true)
+	check("reply handback", handedBack, "human", handedBack.Approval.Documents, true)
+	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+opened.ID+"/answer",
+		map[string]any{
+			"selected": []string{"Request changes"}, "text": "Include the rollback.",
+			"expected_edited_at": handedBack.EditedAt,
+		}, "alice")
+	check("answered", handedBack, "", handedBack.Approval.Documents, false)
+	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, opened.ID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reopen only the request row: affected=%d error=%v", tag.RowsAffected(), err)
+	}
+	check("row open but node answered", handedBack, "", handedBack.Approval.Documents, false)
 }

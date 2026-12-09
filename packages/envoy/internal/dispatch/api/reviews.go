@@ -129,10 +129,6 @@ const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReview
 const openApprovalAsksSelect = `
 		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression
 
-const openApprovalAsksHead = openApprovalAsksSelect + `
-		from asks a` + lastReplyJoin + `
-		cross join lateral jsonb_array_elements(`
-
 // openApprovalAsksStatement reads the open approval requests naming any document in $1, with the
 // turn waitingOnExpression gives each; scanOpenApprovalRequests reads its rows. One row per
 // document of each open request naming one of these documents, so a request that covers a spec
@@ -142,11 +138,29 @@ const openApprovalAsksHead = openApprovalAsksSelect + `
 // node from graphstore.CurrentTupleRead.
 var openApprovalAsksStatement = openApprovalAsksFor(`$1::text[]`)
 
+// openApprovalAsksFor is openApprovalAsksStatement over ids, an SQL array of document ids: $1, or
+// the documents of the gate's issues (gateOpenAsksStatement). It picks the pairs first: each open
+// approval request and each document it names in ids, read from the request's row alone in a
+// derived table that offset 0 fences, so the node's read of the open state (askOpenOf) and the
+// newest reply (lastReplyJoin) run for the matches only, never for every open request. The row's
+// kind and state keep the pick on the indexes of open approval requests; the table answers the
+// request's whole row (a.*) and the document under the names openApprovalAsksSelect,
+// waitingOnExpression, lastReplyJoin and askOpenOf read. A document is compared with = any(ids),
+// not looked up with ?| in the GIN index of the documents' ids: a generic plan, which cannot see
+// the array's length, reads that index and probes it once for every id. With = any, a target id
+// named twice repeats no row, where a join on the ids' unnest would. PostgreSQL hashes a constant
+// array; against a parameter it searches the array once for each document the open requests name.
 func openApprovalAsksFor(ids string) string {
-	return openApprovalAsksHead + `a.approval -> 'documents') document
-		where a.kind = 'approval' and ` + askOpenOf("a") + `
-		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| ` + ids + `
-		  and document ->> 'artifact_id' = any(` + ids + `)
+	return openApprovalAsksSelect + `
+		from (
+			select a.*, named.document
+			from asks a
+			cross join lateral jsonb_array_elements(a.approval -> 'documents') named(document)
+			where a.kind = 'approval' and a.state = '` + asks.StateOpen + `'
+			  and named.document ->> 'artifact_id' = any(` + ids + `)
+			offset 0
+		) a` + lastReplyJoin + `
+		where ` + askOpenOf("a") + `
 	`
 }
 
