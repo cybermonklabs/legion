@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "runtime",
     srcs = [
+        "acts_as.go",
         "backend.go",
         "conn.go",
         "drift.go",
@@ -27,6 +28,7 @@ go_library(
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/wait",
     ],
 )
 
