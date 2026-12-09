@@ -35,7 +35,7 @@ on:
         required: false
         default: ""
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report reads on a merge group (.github/actions/ci-ok-report); empty for every other caller
+        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report (.github/actions/ci-ok-report) and its image target's Bazel steps (its bazel_units output) read on a merge group; empty for every other caller
         type: string
         required: false
         default: ""
@@ -84,6 +84,12 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
       BUILT_SHA: ${{ github.sha }}
+      # ci.yaml's worker-image job: its one unit, which only that call runs (release.yaml's calls
+      # pass no ci-ok-changes, so no unit of theirs is listed).
+      BAZEL_UNIT: worker-image/worker-image
+      BAZEL_TARGETS: >-
+        //packages/daemon:worker_image
+        //.github/ci/jobs:worker-image_steps
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -225,6 +231,28 @@ jobs:
             echo
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-builds-its-image-target-with-bazel-after-the-build
+      - name: Set up Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: worker-image
+      - name: Build the image target with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        uses: ./.github/actions/bazel-test
+        env:
+          LEGION_REVISION: ${{ steps.meta.outputs.built_sha }}
+          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
+        with:
+          job: worker-image
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: worker-image
+          flags: >-
+            --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
+            --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run

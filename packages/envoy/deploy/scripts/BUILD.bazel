@@ -3,7 +3,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 # The deploy scripts' harnesses that envoy-go-checks runs, each
 # a harness_test that holds this directory's scripts (:files) and the compose files its lines
-# name. They are targets because envoy-go-checks runs them.
+# name. Their names end _test.sh, not .test.sh, so bazel/test-inventory.sh does not count them;
+# they are targets because envoy-go-checks runs them.
 
 # The scripts of this directory, which the harnesses here source and run: every file but the two
 # harnesses (compose-2.12.2_test.sh is the library both source, and the job's pull step too).
@@ -19,7 +20,7 @@ filegroup(
     ),
 )
 
-# Job envoy-go-checks: autodeploy.sh's rollback and
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): autodeploy.sh's rollback and
 # credential cases (fakes docker/jj/curl and a libpq client; the runner's Compose plugin resolves
 # the compose file; no Postgres): harness.sh runs each group that --groups prints, over two
 # shards. The real docker CLI and its Compose plugin resolve the compose file, and the
@@ -44,7 +45,7 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks: up-dispatch.sh's identity check
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): up-dispatch.sh's identity check
 # (fakes docker but for the runner's docker compose, which resolves the compose file): no-sandbox,
 # requires-network, as above.
 harness_test(
@@ -71,3 +72,15 @@ exports_files(
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
+
+# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
+# of //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "compose-2.12.2_test.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
