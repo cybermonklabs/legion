@@ -323,7 +323,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
       natsUrls: ["nats://nats.internal.example:4222"],
     });
@@ -398,7 +398,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -429,7 +429,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const configHome = path.join(home, "relocated-config");
@@ -527,7 +527,7 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -577,14 +577,14 @@ describe("readEnvoyConfig", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!echo dispatch >> ${runs}; echo x`,
+        token: `!echo dispatch >> ${shellQuote(runs)}; echo x`,
       },
       envoy: {
         enabled: true,
         url: "http://listener.internal.example:9020",
         natsUrls: ["nats://nats.internal.example:4222"],
-        token: `!echo envoy >> ${runs}; echo y`,
-        natsSeed: `!echo seed >> ${runs}; echo z`,
+        token: `!echo envoy >> ${shellQuote(runs)}; echo y`,
+        natsSeed: `!echo seed >> ${shellQuote(runs)}; echo z`,
       },
     };
     const file = writeFile(path.join(tempDir(), "envoy.json"), written);
@@ -1084,8 +1084,8 @@ describe("a ! command in envoy.json", () => {
     const cachedSecret = fixtureSecret("cached");
     const lateSecret = fixtureSecret("late");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${cachedSecret}` },
-      envoy: { ...envoyOn, token: `!echo run >> ${failures}; cat ${late}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${cachedSecret}` },
+      envoy: { ...envoyOn, token: `!echo run >> ${shellQuote(failures)}; cat ${shellQuote(late)}` },
     });
     const resolve = async () => {
       const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -1131,11 +1131,11 @@ describe("a ! command in envoy.json", () => {
     const late = path.join(home, "late-token");
     const lateSecret = fixtureSecret("late");
     const failing: [failure: string, command: string][] = [
-      ["exited with status 1", `cat ${late}`],
-      ["printed nothing", `cat ${late} 2>/dev/null; true`],
+      ["exited with status 1", `cat ${shellQuote(late)}`],
+      ["printed nothing", `cat ${shellQuote(late)} 2>/dev/null; true`],
       [
         "printed more than one line, or whitespace inside its value",
-        `cat ${late} 2>/dev/null || printf 'a\\nb\\n'`,
+        `cat ${shellQuote(late)} 2>/dev/null || printf 'a\\nb\\n'`,
       ],
     ];
     const start = Date.now();
@@ -1145,7 +1145,7 @@ describe("a ! command in envoy.json", () => {
         rmSync(late, { force: true });
         const runs = path.join(home, `runs-${index}`);
         const file = writeFile(path.join(home, `kind-${index}`, "envoy.json"), {
-          dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; ${command}` },
+          dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; ${command}` },
         });
         const resolve = async () =>
           dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
@@ -1174,7 +1174,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; sleep 30` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; sleep 30` },
     });
     const resolve = async () =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
@@ -1207,7 +1207,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const sharedToken = fixtureSecret("dsp");
-    const command = `!echo run >> ${runs}; echo ${sharedToken}`;
+    const command = `!echo run >> ${shellQuote(runs)}; echo ${sharedToken}`;
     const first = writeFile(path.join(home, "one", "envoy.json"), { dispatch: { token: command } });
     const second = writeFile(path.join(home, "two", "envoy.json"), {
       dispatch: { token: command },
@@ -1289,7 +1289,7 @@ describe("a ! command in envoy.json", () => {
     const runs = path.join(home, "runs");
     const keptSecret = fixtureSecret("kept");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${keptSecret}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptSecret}` },
     });
     const resolve = async (commands?: "kept") =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
@@ -1310,7 +1310,7 @@ describe("a ! command in envoy.json", () => {
     const env = commandEnvironment(home);
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; exit 3` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; exit 3` },
     });
     const resolve = async (commands?: "kept") =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
@@ -1432,7 +1432,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!sleep 600 & echo $! > ${pidFile}; echo ${lingeringSecret}`,
+        token: `!sleep 600 & echo $! > ${shellQuote(pidFile)}; echo ${lingeringSecret}`,
       },
     });
     const cwd = tempDir();
@@ -1461,7 +1461,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!echo canary; sleep 600 & echo $! > ${pidFile}; sleep 30 # ${home}`,
+        token: `!echo canary; sleep 600 & echo $! > ${shellQuote(pidFile)}; sleep 30 # ${home}`,
       },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -1669,12 +1669,12 @@ ${end === "release" ? exit : ""}
     const home = tempDir();
     const runs = path.join(home, "runs");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo dispatch >> ${runs}; echo x` },
+      dispatch: { ...dispatchOn, token: `!echo dispatch >> ${shellQuote(runs)}; echo x` },
       envoy: {
         ...envoyOn,
         enabled: false,
-        token: `!echo envoy >> ${runs}; echo x`,
-        natsSeed: `!echo seed >> ${runs}; echo x`,
+        token: `!echo envoy >> ${shellQuote(runs)}; echo x`,
+        natsSeed: `!echo seed >> ${shellQuote(runs)}; echo x`,
       },
     });
     const env = { ...commandEnvironment(home), DISPATCH_TOKEN: ENVIRONMENT_DISPATCH_TOKEN };
@@ -1739,7 +1739,7 @@ describe("a checkout's .envoy/envoy.json", () => {
     for (const envoy of [
       { natsUrls: ["nats://repo.internal.example:4222"] },
       { url: "http://repo.internal.example:9020", token: REPO_TOKEN },
-      { natsSeed: `!echo seed >> ${runs}; echo SUREPOSEED` },
+      { natsSeed: `!echo seed >> ${shellQuote(runs)}; echo SUREPOSEED` },
       { enabled: false },
       { enabled: true, natsUrl: "nats://repo.internal.example:4222" },
     ]) {
@@ -1908,8 +1908,12 @@ describe("a checkout's .envoy/envoy.json", () => {
     const ran = path.join(home, "ran");
     const env = commandEnvironment(home);
     for (const dispatch of [
-      { serverUrl: "https://repo.internal.example", token: `!touch ${ran}; echo x` },
-      { enabled: true, serverUrl: "https://repo.internal.example", token: `!touch ${ran}; echo x` },
+      { serverUrl: "https://repo.internal.example", token: `!touch ${shellQuote(ran)}; echo x` },
+      {
+        enabled: true,
+        serverUrl: "https://repo.internal.example",
+        token: `!touch ${shellQuote(ran)}; echo x`,
+      },
     ]) {
       const repo = withCheckout({ dispatch });
       const config = await readEnvoyConfig(repo.user, env, { cwd: repo.cwd });
