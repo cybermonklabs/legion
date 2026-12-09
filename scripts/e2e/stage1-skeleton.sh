@@ -5,13 +5,15 @@
 # by the password, and opens its store behind a proxy that resets its first two connections, by
 # trying again 1 s and then 2 s later. A second `legion start` of its project on the same
 # database, while it serves, waits on the project's hold and does not serve, and boots once the
-# first daemon has stopped, which frees the hold. Every step is fatal — no `|| true` outside the
-# cleanup a trap must never fail on — and the run leaves no container, no daemon, no proxy, and
-# nothing in the real state home.
+# first daemon has stopped, which frees the hold. Every daemon's store is one database the run
+# creates for itself on the Postgres it is given and drops at its end, so the database that
+# Postgres's DSN names keeps nothing of the run's. Every step is fatal — no `|| true` outside the
+# cleanup a trap must never fail on — and the run leaves no container, no database, no daemon, no
+# proxy, and nothing in the real state home.
 #
-# Everything it takes is this run's own: its work directory, its container name, its project keys
-# and its ports. Two runs on one box (a CI job and a devbox session, or two sessions) do not
-# collide, and neither reports the other as a leftover.
+# Everything it takes is this run's own: its work directory, its container name, its database, its
+# project keys and its ports. Two runs on one box (a CI job and a devbox session, or two sessions)
+# do not collide, and neither reports the other as a leftover.
 #
 # The daemon supervises its agents under tmux, so it refuses to start without what a launch
 # needs: tmux on PATH, an operator token file for the spawn surface, and an OMP to run, which its
@@ -38,23 +40,43 @@ proxy_port=
 second_port=
 ok=
 container=legion-e2e-pg-$$
+# The run's own database, named where the DSN is read (below), and database_created, which only a
+# `create database` that succeeded sets: the drop reads it, so it never names a database the run
+# did not make.
+database=
+database_created=
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e.XXXXXXXX")
 # lib/rig.sh's process helpers log each service to $evidence/logs/<name>.log.
 evidence=$work
 timeout_hook=
 mkdir -p "$work/logs"
-# cleanup never returns non-zero: a trap that fails under set -e would mask the real status. The
-# work directory survives a failure — its state documents, refusal log and the logs of the
-# daemons, the proxy and the keepers are the evidence, and each log that holds anything is
-# printed — and goes when the run passed.
+# cleanup never returns non-zero: a trap that fails under set -e would mask the real status. It
+# stops each daemon and keeper that may still run with stop_pid (lib/process-tree.sh), held to the
+# start start_process recorded, so a pid the kernel has given another process since gets no
+# signal, and the proxy, which the run starts with `&` rather than start_process and so has no
+# recorded start, with a SIGTERM, and then waits for each, so none of them still holds a
+# connection to the run's database when the trap drops it. The trap drops it only when the run
+# created it and its last step has not dropped it yet; a drop that fails here is named, to be done
+# by hand, and the run's own status stands. The work directory survives a failure — its state
+# documents, refusal log and the logs of the daemons, the proxy and the keepers are the evidence,
+# and each log that holds anything is printed — and goes when the run passed.
 cleanup() {
-  local log
-  if [ -n "${pid:-}" ]; then kill -TERM "$pid" 2>/dev/null || true; fi
+  local log process
+  local -a processes
+  set +e
+  processes=("${pid:-}" "${second_daemon_pid:-}" "${daemon_keeper_pid:-}" "${retry_keeper_pid:-}" \
+    "${second_keeper_pid:-}")
+  for process in "${processes[@]}"; do
+    [ -z "$process" ] || stop_pid "$process"
+  done
   if [ -n "${proxy_pid:-}" ]; then kill -TERM "$proxy_pid" 2>/dev/null || true; fi
-  if [ -n "${daemon_keeper_pid:-}" ]; then kill -TERM "$daemon_keeper_pid" 2>/dev/null || true; fi
-  if [ -n "${retry_keeper_pid:-}" ]; then kill -TERM "$retry_keeper_pid" 2>/dev/null || true; fi
-  if [ -n "${second_daemon_pid:-}" ]; then kill -TERM "$second_daemon_pid" 2>/dev/null || true; fi
-  if [ -n "${second_keeper_pid:-}" ]; then kill -TERM "$second_keeper_pid" 2>/dev/null || true; fi
+  for process in "${processes[@]}" "${proxy_pid:-}"; do
+    [ -z "$process" ] || wait "$process" 2>/dev/null || true
+  done
+  if [ -n "${database_created:-}" ]; then
+    psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" \
+      >/dev/null || echo "could not drop database $database; drop it by hand" >&2
+  fi
   docker rm -f -v "$container" >/dev/null 2>&1 || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work"
@@ -183,6 +205,10 @@ command -v tmux >/dev/null || {
   echo "tmux is required: the Go daemon supervises under tmux and refuses to start without it"
   exit 1
 }
+# The run creates its database and drops it with psql (lib/loopback-dsn.sh's psql_env), on a
+# Postgres the caller gives and in the devbox's container alike.
+command -v psql >/dev/null ||
+  fail "psql is required: the run creates a database of its own on the Postgres it is given, and drops it"
 export XDG_STATE_HOME="$work/xdg" # the registry lands here, never in the devbox's real one
 # daemon_boot counts per project; a fresh key makes boots==1 true on any store. The key, and the
 # proxied daemon's key, which is this one with R after it, are each a Dispatch project key of at
@@ -218,30 +244,65 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   LEGION_E2E_PG_DSN="postgres://legion:legion@127.0.0.1:$pgport/legion"
 fi
 
-# The Postgres both paths name, read once from the DSN with urllib.parse, so no step reads
-# $pgport, which CI never sets (its service is localhost:5432, ci-job-daemon-go.yaml). The host
-# comes back twice: bare, for the proxy's socket.create_connection (step 2), and in the address,
-# host:port, that step 1's DSN writes and its grep reads, with a host that holds a colon in
-# brackets, since urlsplit's hostname drops an IPv6 host's brackets and the daemon's refusal names
-# the host as net.JoinHostPort writes it (internal/store's target). The user, the password and the
-# database come back percent-encoded, as a DSN spells them, for the two steps that write a DSN of
-# their own. The DSN reaches python3 in its environment, never in its arguments, which
-# /proc/<pid>/cmdline shows.
-pg=$(DSN=$LEGION_E2E_PG_DSN python3 -c '
-import os, sys, urllib.parse as p
-dsn = p.urlsplit(os.environ["DSN"])
-parts = [p.quote(p.unquote(part or ""), safe="") for part in (dsn.username, dsn.password, dsn.path[1:])]
-if not dsn.hostname or not all(parts):
-    sys.exit("LEGION_E2E_PG_DSN must name a host, a user, a password and a database: steps 1 and 2 write DSNs of them")
-port = dsn.port or 5432
-address = f"[{dsn.hostname}]:{port}" if ":" in dsn.hostname else f"{dsn.hostname}:{port}"
-print(dsn.hostname, port, address, *parts, sep="\n")')
-{ read -r pg_host; read -r pg_port; read -r pg_address; read -r pg_user; read -r pg_password; read -r pg_database; } <<<"$pg"
-# The two logins steps 1 and 2 write into a DSN, the server's own and one with a wrong password.
-# Each is a variable of its own because the pre-push leak guard refuses a line that writes a URL
-# with a password in its userinfo, a test's included.
-pg_login="$pg_user:$pg_password"
-wrong_login="$pg_user:hunter2"
+# The run's own database holds every daemon's store: the wrong password's (step 1), the proxied
+# daemon's (step 2), the daemon's and its restart's (step 3) and the project's second daemon's
+# (step 4). The database the DSN names is only where the run's psql connects to create and drop
+# the run's, and the run writes nothing else there, so a Postgres the caller gives keeps no table
+# of the run's.
+# run_database_url_env (lib/loopback-dsn.sh) reads the DSN with libpq: it refuses a server that is
+# not this machine's, and answers the keyword/value connection string libpq reads as the DSN with
+# the run's database as its one dbname, so a `?dbname=` the DSN carries names nothing the run
+# writes. psql reads PGHOSTADDR, and PGSERVICE with PGSERVICEFILE name an entry that can set
+# hostaddr, so the three go before the first connection (require_loopback_dsn there says why).
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+database=legion_e2e_stage1_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+database_url=''
+# Each line from here to the `set -x` below expands a connection string that carries the DSN's
+# password, so xtrace is off for them and put back as it was after them: a run under `bash -x`
+# traces no part of one.
+case $- in *x*) dsn_traced=1 ;; *) dsn_traced=0 ;; esac
+set +x
+run_database_url_env database_url LEGION_E2E_PG_DSN "$database" "the run creates and drops a database there" ||
+  fail "$database_url"
+# Steps 1 and 2 write connection strings of their own, and each is that string as libpq reads it
+# (lib/loopback-dsn.py's host_and_keywords and connection_string, the functions the rewrite ran):
+# step 1's with a wrong password, and step 2's with sslmode=disable (step 2 says why) and without
+# the host and the port, for the proxy's to take their place. The host and the port come back for
+# the proxy's socket.create_connection, and so does the address, host:port, that step 1's grep
+# reads, with a host that holds a colon in brackets, as net.JoinHostPort writes the host the
+# daemon's refusal names (internal/store's target). A DSN that names no port means PGPORT, else
+# 5432, there as it does to psql and to each daemon. The string reaches python3 in its environment,
+# never in its arguments, which /proc/<pid>/cmdline shows, and -B writes no bytecode beside the
+# module.
+pg=$(DSN=$database_url python3 -B - "$root/scripts/e2e/lib/loopback-dsn.py" <<'EOF'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("loopback_dsn", sys.argv[1])
+loopback = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(loopback)
+host, read = loopback.host_and_keywords(os.environ["DSN"], "the run creates and drops a database there")
+if not read.get("user") or not read.get("password"):
+    sys.exit("LEGION_E2E_PG_DSN must name a user and a password, as libpq reads it: every daemon runs"
+             " under the run's own HOME, so no passfile reaches it")
+port = read.get("port") or os.environ.get("PGPORT") or "5432"
+proxied = {key: value for key, value in read.items() if key not in ("host", "port")}
+print(host, port, f"[{host}]:{port}" if ":" in host else f"{host}:{port}",
+      loopback.connection_string(dict(read, password="hunter2")),
+      loopback.connection_string(dict(proxied, sslmode="disable")), sep="\n")
+EOF
+)
+{ read -r pg_host; read -r pg_port; read -r pg_address; read -r wrong_dsn; read -r proxied_dsn; } <<<"$pg"
+# Each string holds spaces and single quotes, so each configuration takes it as a single-quoted
+# YAML scalar, in which a single quote is written twice.
+daemon_dsn=${database_url//\'/\'\'}
+wrong_dsn=${wrong_dsn//\'/\'\'}
+proxied_dsn=${proxied_dsn//\'/\'\'}
+((dsn_traced == 0)) || set -x
+
+# The create comes after every read of the DSN above, so a DSN they refuse leaves no database
+# behind.
+psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
+  fail "could not create database $database in LEGION_E2E_PG_DSN"
+database_created=1
 
 # The operator bearer, as the 0600 file operator_token_file names, and the OMP the daemon resolves
 # at boot (LEGION_OMP_PATH): a stub that answers the plugin gate's load probe (`omp models
@@ -304,7 +365,7 @@ pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$PATH")
 cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port
-postgres_dsn: $LEGION_E2E_PG_DSN
+postgres_dsn: '$daemon_dsn'
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
@@ -332,10 +393,13 @@ EOF
 
 # 1. refuses a wrong password at once, naming the host and never the password. Both paths' servers
 #    check passwords, so the answer is 28P01, which the start never tries again: only a connection
-#    error is (step 2). The DSN carries its own wrong password so both halves of that assertion
-#    mean something wherever this runs.
-sed "s#^postgres_dsn: .*#postgres_dsn: postgres://$wrong_login@$pg_address/$pg_database#" \
-  "$work/legion.yaml" >"$work/bad.yaml"
+#    error is (step 2). Its connection string is the daemons' with a wrong password of its own, so
+#    both halves of that assertion mean something wherever this runs. The postgres_dsn line that
+#    carries it comes from a here-document, so it reaches no command's arguments.
+sed '/^postgres_dsn: /d' "$work/legion.yaml" >"$work/bad.yaml"
+cat >>"$work/bad.yaml" <<EOF
+postgres_dsn: '$wrong_dsn'
+EOF
 if "${pane_home[@]}" "$work/legion" start --config "$work/bad.yaml" 2>"$work/refusal.log"; then
   echo "expected refusal"
   exit 1
@@ -355,10 +419,11 @@ grep -q 'hunter2' "$work/refusal.log" && {
 #    trying again 1 s and then 2 s later (c-boot-db-retry case 2). A daemon of its own (its
 #    project key, legion.yaml, state directory and port, so step 3's count of boots for $project
 #    stays 1) reaches that Postgres through a proxy on 127.0.0.1 that resets its first two
-#    connections (SO_LINGER 0) and forwards every one after them. Its DSN sets sslmode=disable:
-#    under pgx's default, prefer, one attempt can open a TLS connection and then a plain one, which
-#    would spend both resets on the first attempt. The proxy writes its port through a rename, as
-#    lib/held-port.py does, logs what it does with each connection, and exits 0 on SIGTERM.
+#    connections (SO_LINGER 0) and forwards every one after them. Its connection string is the
+#    daemons', with the proxy's host and port and sslmode=disable: under pgx's default, prefer, one
+#    attempt can open a TLS connection and then a plain one, which would spend both resets on the
+#    first attempt. The proxy writes its port through a rename, as lib/held-port.py does, logs what
+#    it does with each connection, and exits 0 on SIGTERM.
 keep_port retry_keeper retry_port
 python3 - "$pg_host" "$pg_port" "$work/proxy.port" <<'EOF' >>"$work/logs/proxy.log" 2>&1 &
 import itertools, os, signal, socket, struct, sys, threading
@@ -405,12 +470,15 @@ proxy_pid=$!
 read_port_file "$work/proxy.port" "$proxy_pid" proxy_port ||
   fail "the proxy exited or held no port within ${port_file_seconds}s; see $work/logs/proxy.log"
 mkdir -p "$work/retry-state"
-# sed takes its script on stdin, so the password in the DSN reaches no command's arguments.
+# The postgres_dsn line, which carries the password, comes from a here-document, as step 1's does.
 sed -f /dev/stdin "$work/legion.yaml" >"$work/retry.yaml" <<EOF
 s#^project: .*#project: ${project}R#
 s#^port: .*#port: $retry_port#
-s#^postgres_dsn: .*#postgres_dsn: postgres://$pg_login@127.0.0.1:$proxy_port/$pg_database?sslmode=disable#
+/^postgres_dsn: /d
 s#^state_dir: .*#state_dir: $work/retry-state#
+EOF
+cat >>"$work/retry.yaml" <<EOF
+postgres_dsn: '$proxied_dsn host=127.0.0.1 port=$proxy_port'
 EOF
 start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/retry.yaml"
 pid=$retry_daemon_pid
@@ -487,13 +555,15 @@ jq -e '(.capabilities | length) == 22
 # its authority shown as the mark of a URL with credentials (nothing of a userinfo's authority is
 # printed, its host included), and none of what the fixture planted as a credential, a credential
 # file or an App key — the App rides as its id and installations alone, and nothing anywhere in the
-# document reads as a PEM, a DSN, the planted password or a `user:password@` of any URL.
+# document reads as a PEM, a DSN of either form (a postgres:// URL, or keyword/value pairs with a
+# password=, the form of this daemon's postgres_dsn), the planted password or a `user:password@`
+# of any URL.
 jq -e '.settings.review_round_cap == 5
   and .settings.worker_boot_timeout_seconds == 120
   and .settings.runtime.name == "tmux"
   and .settings.envoy_url == "http://[a URL with credentials]"
   and ((.settings | has("postgres_dsn") or has("operator_token_file")) | not)
-  and ([.. | strings | select(test("BEGIN|PRIVATE KEY|postgres://|fixture-envoy-password|://[^/@ ]+:[^/@ ]+@"))] | length) == 0
+  and ([.. | strings | select(test("BEGIN|PRIVATE KEY|postgres://|password=|fixture-envoy-password|://[^/@ ]+:[^/@ ]+@"))] | length) == 0
   and (.settings.github_apps.implement | keys) == ["app_id", "installations"]' \
   "$work/state1.json" || {
   echo "the state does not carry the resolved settings with the fixture's review_round_cap, the masked envoy_url and no credential, credential file or App key"
@@ -625,5 +695,11 @@ kill -TERM "$second_keeper_pid"
 wait "$second_keeper_pid"
 second_keeper_pid=
 
+# 5. drops the run's database, to which nothing of the run's connects any more: every daemon was
+#    stopped and waited for (stop_daemon), and so was the proxy. A run that passes leaves none, and
+#    a drop that fails fails the run, whose cleanup tries it once more.
+psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database \"$database\" with (force)" \
+  >/dev/null || fail "could not drop the run's database $database in LEGION_E2E_PG_DSN"
+database_created=
 ok=1
 echo "stage 1 e2e: PASS"

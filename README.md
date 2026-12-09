@@ -201,8 +201,8 @@ and the vet out too, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.
-The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
-Give each run its own database.
+`stage1-skeleton.sh` creates and drops a database of its own on the server `LEGION_E2E_PG_DSN`
+names, and writes nothing to the database that DSN names.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
