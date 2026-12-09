@@ -181,6 +181,10 @@ case \$route in
     refused=\$(wc -l < "$work/refused-list-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-list")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-list-calls"
+      if [ "\$(cat "$work/stage/partial-list-stdout")" = true ]; then
+        answer "\$(cat "$work/stage/list")"
+        echo "HTTP 502 after partial workflow-run stdout" >&2
+      fi
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
     fi
@@ -252,6 +256,7 @@ drive() {
   case $list in /*) ;; *) list="$fixtures/$list" ;; esac
   printf '%s\n' "$list" > "$work/stage/list"
   echo "${REFUSE_LIST_READS:-0}" > "$work/stage/refuse-list"
+  echo "${PARTIAL_LIST_STDOUT:-false}" > "$work/stage/partial-list-stdout"
   echo "${REFUSE_READS:-0}" > "$work/stage/refuse"
   echo "${REFUSE_JOBS_READS:-0}" > "$work/stage/refuse-jobs"
   : > "$work/list-calls"
@@ -323,6 +328,20 @@ check "exits 1" "$(is "$status" 1)"
 check "names the list of SHA's runs it could not read" "$(error_names worker-image.yaml "$head_sha")"
 check "dispatches nothing, since a build of SHA may already run" "$(is "$(count dispatch-calls)" 0)"
 check "reads no run" "$(is "$(count run-calls)" 0)"
+
+echo "case: partial stdout followed by a transport error neither reuses nor dispatches"
+for list in runs-list-success.json runs-list-none.json; do
+  PARTIAL_LIST_STDOUT=true REFUSE_LIST_READS=3 RUNS_LIST=$list \
+    drive feature/partial "$head_sha" accepted run-success.json
+  check "$list exits 1" "$(is "$status" 1)"
+  check "$list keeps the transport cause" "$(contains "$out" 'HTTP 502 after partial workflow-run stdout')"
+  check "$list names the refused history" "$(error_names worker-image.yaml "$head_sha")"
+  check "$list reuses nothing" "$(is "$(contains "$out" '^reusing worker-image.yaml run ')" false)"
+  check "$list dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
+  check "$list reads no run or build jobs" "$(is "$(count run-calls)|$(count jobs-calls)" '0|0')"
+  check "$list exhausts only the existing transport attempts" "$(is "$(count refused-list-calls)" 3)"
+  check "$list makes no unexpected call" "$(is "$(cat "$work/unexpected")" "")"
+done
 
 # The synthetic history omits a reusable build, while the staged dispatch builds a moved REF.
 # A count-blind reader dispatches that REF and blames its SHA instead of the incomplete history.

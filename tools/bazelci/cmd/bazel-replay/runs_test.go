@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -172,17 +173,47 @@ func TestRunPagesRequireCompleteHistory(t *testing.T) {
 func TestReplayCLIRejectsIncompleteRunHistory(t *testing.T) {
 	// The git stub fails the test if a refused history reaches git.
 	stubOnPath(t, "git", "#!/bin/sh\necho 'unexpected git after incomplete history' >&2\nexit 99\n")
-	for _, tc := range refusedRunHistoryCases(t) {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "runs.json")
-			writeFile(t, path, tc.pages)
-			var stdout, stderr bytes.Buffer
-			status := execute(t.Context(), []string{"bazel-replay", "--dry-run", "--repo=o/r",
-				"--since=2026-12-01T00:00:00Z", "--until=2026-12-02T00:00:00Z",
-				"--runs=" + path, "--git-dir=" + filepath.Join(t.TempDir(), "repo.git")}, &stdout, &stderr)
-			if status != 1 || !strings.Contains(stderr.String(), tc.reason) ||
-				strings.Contains(stdout.String(), "read ") || strings.Contains(stderr.String(), "unexpected git") {
-				t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", status, &stdout, &stderr)
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	for _, mode := range []string{"runs file", "live fetch", "save runs"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, tc := range refusedRunHistoryCases(t) {
+				t.Run(tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					costOut := filepath.Join(dir, "estimate.json")
+					prototype := filepath.Join(dir, "prototype.json")
+					writeFile(t, prototype, `{"total_count":0,"artifacts":[]}`)
+					argv := []string{"bazel-replay", "--repo=o/r",
+						"--since=" + from.Format(time.RFC3339), "--until=" + to.Format(time.RFC3339),
+						"--git-dir=" + filepath.Join(dir, "repo.git"), "--cost-out=" + costOut,
+						"--graph=" + filepath.Join(dir, "unread-graph"), "--shard-plan=" + filepath.Join(dir, "unread-plan"),
+						"--held-back=" + filepath.Join(dir, "unread-held"), "--artifacts=" + filepath.Join(dir, "unread-results"),
+						"--fixed-costs=" + filepath.Join(dir, "unread-fixed"), "--prototype-run=1", "--prototype-artifacts=" + prototype}
+					switch mode {
+					case "runs file":
+						path := filepath.Join(dir, "runs.json")
+						writeFile(t, path, tc.pages)
+						argv = append(argv, "--runs="+path)
+					default:
+						fakeRunHistoryGH(t, map[string]string{
+							"api " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 1):              runHistoryPage(t, eventPullRequest, 1, 1),
+							"api --paginate " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 100): tc.pages,
+						})
+						if mode == "save runs" {
+							argv = append(argv, "--save-runs="+filepath.Join(dir, "saved.json"))
+						}
+					}
+					var stdout, stderr bytes.Buffer
+					status := execute(t.Context(), argv, &stdout, &stderr)
+					if status != 1 || !strings.Contains(stderr.String(), tc.reason) ||
+						strings.Contains(stdout.String(), "read ") || strings.Contains(stderr.String(), "unexpected git") ||
+						strings.Contains(stdout.String(), "replayed ") || strings.Contains(stdout.String(), "measurement status:") {
+						t.Errorf("exit %d\nstdout:\n%s\nstderr:\n%s", status, &stdout, &stderr)
+					}
+					if data, err := os.ReadFile(costOut); !os.IsNotExist(err) {
+						t.Errorf("refused history wrote an estimate: %q, error %v", data, err)
+					}
+				})
 			}
 		})
 	}
@@ -397,6 +428,39 @@ func TestFetchRunsSavesEmptyHistory(t *testing.T) {
 	back, err := ReadRunFiles([]string{path})
 	if err != nil || len(back) != 0 {
 		t.Fatalf("empty saved history: %v, error %v; saved:\n%s", back, err, &saved)
+	}
+}
+
+type failingRunSave struct {
+	failAt, writes int
+	err            error
+}
+
+func (w *failingRunSave) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == w.failAt {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+func TestFetchRunsPropagatesSaveFailures(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	for i, part := range []string{"marker", "response", "delimiter"} {
+		t.Run(part, func(t *testing.T) {
+			// No later query is staged: a failed write must return before fetching it.
+			fakeRunHistoryGH(t, map[string]string{
+				"api " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 1):              runHistoryPage(t, eventPullRequest, 1, 1),
+				"api --paginate " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 100): runHistoryPage(t, eventPullRequest, 1, 1),
+			})
+			want := errors.New(part + " save failed")
+			save := &failingRunSave{failAt: i + 1, err: want}
+			got, err := FetchRuns(t.Context(), "o/r", "ci.yaml", from, to, save, io.Discard)
+			if !errors.Is(err, want) || got != nil {
+				t.Fatalf("%s write: read %d runs after %d writes, error %v; want no runs and %v", part, len(got), save.writes, err, want)
+			}
+		})
 	}
 }
 
