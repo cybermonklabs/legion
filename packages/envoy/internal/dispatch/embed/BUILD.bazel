@@ -6,6 +6,7 @@ go_library(
         "azure.go",
         "azuretoken.go",
         "bedrock.go",
+        "clusterhost.go",
         "dev.go",
         "embed.go",
         "ratelimit.go",
