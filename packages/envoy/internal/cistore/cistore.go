@@ -430,9 +430,15 @@ type Store struct {
 	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
 	// with the epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). The
 	// listener's store (Open) takes the cache watcher's handle, which Rewatch moves to the new
-	// connection on every reconnect, so each attempt takes the handle installed last; a writer
-	// (OpenWriter) has no watcher and holds one bound handle instead.
+	// connection on every reconnect, so each attempt takes the handle installed last, marked with
+	// the store's mark; a writer (OpenWriter) has no watcher and holds one bound handle instead.
 	kv func() bus.KeyValue
+	// mark is the writer the handle a store was opened on marks its writes with (WithKeyValue,
+	// bus.KeyValue.MarkedBy), and the zero mark for every other store. The cache watcher opens each
+	// handle after its first without a mark (kvwatch.Watcher.Rewatch, bus.OpenKeyValue), so the
+	// store marks every handle it takes from the watcher with it (kv, casState): a store opened on
+	// a marked handle writes marked after every reopen too.
+	mark bus.WriterMark
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since
@@ -510,10 +516,22 @@ type openOpts struct {
 	clock           clock.Clock
 	verify          bool
 	summaryObserver SummaryObserver
+	kv              *bus.KeyValue
 }
 
 // Option configures Open.
 type Option func(*openOpts)
+
+// WithKeyValue opens the store on kv, a handle of the CI state bucket its caller has opened
+// already, a marked one among them (bus.KeyValue.MarkedBy), in place of the one Open would open:
+// Open then makes and changes no bucket (no bus.EnsureKeyValue), so the bucket's copies and its TTL
+// stay its owner's and WithReplicas changes nothing, while WithTTL still sets the age the summary
+// loop gives a verify wait up at (Store.ttl). The store writes with kv's mark, and with the same
+// mark through every handle a Rewatch opens on a new connection (Store.mark). Open refuses a handle
+// that is not open, or that is of another bucket.
+func WithKeyValue(kv bus.KeyValue) Option {
+	return func(o *openOpts) { o.kv = &kv }
+}
 
 // WithReplicas sets the deployment's replica count (bus.ReplicasEnvVar, default 1) for the CI
 // state bucket: the count a new bucket is created at, and the count an existing bucket with fewer
@@ -563,22 +581,14 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 // Open connects (or creates) the CI-state KV bucket and starts the WatchAll
 // cache. Mirrors store.Open: the cache is populated asynchronously by watch()
 // so Open never blocks on per-key Gets. The store and its cache watcher log through logger.
-// ctx bounds the bucket's open (bus.EnsureKeyValue).
+// ctx bounds the bucket's open (bus.EnsureKeyValue). A store given its handle (WithKeyValue)
+// opens nothing and reads nothing of nc: it starts its cache on the handle given.
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
 	o := openOpts{replicas: 1, ttl: 7 * 24 * time.Hour, clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
-	js, err := nc.JetStream(nats.MaxWait(10 * time.Second))
-	if err != nil {
-		return nil, err
-	}
-	kv, err := bus.EnsureKeyValue(ctx, nc, js, &nats.KeyValueConfig{
-		Bucket:   bus.CIStateBucket,
-		Replicas: o.replicas,
-		Storage:  nats.FileStorage,
-		TTL:      o.ttl,
-	})
+	kv, err := openBucket(ctx, nc, o)
 	if err != nil {
 		return nil, err
 	}
@@ -591,16 +601,48 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
+		mark:            kv.Mark(),
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
 	// The cache watcher holds the handle, so the seam asks it on every call: Rewatch moves the
-	// watcher's handle to the new connection on every reconnect. It reads the field rather than
-	// holding the watcher, as the calls it replaced did, so a watcher rebuilt over the same store
-	// is the one asked.
-	s.kv = func() bus.KeyValue { return s.watcher.KV() }
+	// watcher's handle to the new connection on every reconnect, unmarked, and the seam marks it
+	// with the store's mark. It reads the field rather than holding the watcher, as the calls it
+	// replaced did, so a watcher rebuilt over the same store is the one asked.
+	s.kv = func() bus.KeyValue { return s.watcher.KV().MarkedBy(s.mark) }
 	s.watcher.Start()
 	return s, nil
+}
+
+// openBucket is the handle Open starts its store on: the one o was given (WithKeyValue), once
+// givenHandle takes it, and otherwise the CI state bucket opened on nc, created at o's copies and
+// TTL where it is missing (bus.EnsureKeyValue).
+func openBucket(ctx context.Context, nc *nats.Conn, o openOpts) (bus.KeyValue, error) {
+	if o.kv != nil {
+		return *o.kv, givenHandle(*o.kv)
+	}
+	js, err := nc.JetStream(nats.MaxWait(10 * time.Second))
+	if err != nil {
+		return bus.KeyValue{}, err
+	}
+	return bus.EnsureKeyValue(ctx, nc, js, &nats.KeyValueConfig{
+		Bucket:   bus.CIStateBucket,
+		Replicas: o.replicas,
+		Storage:  nats.FileStorage,
+		TTL:      o.ttl,
+	})
+}
+
+// givenHandle refuses kv, a handle a caller gave for the CI state bucket (WithKeyValue,
+// WithWriterKeyValue), unless it is an open handle of that bucket.
+func givenHandle(kv bus.KeyValue) error {
+	if !kv.Opened() {
+		return fmt.Errorf("cistore: the handle given for KV bucket %s is not open", bus.CIStateBucket)
+	}
+	if bucket := kv.Bucket(); bucket != bus.CIStateBucket {
+		return fmt.Errorf("cistore: the handle given for KV bucket %s is a handle of bucket %s", bus.CIStateBucket, bucket)
+	}
+	return nil
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
@@ -619,6 +661,7 @@ type Writer struct {
 
 type writerOpts struct {
 	clock clock.Clock
+	kv    *bus.KeyValue
 }
 
 // WriterOption configures OpenWriter.
@@ -635,6 +678,15 @@ func WithWriterClock(c clock.Clock) WriterOption {
 			o.clock = c
 		}
 	}
+}
+
+// WithWriterKeyValue binds the writer to kv, a handle of the CI state bucket its caller has opened
+// already, a marked one among them (bus.KeyValue.MarkedBy), in place of the one OpenWriter would
+// open, as WithKeyValue does for Open's store: the writer opens and creates nothing, and every
+// write it makes, its request deletes among them, carries kv's mark. OpenWriter refuses a handle
+// that is not open, or that is of another bucket.
+func WithWriterKeyValue(kv bus.KeyValue) WriterOption {
+	return func(o *writerOpts) { o.kv = &kv }
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
@@ -663,14 +715,16 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock): the bucket's copies and its TTL are the
-// listener's Open's, as are verify and the summary observer, so no Option of Open's reaches it.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterKeyValue): the bucket's copies
+// and its TTL are the listener's Open's, as are verify and the summary observer, so no Option of
+// Open's reaches it. A writer given its handle (WithWriterKeyValue) opens nothing and reads neither
+// conn nor js.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
-	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
+	kv, err := writerBucket(conn, js, o)
 	if err != nil {
 		return nil, err
 	}
@@ -684,6 +738,16 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
+}
+
+// writerBucket is the handle OpenWriter binds its writer to: the one o was given
+// (WithWriterKeyValue), once givenHandle takes it, and otherwise the existing CI state bucket
+// opened on conn through js, which creates nothing (bus.OpenKeyValue).
+func writerBucket(conn *nats.Conn, js nats.JetStreamContext, o writerOpts) (bus.KeyValue, error) {
+	if o.kv != nil {
+		return *o.kv, givenHandle(*o.kv)
+	}
+	return bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
@@ -1430,7 +1494,8 @@ func casBackoff(attempt int) time.Duration {
 // stands only on the stream leader's read (bus.KeyValue.GetFromLeader), which holds every write
 // the bucket took, and every read after a lost compare-and-swap is the leader's too.
 func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
-	kv, epoch := s.watcher.Handle()
+	handle, epoch := s.watcher.Handle()
+	kv := handle.MarkedBy(s.mark)
 	deadline := s.clock.Now().Add(recordBudget)
 	fromLeader := false
 	for attempt := 0; ; attempt++ {

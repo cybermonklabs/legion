@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "handover",
+    srcs = ["handover.go"],
+    importpath = "github.com/sjawhar/envoy/internal/intake/handover",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/metrics",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "handover_test",
+    srcs = [
+        "marked_writes_test.go",
+        "state_table_test.go",
+    ],
+    deps = [
+        ":handover",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)

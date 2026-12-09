@@ -1053,6 +1053,7 @@ filegroup(
         "//packages/envoy/internal/id:all_files",
         "//packages/envoy/internal/intake/delivery:all_files",
         "//packages/envoy/internal/intake/github:all_files",
+        "//packages/envoy/internal/intake/handover:all_files",
         "//packages/envoy/internal/intake/held:all_files",
         "//packages/envoy/internal/intake/hooks:all_files",
         "//packages/envoy/internal/intake/intaketest:all_files",

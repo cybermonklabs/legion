@@ -185,13 +185,13 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays.
+// one, and stays, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at revision).
 func (s *Store) dropRequest(key string, revision uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(verifyKeyPrefix+"."+key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteExact(verifyKeyPrefix+"."+key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -328,14 +328,15 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 
 // DoneVerifying deletes head's verify request if the bucket still holds it at revision, the one
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
-// for the next read, and a request already gone is no error. A request it deleted, or found gone,
+// for the next read, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at
+// revision), and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
 // marker brings the watch nothing that would take it out.
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteExact(key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err

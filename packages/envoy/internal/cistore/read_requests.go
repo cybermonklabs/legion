@@ -156,12 +156,14 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 
 // DoneReading deletes head's read request if the bucket still holds it at revision, the one the
 // caller read and answered. A request written since is a newer one, which the delete leaves for
-// the next read, and a request already gone is no error.
+// the next read, and a request already gone is no error. The delete is the one strict delete at
+// revision (bus.KeyValue.DeleteExact): no read follows a refused one, so a newer request is never
+// deleted at a revision of its own, a request the server stored among them.
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteExact(key, revision)
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil
