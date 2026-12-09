@@ -2431,6 +2431,20 @@ packages/pi-envoy/test/attempt-orders-pi-transitions.ts, which their packages' s
 file's, so neither a package's `bun run test` nor the claude-envoy and pi-envoy jobs run them:
 those jobs keep the cell cover, the fast test, on every change they select.
 
+Oh My Pi's script runs `packages/pi-envoy/test/attempt-orders-pi-batches.ts`, which runs the shard's
+orders in batches of at most 300, one after another, each a `bun test` process of its own.
+Each simulated process of an order loads the extension afresh, and Bun keeps every module a
+process loads until that process ends, so one process of a whole shard grew about 3 MiB an order
+(1,448 MiB at 304 orders in a pod); a run's peak is one batch's, however many orders its shard
+holds.
+Each batch registers only its own orders, each a row of its own under the same 60 s guard and
+row-deadline preload.
+The launcher picks the seed once, also for the daily random-only pass, and hands it to every
+batch.
+It writes the one JUnit report Bazel asks for, holding every batch's rows, and the run fails when
+a batch fails, ends without a report, or reports other rows than its orders or a skipped row; the
+later batches still run.
+
 Each Bazel order target runs one shard of one host. The partition is fixed and part of the tests
 (`packages/pi-shared/test/attempt-order-shards.ts#shardPlan`): the target's `ATTEMPT_ORDERS_SHARD`,
 `<index>/<count>`, holds each order of the cover and of the seed's orders whose index leaves
@@ -2483,10 +2497,17 @@ pull request's run on ubuntu-24.04-arm of six Claude Code, one Codex and nine Oh
 one a leg. Bazel's `PASSED in` time of a target there was 52.4 to 74.3 s for Claude Code's six
 (413.5 s in all), 82.3 s for Codex's one and 55.0 to 71.4 s for Oh My Pi's nine (566.3 s in
 all), and a leg, from its job's start to its end, took 81 to 107 s, 122 s and 82 to 109 s;
-setup and reporting take about 30 to 40 s of each leg. Each count keeps a target's time at most
-half of the 480 s bound, so a runner up to twice as slow as that run's still finishes: Claude
-Code's 413.5 s on 2 targets is about 207 s a target, Codex's 82.3 s stays on 1, and Oh My Pi's
-566.3 s on 3 is about 189 s a target. The 6 targets run on 6 legs.
+setup and reporting take about 30 to 40 s of each leg.
+Each count keeps a target's time under half of the 480 s bound, so a runner up to twice as slow as
+that run's still finishes: Claude Code's 413.5 s on 2 targets is about 207 s a target, and Codex's
+82.3 s stays on 1.
+Oh My Pi's 566.3 s on 3 is about 189 s a target, and its batches add a Bun start each: in a pod a
+batch of 300 spent about 2 s outside its rows (shard 0/8 of seed 2471: 9 batches, 117.5 s, of
+which the rows took 98.8 s), and a target of about 6,540 orders is 22 batches.
+At CI's row speed, 28.9 ms an order against the pod's 40.3, that is about 30 s more, about 220 s
+a target.
+The first CI run of the batched launcher measures it.
+The 6 targets run on 6 legs.
 
 At cb323824 the transition covers hold 66,727 orders for Claude Code (13,923, 24,858, 13,973
 and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt), 6,535 for
@@ -2505,6 +2526,8 @@ bazel-bep-attempt-orders-orders-<n> artifact) the seeded orders took, as a share
 time, 5.5%, 6.1%, 6.0% and 7.7% for Claude Code's plain/bridge, plain/mod-prompt,
 command/bridge and command/mod-prompt, 8.2% and 5.4% for Codex's plain and command, and 7.2%
 and 7.6% for Oh My Pi's plain and command: every variant is under the tenth.
+Oh My Pi's launcher prints those lines for the whole shard, from the times its batches' reports
+give their rows, and then the batches' total time beside their rows' time.
 Claude Code's and Codex's scripts retain their 8-minute single named-test guard; Oh My Pi's
 script retains each order's 60 s row guard (the comment on test:orders:pi in
 packages/pi-envoy/package.json). The workflow leg's 10-minute bound includes setup and reporting.

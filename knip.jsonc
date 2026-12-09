@@ -175,8 +175,9 @@
         "test/relay-session-process.ts",
         "test/session-pod-process.ts",
         "test/stopping-session.ts",
-        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs it, through
-        // package.json's test:orders:pi.
+        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs the launcher, through
+        // package.json's test:orders:pi, and the launcher runs the transitions file in batches.
+        "test/attempt-orders-pi-batches.ts",
         "test/attempt-orders-pi-transitions.ts"
       ]
     },

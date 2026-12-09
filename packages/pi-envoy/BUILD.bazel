@@ -113,8 +113,11 @@ bun_test(
 
 # Job attempt-orders (units orders and orders-new-seed): one immutable shard of the real Pi
 # driver per target. GEN_API assembles the document listener-stand-in's route-answers reads.
-# Each order remains a separate row under the script's 60000 ms guard; the workflow bounds
-# the whole Bazel execution to 480 s and its runner leg to 10 minutes.
+# The script's launcher (test/attempt-orders-pi-batches.ts) runs the shard in batches of 300
+# orders, one after another, each a `bun test` process of its own, and takes the JUnit reporter
+# flags the runner appends: the one report it writes there holds every batch's rows. Each order
+# remains a separate row under the script's 60000 ms guard; the workflow bounds the whole Bazel
+# execution to 480 s and its runner leg to 10 minutes.
 [
     bun_test(
         name = "bun_test_orders_pi_%d" % shard,
