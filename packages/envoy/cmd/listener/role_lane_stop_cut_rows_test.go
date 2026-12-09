@@ -34,6 +34,31 @@ func endsOf(logs, eventID string) int {
 	return countLogged(logs, keptLine, eventID) + countLogged(logs, roleHeldUnkeptLine, eventID)
 }
 
+// terminalLineTime reads the timestamp recorded when cfg.logger wrote the
+// terminal line for each eventID, independent of when the test observer resumes.
+func terminalLineTime(t *testing.T, logs string, eventIDs ...string) time.Time {
+	t.Helper()
+	var latest time.Time
+	for _, eventID := range eventIDs {
+		for _, msg := range []string{keptLine, hourForwardLine, roleHeldUnkeptLine} {
+			for _, record := range linesIn(logs, msg, map[string]any{"event_id": eventID}) {
+				raw, _ := record["ts"].(string)
+				at, err := time.Parse(time.RFC3339Nano, raw)
+				if err != nil {
+					t.Fatalf("parse terminal line timestamp %q for %s: %v", raw, eventID, err)
+				}
+				if at.After(latest) {
+					latest = at
+				}
+			}
+		}
+	}
+	if latest.IsZero() {
+		t.Fatalf("no terminal line timestamp found for %v:\n%s", eventIDs, logs)
+	}
+	return latest
+}
+
 // A forward whose outcome comes late in the drain's wait - its window ends 100 ms before that wait
 // does, with no acknowledgement - ends with its own line before the wait ends. The listener's
 // read of the deployed stream, which can end such a forward for good, is not made once the
@@ -58,7 +83,7 @@ func TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt(t *testing.T) 
 	cfg := harness.config
 	cfg.client = slow
 	cfg.keepPublish = keepThatNeverAnswers
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
 			return func() (bus.StoredAck, error) { return bus.StoredAck{}, nil }, nil
 		}
@@ -82,9 +107,8 @@ func TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt(t *testing.T) 
 	waitEnds := forwarder.keepHeldNow()
 	waitUntil <- waitEnds.Add(-100 * time.Millisecond)
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, item.EventID)
 	if got := endsOf(logs, item.EventID); got != 1 {
 		t.Fatalf("the message ended %d times, want once: kept, or the line that it was not:\n%s", got, logs)
 	}
@@ -143,7 +167,7 @@ func TestAStopDuringTheDeployedStreamReadEndsTheReadAtTheStop(t *testing.T) {
 		return captures, read
 	}
 	cfg.keepPublish = keepThatNeverAnswers
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
 			return func() (bus.StoredAck, error) { return bus.StoredAck{}, nil }, nil
 		}
@@ -162,9 +186,8 @@ func TestAStopDuringTheDeployedStreamReadEndsTheReadAtTheStop(t *testing.T) {
 	waitEnds := forwarder.keepHeldNow()
 	cause := testwait.Receive(t, "finish's read of the deployed stream to end", readEnds)
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, item.EventID)
 	if !errors.Is(cause, errRoleLaneStopped) {
 		t.Fatalf("finish's read of the deployed stream ended with cause %v, want the stop's (%v): the read was deaf to the stop:\n%s", cause, errRoleLaneStopped, logs)
 	}
@@ -215,7 +238,7 @@ func TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait(t *testing.T) 
 	cfg := harness.config
 	cfg.claims = claims
 	cfg.keepPublish = keepThatNeverAnswers
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			claims.stopAnswering.Store(true)
 			return nil, fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent)
@@ -231,9 +254,8 @@ func TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait(t *testing.T) 
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, item.EventID)
 	if got := forwards.Load(); got != 1 {
 		t.Fatalf("the lane made %d forwards, want only the first: the retry was cut in its claim read:\n%s", got, logs)
 	}
@@ -287,7 +309,7 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 	cfg.claims = claims
 	cfg.keepPublish = keepThatNeverAnswers
 	cfg.now = func() time.Time { return time.Unix(0, clock.Load()) }
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			close(entered)
 			<-release
@@ -313,9 +335,8 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, second.EventID)
 	if got := forwards.Load(); got != 1 {
 		t.Fatalf("the lane made %d forwards, want only the first: the second was cut in its resolution:\n%s", got, logs)
 	}
@@ -393,7 +414,7 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 	var mu sync.Mutex
 	var msgIDs []string
 	cfg := harness.config
-	cfg.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, msgID string, timeout time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		msgIDs = append(msgIDs, msgID)
 		first := len(msgIDs) == 1
@@ -423,9 +444,8 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, item.EventID)
 	mu.Lock()
 	made := slices.Clone(msgIDs)
 	mu.Unlock()
@@ -474,9 +494,9 @@ func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t 
 		return keep(ctx, subject, item, msgID)
 	}
 	real := startRoleForward(harness.client, clock.Real())
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
-			return real(ctx, subject, item, msgID, timeout)
+			return real(ctx, subject, item, msgID, timeout, bound)
 		}
 		return func() (bus.StoredAck, error) {
 			moveRole(t, harness, role, second)
@@ -496,9 +516,8 @@ func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t 
 	})
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, item.EventID)
 	if got := forwards.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards, want 2: the first, and its forward once more at the stop:\n%s", got, logs)
 	}
@@ -532,7 +551,7 @@ func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testin
 	var mu sync.Mutex
 	var msgIDs []string
 	cfg := harness.config
-	cfg.forwardRole = func(ctx context.Context, subject string, _ contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, _ contracts.Envelope, msgID string, timeout time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		msgIDs = append(msgIDs, msgID)
 		first := len(msgIDs) == 1
@@ -563,9 +582,8 @@ func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testin
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, first.EventID, behind.EventID)
 	mu.Lock()
 	made := slices.Clone(msgIDs)
 	mu.Unlock()
@@ -605,7 +623,7 @@ func TestARoleForwardOverTheBusEndsAtItsContextsCancel(t *testing.T) {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"cut-role-forward", "cut-role-forward")
 	const window = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
-	wait, err := forward(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+	wait, err := forward(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window, holdBound{})
 	if err != nil {
 		t.Fatalf("start the forward: %v", err)
 	}

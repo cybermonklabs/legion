@@ -48,9 +48,9 @@ func TestAForwardWhoseWindowIsSpentBeforeItsPublishAtTheStopIsKeptForTheNextHold
 	cfg := rig.cfg()
 	cfg.now, cfg.clock = fake.Now, fake
 	forward := startRoleForward(rig.harness.client, pausedForwardWindow{Fake: fake, release: gate})
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		attempts.Add(1)
-		wait, err := forward(ctx, subject, item, msgID, timeout)
+		wait, err := forward(ctx, subject, item, msgID, timeout, bound)
 		answered <- err
 		return wait, err
 	}

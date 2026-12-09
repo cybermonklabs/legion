@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -79,14 +80,19 @@ func TestTheRoleLanesRefusalRulesAgree(t *testing.T) {
 		{"a publish not known to have been accepted", fmt.Errorf("%w: %w", bus.ErrForwardNotStored, bus.ErrPublishUnconfirmed), false},
 		{"a flush that ran out", fmt.Errorf("bus: flush publish: %w", natsgo.ErrTimeout), false},
 		{"a connection that closed", errors.New("nats: connection closed"), false},
+		{"earlier_in_process_uncaptured_no_responders", fmt.Errorf("%w: %w: %w", errEarlierAttemptInProcess, bus.ErrForwardNotStored, natsgo.ErrNoResponders), false},
+		{"earlier_in_process_uncaptured_zero_sequence", fmt.Errorf("%w: %w: %w", errEarlierAttemptInProcess, bus.ErrForwardNotStored, bus.ErrDuplicateWithoutSequence), false},
+		// Synthetic wrapper: PendingForward.Wait does not itself return ErrUnacknowledged.
+		{"unacknowledged_uncaptured_no_responders", fmt.Errorf("%w: %w: %w", bus.ErrUnacknowledged, bus.ErrForwardNotStored, natsgo.ErrNoResponders), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := busRefusesForGood(tc.err); got != tc.refused {
 				t.Errorf("busRefusesForGood = %v, want %v", got, tc.refused)
 			}
-			if got := roleForwardEnded(context.Background(), (*bus.Client)(nil).ReadDeployedStreamCaptures, subject, tc.err, roleForwardTimeout); got != tc.refused {
-				t.Errorf("roleForwardEnded = %v, want %v: the forward and the list disagree", got, tc.refused)
+			uncaptured := func(context.Context, string, time.Duration) (bool, bool) { return false, true }
+			if got := roleForwardEnded(context.Background(), uncaptured, subject, tc.err, roleForwardTimeout); got != tc.refused {
+				t.Errorf("%s: roleForwardEnded = %v, want %v: an uncaptured read cannot disprove an earlier copy", tc.name, got, tc.refused)
 			}
 			if got := keepFailureHolds(tc.err); got == tc.refused {
 				t.Errorf("keepFailureHolds = %v, want %v: the keep and the list disagree", got, !tc.refused)

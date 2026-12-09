@@ -1576,10 +1576,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		ack, forwarded := cfg.forwardAndWait(context.Background(), subject, forward, msgID, roleForwardBound())
+		ack, forwarded := cfg.forwardAndWait(context.Background(), subject, forward, msgID, roleForwardBound(), holdBound{})
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			_, forwarded = forwardPastLateFrame(ctx, cfg, role, handed, forward, msgID, ack.Sequence)
+			_, forwarded = forwardPastLateFrame(ctx, cfg, role, handed, forward, msgID, ack.Sequence, holdBound{})
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
@@ -1659,7 +1659,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 // (judgeStoredCopy). A stale new resolution or a withdrawn late store returns storedWithdrawn,
 // so the role lane resolves its holder again. ctx bounds every read and forward: the walk's
 // window, or the role lane's stop context.
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, attempt roleForward, forward contracts.Envelope, msgID string, seq uint64) (storedVerdict, error) {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, attempt roleForward, forward contracts.Envelope, msgID string, seq uint64, bound holdBound) (storedVerdict, error) {
 	subject := contracts.LegacyAgentSubject(attempt.sessionID)
 	for {
 		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
@@ -1677,7 +1677,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return storedWithdrawn, nil
 		}
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound())
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), bound)
 		if err != nil {
 			return storedDelivered, err
 		}

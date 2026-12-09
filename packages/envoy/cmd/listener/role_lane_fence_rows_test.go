@@ -46,14 +46,18 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 	real := startRoleForward(r.harness.client, clock.Real())
 	clock := newFenceClock()
 	release := make(chan struct{})
+	started := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(let)
 	var forwards atomic.Int32
 	cfg := r.harness.config
 	cfg.now = clock.now
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
+			close(started)
 			<-release
 		}
-		return real(ctx, subject, item, msgID, timeout)
+		return real(ctx, subject, item, msgID, timeout, bound)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
@@ -61,12 +65,11 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 	queued, queuedMsg := laneMessage(t, r.role, "fence-stale-queued")
 
 	handler(firstMsg)
-	// The handler resolves and queues before it returns, so the second message is queued behind
-	// the first's forward, on the clock's first reading.
+	testwait.Receive(t, "the first forward's seam to begin before the queued resolution or clock move", started)
 	handler(queuedMsg)
 	moveRole(t, r.harness, r.role, second)
 	clock.advance(roles.ForwardFenceAge)
-	close(release)
+	let()
 	cfg.roleForwards.settled(t)
 
 	if atFirst, atSecond := r.storedFor(t, r.first), r.storedFor(t, second); atFirst != 1 || atSecond != 1 {

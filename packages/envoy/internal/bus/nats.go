@@ -96,6 +96,7 @@ type connectOpts struct {
 	// withConnectedVersion's read of the server's version, nil for natsversion.ConnectedVersion.
 	clock            clock.Clock
 	dialClock        clock.Clock
+	roleQueue        roleQueueSettings
 	reconnectWait    time.Duration
 	requestWait      time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
@@ -611,11 +612,9 @@ type recoverableSubscription struct {
 	// subscription nats.go has already sent again to the new server.
 	sentOn         *nats.Conn
 	sentReconnects uint64
-	// pendingMsgs and pendingBytes, when set, are the pending limits of a core subscription,
-	// applied on every bind: the role lane's are far above any backlog its handler can build
-	// (ConnectRoleLane), so nats.go queues what the server delivers rather than dropping it as a
-	// slow consumer, and the connection's buffer is still bounded. Zero keeps nats.go's defaults.
-	pendingMsgs, pendingBytes int
+	// roleQueue is present only on the dedicated logical role registration.
+	// Every native bind uses its one owned receive channel.
+	roleQueue *roleDelivery
 }
 
 // Client is a NATS connection that publishes notifications and holds at most one JetStream
@@ -627,7 +626,8 @@ type recoverableSubscription struct {
 //
 // A Client writes its lines through log, which a zero-value Client answers with followsDefault.
 type Client struct {
-	Conn *nats.Conn
+	Conn      *nats.Conn
+	roleQueue atomic.Pointer[roleDelivery]
 	// severable is Conn with its dialer, stored beside Conn under mu at each write of Conn
 	// (noteSeverable: install, ensureConnWithContext). Sever and clientOwning read it without mu,
 	// which a caller can hold while it waits for nats.go's lock (ResendRefusedCore, Close,
@@ -2019,6 +2019,10 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 		c.subscriptionsMu.Unlock()
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
 	}
+	if next.roleQueue != nil && !next.roleQueue.reserveBind() {
+		c.subscriptionsMu.Unlock()
+		return nil, errStopped
+	}
 	// Registering the held subject again replaces the transport's subscription, so the one it
 	// replaces stops delivering: the listener's self-health rebuild re-registers after its durable
 	// consumer was lost, and the old handle, bound to that consumer's deliver inbox, would otherwise
@@ -2237,6 +2241,9 @@ func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStre
 	if registration.transport == jetStreamSubscription {
 		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
 	}
+	if registration.roleQueue != nil {
+		return registration.roleQueue.bind(conn, registration.subject, registration.queue)
+	}
 	var sub *nats.Subscription
 	var err error
 	if registration.queue == "" {
@@ -2244,14 +2251,7 @@ func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStre
 	} else {
 		sub, err = conn.QueueSubscribe(registration.subject, registration.queue, registration.handler)
 	}
-	if err != nil || registration.pendingMsgs == 0 {
-		return sub, err
-	}
-	if err := sub.SetPendingLimits(registration.pendingMsgs, registration.pendingBytes); err != nil {
-		_ = sub.Unsubscribe()
-		return nil, err
-	}
-	return sub, nil
+	return sub, err
 }
 
 // endBind ends the bind in flight of the registration subscription holds. A bind that ends during
@@ -2260,19 +2260,34 @@ func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStre
 // a Subscribe, whose handle it returns: only that one is installed as the registration's subscribed.
 func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscription, err error, returned bool) error {
 	c.subscriptionsMu.Lock()
+	role := subscription.roleQueue
+	if role != nil {
+		role.mu.Lock()
+	}
 	close(subscription.binding)
 	subscription.binding = nil
 	mode := c.stopMode
-	if err == nil && (mode == clientRunning || mode == clientDraining) {
+	roleStopped := role != nil && role.frozen
+	if err == nil && !roleStopped && (mode == clientRunning || mode == clientDraining) {
 		subscription.active = sub
 		if returned {
 			subscription.subscribed = sub
 		}
 	}
+	if role != nil {
+		role.mu.Unlock()
+	}
 	c.subscriptionsMu.Unlock()
+	if role != nil {
+		role.endBind()
+	}
 
 	if err != nil {
 		return err
+	}
+	if roleStopped {
+		go func() { _ = sub.Unsubscribe() }()
+		return errStopped
 	}
 	switch mode {
 	case clientDrainCollected:
@@ -2345,7 +2360,7 @@ func (c *Client) ResendRefusedCore() error {
 	send := !c.stopped() && connected && subscription.refused &&
 		subscription.binding == nil && refused != nil && refused.IsValid() &&
 		subscription.sentOn == conn && subscription.sentReconnects == reconnects
-	if send {
+	if send && subscription.roleQueue == nil {
 		pending, _, err := refused.Pending()
 		send = err == nil && pending == 0
 	}
@@ -2353,6 +2368,11 @@ func (c *Client) ResendRefusedCore() error {
 		c.subscriptionsMu.Unlock()
 		c.mu.Unlock()
 		return nil
+	}
+	if subscription.roleQueue != nil && !subscription.roleQueue.reserveBind() {
+		c.subscriptionsMu.Unlock()
+		c.mu.Unlock()
+		return errStopped
 	}
 	subscription.binding = make(chan struct{})
 	registration := *subscription
@@ -2496,6 +2516,14 @@ func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn,
 		c.releaseAttempt(conn, sub)
 		return nil, false, errSendSuperseded
 	}
+	if registration.roleQueue != nil && !sameError(after, before) {
+		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == registration.subject && (refusal.revoked || refusal.queue == registration.queue) {
+			return sub, false, nil
+		}
+		if errors.Is(after, nats.ErrSlowConsumer) {
+			return sub, true, nil
+		}
+	}
 	return sub, sameError(after, before), nil
 }
 
@@ -2570,8 +2598,8 @@ func (c *Client) connOpen() bool {
 // v1.55.0 nats.go:4162-4182) keeps the escapes, so it compares unequal to such a name.
 var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*")(?: using queue ("(?:[^"\\]|\\.)*"))?(?: \(sid ("(?:[^"\\]|\\.)*")\))?`)
 
-// onAsyncError is wired as the connection's async error callback, after the error is logged. A
-// slow-consumer error is counted (SlowConsumers). A server's refusal of a publish is recorded under
+// onAsyncError records the error before its callback log is handed over. A
+// terminal role-channel slow consumer is suppressed under the queue's cut lock.
 // the subject it refused, for that publish to read (recordPublishDenial); its refusal of the
 // client's core subscription marks it refused for CoreSubOK. Any other error, a refusal of another
 // subscription among them, changes nothing, and so does one a connection the client has since
@@ -2595,22 +2623,25 @@ var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*"
 // the re-send until that callback is queued and reads the server's -ERR only under that lock,
 // and both callbacks run in order on one goroutine. c.mu is held across the
 // mark so a replacement connection cannot be installed between the check and the mark.
-func (c *Client) onAsyncError(nc *nats.Conn, err error) {
+func (c *Client) onAsyncError(nc *nats.Conn, sub *nats.Subscription, err error) bool {
 	if errors.Is(err, nats.ErrSlowConsumer) {
+		if q := c.roleQueue.Load(); q != nil && sub != nil && sub.Subject == contracts.RoleTopicPrefix+">" {
+			return q.slowConsumer(&c.slowConsumers)
+		}
 		c.slowConsumers.Add(1)
-		return
+		return true
 	}
 	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err) {
-		return
+		return true
 	}
 	refusal, ok := readSubscriptionRefusal(err)
 	if !ok {
-		return
+		return true
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn {
-		return
+		return true
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
@@ -2618,6 +2649,7 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if core.handler != nil && core.subject == refusal.subject && (refusal.revoked || core.queue == refusal.queue) {
 		core.refused = true
 	}
+	return true
 }
 
 // SlowConsumers is how many slow-consumer errors the client's connections have reported: one each
@@ -2704,6 +2736,10 @@ func (c *Client) stopped() bool {
 // and takes the client out of the registry of live clients (forgetClient), since its connection
 // is going. It returns once the keeper has ended (awaitKeeper).
 func (c *Client) Close() {
+	if q := c.roleQueue.Load(); q != nil {
+		q.close()
+		defer q.nativeEnded(nil)
+	}
 	forgetClient(c)
 	c.subscriptionsMu.Lock()
 	if c.stopMode == clientRunning {
@@ -2746,6 +2782,16 @@ func (c *Client) Close() {
 // the registry of live clients (forgetClient), as Close does, since the connection it owns is
 // going.
 func (c *Client) Drain(timeout time.Duration) error {
+	if c.roleQueue.Load() != nil {
+		drain := c.BeginRoleLaneDrain(timeout)
+		<-drain.CountReady
+		<-drain.CleanupDone
+		return drain.Err()
+	}
+	return c.drainNative(timeout)
+}
+
+func (c *Client) drainNative(timeout time.Duration) error {
 	clk := c.ownClock()
 	deadline := clk.Now().Add(timeout)
 	deliveriesDeadline := deadline.Add(-min(drainHookReserve, timeout*3/10))
@@ -2774,7 +2820,7 @@ func (c *Client) Drain(timeout time.Duration) error {
 		// lost), so each ends what it holds and says what it left to the server; a drain that ran
 		// none ended no KV watcher and said nothing of any.
 		c.runDrainHooks(conn, deadline)
-		return &UndrainedError{Pending: c.pendingDeliveries(), err: fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)}
+		return &UndrainedError{err: fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)}
 	}
 	if err := c.drainDeliveries(deliveriesDeadline); err != nil {
 		// The deliveries did not drain in their share. The hooks still end the KV watchers within
@@ -2836,7 +2882,7 @@ func (c *Client) drainDeliveries(deadline time.Time) error {
 		for !done() {
 			select {
 			case <-shareEnded.C():
-				return &UndrainedError{Pending: c.pendingDeliveries(), err: fmt.Errorf("drain NATS: %w", context.DeadlineExceeded)}
+				return &UndrainedError{err: fmt.Errorf("drain NATS: %w", context.DeadlineExceeded)}
 			case <-pace.C:
 			}
 		}
@@ -2860,39 +2906,18 @@ func (c *Client) drainDeliveries(deadline time.Time) error {
 	}
 }
 
-// UndrainedError is Drain's error when its delivery subscriptions did not drain: their share of
-// the timeout ran out, or the connection was reconnecting and is closed at once. Pending is how
-// many messages NATS had delivered to them that their handlers had not finished, nats.go's own
-// count (Subscription.Pending), which takes a message off only once its handler returns: the one
-// a handler is still on counts, and every other one is dropped by the close, so a caller whose
-// subscription holds the only copy of what it carries (the listener's role lane) reports them.
+// UndrainedError preserves the cause of a delivery drain that could not finish.
+// Native pending counts cannot classify role ownership; RoleLaneDrain provides
+// that logical registration's separately measured, memoized untaken count.
 type UndrainedError struct {
-	Pending int
-	err     error
+	err error
 }
 
 func (e *UndrainedError) Error() string {
-	return fmt.Sprintf("%v (%d delivered messages not taken)", e.err, e.Pending)
+	return e.err.Error()
 }
 
 func (e *UndrainedError) Unwrap() error { return e.err }
-
-// pendingDeliveries sums the messages each still valid delivery subscription holds that its
-// handler has not taken.
-func (c *Client) pendingDeliveries() int {
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	total := 0
-	for _, subscription := range c.subscriptions {
-		if subscription.active == nil || !subscription.active.IsValid() {
-			continue
-		}
-		if msgs, _, err := subscription.active.Pending(); err == nil {
-			total += msgs
-		}
-	}
-	return total
-}
 
 // deliveringSubscriptions returns the installed subscriptions that are still valid, those a pass
 // of Drain has yet to drain. Finding none during a Drain, it records that Drain has taken its last

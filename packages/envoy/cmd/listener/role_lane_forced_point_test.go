@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,12 +57,18 @@ type forcedProxy struct {
 	// (startStallProxy), which withholding an answer takes.
 	answers bool
 
-	mu             sync.Mutex
-	subject        string
-	armed          bool
-	fired          int
-	droppedEventID string
-	conns          map[net.Conn]struct{}
+	mu               sync.Mutex
+	subject          string
+	armed            bool
+	fired            int
+	droppedEventID   string
+	conns            map[net.Conn]struct{}
+	ctx              context.Context
+	cancel           context.CancelFunc
+	closed           bool
+	work             sync.WaitGroup
+	roleSIDs         map[net.Conn]string
+	roleUnsubscribed func()
 	// stall is the stall policy (stallWith), nil for none; withheld holds the reply subject of each
 	// publish it passed with its answer withheld, and stalled counts the publishes it acted on.
 	stall    func(natsClientOp) stallAct
@@ -153,15 +160,24 @@ func startProxyOf(t *testing.T, uri, mode string, answers bool) *forcedProxy {
 	}
 	proxied := *server
 	proxied.Host = listener.Addr().String()
-	p := &forcedProxy{listener: listener, target: server.Host, url: proxied.String(), mode: mode, answers: answers, conns: map[net.Conn]struct{}{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &forcedProxy{listener: listener, target: server.Host, url: proxied.String(), mode: mode, answers: answers, conns: map[net.Conn]struct{}{}, roleSIDs: map[net.Conn]string{}, ctx: ctx, cancel: cancel}
+	p.work.Add(1)
 	go p.serve()
 	t.Cleanup(func() {
-		_ = listener.Close()
 		p.mu.Lock()
-		defer p.mu.Unlock()
+		p.closed = true
+		conns := make([]net.Conn, 0, len(p.conns))
 		for conn := range p.conns {
+			conns = append(conns, conn)
+		}
+		p.mu.Unlock()
+		cancel()
+		_ = listener.Close()
+		for _, conn := range conns {
 			_ = conn.Close()
 		}
+		p.work.Wait()
 	})
 	return p
 }
@@ -205,21 +221,56 @@ func (p *forcedProxy) lossWitness() (int, string) {
 	return p.fired, p.droppedEventID
 }
 
-func (p *forcedProxy) track(conns ...net.Conn) {
+func (p *forcedProxy) track(conn net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, conn := range conns {
-		p.conns[conn] = struct{}{}
+	if p.closed {
+		_ = conn.Close()
+		return false
+	}
+	p.conns[conn] = struct{}{}
+	return true
+}
+
+func (p *forcedProxy) onRoleUnsubscribe(done func()) {
+	p.mu.Lock()
+	p.roleUnsubscribed = sync.OnceFunc(done)
+	p.mu.Unlock()
+}
+
+func (p *forcedProxy) observeRoleOperation(client net.Conn, op natsClientOp) {
+	p.mu.Lock()
+	var done func()
+	if len(op.fields) >= 3 && op.fields[0] == "SUB" && op.fields[1] == contracts.RoleTopicPrefix+">" {
+		p.roleSIDs[client] = op.fields[len(op.fields)-1]
+	}
+	if len(op.fields) >= 2 && op.fields[0] == "UNSUB" && p.roleSIDs[client] == op.fields[1] {
+		done = p.roleUnsubscribed
+		delete(p.roleSIDs, client)
+	}
+	p.mu.Unlock()
+	if done != nil {
+		done()
 	}
 }
 
 func (p *forcedProxy) serve() {
+	defer p.work.Done()
 	for {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
 		}
-		go p.join(client)
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			_ = client.Close()
+			return
+		}
+		p.conns[client] = struct{}{}
+		p.work.Add(1)
+		p.mu.Unlock()
+		go func() { defer p.work.Done(); p.join(client) }()
 	}
 }
 
@@ -229,18 +280,29 @@ func (p *forcedProxy) serve() {
 // (readNATSClientOp), so the armed publish is found whole, and this proxy's fault, its mode, is
 // applied to that one publish, and its stall policy to every one.
 func (p *forcedProxy) join(client net.Conn) {
-	upstream, err := net.Dial("tcp", p.target)
+	defer func() {
+		_ = client.Close()
+		p.mu.Lock()
+		delete(p.conns, client)
+		delete(p.roleSIDs, client)
+		p.mu.Unlock()
+	}()
+	upstream, err := (&net.Dialer{}).DialContext(p.ctx, "tcp", p.target)
 	if err != nil {
 		_ = client.Close()
 		return
 	}
-	p.track(client, upstream)
+	if !p.track(upstream) {
+		return
+	}
 	closeBoth := func() {
 		_ = client.Close()
 		_ = upstream.Close()
 	}
-	defer closeBoth()
+	copied := make(chan struct{})
+	defer func() { closeBoth(); <-copied; p.mu.Lock(); delete(p.conns, upstream); p.mu.Unlock() }()
 	go func() {
+		defer close(copied)
 		defer closeBoth()
 		if !p.answers {
 			_, _ = io.Copy(client, upstream)
@@ -266,6 +328,7 @@ func (p *forcedProxy) join(client net.Conn) {
 		if err != nil {
 			return
 		}
+		p.observeRoleOperation(client, op)
 		if op.publishes() && p.stallOf(op) == stallSwallow {
 			continue
 		}
@@ -283,7 +346,11 @@ func (p *forcedProxy) join(client net.Conn) {
 			case "late":
 				// The hold is the fault itself, a forward that reaches the server after its window:
 				// its span, lateHold, is what the "late" row is about, and no wait of the test's.
-				time.Sleep(lateHold)
+				select {
+				case <-time.After(lateHold):
+				case <-p.ctx.Done():
+					return
+				}
 			}
 		}
 		if _, err := upstream.Write(op.bytes()); err != nil {
@@ -403,10 +470,16 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	listener := startRoleLaneListeners(t, proxy.url, nil, "role-lane-forced")[0]
 	role := "role-lane-forced-" + id.New()
 	holderID := claimRoleThrough(t, listener, role)
+	keepRegistered(t, listener, holderID)
 	holders := connectPublisher(t, uri)
 	liveFrames := observeRoleForwardPublishes(t, holders.Conn, holderID)
 	exceptions := make(chan string, 8*messages)
+	exceptionBarriers := make(chan string, 1)
 	exceptionSub, err := holders.Conn.Subscribe(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
+		if marker := msg.Header.Get("X-Test-Exception-Barrier"); marker != "" {
+			exceptionBarriers <- marker
+			return
+		}
 		var item contracts.Envelope
 		if json.Unmarshal(msg.Data, &item) == nil {
 			exceptions <- item.SourceEventID
@@ -491,35 +564,47 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	stored := storedOnSubjects(t, holders, agentSubject, holderID)
 	keptLane := storedOnSubjects(t, holders, bus.KeptRoleSubject(">"), role)
 
-	// The relay hands the holder each stored copy; wait until it has handed over as many as the
-	// stream holds.
-	relayed := map[string]int{}
-	for uint64(len(relayed)) < stored {
-		frame := testwait.Receive(t, fmt.Sprintf("the relay to hand the holder %d of the %d copies the stream stores, after %d", len(relayed)+1, stored, len(relayed)), standIn.frames)
-		if frame.sessionID == holderID {
-			relayed[frame.eventID]++
-		}
+	// Count relays up to the consumer's acknowledgement floor and a stored marker,
+	// and exceptions up to a barrier published on the same callback subscription.
+	marker := newEnvelope("agent", agentSubject, "forced point delivery barrier")
+	markerAck, err := holders.PublishStoredAck(testwait.Context(t), agentSubject, marker, marker.EventID)
+	if err != nil {
+		t.Fatalf("store the relay delivery barrier: %v", err)
 	}
-	// The live frames are the core copies of the forwards' publishes, which arrive with the publish
-	// and before its acknowledgement; they are counted for the report only. Every copy the stream
-	// stores on the holder's agent subject came from a publish the server also handed the holder's
-	// core subscription, so the wait ends at the stored count.
+	relayed := map[string]int{}
+	for {
+		frame := testwait.Receive(t, fmt.Sprintf("the relay to hand the holder its delivery barrier after %d messages", len(relayed)), standIn.frames)
+		if frame.sessionID != holderID {
+			continue
+		}
+		if frame.eventID == marker.EventID {
+			break
+		}
+		relayed[frame.eventID]++
+	}
+	awaitAcked(t, observeConsumers(t, uri), holderID, markerAck.Sequence)
 	live := map[string]int{}
-	for len(live) < int(stored) {
-		frame := testwait.Receive(t, fmt.Sprintf("the live frame of %d of the %d copies the stream stores, after %d", len(live)+1, stored, len(live)), liveFrames)
+	for {
+		frame := testwait.Receive(t, fmt.Sprintf("the live frame barrier after %d frames", len(live)), liveFrames)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
 		live[frame.item.EventID]++
 	}
-	for drained := false; !drained; {
-		select {
-		case frame := <-liveFrames:
-			live[frame.item.EventID]++
-		case frame := <-standIn.frames:
-			if frame.sessionID == holderID {
-				relayed[frame.eventID]++
-			}
-		default:
-			drained = true
-		}
+	excMarker := id.New()
+	excMsg := &natsgo.Msg{
+		Subject: bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role,
+		Data:    []byte(excMarker),
+		Header:  natsgo.Header{"X-Test-Exception-Barrier": {excMarker}},
+	}
+	if err := holders.Conn.PublishMsg(excMsg); err != nil {
+		t.Fatalf("publish the exception barrier: %v", err)
+	}
+	if err := holders.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the exception barrier: %v", err)
+	}
+	if got := testwait.Receive(t, "the exception callback to read its barrier", exceptionBarriers); got != excMarker {
+		t.Fatalf("exception barrier = %q, want %q", got, excMarker)
 	}
 	excepted := map[string]bool{}
 	for drained := false; !drained; {
@@ -530,7 +615,6 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 			drained = true
 		}
 	}
-
 	topic := contracts.RoleTopicPrefix + role
 	onRole := func(record map[string]any) bool { return record["topic"] == topic }
 	received := countRecords(listener, "listener received", onRole)

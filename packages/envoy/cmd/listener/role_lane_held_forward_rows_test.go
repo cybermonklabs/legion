@@ -160,7 +160,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceBeforeTheTakeOverRec
 	rig.cfg().roleForwards.settled(t)
 	rig.sweep(rig.cfg(), role)
 
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the retries of the forward to "+a)
 	requireOneCopyOn(t, rig, b, item.EventID, true, "the take-over's copy for "+b)
 	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 0 {
@@ -197,7 +197,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceAfterTheTakeOverReco
 	release()
 	rig.cfg().roleForwards.settled(t)
 
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	withdrawn := requireOneCopyOn(t, rig, a, item.EventID, false, "the withdrawn frame on "+a+"'s subject")
 	requireOneCopyOn(t, rig, b, item.EventID, false, "the lane's forward to "+b)
 	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 1 {
@@ -207,7 +207,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceAfterTheTakeOverReco
 		t.Fatalf("the kept lane holds %d copies of %s beside its mark, want none", copies, item.EventID)
 	}
 	comeBack(t, rig, a, role, message, withdrawn.seq, false)
-	if again := framesOf(crashDrain(next, time.Second), message); len(again) != 0 {
+	if again := framesOf(rig.throughHandover(next, b, role), message); len(again) != 0 {
 		t.Fatalf("%s received the message %d times more once %s's relay met its withdrawn frame, want none", b, len(again), a)
 	}
 }
@@ -223,6 +223,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceAfterTheTakeOverReco
 func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a failed withdrawal read holds the pin until the takeover copy is known", withdrawalReadFailureKeepsTheCopiedForward)
+	t.Run("ambiguous_withdrawal_reaches_returning_holder_once", ambiguousWithdrawalReachesReturningHolderOnce)
 	rig := newCrashRig(t)
 	const a, b, role, message = "ses_p3_a", "ses_p3_b", "p3", "a held forward the former holder's relay copied"
 	previous := rig.relayed(a, answerDone)
@@ -254,8 +255,8 @@ func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing
 	rig.cfg().roleForwards.settled(t)
 	rig.idle(rig.cfg(), role)
 
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
-	if got := framesOf(crashDrain(previous, time.Second), message); len(got) != 0 {
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
+	if got := framesOf(rig.throughHandover(previous, a, role), message); len(got) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times, want none", a, len(got))
 	}
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the forward to "+a)
@@ -296,7 +297,7 @@ func TestAPinnedForwardPastTheFenceIsWithdrawnAndResolvedAgain(t *testing.T) {
 	release()
 	rig.cfg().roleForwards.settled(t)
 
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want 1:\n%s", marks, item.EventID, rig.harness.logs.String())
 	}
@@ -305,7 +306,7 @@ func TestAPinnedForwardPastTheFenceIsWithdrawnAndResolvedAgain(t *testing.T) {
 			got, b, rig.harness.logs.String())
 	}
 	rig.sweep(rig.cfg(), role)
-	if again := framesOf(crashDrain(next, time.Second), message); len(again) != 0 {
+	if again := framesOf(rig.throughHandover(next, b, role), message); len(again) != 0 {
 		t.Fatalf("%s received the message %d times more after a pass of the take-over record, want none", b, len(again))
 	}
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the withdrawn frame on "+a+"'s subject")
@@ -335,7 +336,7 @@ func TestAForwardStoredPastItsFenceIsHeldAndReachesTheCurrentHolderWithNoExcepti
 	release()
 	rig.cfg().roleForwards.settled(t)
 
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	for _, exception := range exceptionFramesThroughMarker(t, rig.harness.client, exceptions, item.Topic) {
 		if payload := exceptionPayloadOf(t, exception); payload.EventID == item.EventID {
 			t.Fatalf("a %s exception names the message %s, which reached %s: %+v", payload.Reason, item.EventID, b, payload)
@@ -370,7 +371,7 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItIsKept(t *t
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 
-	heardOnce(t, holder, "the role's holder "+a, message, item.EventID)
+	heardOnce(t, rig, holder, a, role, "the role's holder "+a, message, item.EventID)
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the forward to "+a)
 	if copies := keptCopiesOf(t, rig, role, item.EventID); copies != 0 {
 		t.Fatalf("the kept lane holds %d copies of %s, want none: its forward once more ended it:\n%s", copies, item.EventID, rig.harness.logs.String())
@@ -412,7 +413,7 @@ func TestAMessageWhoseLastForwardIsUnknownIsForwardedOnceMoreBeforeItGoesToAnoth
 	rig.cfg().roleForwards.settled(t)
 	rig.sweep(rig.cfg(), role)
 
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the forward once more to "+a)
 	requireOneCopyOn(t, rig, b, item.EventID, true, "the take-over's copy for "+b)
 	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 0 {
@@ -457,7 +458,7 @@ func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T)
 	}
 	rig.cfg().roleForwards.settled(t)
 
-	heardOnce(t, holder, "the role's holder "+a, message, item.EventID)
+	heardOnce(t, rig, holder, a, role, "the role's holder "+a, message, item.EventID)
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the forward to "+a)
 	if copies := keptCopiesOf(t, rig, role, item.EventID); copies != 0 {
 		t.Fatalf("the kept lane holds %d copies of %s, want none: its forward once more ended it:\n%s", copies, item.EventID, rig.harness.logs.String())
@@ -530,8 +531,8 @@ func TestAMessageWithdrawnFromAHolderTheRoleReturnsToReachesItOncePastTheMark(t 
 	if code := claimedBack.Load(); code != 200 {
 		t.Fatalf("%s's claim of %s back answered %d, want 200: the row moves nothing back", a, role, code)
 	}
-	heardOnce(t, previous, "the role's holder "+a+", back with it", message, item.EventID)
-	if got := framesOf(crashDrain(next, time.Second), message); len(got) != 0 {
+	heardOnce(t, rig, previous, a, role, "the role's holder "+a+", back with it", message, item.EventID)
+	if got := framesOf(rig.throughHandover(next, b, role), message); len(got) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times, want none", b, len(got))
 	}
 	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); past != 1 {
@@ -580,5 +581,5 @@ func TestAMessageWithdrawnFromAHolderWithNoRecordReachesItOnceWhenItComesBack(t 
 		t.Fatalf("the kept lane holds %d copies of %s, want the one keep:\n%s", copies, item.EventID, rig.harness.logs.String())
 	}
 	back := comeBack(t, rig, a, role, message, frame.seq, true)
-	heardOnce(t, back, a+", back with the role", message, item.EventID)
+	heardOnce(t, rig, back, a, role, a+", back with the role", message, item.EventID)
 }

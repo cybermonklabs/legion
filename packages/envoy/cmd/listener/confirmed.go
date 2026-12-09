@@ -132,8 +132,8 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // acknowledgement that it stored the forward, nothing more: the holder answers no receipt and reads
 // the stored copy from its session consumer (startRoleForward). ctx bounds the forward with window:
 // its cancel or its deadline ends the forward where it is.
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window)
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, bound holdBound) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, bound)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -982,7 +982,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(context.Background(), subject, attempt, msgID, window)
+			ack, err := d.delivery.forwardAndWait(context.Background(), subject, attempt, msgID, window, holdBound{})
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {

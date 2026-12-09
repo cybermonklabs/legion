@@ -63,7 +63,7 @@ func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
 	var mu sync.Mutex
 	var forwardEnds, keepEnds []time.Time
 	cfg := harness.config
-	cfg.forwardRole = func(_ context.Context, _ string, _ contracts.Envelope, _ string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(_ context.Context, _ string, _ contracts.Envelope, _ string, timeout time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
 		first := forwards.Add(1) == 1
 		end := time.Now().Add(timeout)
 		return func() (bus.StoredAck, error) {
@@ -153,11 +153,11 @@ func TestAnUnpinnedMessageWhoseHoldWaitCrossesItsBoundIsKeptWithoutAnotherForwar
 	cfg := harness.config
 	cfg.now, cfg.clock = fake.Now, fake
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			return nil, fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 		}
-		return forward(ctx, subject, item, msgID, timeout)
+		return forward(ctx, subject, item, msgID, timeout, bound)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	probe := exceptionProbe(t, harness.client)
@@ -314,7 +314,7 @@ func TestAForwardQueuedPastItsBoundIsKeptNotMade(t *testing.T) {
 	var forwards atomic.Int32
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Unix(0, clock.Load()) }
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			close(entered)
 			<-release

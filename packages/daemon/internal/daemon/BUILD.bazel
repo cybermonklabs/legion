@@ -496,6 +496,7 @@ go_test(
         "no_repository_scratch_dispatch_test.go",
         "notice_exceptions_envelope_test.go",
         "notice_exceptions_forms_test.go",
+        "notice_exceptions_stop_test.go",
         "notice_exceptions_test.go",
         "notice_routing_architect_test.go",
         "notice_routing_test.go",

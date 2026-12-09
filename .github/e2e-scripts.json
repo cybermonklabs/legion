@@ -577,7 +577,7 @@
     },
     {
       "script": "role-publishers-retry.sh",
-      "needs": "a builds Job with a pgvector PostgreSQL sidecar, never an issue pod: bash, go, bun, nats-server (or Go module download access), curl, jq, flock, python3 and GNU coreutils, with every service on loopback, each on a kernel-chosen port but for the three NATS route ports, which the rig picks unanswered below the kernel's ephemeral range, and LEGION_TEST_PG_DSN naming a disposable loopback test server with permission to create and drop databases, never the live sessions database"
+      "needs": "a builds Job with a pgvector PostgreSQL sidecar, never an issue pod: bash, go, bun, nats-server (or Go module download access), curl, jq, flock, python3 and GNU coreutils, with every service on loopback on a kernel-chosen port (using three pre-bound dev-airlock-stands front route fronts pointed at each member's reported route port), and LEGION_TEST_PG_DSN naming a disposable loopback test server with permission to create and drop databases, never the live sessions database"
     },
     {
       "script": "multi-repo-acceptance.sh",

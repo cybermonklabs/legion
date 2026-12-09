@@ -39,15 +39,15 @@ func keepNotBackInTime(ctx context.Context, _ string, _ contracts.Envelope, _ st
 // countingForward is forward with every forward it starts counted on forwards and, once the
 // answer to the countedth has come back, answered closed: a row stops the listener between two
 // attempts, while no forward is in flight.
-func countingForward(forward func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error), forwards *atomic.Int32, counted int32, answered chan struct{}) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func countingForward(forward func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error), forwards *atomic.Int32, counted int32, answered chan struct{}) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		signal := func() {
 			if n == counted {
 				close(answered)
 			}
 		}
-		wait, err := forward(ctx, subject, item, msgID, timeout)
+		wait, err := forward(ctx, subject, item, msgID, timeout, bound)
 		if err != nil {
 			signal()
 			return nil, err
@@ -148,7 +148,7 @@ func TestAHeldMessageWhosePublishesSentNothingEndsAtTheStopAsUnstored(t *testing
 	var forwards atomic.Int32
 	answered := make(chan struct{})
 	cfg := harness.config
-	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		return nil, notSentForward
 	}, &forwards, 2, answered)
 	cfg.keepPublish = keepNotBackInTime
@@ -180,7 +180,7 @@ func TestAHeldMessageAnsweredNoRespondersAtEachAttemptEndsAtTheStopAsUnstored(t 
 	var forwards atomic.Int32
 	answered := make(chan struct{})
 	cfg := harness.config
-	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, noResponders }, nil
 	}, &forwards, 2, answered)
 	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
@@ -269,7 +269,7 @@ func TestAHeldMessageWhoseKeepOutcomeIsUnknownEndsAtTheStopAsUnknown(t *testing.
 				// The role's live holder is forwarded each attempt, which sends nothing; the one
 				// keep is the stop's, and nothing acknowledges it.
 				var forwards atomic.Int32
-				cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+				cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 					return nil, notSentForward
 				}, &forwards, 3, answered)
 				cfg.keepPublish = func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
@@ -348,7 +348,7 @@ func TestAHeldMessageWhoseForwardIsStillInProcessEndsAtTheStopAsUnknown(t *testi
 			var forwards atomic.Int32
 			answered := make(chan struct{})
 			cfg := harness.config
-			cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+			cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 				if row.keep == nil {
 					return func() (bus.StoredAck, error) { return bus.StoredAck{}, row.forward }, nil
 				}

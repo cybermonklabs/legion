@@ -20,8 +20,16 @@ body: |-
   `listener role message the lane stopped holding was not kept`, naming its event id, message id
   and role, and one count of `envoy_messages_delivered_total`: `stop_unstored`, with a
   `delivery_failed` exception, where every answer it had proves the stream stored no copy, and
-  `stop_unknown`, with none, where one may stand; the messages the lane's drain leaves untaken are
-  counted `stop_untaken` by the drain's count, with one ERROR line.
+  `stop_unknown`, with none, where one may stand; the accepted messages left untaken in the role
+  lane's owned 64-slot channel and bounded 1,000,000-message / 1 GiB FIFO at the terminal cut are
+  counted `stop_untaken` by the drain's memoized count (excluding worker-owned running callbacks),
+  with one ERROR line, while `envoy_role_lane_queue_refused_total` counts owned-queue refusals
+  separately and `envoy_role_lane_slow_consumers` freezes at the cut.
+  Every forward start and 10158 resend checks its by-value 71-hour hold bound immediately before
+  native start; `roleForwardEnded` excludes earlier possibly-stored provenance on its capture-read
+  branch; ambiguous withdrawal errors keep frame-level recovery ownership (`frameUnsettled`) so a
+  returning holder receives the message once past the mark; and full/room slot-limit transitions
+  serialize so `full` always precedes `room`.
   A role message whose forward's acknowledgement was lost is forwarded again to the same holder
   under the same id, so the stream stores it once even when the role moves meanwhile; whether that
   holder's session still stands is read from the session bucket's leader. A held message logs one

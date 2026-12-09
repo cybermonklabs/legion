@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,33 +146,31 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 	claimFor(t, harness, role, holder)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	handler := coreNATSDeliveryHandler(cfg)
-	admin := testnats.Connect(t, cluster.URL())
-	t.Cleanup(admin.Close)
-
-	var stepdowns atomic.Int32
-	stop := make(chan struct{})
-	stepped := make(chan struct{})
-	go func() {
-		defer close(stepped)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(700 * time.Millisecond):
-				// The pace of the leader changes is the fault the row is about, a stream whose
-				// leader keeps changing under the forwards: it passes and fails nothing, which the
-				// counts of the held lines and the stored copies decide.
-			}
-			if _, err := admin.Request("$JS.API.STREAM.LEADER.STEPDOWN."+bus.Stream, nil, 5*time.Second); err == nil {
-				stepdowns.Add(1)
+	rolesInfo, err := js.StreamInfo("KV_" + bus.RoleClaimBucket)
+	if err != nil || rolesInfo.Cluster == nil {
+		t.Fatalf("read role claim bucket cluster state: %v", err)
+	}
+	keep := cluster.Member(rolesInfo.Cluster.Leader)
+	if keep < 0 {
+		t.Fatalf("role claim bucket leader %q is not a cluster member", rolesInfo.Cluster.Leader)
+	}
+	restartStopped := func() {
+		for i, srv := range cluster.Servers {
+			if i != keep {
+				srv.Start(t)
 			}
 		}
-	}()
-	stopStepdowns := sync.OnceFunc(func() {
-		close(stop)
-		<-stepped
+	}
+	t.Cleanup(restartStopped)
+	for i, srv := range cluster.Servers {
+		if i != keep {
+			srv.Stop(t)
+		}
+	}
+	holderSubject := contracts.LegacyAgentSubject(holder)
+	testwait.Eventually(t, "the surviving cluster member to lose stream interest during the controlled election gap", func() bool {
+		return client.Connected() && slices.Contains(cluster.WithoutInterest(holderSubject), cluster.Name(keep))
 	})
-	t.Cleanup(stopStepdowns)
 	noResponders := func() int {
 		count := 0
 		logs := harness.logs.String()
@@ -185,33 +183,29 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 		}
 		return count
 	}
-	// Each question of the shared wait sends the next forward until the run has drawn what it
-	// needs, so the forwards go out at the wait's own pace over the leader changes.
-	type drawn struct{ LeaderChanges, Sent, NoResponders int }
-	sent := 0
-	testwait.Until(t, "at least 300 forwards sent over the leader changes, three of them answered no responders, without which this run cannot show how the lane treats one", func() (drawn, bool) {
-		got := drawn{int(stepdowns.Load()), sent, noResponders()}
-		if got.Sent >= 300 && got.NoResponders >= 3 {
-			return got, true
-		}
-		_, msg := laneMessage(t, role, fmt.Sprintf("leader-change-%d", sent))
+	const sent = 5
+	for i := range sent {
+		_, msg := laneMessage(t, role, fmt.Sprintf("leader-change-%d", i))
 		handler(msg)
-		sent++
-		return got, false
+	}
+	testwait.Until(t, "at least three forwards answered no responders while the election gap stands", func() (int, bool) {
+		seen := noResponders()
+		return seen, seen >= 3
 	})
-	stopStepdowns()
 	seen := noResponders()
+	restartStopped()
+	cluster.AwaitReady(t)
 	testnats.AwaitSettledStream(t, js, bus.Stream)
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()
 	if failed := linesIn(logs, "listener role forward failed", nil); len(failed) != 0 {
-		t.Fatalf("%d forwards reported failed during the leader changes, want none: %v", len(failed), failed)
+		t.Fatalf("%d forwards reported failed during the election gap, want none: %v", len(failed), failed)
 	}
-	if stored := storedOnSubjects(t, harness.client, contracts.LegacyAgentSubject(holder), holder); stored != uint64(sent) {
+	if stored := storedOnSubjects(t, harness.client, holderSubject, holder); stored != sent {
 		t.Fatalf("the holder's agent subject holds %d copies of %d messages, want one each", stored, sent)
 	}
-	t.Logf("%d leader changes; %d messages, each stored once; %d forwards answered no responders, each held", stepdowns.Load(), sent, seen)
+	t.Logf("%d messages stored once after controlled election gap; %d forwards answered no responders, each held", sent, seen)
 }
 
 // A role message whose keep fails on NATS is held, not given up: the role nobody claims is kept for
@@ -353,8 +347,25 @@ func TestAKeepASealedStreamRefusesEndsTheMessage(t *testing.T) {
 		t.Fatalf("a message whose keep a sealed stream refused was held %d times:\n%s", held, harness.logs.String())
 	}
 
-	recorder, _ := publishThrough(harness.publishDeps(t),
-		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"a sealed stream keeps nothing"}`)
+	deps := harness.publishDeps(t)
+	delivery := *deps.delivery
+	realKeep := delivery.keepPublish
+	var keepAttempts atomic.Int32
+	var keepSealed atomic.Bool
+	delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		keepAttempts.Add(1)
+		ack, err := realKeep(ctx, subject, item, msgID)
+		if err != nil && bus.StreamRefusesMessage(err) {
+			keepSealed.Store(true)
+		}
+		return ack, err
+	}
+	deps.delivery = &delivery
+	recorder, _ := publishThrough(deps,
+		`{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_sealed_keep_sender","message":"a sealed stream keeps nothing"}`)
+	if keepAttempts.Load() == 0 || !keepSealed.Load() {
+		t.Fatalf("publish to an unheld role on a sealed stream made %d keep attempt(s) (sealed refusal=%t), want the keep path to hit the sealed stream", keepAttempts.Load(), keepSealed.Load())
+	}
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("publish to an unheld role on a sealed stream: status %d, body %s; want the 404 that keeps nothing", recorder.Code, recorder.Body.String())
 	}

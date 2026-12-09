@@ -17,7 +17,8 @@ import (
 // the listener's (bus.ConnectRoleLane), and returns a roleLane over it and forwards, for its drain.
 func laneOnHarness(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, forwards *roleForwarder) roleLane {
 	t.Helper()
-	client, _, err := bus.ConnectRoleLane([]string{harness.client.Conn.ConnectedUrl()}, "test-machine", handler)
+	client, _, err := bus.ConnectRoleLane([]string{harness.client.Conn.ConnectedUrl()}, "test-machine", handler,
+		bus.WithRoleLaneCallbacks(forwards.pending.Add, forwards.pending.Done, roleLaneRefusal(harness.config.logger, nil)))
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -116,8 +117,13 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 // rule's end of messages nothing names: the delivery outcome counter counts stop_untaken by the
 // same number, and no exception is published, since none could name a message.
 func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the immediate-keep rows exercise the existing wall-clock stop deadline.
 	t.Run("a running handler whose keep succeeds after the drain is not counted untaken", activeHandlerKeepIsNotUntaken)
+	t.Run("copied_lane_values_report_once", copiedLaneValuesReportOnce)
+	t.Run("decode_returns_balance_entry_and_leave", decodeReturnsBalanceEntryAndLeave)
+	t.Run("post_cut_slow_consumer_gauge_stays_fixed", postCutSlowConsumerGaugeStaysFixed)
+	t.Run("handler_keep_ends_at_keepBy", handlerKeepEndsAtKeepBy)
+	t.Run("stopped redelivery keeps despite a canceled attempt context", stoppedRedeliveryKeepsWithLiveHandlerContext)
 	harness := newListenerDeliveryHarness(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
@@ -144,12 +150,12 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	lane.drain(harness.config.logger, time.Second)
 
 	undrained := linesIn(harness.logs.String(), roleLaneUndrainedLine, nil)
-	if len(undrained) != 1 || undrained[0]["level"] != "ERROR" || undrained[0]["pending"] != float64(messages) || undrained[0]["delivery_status"] != roleStopUntakenStatus {
-		t.Fatalf("the drain's ERROR lines are %v, want one naming %d pending as %s:\n%s", undrained, messages, roleStopUntakenStatus, harness.logs.String())
+	if len(undrained) != 1 || undrained[0]["level"] != "ERROR" || undrained[0]["pending"] != float64(messages-1) || undrained[0]["delivery_status"] != roleStopUntakenStatus {
+		t.Fatalf("the drain's ERROR lines are %v, want one naming %d pending as %s:\n%s", undrained, messages-1, roleStopUntakenStatus, harness.logs.String())
 	}
 	body := metricsBody(t, harness)
-	if untaken := counterValue(t, body, deliveredSeries(roleStopUntakenStatus)); untaken != messages {
-		t.Fatalf("the delivery outcome counter counts %s %d, want %d:\n%s", roleStopUntakenStatus, untaken, messages, body)
+	if untaken := counterValue(t, body, deliveredSeries(roleStopUntakenStatus)); untaken != messages-1 {
+		t.Fatalf("the delivery outcome counter counts %s %d, want %d:\n%s", roleStopUntakenStatus, untaken, messages-1, body)
 	}
 	noException(t, probe)
 }
