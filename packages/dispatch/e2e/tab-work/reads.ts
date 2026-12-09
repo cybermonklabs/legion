@@ -111,7 +111,7 @@ function operationsOf(document: string): ApiOperation[] {
   return operations;
 }
 
-/** Every operation of both committed documents. */
+/** Every operation of both generated documents. */
 export const API_OPERATIONS: readonly ApiOperation[] = DOCUMENTS.flatMap(operationsOf);
 
 const byOperationId = new Map(
@@ -122,7 +122,7 @@ const byOperationId = new Map(
 export function operationNamed(operationId: string): ApiOperation {
   const operation = byOperationId.get(operationId);
   if (operation === undefined) {
-    throw new Error(`no committed OpenAPI document holds the operation ${operationId}`);
+    throw new Error(`no generated OpenAPI document holds the operation ${operationId}`);
   }
   return operation;
 }

@@ -10,7 +10,6 @@ import (
 func planShapeAsks(counts *ShapeCounts, issues []issuePlan, copyIssues []int) ([]askPlan, string) {
 	largestCounts := &counts.LargestIssue
 	largest := shapeLargestIndex
-	// The asks, each dated a minute after the one before it.
 	askPlans := make([]askPlan, 0, counts.SubjectIssue.Asks+counts.OtherOpenAsks+largestCounts.Asks+
 		counts.Copies.sum(func(copy CopyCounts) int { return copy.Asks }))
 	subjectAsk := ""
@@ -110,8 +109,6 @@ func planShapeComments(counts *ShapeCounts, issues []issuePlan, blockIDs []strin
 			Author: author, Body: body, ResolveMentions: true,
 		})
 	}
-	// The comments of the INFRA-1196-shaped issue and of the copies, each a second after the one
-	// before it, alice and bob in turn.
 	comment := func(space string, number, issue int, body string, replyTo int) commentPlan {
 		author := &shapeReaderActor
 		if len(comments)%2 == 1 {
@@ -156,8 +153,6 @@ func planShapeComments(counts *ShapeCounts, issues []issuePlan, blockIDs []strin
 func planShapeMessages(counts *ShapeCounts, roster []string, copyIssues []int) []messagePlan {
 	largestCounts := &counts.LargestIssue
 	largest := shapeLargestIndex
-	// The messages: the INFRA-1196-shaped issue's, alice and bob in turn, and each copy's census
-	// messages, alice's, then its threads, each a root message from a session of the roster.
 	messages := make([]messagePlan, 0, counts.messages())
 	message := func(issue int, author *model.Actor) messagePlan {
 		index := len(messages)
@@ -190,7 +185,6 @@ func planShapeMessages(counts *ShapeCounts, roster []string, copyIssues []int) [
 
 func planShapeFiles(counts *ShapeCounts, copyIssues []int) []shapeFilePlan {
 	var files []shapeFilePlan
-	// The files: each copy's uploads of one image.
 	for position, copy := range counts.Copies.each() {
 		for index := range copy.counts.Files {
 			name := fmt.Sprintf("figure-%02d.png", index+1)
