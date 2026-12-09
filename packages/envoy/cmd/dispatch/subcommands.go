@@ -383,8 +383,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 //
 // dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
 // or commit through it schedules a compaction, which would commit on a transaction of its own that
-// a dry run's rollback does not reach. runDecisionsStep passes its --dry-run flag as dryRun;
-// backfill-block-ids and backfill-anchor-blocks pass false.
+// a dry run's rollback does not reach.
 func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
 	// kept for one release: decisions-step
 	dryRun bool,
