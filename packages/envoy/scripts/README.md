@@ -141,6 +141,13 @@ Two more mutants and a seed hold the comparison itself.
 `writer-unlisted-shape.patch` writes a `grant.moved` detail that no variant names and must fail `writer-catalog`.
 The `writer-missing-held-case` seed compares the head with a private copy of the base capture, beside its run's evidence, that lacks the first case whose head rows the base holds while other base cases still claim its variants.
 It must fail `writer-compatibility`, and its `seed-fault-observed` passes only when the copy lacks that case, the published slot still holds it unchanged, and the comparison found the base lacking it.
+The head property `writer-comparison-controls` judges the named controls of the approved exception below, which the comparison runs on private copies of the real base and previous captures of the `request-judged/not-pending` case of the `writer-judged-not-pending` flow.
+Each control records `exception-control/<name>` under `writer-comparison-controls`, with the `writer-compatibility` status it requires, the status it observed, and its cause: the release rows the exception omitted and the head rows its guard rejected.
+The positive twin compares both release cases as captured with a head case of the base's rows 0 and 1 and their claims, and must pass with row 2 of each release omitted.
+Each other control changes one thing and must fail for its own cause: the catalog naming the exception's variant, the omitted row added to the head, one predicate condition changed in both releases' row 2 (and in the head's row where the head keeps the row it changes), the cancellation only in an earlier other case, or the head's cancellation row removed.
+A missing input, another status, UNKNOWN or another cause fails `writer-comparison-controls`.
+No writer patch or seed declares that property, so such a failure leaves each writer control UNKNOWN rather than caught, and never stands in for a declared `writer-compatibility` failure.
+These controls test the comparator; their passes are not a pass of the head's own comparison.
 
 Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
 Each capture is held to its release's producer inventory.
@@ -171,9 +178,20 @@ Every release row is taken, a head row pairs only with a row no held head row ne
 A head row that one release alone holds equals its aligned row there; the head rows both releases hold equal, together, the aligned rows of one release, the same one for the whole case, and a case both hold whole equals one release's case.
 A release may lack a case only when it holds none of its head rows and its own route refused an earlier or the same step of that flow; coverage of the same variant in another case never stands in for a held row.
 Each case's evidence records, for each release, the held, paired and unheld head rows, the refusal, and the release the rows both hold equal; no file of expected differences is read or written.
+Head row indices are original, and a paired release row is named by its comparison-view index.
 The comparison retains differences between the two releases and refuses a head self-comparison.
 Existing real captures can be supplied with `--compat-base FILE` and `--compat-previous FILE`.
 Neither capture can replace the other.
+
+One approved exception, `historical-cancelled-not-pending`, applies only while the head catalog does not name `request.judged | requests.Machine.LogJudged | with not_pending`.
+While the catalog names that variant, the comparison is the one above.
+The exception recognizes a row from its captured fields, never from its claims: kind `request.judged`, site `requests.Machine.LogJudged`, a detail of exactly `asked`, `checks`, `model`, `not_pending`, `priced`, `reason` and `verdict`, with `asked` the JSON boolean false, `not_pending` a non-empty JSON string and `verdict` the JSON string `not pending`, and an earlier `request.cancelled` row in the same captured case with the same non-empty `request_id`.
+An expiry, an expired judge hold and a cancellation in another case are not such a cancellation.
+A head row that the exception recognizes fails `writer-compatibility`, by its case and original row index, before a stand-in's UNKNOWN and before the whole-case rule.
+Each release's completeness, inventory coverage, provenance and held variants are read from its original capture.
+For the comparison alone, each release case is read as a view without the rows the exception recognizes: the retained rows in order, with the case's claims made of their claims in order, repetitions included.
+Alignment and the whole-case rule read the same view, and the raw captures and their hashes do not change.
+The evidence records each omission with its release, case, original zero-based row index and rule.
 
 To generate captures separately, use the built binaries and the head's catalog:
 

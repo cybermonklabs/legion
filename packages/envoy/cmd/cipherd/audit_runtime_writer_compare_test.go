@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,8 +14,9 @@ import (
 )
 
 // The writer scenario's per-variant comparison (writerCompare) on fixed captures: which release a
-// head row is held to, which rows a release's own inventory leaves out, and when a release may
-// lack a case. The real captures and the three causal controls run in the writer scenario.
+// head row is held to, which rows a release's own inventory leaves out, when a release may lack a
+// case, and the approved exception's comparison views. The real captures, the three causal
+// controls and the exception's named controls run in the writer scenario.
 
 var (
 	writerFixtureMoved   = writerCatalogRow{Kind: "grant.moved", Site: "enroll.moveHeld", Variant: "{from,to}"}
@@ -24,6 +26,13 @@ var (
 	// writerFixtureNewKind a head-only variant of a kind and site no release row of these cases has.
 	writerFixtureRenamed = writerCatalogRow{Kind: "request.created", Site: "requests.Machine.insertRequest", Variant: "with origin"}
 	writerFixtureNewKind = writerCatalogRow{Kind: "grant.withheld", Site: "requests.Machine.revokeJudged", Variant: "{withheld, withheld_on}"}
+	// writerFixtureCancelled and writerFixtureJudged are the variants of a request's cancellation
+	// and of the judge's row after it, which the approved exception covers.
+	writerFixtureCancelled = writerCatalogRow{Kind: "request.cancelled", Site: "store.EndPendingRequests via requests.Machine.Cancel", Variant: "{}"}
+	writerFixtureJudged    = writerCatalogRow{Kind: "request.judged", Site: "requests.Machine.LogJudged", Variant: "applied absent"}
+	// writerFixtureStrict is a head catalog that names the approved exception's variant, so the
+	// exception is off and the comparison is the one without it.
+	writerFixtureStrict = []writerCatalogRow{writerExemptEntry}
 )
 
 // writerFixtureCorpus is a complete release capture of cases, held to inventory of origin.
@@ -51,10 +60,11 @@ func writerFixtureRow(claim writerCatalogRow, detail string) writerCapturedRow {
 	return row
 }
 
-// writerFixtureCompare is the verdict of the last of the head's cases.
+// writerFixtureCompare is the verdict of the last of the head's cases, compared without the
+// approved exception.
 func writerFixtureCompare(t *testing.T, head []writerCaptureCase, base, previous writerCorpus) writerCaseVerdict {
 	t.Helper()
-	verdicts, extra := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", base), newWriterRelease("previous", previous))
+	verdicts, extra := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", base), newWriterRelease("previous", previous), writerFixtureStrict)
 	if len(extra) != 0 {
 		t.Fatalf("the releases hold cases the head did not write: %v", extra)
 	}
@@ -220,7 +230,7 @@ func TestAuditWriterAReleaseLacksACaseOnlyAfterItsOwnRefusal(t *testing.T) {
 	afterward.Name = "afterward"
 	head = []writerCaptureCase{newLater, afterward}
 	verdicts, _ := writerCompare(writerCorpus{Cases: head}, newWriterRelease("base", writerFixtureCorpus(writerInventoryOwn, inventory, afterward)),
-		newWriterRelease("previous", writerFixtureCorpus(writerInventoryOwn, whole, head...)))
+		newWriterRelease("previous", writerFixtureCorpus(writerInventoryOwn, whole, head...)), writerFixtureStrict)
 	if verdicts[0].Status != auditFail {
 		t.Errorf("a case lacking before its flow's refused step = %s (%s); want FAIL", verdicts[0].Status, verdicts[0].Why)
 	}
@@ -604,6 +614,270 @@ func TestAuditWriterDeclaredInventoryCannotFallBack(t *testing.T) {
 		}
 		if inventory, err := writerReleaseInventory(string(record)); err == nil {
 			t.Errorf("%s selected %+v instead of refusing the declared inventory", c.name, inventory)
+		}
+	}
+}
+
+// writerFixtureNotPending is the detail of the judged row the approved exception recognizes.
+const writerFixtureNotPending = `{"asked":false,"checks":[],"model":"fixture-model","not_pending":"the request was cancelled","priced":false,"reason":"","verdict":"not pending"}`
+
+// writerFixtureCancellation is a request's creation, its cancellation and the row its judge logged
+// after it: the cancellation the approved exception covers.
+func writerFixtureCancellation() []writerCapturedRow {
+	created := writerFixtureRow(writerFixtureOld, `{"state":"pending"}`)
+	cancelled := writerFixtureRow(writerFixtureCancelled, `{}`)
+	judged := writerFixtureRow(writerFixtureJudged, writerFixtureNotPending)
+	judged.Claims = append(judged.Claims, writerExemptEntry)
+	rows := []writerCapturedRow{created, cancelled, judged}
+	for i := range rows {
+		rows[i].RequestID = "@request:one"
+	}
+	return rows
+}
+
+// writerFixtureNotPendingWith is writerFixtureNotPending with change made to its keys.
+func writerFixtureNotPendingWith(t *testing.T, change func(detail map[string]json.RawMessage)) json.RawMessage {
+	t.Helper()
+	var detail map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(writerFixtureNotPending), &detail); err != nil {
+		t.Fatal(err)
+	}
+	change(detail)
+	changed, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changed
+}
+
+// writerExemptFixtureCompare is the verdict of head compared with base and previous under catalog.
+func writerExemptFixtureCompare(head writerCaptureCase, base, previous writerCorpus, catalog []writerCatalogRow) writerCaseVerdict {
+	verdicts, _ := writerCompare(writerCorpus{Cases: []writerCaptureCase{head}}, newWriterRelease("base", base), newWriterRelease("previous", previous), catalog)
+	return verdicts[0]
+}
+
+// The approved exception recognizes a row from its captured fields alone: its kind and site, its
+// detail's exact keys and values, and an earlier cancellation with the same non-empty request_id
+// in the same case. A row that misses any one condition is kept, whatever it claims.
+func TestAuditWriterExceptionRecognizesOnlyItsCapturedFields(t *testing.T) {
+	t.Parallel()
+	rows := writerFixtureCancellation()
+	if !writerExempt(rows, 2) || writerExempt(rows, 0) || writerExempt(rows, 1) {
+		t.Fatal("the exception does not recognize exactly the judged row after its request's cancellation")
+	}
+	unclaimed := slices.Clone(rows)
+	unclaimed[2].Claims = []writerCatalogRow{}
+	if !writerExempt(unclaimed, 2) {
+		t.Error("a judged row that claims no variant is not recognized, so its claims decide")
+	}
+	with := func(j int, change func(row *writerCapturedRow)) []writerCapturedRow {
+		changed := slices.Clone(rows)
+		change(&changed[j])
+		return changed
+	}
+	detail := func(change func(detail map[string]json.RawMessage)) []writerCapturedRow {
+		changed := writerFixtureNotPendingWith(t, change)
+		return with(2, func(row *writerCapturedRow) { row.Detail = changed })
+	}
+	set := func(key, raw string) []writerCapturedRow {
+		return detail(func(d map[string]json.RawMessage) { d[key] = json.RawMessage(raw) })
+	}
+	unset := func(key string) []writerCapturedRow {
+		return detail(func(d map[string]json.RawMessage) { delete(d, key) })
+	}
+	emptied := with(1, func(row *writerCapturedRow) { row.RequestID = "" })
+	emptied[2].RequestID = ""
+	swapped := detail(func(d map[string]json.RawMessage) {
+		delete(d, "checks")
+		d["applied"] = json.RawMessage(`false`)
+	})
+	for _, c := range []struct {
+		name string
+		rows []writerCapturedRow
+		at   int
+	}{
+		{"another kind", with(2, func(row *writerCapturedRow) { row.Kind = "request.denied" }), 2},
+		{"another site", with(2, func(row *writerCapturedRow) { row.Site = "requests.Machine.applyDecisionAttempt" }), 2},
+		{"asked true", set("asked", `true`), 2},
+		{"asked null", set("asked", `null`), 2},
+		{"asked the string false", set("asked", `"false"`), 2},
+		{"another verdict", set("verdict", `"refused"`), 2},
+		{"a verdict that is no string", set("verdict", `["not pending"]`), 2},
+		{"an extra key", set("applied", `false`), 2},
+		{"a missing key", unset("checks"), 2},
+		{"a missing key beside an extra one", swapped, 2},
+		{"not_pending absent", unset("not_pending"), 2},
+		{"not_pending empty", set("not_pending", `""`), 2},
+		{"not_pending null", set("not_pending", `null`), 2},
+		{"not_pending a number", set("not_pending", `1`), 2},
+		{"a detail that is no object", with(2, func(row *writerCapturedRow) { row.Detail = json.RawMessage(`["asked"]`) }), 2},
+		{"no earlier cancellation", []writerCapturedRow{rows[0], rows[2]}, 1},
+		{"a cancellation only later", []writerCapturedRow{rows[0], rows[2], rows[1]}, 1},
+		{"an expiry before it", with(1, func(row *writerCapturedRow) { row.Kind = "request.expired" }), 2},
+		{"a cancellation of another request", with(1, func(row *writerCapturedRow) { row.RequestID = "@request:two" }), 2},
+		{"an empty request_id on both rows", emptied, 2},
+	} {
+		if writerExempt(c.rows, c.at) {
+			t.Errorf("a judged row with %s is recognized", c.name)
+		}
+	}
+}
+
+// Under the approved exception each release is compared through a view of its case without the
+// recognized row. A pair names its release row by the view's index and the omission by the
+// original one; the release still holds the variants the omitted row claims; and neither the raw
+// capture nor the head's case changes.
+func TestAuditWriterExceptionComparesReleaseViewsOnly(t *testing.T) {
+	t.Parallel()
+	cancellation := writerFixtureCancellation()
+	// The release row after the omitted one is original row 3 and view row 2.
+	later := writerFixtureRow(writerFixtureOld, `{"state":"pending"}`)
+	release := writerFixtureCorpus(writerInventoryOwn, []writerCatalogRow{writerFixtureOld, writerFixtureCancelled},
+		writerFixtureCase("case", "flow", append(slices.Clone(cancellation), later)...))
+	head := writerFixtureCase("case", "flow", cancellation[0], cancellation[1], writerFixtureRow(writerFixtureRenamed, `{"origin":"x","state":"pending"}`))
+	before, err := json.Marshal([]any{release, head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	omitted := func(release string) []writerOmission {
+		return []writerOmission{{Release: release, Case: "case", OriginalRow: 2, Rule: writerExemptRule}}
+	}
+	v := writerExemptFixtureCompare(head, release, release, nil)
+	if v.Status != auditPass || !slices.Equal(v.Base.Held, []int{0, 1}) || !slices.Equal(v.Base.Unheld, []int{2}) || !slices.Equal(v.Base.Paired, [][2]int{{2, 2}}) ||
+		!slices.Equal(v.Base.Omitted, omitted("base")) || !slices.Equal(v.Previous.Omitted, omitted("previous")) {
+		t.Fatalf("= %s, held %v, unheld %v, paired %v, omitted %v and %v (%s); want PASS, head row 2 paired with view row 2, and original row 2 omitted from each release",
+			v.Status, v.Base.Held, v.Base.Unheld, v.Base.Paired, v.Base.Omitted, v.Previous.Omitted, v.Why)
+	}
+	after, err := json.Marshal([]any{release, head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the comparison changed the raw capture or the head's case")
+	}
+	exempt := newWriterRelease("base", release).exempt()
+	if len(exempt.corpus.Cases[0].Rows) != 4 || len(exempt.view[0].Rows) != 3 || !exempt.held(cancellation[2]) {
+		t.Fatalf("the release keeps %d captured rows and a view of %d, holding the omitted row's variants %t; want 4, 3 and true",
+			len(exempt.corpus.Cases[0].Rows), len(exempt.view[0].Rows), exempt.held(cancellation[2]))
+	}
+}
+
+// A view's Claims are its retained rows' claims in row order, repetitions included, and a variant
+// the omitted row also claims included; the whole-case rule holds the head to them. A judged row
+// before its request's cancellation is retained.
+func TestAuditWriterExceptionViewClaimsKeepEveryRetainedClaim(t *testing.T) {
+	t.Parallel()
+	cancellation := writerFixtureCancellation()
+	rows := []writerCapturedRow{cancellation[2], cancellation[1], cancellation[2], cancellation[1]}
+	release := writerFixtureCorpus(writerInventoryOwn, []writerCatalogRow{writerFixtureCancelled, writerFixtureJudged, writerExemptEntry}, writerFixtureCase("case", "flow", rows...))
+	exempt := newWriterRelease("base", release).exempt()
+	claims := []writerCatalogRow{writerFixtureJudged, writerExemptEntry, writerFixtureCancelled, writerFixtureCancelled}
+	if !slices.Equal(exempt.view[0].Claims, claims) || !slices.Equal(exempt.omitted[0], []writerOmission{{Release: "base", Case: "case", OriginalRow: 2, Rule: writerExemptRule}}) {
+		t.Fatalf("the view claims %v and omits %v; want %v, with original row 2 alone omitted", exempt.view[0].Claims, exempt.omitted[0], claims)
+	}
+	head := writerFixtureCase("case", "flow", rows[0], rows[1], rows[3])
+	if v := writerExemptFixtureCompare(head, release, release, nil); v.Status != auditPass || len(v.Guard) != 0 {
+		t.Fatalf("the retained rows = %s, guard %v (%s); want PASS", v.Status, v.Guard, v.Why)
+	}
+	for _, c := range []struct {
+		name   string
+		claims []writerCatalogRow
+	}{
+		{"without the repetition", []writerCatalogRow{writerFixtureJudged, writerExemptEntry, writerFixtureCancelled}},
+		{"less the omitted row's variants", []writerCatalogRow{writerFixtureCancelled, writerFixtureCancelled}},
+	} {
+		changed := head
+		changed.Claims = c.claims
+		if v := writerExemptFixtureCompare(changed, release, release, nil); v.Status != auditFail {
+			t.Errorf("a head case claiming the retained rows' claims %s = %s (%s); want FAIL", c.name, v.Status, v.Why)
+		}
+	}
+}
+
+// While the head catalog does not name the exception's variant, a head row the exception
+// recognizes fails its case, by its original index, before the whole-case rule and before a
+// stand-in's UNKNOWN. While the catalog names it, no release row is omitted and no head row is
+// rejected: the comparison is the one without the exception.
+func TestAuditWriterExceptionGuardsTheHeadAndFollowsTheCatalog(t *testing.T) {
+	t.Parallel()
+	cancellation := writerFixtureCancellation()
+	inventory := []writerCatalogRow{writerFixtureOld, writerFixtureCancelled, writerFixtureJudged, writerExemptEntry}
+	release := writerFixtureCorpus(writerInventoryOwn, inventory, writerFixtureCase("case", "flow", cancellation...))
+	retained := writerFixtureCase("case", "flow", cancellation[:2]...)
+	whole := writerFixtureCase("case", "flow", cancellation...)
+	for _, c := range []struct {
+		name    string
+		head    writerCaptureCase
+		catalog []writerCatalogRow
+		want    auditStatus
+		guard   []int
+		omitted int
+	}{
+		{"the retained rows under the exception", retained, nil, auditPass, nil, 1},
+		{"the retained rows without it", retained, writerFixtureStrict, auditFail, nil, 0},
+		{"the whole case without it", whole, writerFixtureStrict, auditPass, nil, 0},
+		{"the whole case under the exception", whole, nil, auditFail, []int{2}, 1},
+	} {
+		v := writerExemptFixtureCompare(c.head, release, release, c.catalog)
+		if v.Status != c.want || !slices.Equal(v.Guard, c.guard) || len(v.Base.Omitted) != c.omitted || len(v.Previous.Omitted) != c.omitted {
+			t.Errorf("%s = %s, guard %v, omitted %v and %v (%s); want %s, guard %v and %d row omitted from each release",
+				c.name, v.Status, v.Guard, v.Base.Omitted, v.Previous.Omitted, v.Why, c.want, c.guard, c.omitted)
+		}
+	}
+	// A stand-in that does not hold head row 3 makes the case UNKNOWN without the exception. Under
+	// it, head row 2, which it recognizes, fails the case first.
+	mixed := writerFixtureCase("case", "flow", append(slices.Clone(cancellation), writerFixtureRow(writerFixtureNewKind, `{"withheld":["X"],"withheld_on":["e"]}`))...)
+	standIn := writerFixtureCorpus(writerInventoryHead, inventory, writerFixtureCase("case", "flow", cancellation...))
+	if v := writerExemptFixtureCompare(mixed, release, standIn, writerFixtureStrict); v.Status != auditUnknown || len(v.Guard) != 0 {
+		t.Errorf("a stand-in not holding a head row, without the exception = %s, guard %v (%s); want UNKNOWN", v.Status, v.Guard, v.Why)
+	}
+	if v := writerExemptFixtureCompare(mixed, release, standIn, nil); v.Status != auditFail || !slices.Equal(v.Guard, []int{2}) || v.Previous.Unknown == "" {
+		t.Errorf("a stand-in not holding a head row, under the exception = %s, guard %v, unknown %q (%s); want FAIL on head row 2 before the UNKNOWN", v.Status, v.Guard, v.Previous.Unknown, v.Why)
+	}
+}
+
+// The approved exception's named controls on fixture captures of the cancellation: the positive
+// twin passes with each release's row 2 omitted, every other control fails for its own cause, and
+// the captures stay unchanged. Captures that lack the cancellation's case fail every control.
+func TestAuditWriterExceptionControlsObserveTheirCause(t *testing.T) {
+	t.Parallel()
+	cancellation := writerFixtureCancellation()
+	inventory := []writerCatalogRow{writerFixtureMoved, writerFixtureOld, writerFixtureCancelled, writerFixtureJudged, writerExemptEntry}
+	moved := writerFixtureCase("moved", "flow", writerFixtureRow(writerFixtureMoved, `{"from":"a","to":"b"}`))
+	base := writerFixtureCorpus(writerInventoryOwn, inventory, moved, writerFixtureCase(writerExemptCase, writerExemptRun, cancellation...))
+	// The previous release's creation row differs, so the head is made of one release's rows.
+	previousRows := slices.Clone(cancellation)
+	previousRows[0].Detail = json.RawMessage(`{"secrets":[],"state":"pending"}`)
+	previous := writerFixtureCorpus(writerInventoryHead, inventory, moved, writerFixtureCase(writerExemptCase, writerExemptRun, previousRows...))
+	before, err := json.Marshal([]writerCorpus{base, previous})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := writerExemptControlResults(base, previous, []writerCatalogRow{writerFixtureMoved, writerExemptEntry})
+	passes := 0
+	for _, r := range results {
+		if !r.ok() {
+			t.Errorf("control %s observed %+v (%s); want %+v", r.Control, r.Actual, r.Why, r.Expected)
+		}
+		if r.Expected.Status == auditPass {
+			passes++
+		}
+	}
+	if passes != 1 || len(results) != len(writerExemptControls) {
+		t.Fatalf("%d of %d results require a PASS, of %d controls; want the positive twin alone", passes, len(results), len(writerExemptControls))
+	}
+	after, err := json.Marshal([]writerCorpus{base, previous})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("the controls changed the captures")
+	}
+	lacking := base
+	lacking.Cases = []writerCaptureCase{moved}
+	for _, r := range writerExemptControlResults(lacking, previous, nil) {
+		if r.ok() || r.Actual.Status != auditUnknown || r.Why == "" {
+			t.Errorf("control %s without the base's cancellation case = %+v (%s); want UNKNOWN, which fails the control", r.Control, r.Actual, r.Why)
 		}
 	}
 }

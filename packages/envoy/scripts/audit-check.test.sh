@@ -98,6 +98,21 @@ EOF
 refused() { ! "$@"; }
 check 'a handled-fault seed header with no must-fail line is a valid declaration' declaration_valid "$(patch_headers "$work/handled.seed" | jq -c '. + {kind:"seed"}')"
 check 'a seed header without its injection observation is refused' refused declaration_valid "$(patch_headers "$work/control.seed" | jq -c '. + {kind:"seed"}')"
+# The writer controls that must fail writer-compatibility, as their own headers declare them, are
+# caught beside passing comparator controls. A failed comparator control is judged under
+# writer-comparison-controls, which none declares, so it leaves each such control UNKNOWN.
+cat >"$work/writer-control.jsonl" <<'EOF'
+{"label":"control:writer","property":"writer-compatibility","case":"request-created/granted","status":"FAIL"}
+{"label":"control:writer","property":"writer-comparison-controls","case":"exception-control/head-writes-exempt-row","status":"PASS","expected":{"writer-compatibility":{"status":"FAIL","head_guard_original_rows":[2]}},"observed":{"writer-compatibility":{"status":"FAIL","head_guard_original_rows":[2]}}}
+{"label":"control:writer","property":"seed-fault-observed","case":"base-copy-lacks-held-case","status":"PASS"}
+{"label":"control:writer","property":"","case":"scenario-complete","status":"PASS"}
+EOF
+jq -c 'if .property == "writer-comparison-controls" then .status="FAIL" | .observed["writer-compatibility"] = {status:"PASS",head_guard_original_rows:[]} else . end' "$work/writer-control.jsonl" >"$work/writer-control-broken.jsonl"
+for row in audit-mutants/writer-variant-extra-key.patch:patch audit-seeds/writer-missing-held-case.seed:seed; do
+	writer_declaration="$(patch_headers "$script_dir/testdata/${row%:*}" | jq -c --arg kind "${row##*:}" '. + {kind:$kind}')"
+	check "${row%:*} is caught beside passing comparator controls" test "$(control_verdict "$work/writer-control.jsonl" control:writer fail "$writer_declaration")" = PASS
+	check "${row%:*} is not caught beside a failed comparator control" test "$(control_verdict "$work/writer-control-broken.jsonl" control:writer fail "$writer_declaration")" = UNKNOWN
+done
 # reader-resources judges a property several head groups list across all of them.
 cat >"$work/group-pass.jsonl" <<'EOF'
 {"label":"head","property":"shared","case":"a","status":"PASS"}
