@@ -960,12 +960,14 @@ func (s meaningSlots) waitInteractive(ctx context.Context, wait time.Duration) e
 }
 
 // searchBusyError is the refusal of a search that found no meaning slot and whose keyword read
-// found nothing either: 503 SEARCH_BUSY with Retry-After, so the caller asks again rather than
-// take the empty keyword page for "nothing matches".
+// found nothing either: 503 SEARCH_BUSY with Retry-After, so a caller that asks again knows how
+// long the server wants it to wait, and no reader takes the empty keyword page for "nothing
+// matches". The message says what happened and what the answer means, and asks for no retry: a
+// refusal that tells every caller to try again multiplies the load that caused it
+// (dispatch://INFRA-8706).
 func searchBusyError() *apiError {
 	refusal := errorf(apicode.SearchBusy,
-		"Search is busy: no meaning-search slot came free and a search by keywords alone found nothing, so the result is unknown. Try again in %d second.",
-		searchBusyRetryAfterSeconds)
+		"every meaning-search slot was held and a search by keywords alone found nothing, so this search did not run and its result is unknown: this is not an empty result")
 	refusal.retryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }

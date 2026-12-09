@@ -6,7 +6,11 @@ import { fakeSearchResponse } from "./fake-search-response";
 
 function busyResponse(): Response {
   return Response.json(
-    { code: "SEARCH_BUSY", error: "Search is busy. Try again in 1 second." },
+    {
+      code: "SEARCH_BUSY",
+      error:
+        "every meaning-search slot was held and a search by keywords alone found nothing, so this search did not run and its result is unknown: this is not an empty result",
+    },
     { headers: { "Retry-After": "1" }, status: 503 }
   );
 }

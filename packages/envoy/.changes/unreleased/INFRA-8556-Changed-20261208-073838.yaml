@@ -41,9 +41,14 @@ body: |-
   `Retry-After: 1`, since its meaning half never ran and an empty page would read as "nothing
   matches". Its request line and record name the shape `keyword-busy`, which is what tells it from
   an embedder failure (`keyword-degraded`), and its record lists a `meaning_slot` step and no
-  fallback reason. The message of `503 SEARCH_TIMEOUT` now says the search did not finish within
-  its bound, so its result is unknown and is not an empty result, and
-  `503 SEARCH_COVERAGE_TIMEOUT` says its counts are unknown and are no count of zero. The database
+  fallback reason. The messages of `503 SEARCH_TIMEOUT` and `503 SEARCH_BUSY` now state what
+  happened and what the answer means, and ask for no retry, which during an outage multiplies the
+  load that caused the refusal: the timeout says the search did not finish within its bound, so
+  its result is unknown and is not an empty result, and that a narrower query may finish inside
+  the bound; the busy refusal says every meaning-search slot was held and a search by keywords
+  alone found nothing, so the search did not run and its result is unknown, and still carries
+  `Retry-After: 1`. `503 SEARCH_COVERAGE_TIMEOUT` says its counts are unknown and are no count of
+  zero. The database
   server must run with `pg_textsearch.compress_segments` off (on Cloud SQL, the database flag of
   that name): pg_textsearch 1.5.1 cannot read a compressed posting block near the end of a
   segment, and every search that reads such an index then fails with `XX000 Invalid logical page`

@@ -2041,7 +2041,7 @@ describe("executeDispatchTool", () => {
   // command prints `messageFor` of what the call threw (dispatch-cli.ts).
   test("dispatch_search answered 503 SEARCH_TIMEOUT asks once and prints the bound", async () => {
     const refusal =
-      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; try again later or narrow the query";
+      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound";
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));

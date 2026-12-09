@@ -1641,7 +1641,7 @@ function searchTimedOut(): Promise<SearchResponse> {
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
       error:
-        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; try again later or narrow the query",
+        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     })
   );
 }

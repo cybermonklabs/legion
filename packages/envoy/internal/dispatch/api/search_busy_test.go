@@ -99,7 +99,7 @@ func startHeldSearches(t *testing.T, handler http.Handler, e *heldSearchEmbedder
 
 // requireBusy fails the test unless response is the refusal of a search that found every
 // meaning slot held and no keyword hit: 503 SEARCH_BUSY with Retry-After: 1, whose words say the
-// result is unknown rather than empty.
+// result is unknown rather than empty, and ask for no retry (searchBusyError).
 func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	code, text := refusalOf(t, response)
@@ -107,8 +107,11 @@ func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder)
 		t.Fatalf("%s answered %d Retry-After=%q %s, want 503 SEARCH_BUSY with Retry-After: 1",
 			what, response.Code, response.Header().Get("Retry-After"), response.Body)
 	}
-	if !strings.Contains(text, "the result is unknown") {
+	if !strings.Contains(text, "its result is unknown") {
 		t.Errorf("%s refused with %q, want it to say the result is unknown, so no caller reads it as no hits", what, text)
+	}
+	if strings.Contains(strings.ToLower(text), "try again") {
+		t.Errorf("%s refused with %q, want no advice to try again: a refusal every caller repeats multiplies the load that caused it", what, text)
 	}
 }
 

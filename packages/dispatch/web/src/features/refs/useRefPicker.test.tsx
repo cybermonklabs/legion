@@ -535,8 +535,14 @@ test("the matched part of a document-backed ask links to the part, not the docum
 });
 
 for (const [code, message] of [
-  ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
-  ["SEARCH_TIMEOUT", "Search took too long. Try a narrower query."],
+  [
+    "SEARCH_BUSY",
+    "every meaning-search slot was held and a search by keywords alone found nothing, so this search did not run and its result is unknown: this is not an empty result",
+  ],
+  [
+    "SEARCH_TIMEOUT",
+    "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
+  ],
 ] as const) {
   test(`a whole search that returns ${code} reports the failure without hiding keyword results`, async () => {
     const user = userEvent.setup();
