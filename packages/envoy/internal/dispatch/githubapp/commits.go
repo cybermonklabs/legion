@@ -275,7 +275,7 @@ func (c *Client) CommitParents(ctx context.Context, token, owner, repo, sha stri
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	body, _, err := c.readRepositoryJSON(ctx, token, repoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
 	if err != nil {
 		return nil, err
 	}
