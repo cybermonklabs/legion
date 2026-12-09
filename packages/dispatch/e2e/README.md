@@ -437,6 +437,9 @@ reaches through it; any value other than `oidc` or unset is refused.
 It seeds the case's corpus fixture as an agent and opens a raw room observer on each process (`e2e/witness/room-probe.ts`).
 It opens each writer's page in a context pinned to the writer's process, with its document socket on a wire that holds and logs both directions (`e2e/witness/doc-wire.ts`).
 It holds every writer's frames, makes each step, and requires the writer's own tree to show it.
+Before releasing a writer, the harness waits for a content-changing update relative to the stored seed, not merely any queued sync reply or derived-attribute update.
+Yjs formatting cleanup can emit further empty transactions after that update; those transactions do not erase the update's content classification.
+A derived prerequisite is retained when later content depends on its client clocks.
 It then releases the frames in the order the case names.
 A run that reaches the end judges every surface by the fixture's words, marks and box states, less what each writer deleted on purpose (`e2e/witness/judge.ts`).
 It writes the record under the row's `testInfo.outputPath()` and attaches it before it returns (`e2e/witness/record.ts`).
@@ -475,7 +478,7 @@ It exits 1 when any record holds an error.
 The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
 Neither file takes `@pr`.
 Outside witness mode, the negative controls use one seed shape per class (`oneShapeControls`); witness mode runs every shape.
-Each row asserts `no loss` after attaching its record.
+Each content-measuring row asserts `no loss` after attaching its record.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
 A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
 
@@ -483,6 +486,13 @@ A timeout, refused write, failed order or unexercised producer remains an error,
 The record keeps each attempted producer's tree and the reason it did not make the step.
 The selected producer then runs from a fresh seed; the single-writer controls use the same step, seed and producer order.
 A programmatic producer is identified in the first line of its record in the generated report.
+`C-programmatic` and its writer-alone controls instead read the mounted editor's cell content match and record `not producible` when its rule is exactly one `paragraph`.
+They attempt no producer step, transaction or raw Yjs frame, and conclude nothing about content loss.
+Their result names the source commit from `record.commits.source`, cites `@milkdown/preset-gfm/src/node/table/schema.ts` and `packages/proof-editor/src/table-editing.ts`, and keeps the observed rule in the order events.
+If a tested schema admits two paragraphs, this assessment fails rather than reporting that the step is still impossible.
+The report table distinguishes that schema result from `loss`, `no loss` and harness errors.
+An API producer's read-back may already contain another writer's released edit, so its producer check verifies its own target rather than requiring the earlier whole tree unchanged.
+The final judge accounts for both writers' intended deletions and still records every other missing word, mark or box as a loss.
 The header-row menu deletes the row; the separate header drag and Backspace case empties its cells and keeps the row.
 The whole-table control first tries a table-node selection and Delete, then the API's block delete if the click did not select the table.
 
@@ -513,6 +523,50 @@ bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <
 
 Preservation assertions alone may make a baseline run exit nonzero.
 Keep that exit status and every corresponding loss record; any missing record or other error prevents the witness check from passing.
+
+## The task-comment drawing rows
+
+`e2e/task-comment-drawing.e2e.ts` and `e2e/task-comment-drawing.multiprocess.e2e.ts` drive each production surface that draws a stored text's tree with the task form's comment, `<!-- -->` alone in the first paragraph of a checked or unchecked task.
+The surfaces are the live editor, a closed issue's current document, a stored version from its tree and from its Markdown, and an ask's card question in one piece and in slices.
+They also include the Inbox short row with its title and control name, the palette's document and ask hits, a reference's hover card and the `[[` picker's ask row.
+The controls are the bodies whose display read drops comments, a preview holding its source while a parse is owed or because its drawing failed, and the source outputs no drawing touches.
+Each row is named `task drawing/<row>` and attaches its evidence as JSON (`RowEvidence`, `e2e/task-drawing/surfaces.ts`), a failing row too.
+
+The helpers are `e2e/task-drawing/`:
+
+- `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and pinned main's captured cut (`main.json`).
+
+- `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update or, for the near set, the generator's tree written as y-prosemirror writes it.
+
+- `paint-probes.ts`: the tree each drawing function was handed in the built page.
+  It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
+  A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
+
+- `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
+
+- `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the keyboard transitions.
+
+The one-process file runs in the `chromium` project, and its `task drawing/inbox-question` row in `iphone` as well:
+
+```bash
+cd packages/dispatch
+bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.e2e.ts
+bunx playwright test --config=e2e/playwright.config.ts --project=iphone --workers=1 e2e/task-comment-drawing.e2e.ts --grep 'task drawing/inbox-question'
+```
+
+The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e39593b7e7e07c6, which never moves with main.
+Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
+Each keyboard transition must give the same tree and selection after every key on both builds.
+It runs only where Dispatch B is that build, and skips every row naming the B it found otherwise:
+
+```bash
+packages/envoy/scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/pinned-drawing"
+cd packages/dispatch
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$TMPDIR/pinned-drawing/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$TMPDIR/pinned-drawing/web" \
+  bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.multiprocess.e2e.ts
+```
+
+Every command runs after `bun run build:contracts` and a built `web/dist`, whose `source-maps/` the probes read.
 
 ## Projects
 
