@@ -1,9 +1,7 @@
-/** Credential protection in the outside agent's tailnet leg and browser gate, against stand-ins:
- *  workflow inputs travel on stdin to private or internal repositories, the full member's agent
- *  token and helper login are revoked on the normal path, the helper login is revoked when TERM
- *  ends the leg, invitation links stay out of argv and output, and grants naming an operator or
- *  approver are never selected for a revoke probe.
- *  Each case runs the complete path around those checks, including its controls. */
+/** The blocks run the tailnet leg against stand-ins of what it drives, reading the rows it judges
+ *  by its own controls PASS where those controls answer and not PASS where they do not. The public
+ *  leg's own judgments are `outside-agent-public.test.ts`'s.
+ */
 
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +10,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
-import { rowsOf, verdictsOf } from "./outside-agent-fixture";
+import { type LegRun, rowsOf, verdictsOf } from "./outside-agent-fixture";
 import {
   inviteUrl,
   linkToken,
@@ -36,20 +34,27 @@ const scratch = temporaryDirectories("outside-agent-acceptance", {
   root: memoryRoot({ need: 32 * 2 ** 20 }),
 });
 
+async function runLeg(
+  leg: string,
+  args: readonly string[],
+  env: Record<string, string>
+): Promise<LegRun> {
+  const { code, stdout, stderr } = await runBounded({
+    argv: ["bash", leg, ...args],
+    bound: "short",
+    cwd: scratch("cwd"),
+    env,
+    from: import.meta.url,
+  });
+  return { code, stdout, stderr };
+}
+
 /** The prepared leg's one run; its stand-in Dispatch stops when it ends. */
 async function runStandIn(prepared: PreparedStandIn): Promise<StandInRun> {
   try {
-    const { code, stdout, stderr } = await runBounded({
-      argv: ["bash", prepared.leg, "EXAMPLE"],
-      bound: "short",
-      cwd: scratch("cwd"),
-      env: prepared.env,
-      from: import.meta.url,
-    });
+    const run = await runLeg(prepared.leg, ["EXAMPLE"], prepared.env);
     return {
-      code,
-      stdout,
-      stderr,
+      ...run,
       seen: prepared.dispatch.seen(),
       state: prepared.state,
       repo: prepared.repo,
@@ -183,8 +188,10 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
   }
 );
 
-/* The browser gate (OUTSIDE_GATE=browser), including the owner commands, browser session and
- * workflow around each invitation-link non-disclosure and grant-selection check. */
+/* The browser gate (OUTSIDE_GATE=browser): the browser leg alone, run while nothing of the agents'
+ * path serves. Against the stand-ins' owner commands, `dispatch` and workflow run (whose step `The
+ * delisting window` the stand-in `gh` reports), every row passes and the agents' path is never
+ * asked; each plant then makes the one row it aims at, and only that row's kin, not PASS. */
 const browserRows = [
   "pins",
   "issue",

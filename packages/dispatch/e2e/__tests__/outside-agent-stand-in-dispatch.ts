@@ -2,8 +2,7 @@
  *  worker's event loop that something holds never holds its answers.
  *  `outside-agent-tailnet-stand-ins.ts` starts it with its settings
  *  in the environment, `OUTSIDE_STAND_IN_DISPATCH` (JSON): a nonce, the state directory, the
- *  pinned commit, the full member's login and tokens, and the repository of the GitHub proxy's
- *  read.
+ *  pinned commit, the full member's login and the repository of the GitHub proxy's read.
  *
  *  It binds a port of the kernel's choosing (port 0) and writes it to `<state>/dispatch-port`, so
  *  no port a parent chose and closed can be taken by another process before it binds. It answers

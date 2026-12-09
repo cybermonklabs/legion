@@ -61,8 +61,7 @@ export function legDirectories(scratch: Scratch): { HOME: string; TMPDIR: string
 }
 
 /** The shell tools the legs read text and lay out their scratch with: `ln` makes the links of
- *  real_tools, which the legs' children find their programs through. Each test adds the programs
- *  or stand-ins its leg drives. */
+ *  real_tools, which the legs' children find their programs through. */
 const textTools = [
   "bash",
   "curl",

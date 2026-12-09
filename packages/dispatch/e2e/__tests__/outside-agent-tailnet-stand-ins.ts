@@ -24,9 +24,14 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-/* The credential-protection cases use both the agents' path and the browser gate.
- * The stand-ins keep the complete checkout, workflow, login, sweep and owner-action paths those
- * cases exercise. No listener is named, so the agents' peer does not start. */
+/* The tailnet leg against stand-ins of what it drives, so the rows it judges by its own controls
+ * can be read PASS, FAIL and UNKNOWN: a git checkout whose commits the pins name; a deployment
+ * repository the pins are read from through a stand-in `gh`; an `agent-secrets` and an
+ * `agent-secrets-helper` that act as a broker holding the enrollment refusal would; a Dispatch
+ * that names its serving build and answers the full member's browser session, as the private
+ * origin does; a read sweep beside the leg; and a public leg that approves the scratch login and
+ * writes the TSV and artifacts the workflow would. No listener is named, so the peer does not
+ * start. */
 
 const memberRefusal = "403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member enrolls nothing";
 const fullLogin = "full@example.com";
@@ -605,7 +610,7 @@ export async function prepareStandIn(
   const inputs = scratch("inputs");
   const leg = copyLeg(scratch, tailnetLeg, standIns.legChange);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
-  // The writer is stopped by the leg when the public leg ends: on a TERM it kills its child and
+  // The writer is stopped by the leg when the public leg ends: on a TERM it
   // ends. A writer the leg failed to stop is killed later by the bounded child's own stop, with
   // a SIGKILL. Fills mode and the writer need the full member's token.
   script(
