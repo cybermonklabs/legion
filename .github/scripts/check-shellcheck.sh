@@ -16,6 +16,14 @@
 # deep), it is fetched from origin, one commit deep and without blobs: the diff of two trees needs
 # no blob.
 #
+# CI_COMPARISON_KIND=none, with no base argument, is the explicit no-base fact of a local plan
+# with no base, which //.github/scripts:shellcheck_check passes in place of the base. With no base
+# the files the change adds or edits are unknown, and reading the whole class instead would be
+# another scope. So the check fetches nothing and reads no file: once the class census passes, it
+# prints a line that starts `INCOMPLETE:` and names the missing base, prints no pass, and exits
+# 0, so the run's other checks decide its verdict. A census that fails still fails, before any
+# incomplete line. CI_COMPARISON_KIND of another value, or the fact beside a base argument, exits 2.
+#
 # One ShellCheck process per file: one process holds the memory of every file it read, and the
 # largest shell files take gigabytes alone. So a file of 400 KiB or more runs alone, one after
 # another. The rest run from a per-file queue, starting the next file as soon as a slot is free,
@@ -24,17 +32,30 @@
 # on a file prints an error naming the file and the status.
 #
 # Usage: .github/scripts/check-shellcheck.sh <base commit>
+#        CI_COMPARISON_KIND=none .github/scripts/check-shellcheck.sh
 # ShellCheck is the one first on PATH (the target holds the pinned one, bazel/tools/defs.bzl).
 set -euo pipefail
 
-base=${1:?usage: check-shellcheck.sh <base commit>}
+if [ -n "${CI_COMPARISON_KIND+set}" ]; then
+  if [ "$CI_COMPARISON_KIND" != none ] || [ $# -ne 0 ]; then
+    echo "::error file=.github/scripts/check-shellcheck.sh::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND' with $# base argument(s): a plan with no base passes none and no base, and a plan with a base passes the base alone" >&2
+    exit 2
+  fi
+  base=
+else
+  base=${1:?usage: check-shellcheck.sh <base commit>}
+fi
 cd "$(dirname "$0")/../.."
 
-if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
 fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] ||
   { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 1; }
+if [ -z "$base" ]; then
+  echo "INCOMPLETE: ShellCheck read no file: this run has no base (CI_COMPARISON_KIND=none), so the shell-class files the change adds or edits are unknown"
+  exit 0
+fi
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT

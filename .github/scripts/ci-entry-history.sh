@@ -5,18 +5,25 @@
 # it carries from its configuration (tools/bazelci/cmd/bazel-shards's package doc): order, or the
 # workspace status command bazel/go/contract-order-status.sh, asks for HEAD's whole history and
 # main's; --test_env=CI_BASE_SHA asks for the plan's base; stamp asks for the stamp, which reads
-# the history order fetches. The script names no configuration.
+# the history order fetches. A plan with no base, or a group marked with its no-base fact
+# (comparison kind none), asks for no base, and its order and stamp requests stand. A base asked
+# for must be a whole commit. The script names no configuration.
 # Run from the checkout root with the run step's Bash -eo pipefail behavior, without nounset.
 set -eo pipefail
 
 plan=$RUNNER_TEMP/shard-plan/shard-plan.json
-reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry == $entry) | .groups[]]
+reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '(.comparison.kind // "commit") as $comparison
+  | [.[$job][] | select(.entry == $entry) | .groups[]]
   | (if any(.[]; any((.git_reads // [])[]; . == "order") or any(.flags[]; . == "--workspace_status_command=bazel/go/contract-order-status.sh")) then "order" else empty end),
-    (if any(.[].flags[]; . == "--test_env=CI_BASE_SHA") then "base" else empty end),
+    (if $comparison != "none" and any(.[]; (.comparison.kind // "commit") != "none" and any(.flags[]; . == "--test_env=CI_BASE_SHA")) then "base" else empty end),
     (if any(.[] | (.git_reads // [])[]; . == "stamp") then "stamp" else empty end)' "$plan")
 [ -n "$reads" ] || exit 0
 head=$(git rev-parse HEAD)
-base=$(jq -r .ci_base_sha "$plan")
+base=$(jq -r '.ci_base_sha // ""' "$plan")
+if grep -qx base <<<"$reads" && ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::the shard plan's ci_base_sha is '$base', not a whole commit, and a group of $JOB $ENTRY reads the base"
+  exit 1
+fi
 if grep -qx order <<<"$reads"; then
   git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
 fi

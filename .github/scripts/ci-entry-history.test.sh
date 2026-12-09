@@ -62,9 +62,10 @@ checkout() {
   echo "$dir"
 }
 
-# Other entries and jobs need a stamp, so selecting them accidentally changes the result.
+# Other entries and jobs need a stamp, so selecting them accidentally changes the result. A third
+# argument given empty writes an empty ci_base_sha.
 write_plan() {
-  local dir=$1 groups=$2 plan_base=${3:-$base} job=${4:-shard}
+  local dir=$1 groups=$2 plan_base=${3-$base} job=${4:-shard}
   jq -n --arg base "$plan_base" --arg job "$job" --argjson groups "$groups" '
     [{entry: "selected", groups: [{configuration: "stamp-reader", flags: [], git_reads: ["order", "stamp"]}]}] as $image
     | {ci_base_sha: $base, shard: $image, browser: $image, lint: $image}
@@ -108,6 +109,18 @@ order_history='[{"configuration":"order-reader","flags":["--workspace_status_com
 order_reads_history='[{"configuration":"order-only","flags":[],"git_reads":["order"]}]'
 stamp_history='[{"configuration":"stamp-reader","flags":[],"git_reads":["order","stamp"]}]'
 named_history='[{"configuration":"x86-64-worker-image","flags":[]}]'
+# A base-reading configuration's group in a plan with no base, as bazel-shards plan --no-base
+# writes it: the no-base fact in place of the base flag, and the group marked with it.
+marked_history='[{"configuration":"base-reader","flags":["--test_env=CI_COMPARISON_KIND=none"],"comparison":{"kind":"none","commit":null}}]'
+
+# no_base <dir>: makes the plan write_plan wrote a plan with no base, as bazel-shards plan
+# --no-base writes it: comparison kind none in place of ci_base_sha.
+no_base() {
+  local plan=$1/runner/shard-plan/shard-plan.json
+  jq '. + {comparison: {kind: "none", commit: null}, no_base_configurations: ["base-reader"]} | del(.ci_base_sha)' \
+    "$plan" > "$plan.next"
+  mv "$plan.next" "$plan"
+}
 
 echo 'case: groups needing no history do not fetch, in any job'
 for job in shard browser lint; do
@@ -241,6 +254,61 @@ dir=$(checkout feature --depth=1)
 write_plan "$dir" "$base_history" 1111111111111111111111111111111111111111
 history "$dir"
 check "the fetch helper's real failure propagates" "$(is "$status" 128)"
+no_stamp
+
+echo 'case: a plan with no base, whose base-reading group passes the no-base fact, fetches no base'
+dir=$(checkout feature --depth=1)
+write_plan "$dir" "$marked_history"
+no_base "$dir"
+git -C "$dir" remote set-url origin "$work/absent-origin"
+history "$dir"
+check "it exits 0 despite its unavailable origin" "$(is "$status" 0)"
+check "it makes no fetch" "$(is "$(fetches "$dir")" 0)"
+no_stamp
+
+echo 'case: the no-base fact of the plan or of the group asks for no base, even beside the base flag'
+dir=$(checkout feature --depth=1)
+write_plan "$dir" "$base_history"
+no_base "$dir"
+git -C "$dir" remote set-url origin "$work/absent-origin"
+history "$dir"
+check "a plan with no base: it exits 0" "$(is "$status" 0)"
+check "a plan with no base: it makes no fetch" "$(is "$(fetches "$dir")" 0)"
+dir=$(checkout feature --depth=1)
+write_plan "$dir" '[{"configuration":"base-reader","flags":["--test_env=CI_BASE_SHA"],"comparison":{"kind":"none","commit":null}}]'
+git -C "$dir" remote set-url origin "$work/absent-origin"
+history "$dir"
+check "a group marked with the fact: it exits 0" "$(is "$status" 0)"
+check "a group marked with the fact: it makes no fetch" "$(is "$(fetches "$dir")" 0)"
+no_stamp
+
+echo 'case: a plan with no base keeps its order fetch and its stamp'
+dir=$(checkout feature --depth=1)
+write_plan "$dir" "$(jq -cn --argjson a "$stamp_history" --argjson b "$marked_history" '$a + $b')"
+no_base "$dir"
+history "$dir"
+check "it exits 0" "$(is "$status" 0)"
+check "it fetched the order histories alone" "$(is "$(fetches "$dir")" 1)"
+check "HEAD's whole history is available" "$(is "$(git -C "$dir" rev-list --count HEAD)" 4)"
+check "the unrelated base was not fetched" "$(is "$(holds "$dir" "$base")" false)"
+check "it appends the real stamp" "$(is "$output" "$(printf 'before=kept\nstamp=%s' "$expected_stamp")")"
+
+echo 'case: a base asked for that is no whole commit fails before any fetch or output'
+for plan_base in '' "${base:0:12}"; do
+  dir=$(checkout feature --depth=1)
+  write_plan "$dir" "$(jq -cn --argjson a "$stamp_history" --argjson b "$base_history" '$a + $b')" "$plan_base"
+  history "$dir"
+  check "ci_base_sha '$plan_base': it exits 1" "$(is "$status" 1)"
+  check "ci_base_sha '$plan_base': it makes no fetch" "$(is "$(fetches "$dir")" 0)"
+  no_stamp
+done
+dir=$(checkout feature --depth=1)
+write_plan "$dir" "$base_history"
+jq 'del(.ci_base_sha)' "$dir/runner/shard-plan/shard-plan.json" > "$dir/plan.json"
+mv "$dir/plan.json" "$dir/runner/shard-plan/shard-plan.json"
+history "$dir"
+check "no ci_base_sha: it exits 1" "$(is "$status" 1)"
+check "no ci_base_sha: it makes no fetch" "$(is "$(fetches "$dir")" 0)"
 no_stamp
 
 echo 'case: a missing fetch helper cannot silently satisfy a base requirement'

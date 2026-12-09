@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,9 +17,10 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// fakeBazel records each command's arguments, working directory and declared base/registry inputs,
-// then publishes a captured native invocation as Bazel would. A configured exit still leaves the
-// invocation files, so the producer must collect a failure.
+// fakeBazel records each command's arguments, working directory and declared base, no-base and
+// registry inputs (<unset> for a base variable the command's environment lacks), then publishes a
+// captured native invocation as Bazel would. A configured exit still leaves the invocation files,
+// so the producer must collect a failure.
 const fakeBazel = `#!/usr/bin/env bash
 set -eu
 state=$FAKE_BAZEL_STATE
@@ -30,7 +32,8 @@ n=$(cat "$state/n" 2>/dev/null || echo 0)
 echo $((n + 1)) > "$state/n"
 printf '%s\n' "$@" > "$state/args.$n"
 pwd > "$state/pwd.$n"
-echo "$CI_BASE_SHA" > "$state/base.$n"
+echo "${CI_BASE_SHA-<unset>}" > "$state/base.$n"
+echo "${CI_COMPARISON_KIND-<unset>}" > "$state/comparison.$n"
 echo "$REGISTRY_MODE" > "$state/registry.$n"
 echo "$REGISTRY_HEAD_SHA" > "$state/head.$n"
 bep= log=
@@ -176,6 +179,9 @@ func (f runFixture) args(t *testing.T, n int) []string {
 
 func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 	f := newRunFixture(t, nil)
+	// The job's own base variables reach no command: the plan's base does, and no no-base fact.
+	t.Setenv("CI_BASE_SHA", strings.Repeat("e", 40))
+	t.Setenv("CI_COMPARISON_KIND", "none")
 	status, stdout, stderr := f.run()
 	if status != 0 {
 		t.Fatalf("exit %d: %s%s", status, stdout, stderr)
@@ -211,6 +217,9 @@ func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 	for n := range 2 {
 		if got := strings.TrimSpace(f.read(t, "base."+strconv.Itoa(n))); got != f.p.CIBaseSHA {
 			t.Errorf("command %d ran with CI_BASE_SHA=%q, want the plan's %s", n, got, f.p.CIBaseSHA)
+		}
+		if got := strings.TrimSpace(f.read(t, "comparison."+strconv.Itoa(n))); got != "<unset>" {
+			t.Errorf("command %d of a plan with a base ran with CI_COMPARISON_KIND=%q", n, got)
 		}
 		if got := strings.TrimSpace(f.read(t, "registry."+strconv.Itoa(n))); got != f.p.RegistryMode {
 			t.Errorf("command %d ran with REGISTRY_MODE=%q, want the plan's %s", n, got, f.p.RegistryMode)
@@ -252,6 +261,71 @@ func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.root, previousBuildPin)); err == nil {
 		t.Errorf("a plan with no two_builds_previous wrote %s", previousBuildPin)
+	}
+}
+
+// TestRunHandsAPlanWithNoBaseNoBase: each command of a plan with no base runs with
+// CI_COMPARISON_KIND=none and no CI_BASE_SHA, whatever the job's environment holds, and the
+// marked group's command passes the fact as its configuration's flag and not the base.
+func TestRunHandsAPlanWithNoBaseNoBase(t *testing.T) {
+	f := newRunFixture(t, nil)
+	f.p.CIBaseSHA = ""
+	f.p.Comparison = noComparison()
+	f.p.NoBaseConfigurations = []string{"x86-64-race-900"}
+	marked := &f.p.Shard[0].Groups[0]
+	marked.Flags = append(marked.Flags, noBaseFlag)
+	marked.Comparison = noComparison()
+	f.plan = filepath.Join(t.TempDir(), "shard-plan.json")
+	if err := writePlan(f.plan, f.p); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CI_BASE_SHA", strings.Repeat("e", 40))
+	t.Setenv("CI_COMPARISON_KIND", "commit")
+	if status, stdout, stderr := f.run(); status != 0 {
+		t.Fatalf("exit %d: %s%s", status, stdout, stderr)
+	}
+	for n := range 2 {
+		if got := strings.TrimSpace(f.read(t, "base."+strconv.Itoa(n))); got != "<unset>" {
+			t.Errorf("command %d of a plan with no base ran with CI_BASE_SHA=%q", n, got)
+		}
+		if got := strings.TrimSpace(f.read(t, "comparison."+strconv.Itoa(n))); got != "none" {
+			t.Errorf("command %d of a plan with no base ran with CI_COMPARISON_KIND=%q, want none", n, got)
+		}
+		if got := strings.TrimSpace(f.read(t, "registry."+strconv.Itoa(n))); got != f.p.RegistryMode {
+			t.Errorf("command %d ran with REGISTRY_MODE=%q, want the plan's %s", n, got, f.p.RegistryMode)
+		}
+	}
+	if args := f.args(t, 0); !slices.Contains(args, noBaseFlag) || slices.Contains(args, baseFlag) {
+		t.Errorf("the marked group's command is %q, which does not pass %s alone", args, noBaseFlag)
+	}
+	if args := f.args(t, 1); slices.Contains(args, noBaseFlag) {
+		t.Errorf("the unmarked group's command passes %s: %q", noBaseFlag, args)
+	}
+}
+
+// TestRunRefusesAPlanWhoseComparisonDisagrees: run refuses a plan whose comparison disagrees with
+// itself, here the no-base fact beside a ci_base_sha, before it writes the previous build's pin or
+// runs any command.
+func TestRunRefusesAPlanWhoseComparisonDisagrees(t *testing.T) {
+	f := newRunFixture(t, &previousBuild{Named: "legion-envoy-v30.12.0", Commit: strings.Repeat("c", 40), SHA256: strings.Repeat("d", 64)})
+	raw, err := os.ReadFile(f.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan map[string]any
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	plan["comparison"] = map[string]any{"kind": "none", "commit": nil}
+	writeJSON(t, f.plan, plan)
+	if status, _, _ := f.run(); status != 1 {
+		t.Fatalf("exit %d, want 1", status)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "args.0")); !os.IsNotExist(err) {
+		t.Errorf("Bazel ran for a plan whose comparison disagrees with itself: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, previousBuildPin)); !os.IsNotExist(err) {
+		t.Errorf("run wrote %s for a plan it refuses: %v", previousBuildPin, err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -165,5 +166,74 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	t.Setenv("CI_BASE_SHA", strings.Repeat("0", 40))
 	if _, err := registryReport(ctx, dir); err == nil || !strings.Contains(err.Error(), "CI_BASE_SHA") {
 		t.Fatalf("registryReport with an unreadable base = %v; want a read failure naming CI_BASE_SHA", err)
+	}
+}
+
+// childTest runs the tests run names in a child of this binary, with none of this run's base,
+// no-base or registry inputs and with the variables given, and returns its verbose output.
+func childTest(t *testing.T, run string, env ...string) (string, error) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		for _, name := range []string{"CI_BASE_SHA=", "CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_HEAD_SHA="} {
+			if strings.HasPrefix(variable, name) {
+				return true
+			}
+		}
+		return false
+	}), env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// With the no-base fact of a local plan, CI_COMPARISON_KIND=none, TestRegistryMoves skips and
+// reads no history: stand-ins for git and jj, first on PATH, log every run and fail, and the
+// fact leaves their log empty, where the same test without it runs them. The fact of another
+// value, or beside CI_BASE_SHA, fails the test. A fixture test of this package, which declares
+// its own inputs, still runs and passes under the fact.
+func TestRegistryMovesWithNoBase(t *testing.T) {
+	if _, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
+		t.Skip("this run carries CI_COMPARISON_KIND itself; TestRegistryMovesWithNoBase sets it for its children")
+	}
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
+	for _, tool := range []string{"git", "jj"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\necho \"$0 $*\" >> \"$STAND_IN_LOG\"\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standIns := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "STAND_IN_LOG=" + log}
+	runs := func() string {
+		raw, err := os.ReadFile(log)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	out, err := childTest(t, "^TestRegistryMoves$", append(standIns, "CI_COMPARISON_KIND=none")...)
+	if err != nil || !strings.Contains(out, "--- SKIP: TestRegistryMoves ") {
+		t.Fatalf("TestRegistryMoves with no base = %v, want a skip:\n%s", err, out)
+	}
+	if got := runs(); got != "" {
+		t.Fatalf("TestRegistryMoves with no base ran git or jj:\n%s", got)
+	}
+	if out, err := childTest(t, "^TestRegistryMoves$", standIns...); err == nil || runs() == "" {
+		t.Fatalf("TestRegistryMoves with no fact = %v and ran no stand-in, so the stand-ins prove nothing:\n%s", err, out)
+	}
+	for _, env := range [][]string{
+		{"CI_COMPARISON_KIND=commit"},
+		{"CI_COMPARISON_KIND="},
+		{"CI_COMPARISON_KIND=none", "CI_BASE_SHA=" + strings.Repeat("0", 40)},
+	} {
+		if out, err := childTest(t, "^TestRegistryMoves$", append(env, standIns...)...); err == nil || !strings.Contains(out, "--- FAIL: TestRegistryMoves ") {
+			t.Errorf("TestRegistryMoves with %q = %v, want a failure:\n%s", env, err, out)
+		}
+	}
+	const fixture = "TestRegistryReportPreservesRangeHistoryAndReadFailures"
+	if out, err := childTest(t, "^"+fixture+"$", "CI_COMPARISON_KIND=none"); err != nil || !strings.Contains(out, "--- PASS: "+fixture+" ") {
+		t.Errorf("%s under the no-base fact = %v, want a pass:\n%s", fixture, err, out)
 	}
 }

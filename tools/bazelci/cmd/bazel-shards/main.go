@@ -8,7 +8,7 @@
 // ($BUILD_WORKING_DIRECTORY):
 //
 //	bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n>
-//	                  --shards-arm64 <n> --out <file> --base <commit>
+//	                  --shards-arm64 <n> --out <file> (--base <commit> | --no-base)
 //	                  --registry-mode <head|merged-range> [--event-name <event>]
 //	                  [--event-path <payload>] [--summary <file>]
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
@@ -64,6 +64,21 @@
 // main, a dispatch's migration-base, else its merge base with main off main). A full commit is
 // written as it is; another name must resolve in the checkout. A run without a base never reaches
 // plan: the base helper keeps its existing failure for a dispatch of main with no migration-base.
+// A configuration reads the base where its flags pass --test_env=CI_BASE_SHA, and plan keeps no
+// list of the configurations that do.
+//
+// --no-base is a local plan's, with no base: it is refused beside --base, given even empty, and
+// beside any nonempty --event-name, so every event of CI keeps its base and a plan of one without
+// --base is refused as before; plan takes no event or base from the GitHub environment and has no
+// event name for a local run. Such a plan resolves and invents no base. It plans every
+// configuration a local plan plans, those that read the base among them, and in each group of a
+// configuration that reads the base it puts --test_env=CI_COMPARISON_KIND=none where the
+// configuration has --test_env=CI_BASE_SHA: the explicit no-base fact, a fixed value in the
+// tests' environment and keys, by which each check applies its own missing-base behaviour. The
+// plan holds comparison {"kind": "none", "commit": null} in place of ci_base_sha, names those
+// configurations in no_base_configurations, and marks each of their groups with the same
+// comparison, which a shard entry's part of a split configuration keeps.
+//
 // --registry-mode is the normalized check operation, not another base: merged-range for a merge
 // group and a dispatch of main, head for every other run. Only that check's configuration declares
 // its value.
@@ -158,7 +173,9 @@
 //
 //	{
 //	  "head": "<the checked-out commit>",
-//	  "ci_base_sha": "<the base commit of a base-reading check>",
+//	  "ci_base_sha": "<the base commit of a base-reading check>",   absent with --no-base
+//	  "comparison": {"kind": "none", "commit": null},                with --no-base alone
+//	  "no_base_configurations": ["<name>", ...],                     with --no-base alone
 //	  "registry_mode": "<head or merged-range>",
 //	  "two_builds_previous": {"named": "<dispatch input or checkout pin>", "commit": "<40 hex>", "sha256": "<64 hex>"},
 //	  "dispatch_admission": {"schema_version": 1, "inputs": ["<repository path>", ...],
@@ -177,8 +194,14 @@
 // dependency closure, including the module definition and lock that define external
 // repositories. It selects no CI work and proves no test passed. In these plans,
 // two_builds_previous records the effective previous build, from the dispatch input or the
-// checkout's pin. Older plans omit it unless --two-builds-previous was given. Each entry is one
-// job of a matrix:
+// checkout's pin. Older plans omit it unless --two-builds-previous was given. A plan with a base
+// holds neither comparison nor no_base_configurations, so it has the bytes the plans before
+// --no-base had and their readers read; run and report-skips read such a plan as one with that
+// base, which must be a whole commit. They refuse a comparison of another kind than none or
+// commit (the whole commit ci_base_sha names), a comparison of kind none beside a ci_base_sha,
+// and a plan whose no_base_configurations are not the configurations of the groups marked with
+// the no-base fact, or whose groups pass CI_COMPARISON_KIND or the base otherwise than above.
+// Each entry is one job of a matrix:
 //
 //	{
 //	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or lint
@@ -192,6 +215,7 @@
 //	    "flags": [...],            the configuration's flags, then a tag's --test_filter=<filter>
 //	    "run_under": "<path>",     absent for none
 //	    "git_reads": [...],        the configuration's git_reads, absent for none
+//	    "comparison": {"kind": "none", "commit": null},   with --no-base, on a base-reading configuration's group alone
 //	    "labels_file": "shard-plan-labels/x86-64-1/<name>.txt",
 //	    "count": <the number of labels>
 //	  }, ...]
@@ -228,7 +252,10 @@
 // A job uploads those two parent directories once each. Its S3 request record belongs only at
 // the results root, not in any invocation. A collection error fails the job but leaves later
 // groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
-// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. It also
+// which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA, and no
+// CI_COMPARISON_KIND; in a plan with no base it holds CI_COMPARISON_KIND=none and no CI_BASE_SHA,
+// whatever the job's environment holds, and the groups that read the base pass the fact as
+// --test_env=CI_COMPARISON_KIND=none. It also
 // holds REGISTRY_MODE=<registry_mode> and REGISTRY_HEAD_SHA=<head>, forwarded only by the registry
 // check's configuration: intermediate commit history is an input even when final trees match. Where
 // two_builds_previous is present, run first writes its commit and sha256, one a line, into
@@ -334,7 +361,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> (--base <commit> | --no-base) --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n" +
