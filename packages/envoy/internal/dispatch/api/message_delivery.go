@@ -392,9 +392,9 @@ type pendingMessageDelivery struct {
 	// (recordPendingMessageDelivery); for a message of no issue, the project whose text it carries
 	// (messages.source_project, a Rewrite's side question and every reply in its thread), read from
 	// the same locked row, and "" for one that carries none, a direct message. Each try judges its
-	// session's sight of it (withheldFromProject), the send names it when it is closing or
-	// private, and a copy Dispatch queues itself takes its private form then (sendResolvedDelivery,
-	// queueForUnknownSession).
+	// session's sight through withheldFromMessage, which reads an issue's project afresh and takes
+	// this value only for a message of no issue. The send names it when closing or private, and a
+	// queued copy takes its private form (sendResolvedDelivery, queueForUnknownSession).
 	project string
 	// limits is read in this try's claim statement, never reused by its next try or queued copy.
 	limits deliverymask.Limits
@@ -940,9 +940,9 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // pending; past that wait it settles with the listener's reason as any refusal does.
 //
 // Each try, and the copy Dispatch queues, is made only to a session that sees the message's
-// project, its issue's (withheldFromDelivery, queueForUnknownSession): a session that does not is
-// sent nothing, and the attempt settles failed under deliverymask.ProjectWithheldPrefix, which no
-// later try outlasts. The role's holder a renewed resolution names is judged so too. A try or a
+// issue or source project (withheldFromMessage, queueForUnknownSession). A session that does not
+// is sent nothing, and the attempt settles failed under deliverymask.ProjectWithheldPrefix, which
+// no later try outlasts. The role's holder a renewed resolution names is judged so too. A try or a
 // queue whose session's sight Dispatch could not judge - a read that failed (sightUnreadPrefix), or
 // a list the listener did not renew - sends nothing and is tried again: a try on the take-over
 // pacing, and a queue on a take-over window of its own once the tries have spent theirs.

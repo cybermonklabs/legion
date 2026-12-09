@@ -491,9 +491,9 @@ func storeKinds() []StoreKind {
 			" its has_kind, at most its verdict value, its artifact_id value and its triggered_by, its authored_by" +
 			" and at most two aliases of its author",
 	}, {
-		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
-		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
-		// (api.ConvertPremortem) retires a document.
+		// Counted off api's ConvertPremortem, the one writer of a moved_to out of a document's
+		// address. It appends the incoming tuple through writeReasoningNodes with the destination
+		// lens, after retireConvertedDocument retires the pre-mortem document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +

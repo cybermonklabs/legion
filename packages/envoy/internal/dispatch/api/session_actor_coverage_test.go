@@ -230,6 +230,22 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 	t.Run("every_event_payload_site_has_a_row", requireActorEventCoverage)
 	t.Run("every_frame_session_title_has_a_row", requireActorFrameCoverage)
 	witnessed := actorWitnesses{}
+	excluded := actorAnswerExclusions()
+	absent := actorWitnesses{}
+	gateSites := actorAnswerGateReviewers()
+	gateWitnessed := actorWitnesses{}
+	t.Run("selected_exclusions_keep_their_sourced_disposition", func(t *testing.T) {
+		covered := map[sessionActorSite]actorAnswerCover{}
+		for _, row := range rows {
+			covered[row.site()] = row
+		}
+		for _, site := range append(slices.Clone(excluded), gateSites...) {
+			row, found := covered[site]
+			if !found || row.Reason == "" || row.Probe != "" {
+				t.Errorf("%s: want the exact excluded occurrence with its sourced reason", site.coverKey())
+			}
+		}
+	})
 	t.Run("GET", func(t *testing.T) {
 		w := newActorAnswerWorld(t)
 		w.seedGETActors(t)
@@ -254,6 +270,14 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 			if want := login == rlsOwner; seesT != want {
 				t.Fatalf("%s's actual GET browser sees T=%t, want %t: the row proves nothing", login, seesT, want)
 			}
+			var plan any
+			if err := json.Unmarshal(w.asOK(t, login, http.MethodGet, "/api/v1/artifacts/"+w.values["gatePlan"], nil, http.StatusOK).Body.Bytes(), &plan); err != nil {
+				t.Fatal(err)
+			}
+			reviewers := objectsAt(plan, "$.approval.by")
+			if len(reviewers) != 1 || reviewers[0]["kind"] != "session" || reviewers[0]["id"] != sightHidden {
+				t.Fatalf("%s's plan has no real approval by T: the gate exclusion proves nothing", login)
+			}
 		}
 		for _, route := range slices.Sorted(maps.Keys(routes)) {
 			t.Run(route, func(t *testing.T) {
@@ -273,12 +297,53 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 						requireWholeSearchPage(t, route, rlsOwner, alice)
 						expected := actorExpectations(actorObjectsOfT(t, public[fmt.Sprintf("%s#%d", route, index)], routes[route]))
 						checkActorPair(t, "GET "+aliceTarget, bob, alice, routes[route], expected, witnessed)
+						var exclusions []sessionActorSite
+						for _, site := range excluded {
+							if site.method == http.MethodGet && site.route == route {
+								exclusions = append(exclusions, site)
+							}
+						}
+						if len(exclusions) > 0 {
+							checkActorExcludedAnswer(t, rlsMember, "first", bob, exclusions, absent)
+							checkActorExcludedAnswer(t, rlsOwner, "first", alice, exclusions, absent)
+						}
+						for _, site := range gateSites {
+							if site.route == route {
+								checkActorGateReviewers(t, rlsMember, bob, site, gateWitnessed)
+								checkActorGateReviewers(t, rlsOwner, alice, site, gateWitnessed)
+							}
+						}
 					})
 				}
 			})
 		}
 	})
 	t.Run("WRITE", func(t *testing.T) { probeActorWriteAnswers(t, rows, witnessed) })
+	t.Run("excluded_WRITE", func(t *testing.T) { probeActorExcludedWriteAnswers(t, excluded, absent) })
+	t.Run("every_selected_exclusion_was_absent", func(t *testing.T) {
+		for _, site := range excluded {
+			attempts := []string{"first"}
+			if site.method == http.MethodPut {
+				attempts = append(attempts, "repeat")
+			}
+			for _, login := range []string{rlsMember, rlsOwner} {
+				for _, attempt := range attempts {
+					if !absent[site.witnessKey()+" "+login+" "+attempt] {
+						t.Errorf("no %s %s answer proved the exclusion at %s", login, attempt, site.coverKey())
+					}
+				}
+			}
+		}
+	})
+	t.Run("every_gate_exclusion_had_a_person_reviewer", func(t *testing.T) {
+		for _, site := range gateSites {
+			for _, login := range []string{rlsMember, rlsOwner} {
+				if !gateWitnessed[site.witnessKey()+" "+login] {
+					t.Errorf("no %s answer held a person reviewer at %s", login, site.coverKey())
+				}
+			}
+		}
+	})
 	t.Run("every_probed_occurrence_held_T", func(t *testing.T) {
 		missing, probed := 0, 0
 		for _, row := range rows {
@@ -298,6 +363,120 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 		}
 		t.Logf("%d of %d probed occurrences were never witnessed", missing, probed)
 	})
+}
+
+// actorAnswerExclusions names the exact reason-backed occurrences whose absence the HTTP
+// coverage sweep checks independently of the inventory's wording.
+func actorAnswerExclusions() []sessionActorSite {
+	var sites []sessionActorSite
+	for _, field := range []string{"by", "requested_by"} {
+		path := "$.outgoing[].artifact.approval." + field
+		sites = append(sites,
+			sessionActorSite{apiV1, http.MethodGet, "/api/v1/artifacts/{id}/references", "200", path, "Actor", "ArtifactApproval"},
+			sessionActorSite{apiV1, http.MethodGet, "/api/v1/artifacts/{id}/references", "200", path + ".act", "ActorAct", "Actor"})
+	}
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		route := versionPrefix(version) + "/artifacts/{id}/approval-requests"
+		for _, status := range []string{"200", "201"} {
+			sites = append(sites,
+				sessionActorSite{version, http.MethodPost, route, status, "$.ask.answer.act", "ActorAct", "AskAnswerWithTrees"},
+				sessionActorSite{version, http.MethodPost, route, status, "$.ask.resolution.actor", "Actor", "AskResolutionWithTrees"},
+				sessionActorSite{version, http.MethodPost, route, status, "$.ask.resolution.actor.act", "ActorAct", "Actor"})
+		}
+		sites = append(sites, sessionActorSite{version, http.MethodPut,
+			versionPrefix(version) + "/settings/delivery", "200", "$.updated_by.act", "ActorAct", "Actor"})
+	}
+	return append(sites, sessionActorSite{apiV1, http.MethodPut,
+		"/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", "200", "$.created_by.act", "ActorAct", "Actor"})
+}
+
+func actorAnswerGateReviewers() []sessionActorSite {
+	return []sessionActorSite{
+		{apiV1, http.MethodGet, "/api/v1/inbox", "200", "$[].approval_gate[].approval.by", "Actor", "ArtifactApproval"},
+		{apiV1, http.MethodGet, "/api/v1/issues/{key}", "200", "$.approval_gate[].approval.by", "Actor", "ArtifactApproval"},
+		{apiV1, http.MethodGet, "/api/v1/me/replies", "200", "$.rows[].approval_gate[].approval.by", "Actor", "ArtifactApproval"},
+		{apiV2, http.MethodGet, "/api/v2/me/threads", "200", "$.items[].approval_gate[].approval.by", "Actor", "ArtifactApproval"},
+	}
+}
+
+func actorGateReviewerError(answer any, site sessionActorSite) error {
+	for _, reviewer := range objectsAt(answer, site.path) {
+		if reviewer["kind"] != "user" {
+			return fmt.Errorf("%s holds a non-person gate reviewer: %v", site.coverKey(), reviewer)
+		}
+	}
+	return nil
+}
+
+func checkActorGateReviewers(t *testing.T, login string, raw []byte, site sessionActorSite, witnessed actorWitnesses) {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := actorGateReviewerError(answer, site); err != nil {
+		t.Errorf("%s's gate answer: %v", login, err)
+		return
+	}
+	if len(objectsAt(answer, site.path)) == 0 {
+		return
+	}
+	var control any
+	if err := json.Unmarshal(raw, &control); err != nil {
+		t.Fatal(err)
+	}
+	reviewer := objectsAt(control, site.path)[0]
+	reviewer["kind"], reviewer["id"] = "session", sightHidden
+	if actorGateReviewerError(control, site) == nil {
+		t.Errorf("%s: a planted session reviewer passed the gate exclusion", site.coverKey())
+		return
+	}
+	witnessed[site.witnessKey()+" "+login] = true
+}
+
+func actorExcludedAnswerError(answer any, site sessionActorSite) error {
+	if found := objectsAt(answer, site.path); len(found) > 0 {
+		return fmt.Errorf("%s holds an excluded actor or act: %v", site.coverKey(), found)
+	}
+	return nil
+}
+
+// checkActorExcludedAnswer checks the actual answer and plants each excluded path into a copy
+// of it. The same predicate must reject the planted hidden actor or act.
+func checkActorExcludedAnswer(t *testing.T, login, attempt string, raw []byte, sites []sessionActorSite, witnessed actorWitnesses) {
+	t.Helper()
+	var answer map[string]any
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	if sites[0].method == http.MethodGet && len(objectsAt(answer, "$.outgoing[].artifact")) == 0 {
+		t.Fatalf("%s's references answer holds no outgoing document: the exclusion proves nothing", login)
+	}
+	for _, site := range sites {
+		if err := actorExcludedAnswerError(answer, site); err != nil {
+			t.Errorf("%s's %s answer: %v", login, attempt, err)
+			continue
+		}
+		var planted any = map[string]any{"kind": "session", "id": sightHidden, "title": sightHiddenTitle}
+		if site.target == "ActorAct" {
+			planted = map[string]any{"session": sightHidden, "token_name": sightHiddenTitle}
+		}
+		steps := strings.Split(strings.TrimPrefix(site.path, "$."), ".")
+		for index := len(steps) - 1; index >= 0; index-- {
+			name := strings.TrimSuffix(steps[index], "[]")
+			if name != steps[index] {
+				planted = []any{planted}
+			}
+			planted = map[string]any{name: planted}
+		}
+		control := maps.Clone(answer)
+		maps.Copy(control, planted.(map[string]any))
+		if actorExcludedAnswerError(control, site) == nil {
+			t.Errorf("%s: a planted excluded path passed the absence check", site.coverKey())
+			continue
+		}
+		witnessed[site.witnessKey()+" "+login+" "+attempt] = true
+	}
 }
 
 // requireWholeSearchPage fails t unless raw, viewer's answer to a route of searchHitRoutes, holds

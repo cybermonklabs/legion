@@ -57,8 +57,8 @@ func (s *server) mayQueueForUnknownSession(
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
 //
-// A message on an issue of a closing or private project (privateProjectOf, read on the system
-// store) is published on that subject's private form instead,
+// A message whose issue or source project is closing or private (privateProjectOf, read on the
+// system store) is published on that subject's private form instead,
 // private.<P>.notifications.agent.<session>, with the envelope's own
 // topic left the session's subject, as the listener's send that names the project stores it. Its
 // stream id follows the rule of a publish on the envelope's own topic (bus.EnvelopeMsgID of the
@@ -73,8 +73,8 @@ func (s *server) mayQueueForUnknownSession(
 // this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
 // not a second copy.
 //
-// A session that does not see the message's project, its issue's, has nothing queued: the
-// attempt settles failed with why (withheldFromSession), as a send to it does. One whose sight
+// A session that does not see the message's issue or source project has nothing queued: the
+// attempt settles failed with why (withheldFromMessage), as a send to it does. One whose sight
 // Dispatch could not judge has nothing queued on that read either, and its sender queues it
 // again on a take-over window of its own (retryQueueForUnknownSession). Both reads come before the
 // publish starts (publishQueuedMessage).

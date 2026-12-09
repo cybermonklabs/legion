@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +79,96 @@ func probeActorWriteAnswers(t *testing.T, rows []actorAnswerCover, witnessed act
 						t.Errorf("%s registered no real-object preservation expectation for %s", name, site.path)
 					}
 					checkActorPair(t, name, answers[rlsMember], answers[rlsOwner], declared[name], w.expected, witnessed)
+				})
+			}
+		})
+	}
+}
+
+// probeActorExcludedWriteAnswers reuses the real write drivers without changing a row's
+// disposition. The three PUT exclusions also inspect a repeat with the same request key,
+// even though their registered routes do not use that key.
+func probeActorExcludedWriteAnswers(t *testing.T, excluded []sessionActorSite, witnessed actorWitnesses) {
+	t.Helper()
+	probes := actorWriteAnswerProbes()
+	byRoute := map[string][]sessionActorSite{}
+	for _, site := range excluded {
+		if site.method != http.MethodGet {
+			name := site.method + " " + site.route + " " + site.status
+			byRoute[name] = append(byRoute[name], site)
+		}
+	}
+	w := newActorAnswerWorld(t)
+	w.hush(t)
+	for _, name := range slices.Sorted(maps.Keys(byRoute)) {
+		t.Run(name, func(t *testing.T) {
+			sites := byRoute[name]
+			site := sites[0]
+			probe := probes[name]
+			if probe == nil {
+				t.Fatalf("no real write driver for excluded occurrences: %s", name)
+			}
+			for _, login := range []string{rlsMember, rlsOwner} {
+				t.Run(login, func(t *testing.T) {
+					if site.method != http.MethodPut {
+						response := wantStatus(t, login+"'s excluded "+name, probe(t, w, login, site), actorWriteStatusCode(t, site))
+						var answer struct {
+							Ask *struct {
+								State string `json:"state"`
+							} `json:"ask"`
+						}
+						if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+							t.Fatal(err)
+						}
+						if answer.Ask == nil || answer.Ask.State != "open" {
+							t.Fatalf("%s holds no open approval ask: the excluded answer/resolution paths prove nothing", name)
+						}
+						checkActorExcludedAnswer(t, login, "first", response.Body.Bytes(), sites, witnessed)
+						return
+					}
+					if actorWriteUsesKey(t, w, site) {
+						t.Fatalf("%s became keyed: the unkeyed exclusion needs a new source proof", name)
+					}
+					key := uuid.NewString()
+					var captured *http.Request
+					var body []byte
+					routeMux := http.NewServeMux()
+					routeMux.HandleFunc(site.method+" "+site.route, func(http.ResponseWriter, *http.Request) {})
+					first := func() *httptest.ResponseRecorder {
+						handler := w.handler
+						defer func() { w.handler = handler }()
+						w.handler = http.HandlerFunc(func(answer http.ResponseWriter, request *http.Request) {
+							if _, matched := routeMux.Handler(request); matched == site.method+" "+site.route {
+								if captured != nil {
+									t.Errorf("%s sent more than one initial PUT", name)
+								}
+								var err error
+								body, err = io.ReadAll(request.Body)
+								if err != nil {
+									t.Errorf("read %s's real request: %v", name, err)
+									http.Error(answer, "could not read the test request", http.StatusInternalServerError)
+									return
+								}
+								request.Body = io.NopCloser(bytes.NewReader(body))
+								request.Header.Set("Idempotency-Key", key)
+								captured = request.Clone(t.Context())
+							}
+							handler.ServeHTTP(answer, request)
+						})
+						return probe(t, w, login, site)
+					}()
+					wantStatus(t, login+"'s first excluded "+name, first, actorWriteStatusCode(t, site))
+					if captured == nil || captured.Header.Get("Idempotency-Key") != key || captured.Header.Get("DPoP") != "" {
+						t.Fatalf("%s did not capture the real personal-token PUT with its request key", name)
+					}
+					checkActorExcludedAnswer(t, login, "first", first.Body.Bytes(), sites, witnessed)
+					repeat := httptest.NewRequest(captured.Method, captured.URL.String(), bytes.NewReader(body))
+					repeat.Header = captured.Header.Clone()
+					again := wantStatus(t, login+"'s same-key repeat of "+name, w.serve(t, repeat), actorWriteStatusCode(t, site))
+					if replayed(first) || replayed(again) {
+						t.Errorf("%s kept an answer for an unkeyed PUT", name)
+					}
+					checkActorExcludedAnswer(t, login, "repeat", again.Body.Bytes(), sites, witnessed)
 				})
 			}
 		})

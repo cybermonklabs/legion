@@ -128,15 +128,23 @@ type indexUse struct {
 
 // The fixture of groups C and F: project REFX and its issue REFX-1, with groupCRows rows of each
 // table an index of those groups is on. Each item is named by a uuid of its kind's own prefix
-// (groupCID), each reply and each component names the one before it, and each block link names the
-// comment of its own number, so a read keyed on one item's uuid or one component's address is a
-// rare match in a table of many rows, as production's are.
+// (groupCID), each reply and each component names the one before it, each document block link
+// (block_refs) names the comment of its own number, and each post block link (comment_block_refs,
+// message_block_refs, ask_block_refs) targets one of groupCBlockLinkTargets comments ending at
+// groupCRead (four links from distinct items per target, including groupCRead itself). So a read
+// keyed on one item's uuid or one component's address is a rare match in a table of many rows, and
+// a target-plus-item probe narrows a four-row target bucket to one row. With one link per target,
+// the typed index and the text-keyed index cost the same, and the plan would follow the indexes'
+// physical state rather than the read.
 const (
 	groupCProject = "REFX"
 	groupCIssue   = groupCProject + "-1"
 	groupCRows    = 2000
 	// groupCRead is the number of the items and the component every group C and F read is keyed on.
 	groupCRead = groupCRows / 2
+	// groupCBlockLinkTargets is the number of distinct target comments shared by groupCRows post
+	// block links (4 links from distinct items per target across targets ending at groupCRead).
+	groupCBlockLinkTargets = groupCRows / 4
 )
 
 // groupCID is the uuid of the n-th fixture item whose kind's prefix is kind: "a" an ask, "b" an
@@ -179,11 +187,11 @@ var (
 		groupCRowsOf(`insert into ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
 			select %[2]s, 'b1', 'ask/' || %[2]s || '#b1', 'paragraph', 'x', 'e', 1, now(), 0 from generate_series(1, %[3]d) n`, "a"),
 		groupCRowsOf(`insert into comment_block_refs (comment_id, block_id, from_node, kind, to_kind, to_id)
-			select %[2]s, 'b1', 'comment/' || %[2]s || '#b1', 'mentions', 'comment', %[6]s from generate_series(1, %[3]d) n`, "c"),
+			select %[2]s, 'b1', 'comment/' || %[2]s || '#b1', 'mentions', 'comment', %[7]s from generate_series(1, %[3]d) n`, "c"),
 		groupCRowsOf(`insert into message_block_refs (message_id, block_id, from_node, kind, to_kind, to_id)
-			select %[2]s, 'b1', 'message/' || %[2]s || '#b1', 'mentions', 'comment', %[6]s from generate_series(1, %[3]d) n`, "e"),
+			select %[2]s, 'b1', 'message/' || %[2]s || '#b1', 'mentions', 'comment', %[7]s from generate_series(1, %[3]d) n`, "e"),
 		groupCRowsOf(`insert into ask_block_refs (ask_id, block_id, from_node, kind, to_kind, to_id)
-			select %[2]s, 'b1', 'ask/' || %[2]s || '#b1', 'mentions', 'comment', %[6]s from generate_series(1, %[3]d) n`, "a"),
+			select %[2]s, 'b1', 'ask/' || %[2]s || '#b1', 'mentions', 'comment', %[7]s from generate_series(1, %[3]d) n`, "a"),
 		groupCRowsOf(`insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_version)
 			select %[2]s, 'b1', '%[1]s/doc/sheet-' || n || '#b1', 'mentions', 'comment', %[6]s, 1 from generate_series(1, %[3]d) n`, "b"),
 		`insert into architecture_sources (id, project_key, repo, branch, installation_id, created_by) values (7001, '` + groupCProject + `', 'org/repo', 'main', 1, '{"kind":"user","id":"alice"}')`,
@@ -202,14 +210,18 @@ var (
 
 // groupCRowsOf is statement, a write of groupCRows rows numbered n, with its words filled in: %[1]s
 // the project, %[2]s the uuid of row n of kind, %[3]d the number of rows, %[4]s the uuid of the row
-// before it of kind (null for the first), %[5]s the ask of number n and %[6]s the comment of number
-// n.
+// before it of kind (null for the first), %[5]s the ask of number n, %[6]s the comment of number n
+// as text, and %[7]s the shared target comment as text cycling evenly across groupCBlockLinkTargets
+// targets ending at groupCRead (4 distinct items per target, including groupCRead itself).
 func groupCRowsOf(statement, kind string) string {
 	id := func(kind, n string) string {
 		return `('00000000-0000-4000-` + kind + `000-' || lpad((` + n + `)::text, 12, '0'))::uuid`
 	}
+	blockLinkTarget := fmt.Sprintf(`'00000000-0000-4000-c000-' || lpad((%d + ((n - 1) %% %d))::text, 12, '0')`,
+		groupCRead-groupCBlockLinkTargets+1, groupCBlockLinkTargets)
 	return fmt.Sprintf(statement, groupCProject, id(kind, "n"), groupCRows,
-		`case when n > 1 then `+id(kind, "n - 1")+` end`, id("a", "n"), `'00000000-0000-4000-c000-' || lpad(n::text, 12, '0')`)
+		`case when n > 1 then `+id(kind, "n - 1")+` end`, id("a", "n"), `'00000000-0000-4000-c000-' || lpad(n::text, 12, '0')`,
+		blockLinkTarget)
 }
 
 // groupCRecorded is the EXPLAIN of a read of groups C and F over groupCFixture: the statement read
