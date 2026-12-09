@@ -94,8 +94,31 @@ func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	}
 }
 
+// armedMarkWait is one arm of VerifyMark's wait for a browser's update (markTimer), as
+// holdMarkWaits hands it to a test: the duration it was armed with and the channel the test fires
+// it on.
+type armedMarkWait struct {
+	d    time.Duration
+	fire chan time.Time
+}
+
+// holdMarkWaits makes service's VerifyMark waits the test's own. Each arm (markTimer) is handed to
+// the channel it answers, which holds one of them unread, with an unbuffered channel the test fires
+// it on, so a fire goes through only to a call that is waiting on it. The test closes the fire
+// channels it took in a cleanup of its own.
+func holdMarkWaits(service *Service) <-chan armedMarkWait {
+	armed := make(chan armedMarkWait, 1)
+	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		fire := make(chan time.Time)
+		armed <- armedMarkWait{d: d, fire: fire}
+		return fire, func() bool { return true }
+	}
+	return armed
+}
+
 func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	t.Parallel()
+	waits := testwait.Context(t)
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
@@ -117,18 +140,8 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	// shared wait's, whose one bound is the test binary's deadline less testwait's margin: a
 	// receive from one channel is testwait.Receive, and a wait for the first of two selects on
 	// the shared wait's context (testwait.Context).
-	waits := testwait.Context(t)
-	type armedWait struct {
-		d    time.Duration
-		fire chan time.Time
-	}
-	arms := make(chan armedWait, 2)
-	var armed []armedWait
-	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
-		fire := make(chan time.Time)
-		arms <- armedWait{d: d, fire: fire}
-		return fire, func() bool { return true }
-	}
+	arms := holdMarkWaits(service)
+	var armed []armedMarkWait
 	// A row that fails before it fires a wait leaves no call waiting on it: a closed channel
 	// fires every receive.
 	testcleanup.Add(t, func() {
@@ -136,9 +149,9 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 			close(wait.fire)
 		}
 	})
-	awaitArm := func(call string) armedWait {
+	awaitArm := func(call string) armedMarkWait {
 		t.Helper()
-		arm := testwait.Receive(t, fmt.Sprintf("VerifyMark of %s to arm its wait", call), arms)
+		arm := testwait.Receive(t, "VerifyMark of "+call+" to arm its wait", arms)
 		armed = append(armed, arm)
 		if arm.d != 300*time.Millisecond {
 			t.Errorf("VerifyMark of %s armed its wait for %v, want MarkWait, 300ms", call, arm.d)
@@ -158,7 +171,8 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 		t.Fatal("VerifyMark of the mark the browser writes never looked and missed it")
 	}
 	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	if got := testwait.Receive(t, "VerifyMark to answer the mark the browser wrote while it waited", found); got.err != nil || got.anchored.Quote != "brown" {
+	got := testwait.Receive(t, "VerifyMark to answer the mark the browser wrote while it waited", found)
+	if got.err != nil || got.anchored.Quote != "brown" {
 		t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
 	}
 
@@ -179,7 +193,8 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	case <-waits.Done():
 		t.Fatal("VerifyMark of a mark the document never takes neither waited on its wait nor answered")
 	}
-	if err := testwait.Receive(t, "VerifyMark to answer once its wait fired", missing); !errors.Is(err, ErrAnchorMissing) {
+	err := testwait.Receive(t, "VerifyMark to answer once its wait fired", missing)
+	if !errors.Is(err, ErrAnchorMissing) {
 		t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
 	}
 }

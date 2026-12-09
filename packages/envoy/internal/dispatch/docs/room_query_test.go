@@ -96,7 +96,7 @@ type roomQueryResult struct {
 // askOnTheSide runs service's kind query about room, its members read through q, on a goroutine
 // of its own, so the test can read what the query waits on and move the clock while it waits; the
 // channel hands back what it returned.
-func askOnTheSide(ctx context.Context, service *Service, q Queryer, room, kind string) <-chan roomQueryResult {
+func askOnTheSide(ctx context.Context, service *Service, q store.Queryer, room, kind string) <-chan roomQueryResult {
 	result := make(chan roomQueryResult, 1)
 	go func() {
 		answers, asked, err := service.roomQueries.ask(ctx, q, room, kind)
