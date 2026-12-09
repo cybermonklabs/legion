@@ -110,9 +110,11 @@ func parametersOf(m Models) []Parameter {
 	add(modelLoops, "loops", float64(len(m.Loops)))
 	add(modelLoops, "mean minutes", meanMinutes(loopLengths))
 	add(modelLoops, "mean turns a loop", share(float64(loopTurns), float64(len(m.Loops))))
-	add(modelLoad, "uncached input tokens for each minute of an issue in flight", m.Load.Tokens)
-	add(modelLoad, "kills for each hour of an issue in flight", m.Load.Kills)
-	add(modelLoad, "issue-hours in flight", m.Load.IssueHours)
+	if len(m.Load.Incomplete) == 0 {
+		add(modelLoad, "uncached input tokens for each minute of an issue in flight", m.Load.Tokens)
+		add(modelLoad, "kills for each hour of an issue in flight", m.Load.Kills)
+		add(modelLoad, "issue-hours in flight", m.Load.IssueHours)
+	}
 	return out
 }
 

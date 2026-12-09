@@ -130,6 +130,7 @@ type Result struct {
 	Settings []sim.QueueSettingsUsed `json:"queueSettings,omitempty"`
 	// RecordedR3 is assumption-exposure metadata, not an extra row of R4.
 	RecordedR3 sim.DemandDiagnostic `json:"recordedR3"`
+	Incomplete []sim.ProjectionGap  `json:"incomplete,omitempty"`
 	// Rows is every measure of R4 the window's record gives, and so none it cannot give
 	// (sim.Scorecard.WaitingPodHours); Largest the five with the largest relative errors,
 	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
@@ -198,6 +199,27 @@ func Forecast(opts Options) (Result, error) {
 		Distributions: forecast.Distributions,
 	}
 	out.RecordedR3 = card.DemandDiagnostics()
+	out.Incomplete = append(out.Incomplete, card.Incomplete...)
+	out.Incomplete = append(out.Incomplete, opts.Models.Load.Incomplete...)
+	if len(opts.Models.Load.Incomplete) > 0 {
+		var warning strings.Builder
+		warning.WriteString(out.RecordedR3.Warning)
+		for _, gap := range opts.Models.Load.Incomplete {
+			if warning.Len() > 0 {
+				warning.WriteString("; ")
+			}
+			warning.WriteString("incomplete fitted load: ")
+			warning.WriteString(gap.Input.Subject)
+			warning.WriteString(": ")
+			warning.WriteString(gap.Input.Detail)
+		}
+		out.RecordedR3.Warning = warning.String()
+	}
+	for _, cards := range [][]sim.Scorecard{forecast.Scorecards, recorded.Scorecards} {
+		for _, each := range cards {
+			out.Incomplete = append(out.Incomplete, each.Incomplete...)
+		}
+	}
 	out.Rows = rowsOf(card, forecast, recorded)
 	out.Largest = largestOf(out.Rows, opts, forecast.Assumptions)
 	out.Signals = signalRates(w, card, forecast, opts.Models.Load)
@@ -250,11 +272,15 @@ func rowsOf(card sim.Scorecard, forecast, recorded sim.Report) []Row {
 	keeping := summaries(recorded)
 	rows := make([]Row, 0, len(means))
 	for _, measured := range sim.MeasuresOf(card) {
-		mean := means[measured.Name]
+		mean, available := means[measured.Name]
+		kept, comparable := keeping[measured.Name]
+		if !available || !comparable {
+			continue
+		}
 		row := Row{
 			Measure: measured.Name, Recorded: measured.Value,
 			Mean: mean.Mean, Low: mean.Low, High: mean.High, StandardError: mean.StandardError,
-			WithRecorded: keeping[measured.Name].Mean,
+			WithRecorded: kept.Mean,
 		}
 		row.Error = row.Mean - row.Recorded
 		row.Relative = relative(row.Error, row.Recorded, measured.Name)
@@ -455,10 +481,12 @@ func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load 
 	add(signals.Queue, "the median minutes a pull request waits to merge",
 		meanOverQueues(w, func(repo string) float64 { return card.Queues[repo].ToMerge.MedianMinutes }),
 		meanOverQueues(w, func(repo string) float64 { return mean("queue[" + repo + "].toMerge.medianMinutes") }))
-	add(signals.Provider, "uncached input tokens an hour",
-		share(float64(tokens), hours), share(load.Tokens*flight*60, hours))
-	add(signals.Kills, "kills an hour",
-		share(float64(kills), hours), share(load.Kills*flight, hours))
+	if _, known := means["inFlight.hours"]; known && len(load.Incomplete) == 0 {
+		add(signals.Provider, "uncached input tokens an hour",
+			share(float64(tokens), hours), share(load.Tokens*flight*60, hours))
+		add(signals.Kills, "kills an hour",
+			share(float64(kills), hours), share(load.Kills*flight, hours))
+	}
 	add(signals.Approvals, "asks opened an hour",
 		share(float64(asks), hours), share(float64(asks), hours))
 	return rates

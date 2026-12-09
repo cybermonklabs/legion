@@ -64,6 +64,32 @@ func newMeasuring(tl Timeline) measuring {
 // span is the measures of the timeline over [from, to).
 func (m measuring) span(from, to time.Time) Scorecard {
 	card := Scorecard{Source: m.tl.Source, From: from, To: to}
+	for _, gap := range m.tl.Incomplete {
+		if gap.From.Before(to) && gap.To.After(from) {
+			gap.From, gap.To = maxTime(gap.From, from), minTime(gap.To, to)
+			card.Incomplete = append(card.Incomplete, gap)
+		}
+	}
+	for _, activity := range m.tl.ObservedActivity {
+		kept := ObservedActivity{Issue: activity.Issue}
+		for _, turn := range activity.Turns {
+			start, end := maxTime(turn.Start, from), minTime(orEnd(turn.End, to), to)
+			if end.After(start) {
+				turn.Start, turn.End = start, end
+				kept.Turns = append(kept.Turns, turn)
+			}
+		}
+		for _, pod := range activity.Pods {
+			start, end := maxTime(pod.Start, from), minTime(orEnd(pod.End, to), to)
+			if end.After(start) {
+				pod.Start, pod.End = start, end
+				kept.Pods = append(kept.Pods, pod)
+			}
+		}
+		if len(kept.Turns) > 0 || len(kept.Pods) > 0 {
+			card.ObservedActivity = append(card.ObservedActivity, kept)
+		}
+	}
 	hours := to.Sub(from).Hours()
 	counted := newSweep(from, to, m.places).run(m.changes)
 	occupy := func(o occupancy) Occupancy {
@@ -82,6 +108,20 @@ func (m measuring) span(from, to time.Time) Scorecard {
 	card.R3.UnknownBindingIssueHours = counted.unknownBinding.hours
 	if card.R3.UnknownBindingIssueHours > 0 {
 		card.R3.Warning = unknownBindingWarning
+	}
+	if len(card.Incomplete) > 0 {
+		var warning strings.Builder
+		warning.WriteString(card.R3.Warning)
+		for _, gap := range card.Incomplete {
+			if warning.Len() > 0 {
+				warning.WriteString("; ")
+			}
+			warning.WriteString("incomplete input ")
+			warning.WriteString(gap.Input.Subject)
+			warning.WriteString(": ")
+			warning.WriteString(gap.Input.Detail)
+		}
+		card.R3.Warning = warning.String()
 	}
 	if !counted.waited || (!m.tl.PodsFrom.IsZero() && m.tl.PodsFrom.Before(to)) {
 		pods := counted.waitingPods.hours

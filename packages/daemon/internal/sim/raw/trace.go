@@ -133,6 +133,9 @@ type issueTrace struct {
 	mergeStateReads []window.MergeStateRead
 	freshRetries    []window.FreshRetry
 	handovers       []window.RootHandover
+	queuedDecisions []window.QueuedDecision
+	queued          []time.Time
+	workflow        []window.WorkflowSpan
 	// named is each tree a daemon line names the issue under, in line order. An entry's
 	// tree can be inferred from Dispatch; only these observations show the daemon's record.
 	named []window.TreeAt
@@ -1099,6 +1102,13 @@ func (b *traceBuilder) onLine(line LogLine) {
 		}
 	case RootHandedOver:
 		b.handedOver(b.issue(l.Issue), l, at)
+	case QueuedDecision:
+		root := b.issue(l.Root)
+		root.queued = append(root.queued, at)
+		root.queuedDecisions = append(root.queuedDecisions, window.QueuedDecision{
+			At: at, Issue: l.Issue, Root: l.Root, Ask: l.Ask,
+			Decision: l.Decision, Ref: l.Ref, Actor: l.Actor,
+		})
 	case WaitsOnIssues:
 		b.issue(l.Issue)
 	case WaitsForChildren:
@@ -1350,6 +1360,12 @@ func (b *traceBuilder) passMoved(l PassMovedSlots) {
 		b.noteSlot(given.Issue, l.Time)
 		b.t.slots = append(b.t.slots, slotMove{at: l.Time, issue: given.Issue, given: true, kind: given.Kind})
 	}
+	for _, passed := range l.Passed {
+		if passed.Kind == "queued_root" {
+			iss := b.issue(passed.Issue)
+			iss.queued = append(iss.queued, l.Time)
+		}
+	}
 }
 
 func personWaitSubject(reason string) (ask string, version int) {
@@ -1525,6 +1541,7 @@ func (b *traceBuilder) finish() {
 		}
 		b.forWait(iss)
 		b.segments(iss)
+		b.workflowHistory(iss)
 	}
 }
 
@@ -1579,7 +1596,7 @@ func (b *traceBuilder) inferSlots() {
 		}
 		standing := iss.visits[first]
 		shown := standing.before || standing.out != nil
-		if !shown || !b.t.ruleAt(standing.enter).phaseKeepsSlot(standing.phase) {
+		if !shown || standing.phase == PhaseAdmitted || !b.t.ruleAt(standing.enter).phaseKeepsSlot(standing.phase) {
 			continue
 		}
 		iss.slots = append(iss.slots, window.SlotSpan{
@@ -1650,6 +1667,10 @@ func (b *traceBuilder) inferStartSlots() {
 			}
 		}
 		started := slices.ContainsFunc(iss.turns, func(t window.Turn) bool {
+			entry := iss.entryAt(t.Start)
+			if entry == nil || t.Generation != 0 && t.Generation != entry.Generation {
+				return false
+			}
 			if t.Start.Before(start) || !t.Start.Before(from) {
 				return false
 			}
@@ -2074,17 +2095,173 @@ func (b *traceBuilder) workerStart(iss *issueTrace, v *visit) time.Time {
 			return s.Start
 		}
 	}
-	if !b.t.ruleAt(v.enter).phaseKeepsSlot(v.phase) {
+	// A native phase transition establishes work at its own instant, not at an
+	// earlier architect turn. A carried physical phase is established initial state.
+	if v.in != nil || v.phase != PhaseAdmitted && (v.before || v.out != nil) {
 		return v.enter
 	}
-	role := phaseRole(v.phase)
-	for _, t := range iss.turns {
-		if t.Role == string(role) && !t.Start.Before(v.enter) && (v.exit.IsZero() || t.Start.Before(v.exit)) {
-			return t.Start
+	return time.Time{}
+}
+
+// workflowHistory keeps evidence gaps separate from executable phase visits. A
+// queued observation fences the design activity to this entry; a gate's ran
+// transition does not prove OpenUnderWorkflow or create a work anchor.
+func (b *traceBuilder) workflowHistory(iss *issueTrace) {
+	daemonGate := func(gate window.GateEvent) bool {
+		return gate.Kind == "registered" || gate.Kind == "opened"
+	}
+	if len(iss.entries) == 0 && (len(iss.turns) > 0 || len(iss.pods) > 0 || len(iss.slots) > 0 ||
+		slices.ContainsFunc(iss.gates, daemonGate)) {
+		until := time.Time{}
+		for _, leave := range iss.leaves {
+			if leave.At.After(b.t.start) && (until.IsZero() || leave.At.Before(until)) {
+				until = leave.At
+			}
+		}
+		iss.workflow = append(iss.workflow, window.WorkflowSpan{From: b.t.start, To: until,
+			State: window.WorkflowUnknown, Field: "workflow-run start and generation entry"})
+		b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{Kind: "workflow-start", Subject: iss.key,
+			Reason: "unestablished-history", Detail: "workflow-run start and generation entry are missing from " + b.t.start.Format(time.RFC3339Nano)})
+	}
+	for place, entry := range iss.entries {
+		var until, first time.Time
+		if place+1 < len(iss.entries) {
+			until = iss.entries[place+1].At
+		}
+		inside := func(at time.Time) bool {
+			return !at.Before(entry.At) && (until.IsZero() || at.Before(until))
+		}
+		for _, leave := range iss.leaves {
+			if inside(leave.At) && leave.At.After(entry.At) {
+				until = leave.At
+			}
+		}
+		for _, linger := range iss.lingers {
+			if inside(linger.At) && linger.At.After(entry.At) {
+				until = linger.At
+			}
+		}
+		for _, v := range iss.visits {
+			if v.out != nil && v.out.to == PhaseDone && inside(v.out.at) && v.out.at.After(entry.At) {
+				until = v.out.at
+			}
+		}
+		for _, v := range iss.visits {
+			if !v.workerStart.IsZero() && inside(v.workerStart) && (first.IsZero() || v.workerStart.Before(first)) {
+				first = v.workerStart
+			}
+		}
+		queued := slices.ContainsFunc(iss.queued, func(at time.Time) bool {
+			return inside(at) && (first.IsZero() || !at.After(first))
+		})
+		// A handover can queue an already-started member's carried phase. Its mark
+		// is promotion evidence, not evidence that this run never started.
+		for _, handover := range iss.handovers {
+			if (until.IsZero() || handover.At.Before(until)) &&
+				(handover.RunningBy.IsZero() || handover.RunningBy.After(entry.At)) {
+				queued = false
+			}
+		}
+		activity := slices.ContainsFunc(iss.turns, func(turn window.Turn) bool {
+			return inside(turn.Start) && (turn.Generation == 0 || turn.Generation == entry.Generation) &&
+				(first.IsZero() || turn.Start.Before(first))
+		}) || slices.ContainsFunc(iss.pods, func(pod window.PodSpan) bool {
+			return inside(pod.Start) && (first.IsZero() || pod.Start.Before(first))
+		}) || slices.ContainsFunc(iss.gates, func(gate window.GateEvent) bool {
+			return daemonGate(gate) && inside(gate.At) && (first.IsZero() || gate.At.Before(first))
+		})
+		if !queued && !activity || !first.IsZero() && !first.After(entry.At) {
+			continue
+		}
+		lifecycleEnd := until
+		if !first.IsZero() {
+			until = first
+		}
+		if !until.IsZero() && !until.After(entry.At) {
+			continue
+		}
+		span := window.WorkflowSpan{From: entry.At, To: until, Generation: entry.Generation,
+			State: window.WorkflowUnknown, Field: "workflow-run start"}
+		if queued {
+			span.State, span.Field, span.Phase = window.WorkflowPreStart, "", string(PhaseAdmitted)
+			if opened := b.firstGateRan(iss, entry.At, until); !opened.IsZero() {
+				before := span
+				before.To = opened
+				if before.To.After(before.From) {
+					iss.workflow = append(iss.workflow, before)
+				}
+				span.From, span.State, span.Field = opened, window.WorkflowUnknown, "lifecycle.OpenUnderWorkflow"
+			}
+		}
+		iss.workflow = append(iss.workflow, span)
+		if span.State == window.WorkflowUnknown && !first.IsZero() {
+			// Later physical work proves startedness by then, not the first start
+			// of an earlier unestablished admitted run.
+			iss.workflow = append(iss.workflow, window.WorkflowSpan{
+				From: first, To: lifecycleEnd, Generation: entry.Generation,
+				State: window.WorkflowAnchorUnknown, Field: "first workflow-run start anchor",
+			})
+			b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{Kind: "filing-anchor", Subject: iss.key,
+				Reason: "unestablished-start", Detail: "first workflow-run start before " + first.Format(time.RFC3339Nano) +
+					" is unestablished; a retained phase is not a substitute anchor"})
+		}
+		if span.State == window.WorkflowUnknown {
+			to := "the end of the retained generation"
+			if !span.To.IsZero() {
+				to = span.To.Format(time.RFC3339Nano)
+			}
+			b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{
+				Kind: "workflow-start", Subject: iss.key, Reason: "unestablished-history",
+				Detail: fmt.Sprintf("%s from %s to %s (generation %d)", span.Field,
+					span.From.Format(time.RFC3339Nano), to, span.Generation),
+			})
 		}
 	}
-	if v.phase == PhaseAccepting {
-		return v.enter
+}
+
+// firstGateRan reads per-step ever-opened history, not simultaneous gate openness.
+// It is only a ran boundary: the lifecycle can remain unknown on either side of
+// later gate closes and reopenings.
+func (b *traceBuilder) firstGateRan(iss *issueTrace, from, until time.Time) time.Time {
+	type row struct {
+		artifact string
+		version  int
+		ever     bool
+	}
+	steps := b.t.requiredGateSteps()
+	rows := make([]row, len(steps))
+	for _, gate := range iss.gates {
+		if gate.At.Before(from) || !until.IsZero() && !gate.At.Before(until) {
+			continue
+		}
+		switch gate.Kind {
+		case "registered":
+			if place := slices.Index(steps, registeredStep(gate)); place >= 0 {
+				rows[place].artifact = gate.Artifact
+				rows[place].version = gate.Version
+				rows[place].ever = rows[place].ever || gate.Open
+			}
+		case "opened", "approved":
+			if gate.Kind == "approved" && b.t.gateLines {
+				continue
+			}
+			matched := false
+			for place := range rows {
+				if rows[place].artifact != "" && rows[place].artifact == gate.Artifact &&
+					(gate.Kind == "opened" || gate.Version >= rows[place].version) {
+					rows[place].ever = true
+					matched = true
+				}
+			}
+			if gate.Kind == "opened" && !matched {
+				// An opening whose registration was not retained can change ran.
+				// It cannot extend a positive pre-start judgement by default.
+				return gate.At
+			}
+		}
+		if !slices.ContainsFunc(rows, func(each row) bool { return !each.ever }) {
+			return gate.At
+		}
 	}
 	return time.Time{}
 }

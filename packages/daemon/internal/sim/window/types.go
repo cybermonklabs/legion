@@ -284,6 +284,10 @@ type IssueTimeline struct {
 	QueueDrops      []QueueDrop         `json:"queueDrops,omitempty"`
 	FreshRetries    []FreshRetry        `json:"freshRetries,omitempty"`
 	Handovers       []RootHandover      `json:"handovers,omitempty"`
+	// Workflow retains positive pre-start evidence and intervals whose start/lifecycle
+	// history is unavailable. Neither state supplies executable work.
+	Workflow        []WorkflowSpan   `json:"workflow,omitempty"`
+	QueuedDecisions []QueuedDecision `json:"queuedDecisions,omitempty"`
 }
 
 // Entry is one entry (or reopen) of an issue into the workflow at admitted: Tree is the tree root
@@ -329,6 +333,37 @@ type RootHandover struct {
 	At        time.Time `json:"at"`
 	From      string    `json:"from"`
 	RunningBy time.Time `json:"runningBy,omitzero"`
+}
+
+// WorkflowSpan describes a generation-fenced interval independently of work segments.
+// Unknown history is not a negative startedness or liveness observation. To is zero
+// while the interval remains open; Field identifies the missing native predicate.
+type WorkflowSpan struct {
+	From       time.Time `json:"from"`
+	To         time.Time `json:"to,omitzero"`
+	Generation uint64    `json:"generation"`
+	State      string    `json:"state"`
+	Field      string    `json:"field,omitempty"`
+	// Phase is a physical phase established independently of startedness.
+	Phase string `json:"phase,omitempty"`
+}
+
+const (
+	WorkflowPreStart      = "pre-workflow"
+	WorkflowUnknown       = "unknown"
+	WorkflowAnchorUnknown = "unknown-run-anchor"
+)
+
+// QueuedDecision retains the identities of a native WaitsForSlot observation.
+// The issue an answer is on need not be the root whose queued state it proves.
+type QueuedDecision struct {
+	At       time.Time `json:"at"`
+	Issue    string    `json:"issue"`
+	Root     string    `json:"root"`
+	Ask      string    `json:"ask"`
+	Decision string    `json:"decision"`
+	Ref      string    `json:"ref"`
+	Actor    string    `json:"actor"`
 }
 
 // SlotSpan is one admission slot held by an issue from Start to End (zero while still held).

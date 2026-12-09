@@ -1,0 +1,14 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-11-15T01:14:39.17302213Z",
+      "msg": "workflow: a session's decision on a tree waiting for its slot is not kept",
+      "actor": "session:00000000-0000-4000-8000-000000000002",
+      "ask": "00000000-0000-4000-8000-000000000001",
+      "decision": "ask-reply",
+      "issue": "ACME-1",
+      "ref": "dispatch://ACME-1/comment/00000000-0000-4000-8000-000000000003",
+      "root": "ACME-1"
+    }
+  }
+]

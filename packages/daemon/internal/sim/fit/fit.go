@@ -269,7 +269,14 @@ func addLoad(load sim.LoadModel, w window.Window) sim.LoadModel {
 	tokens, kills := recordedLoad(w)
 	load.RecordedTokens += tokens
 	load.RecordedKills += kills
-	load.IssueHours += sim.Score(w).InFlight.Hours
+	card := sim.Score(w)
+	load.IssueHours += card.InFlight.Hours
+	for _, gap := range card.Incomplete {
+		if slices.Contains(gap.Measures, "inFlight") {
+			gap.Measures = []string{"load.issueHours", "load.tokens", "load.kills"}
+			load.Incomplete = append(load.Incomplete, gap)
+		}
+	}
 	load.Hours += w.To.Sub(w.From).Hours()
 	return load
 }
@@ -278,7 +285,7 @@ func addLoad(load sim.LoadModel, w window.Window) sim.LoadModel {
 // flight and the kills for each hour of one. A fit over no issue-hour in flight gives no rate,
 // which forecasts no load.
 func rateLoad(load sim.LoadModel) sim.LoadModel {
-	if load.IssueHours <= 0 {
+	if len(load.Incomplete) > 0 || load.IssueHours <= 0 {
 		return load
 	}
 	load.Tokens = float64(load.RecordedTokens) / (load.IssueHours * 60)

@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -38,7 +39,9 @@ type Timeline struct {
 	// the first pod a record observed, the zero time for a record that observed none. A span in
 	// which an issue waits for a slot and before whose end it does not fall cannot give the
 	// pod-hours of the issues that wait (Scorecard.WaitingPodHours).
-	PodsFrom time.Time
+	PodsFrom         time.Time
+	Incomplete       []ProjectionGap
+	ObservedActivity []ObservedActivity
 }
 
 // Course is one issue over a timeline.
@@ -182,6 +185,8 @@ func recordTimeline(w window.Window) Timeline {
 		Issues: make(map[string]*Course, len(w.Issues)),
 		Queues: make(map[string]*QueueCourse, len(w.Repositories)),
 	}
+	tl.Incomplete = workflowProjections(w, w.From, w.To)
+	tl.ObservedActivity = observedActivity(w, w.From, w.To)
 	recorded := recordedRules(w, Rules)
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		in := w.Issues[key]
@@ -305,6 +310,9 @@ func recordTreeFacts(w window.Window, in *window.Issue, end time.Time) []time.Ti
 		roots[key] = true
 		moments = append(moments, leaveFacts(root)...)
 		moments = append(moments, entryFacts(root)...)
+		for _, gate := range root.Gates {
+			moments = append(moments, gate.At)
+		}
 		for _, rank := range root.Rank {
 			moments = append(moments, rank.At)
 		}
@@ -846,4 +854,163 @@ func treeAt(w window.Window, key string, at time.Time) string {
 		}
 		key = parent
 	}
+}
+
+// workflowUnknownAt reads only an applicable generation's unresolved evidence.
+// A leave settles liveness even if a source span was retained with an open end.
+func workflowUnknownAt(in *window.Issue, at time.Time) *window.WorkflowSpan {
+	if in == nil || leftByRecord(in, at) {
+		return nil
+	}
+	entry := entryAt(in, at)
+	for place := range in.Timeline.Workflow {
+		span := &in.Timeline.Workflow[place]
+		if span.State == window.WorkflowUnknown && standing(span.From, span.To, at) &&
+			(entry == nil || span.Generation == entry.Generation) {
+			return span
+		}
+	}
+	return nil
+}
+
+// workflowProjections names the unavailable readings, not an invented count of
+// started or unstarted work. Gate and wait boundaries can independently settle
+// the capacity-only judgement inside an otherwise unknown lifecycle interval.
+func workflowProjections(w window.Window, from, to time.Time) []ProjectionGap {
+	var gaps []ProjectionGap
+	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
+		in := w.Issues[key]
+		for _, span := range in.Timeline.Workflow {
+			if span.State != window.WorkflowUnknown {
+				continue
+			}
+			start, end := maxTime(span.From, from), minTime(orEnd(span.To, to), to)
+			if !end.After(start) {
+				continue
+			}
+			moments := []time.Time{start, end}
+			for _, at := range recordTreeFacts(w, in, end) {
+				if at.After(start) && at.Before(end) {
+					moments = append(moments, at)
+				}
+			}
+			for _, at := range leaveFacts(in) {
+				if at.After(start) && at.Before(end) {
+					moments = append(moments, at)
+				}
+			}
+			for _, gate := range in.Gates {
+				if gate.At.After(start) && gate.At.Before(end) {
+					moments = append(moments, gate.At)
+				}
+			}
+			for _, hold := range in.Holds {
+				for _, at := range []time.Time{hold.Start, hold.End} {
+					if at.After(start) && at.Before(end) {
+						moments = append(moments, at)
+					}
+				}
+			}
+			for _, wait := range in.Timeline.Waits {
+				for _, at := range []time.Time{wait.Start, wait.End} {
+					if at.After(start) && at.Before(end) {
+						moments = append(moments, at)
+					}
+				}
+			}
+			slices.SortFunc(moments, time.Time.Compare)
+			moments = slices.Compact(moments)
+			for place, at := range moments[:len(moments)-1] {
+				if workflowUnknownAt(in, at) == nil {
+					continue
+				}
+				measures := []string{"inFlight", "startedWithoutSlot", "lineWait", "priorityTaken", "waitingPods"}
+				if span.To.IsZero() || !span.To.Before(to) {
+					measures = append(measures, "workLeft")
+				}
+				if len(in.Timeline.Segments) == 0 {
+					measures = append(measures, "neverStarted")
+				}
+				if done := recordedDone(in); !done.IsZero() && !done.Before(from) && done.Before(to) &&
+					!slices.ContainsFunc(recordedFlight(in, w.End()), func(flight window.Span) bool {
+						return flight.From.Before(to) && flight.To.After(from)
+					}) {
+					measures = append(measures, "doneWithoutWork")
+				}
+				if len(in.BlockedBy) > 0 || len(in.Children) > 0 ||
+					slices.ContainsFunc(in.Timeline.Waits, func(wait window.Wait) bool {
+						return wait.Kind == WaitLink || wait.Kind == WaitChildren
+					}) {
+					measures = append(measures, "waits")
+				}
+				if span.Phase == "" || pastReview(phase.Phase(span.Phase)) {
+					measures = append(measures, "pastReview")
+				}
+				if !workflowBlocked(w, in, at) {
+					measures = append(measures, "waitOnlyForSlot")
+				}
+				gaps = append(gaps, ProjectionGap{
+					Input: window.UnreadableInput{Kind: "workflow-start", Subject: key, Reason: "unestablished-history",
+						Detail: fmt.Sprintf("%s of tree %s from %s (generation %d)", span.Field, key,
+							span.From.Format(time.RFC3339Nano), span.Generation)},
+					From: at, To: moments[place+1], Measures: measures,
+				})
+			}
+		}
+	}
+	return gaps
+}
+
+func workflowBlocked(w window.Window, in *window.Issue, at time.Time) bool {
+	root := w.Issues[treeAt(w, in.Key, at)]
+	span := workflowUnknownAt(in, at)
+	if root != nil && span != nil && span.Phase == string(phase.Admitted) {
+		if gate := gateAt(root, w.GateSteps, false, at); !gate.open && !gate.unmapped {
+			return true
+		}
+	}
+	if _, held := heldSince(in, at); held {
+		return true
+	}
+	return slices.ContainsFunc(in.Timeline.Waits, func(wait window.Wait) bool {
+		return standing(wait.Start, wait.End, at) &&
+			(wait.Kind != WaitChildren || wait.Told || span != nil && span.Phase == string(phase.Admitted))
+	})
+}
+
+// observedActivity preserves actual source lengths outside executable workflow
+// history. No rule retimes these spans, and no forecast calls this reader.
+func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
+	var observed []ObservedActivity
+	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
+		in := w.Issues[key]
+		activity := ObservedActivity{Issue: key}
+		for _, history := range in.Timeline.Workflow {
+			if history.State != window.WorkflowPreStart && history.State != window.WorkflowUnknown {
+				continue
+			}
+			start, end := maxTime(history.From, from), minTime(orEnd(history.To, to), to)
+			if !end.After(start) {
+				continue
+			}
+			for _, turn := range in.Timeline.Turns {
+				left, right := maxTime(turn.Start, start), minTime(orEnd(turn.End, to), end)
+				if right.After(left) && (history.Generation == 0 || turn.Generation == 0 || turn.Generation == history.Generation) {
+					turn.Start, turn.End = left, right
+					activity.Turns = append(activity.Turns, turn)
+				}
+			}
+			for _, pod := range in.Timeline.Pods {
+				left, right := maxTime(pod.Start, start), minTime(orEnd(pod.End, to), end)
+				if right.After(left) {
+					pod.Start, pod.End = left, right
+					activity.Pods = append(activity.Pods, pod)
+				}
+			}
+		}
+		if len(activity.Turns) > 0 || len(activity.Pods) > 0 {
+			observed = append(observed, activity)
+		}
+	}
+	return observed
 }

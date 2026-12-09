@@ -334,6 +334,9 @@ func summarise(cards []Scorecard) []Summary {
 	}
 	summaries := make([]Summary, 0, len(names))
 	for _, name := range names {
+		if slices.ContainsFunc(cards, func(card Scorecard) bool { return card.lacks(name) }) {
+			continue
+		}
 		seeds := values[name]
 		sorted := slices.Sorted(slices.Values(seeds))
 		sum := 0.0

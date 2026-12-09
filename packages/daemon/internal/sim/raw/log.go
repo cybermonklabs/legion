@@ -199,6 +199,13 @@ type RootHandedOver struct {
 	Issue, From string
 }
 
+// QueuedDecision is a native observation emitted only when record.WaitsForSlot
+// holds. The decision's issue need not be the root whose queued state it proves.
+type QueuedDecision struct {
+	LineHead
+	Issue, Root, Ask, Decision, Ref, Actor string
+}
+
 // GateOpened is a `workflow: design gate opened` line: an issue's design gate opened at an event
 // of kind Event (approved, version, …) of its document's artifact, at Version.
 type GateOpened struct {
@@ -652,6 +659,8 @@ var logKinds = []logKind{
 	{msg: "admission orphan", read: func(h LineHead, a *lineAttrs) LogLine {
 		return RootHandedOver{LineHead: h, Issue: a.str("issue")}
 	}},
+	{msg: "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start", read: readQueuedDecision},
+	{msg: "workflow: a session's decision on a tree waiting for its slot is not kept", read: readQueuedDecision},
 	{msg: gateOpenedMsg, read: func(h LineHead, a *lineAttrs) LogLine {
 		return GateOpened{LineHead: h, Issue: a.str("issue"), Artifact: a.str("artifact"), Event: a.str("event"), Version: a.count("version")}
 	}},
@@ -804,6 +813,11 @@ func readPassMovedSlots(h LineHead, a *lineAttrs) LogLine {
 		a.err = errors.New("names a slot or a candidate without its issue")
 	}
 	return moved
+}
+
+func readQueuedDecision(h LineHead, a *lineAttrs) LogLine {
+	return QueuedDecision{LineHead: h, Issue: a.str("issue"), Root: a.str("root"),
+		Ask: a.str("ask"), Decision: a.str("decision"), Ref: a.str("ref"), Actor: a.str("actor")}
 }
 
 // readGateRegistered reads a `workflow: design gate registered` line in any of the shapes its

@@ -90,6 +90,9 @@ func countFlights(flights map[string][]window.Span) []flightAt {
 
 // recordedInFlight is how many issues the record shows in flight at at.
 func (r *run) recordedInFlight(at time.Time) int {
+	if r.slowdown != 1 && !r.requireFlightHistory(at, at.Add(time.Nanosecond), true) {
+		return 0
+	}
 	place := sort.Search(len(r.inFlight), func(i int) bool { return r.inFlight[i].at.After(at) })
 	if place == 0 {
 		return 0
@@ -125,6 +128,15 @@ func (r *run) drawWork() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		if len(iss.stages) > 0 || iss.recArrival.IsZero() {
+			continue
+		}
+		if slices.ContainsFunc(iss.in.Timeline.Workflow, func(span window.WorkflowSpan) bool {
+			return span.State == window.WorkflowUnknown
+		}) {
+			if r.incomplete == nil {
+				r.incomplete = &window.UnreadableInput{Kind: "workflow-start", Subject: key,
+					Reason: "unestablished-history", Detail: "the scenario needs the missing workflow-run start history"}
+			}
 			continue
 		}
 		donor := r.issues[donors[draw.IntN(len(donors))]]
@@ -716,6 +728,10 @@ func (r *run) timeline() Timeline {
 		Issues: make(map[string]*Course, len(r.keys)),
 		Queues: make(map[string]*QueueCourse, len(r.queues)),
 		Order:  r.priority,
+	}
+	tl.Incomplete = workflowProjections(r.w, r.w.From, r.w.To)
+	if r.lengths == nil {
+		tl.ObservedActivity = observedActivity(r.w, r.w.From, r.w.To)
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

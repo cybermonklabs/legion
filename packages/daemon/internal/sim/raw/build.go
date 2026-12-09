@@ -455,6 +455,8 @@ func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Is
 			QueueDrops:      iss.queueDrops,
 			FreshRetries:    iss.freshRetries,
 			Handovers:       iss.handovers,
+			Workflow:        iss.workflow,
+			QueuedDecisions: iss.queuedDecisions,
 		},
 	}
 

@@ -527,7 +527,13 @@ An open visit alone does not keep a tree live after its root's authoritative exi
 Daemon leaves, moves to `done` and lingers supply that exit within each generation; only where none exists does an unreversed Dispatch out-of-workflow status supply it.
 Returning to active work within the same generation cancels a Dispatch-only exit; returning to `todo` alone waits for readmission.
 A root that enters the workflow again ends its tree's linger there, since the recorded releases clear a linger at such a readmission and write no line of it.
-Link waits start with the issue's first work segment, including an architect at work without a slot.
+Link waits start only in an evidenced workflow flight; an architect turn alone establishes no such flight.
+Native kept-person and session-decision observations of a root waiting for its slot establish queued state, retaining the decision's issue and root separately.
+Design activity before that root's first workflow start retains its turns, pods and gate registrations, but supplies no admitted segment, phase start, slot or flight.
+An established earlier or carried start remains valid after its slot is released.
+Unestablished start or lifecycle history is incomplete input, not a started or unstarted default.
+Only dependent numeric readings are omitted and written as null; independently valid work can continue.
+An admission judgement that needs the missing lifecycle state refuses the run with the field and interval.
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.
 A built merge-state read describes the move that ends its stretch.
@@ -1223,3 +1229,36 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   Check whether those events would move with entry or still wait on another entry.
   Separate queue-limited completions from issues held by later work.
   Compare their past-review, in-flight and queue hours under both exit conventions.
+
+- **37.** Observed pre-workflow design activity keeps its recorded times and source costs, without becoming executable work or a workflow start.
+  A filing moves only with the first evidenced start of its own generation and lifecycle; otherwise it remains an independent recorded arrival where that projection is established.
+  Evidence: Native queued-decision log lines establish queued state; admission, lifecycle, phase, slot and initial-state evidence determine whether a workflow run has started.
+  A gate-opening event can change native ran without establishing a work stage or lifecycle.OpenUnderWorkflow.
+  Filings in a generation with no work stage remain independent recorded arrivals and cannot borrow a closed generation's stage.
+  A recorded closed gate or open children can independently exclude slot-only waiting at each instant.
+  Per-window classifications and measured directions require a source audit and comparison runs; they are not inferred from an arbitrary turn.
+  If it is wrong, every measure: This projection predicts no arbitrary future design response to another admission rule.
+  Independent arrivals can favour a rule that starts parents later; retained run offsets can postpone a filing when that run moves later and advance it when the run moves earlier.
+  Gates keep absolute times.
+  Unknown history withholds only dependent numeric readings, and a run that actually needs missing lifecycle state is incomplete.
+  If it is wrong, `slotHours`: Removing an unsupported work stage removes its fabricated flight, not observed turn or pod costs.
+  Off-slot design time contributes no held-slot hour.
+  Reference and recorded-length output retain attributable source spans; forecasts copy no held-out observed length.
+  The reading that would test it: For each window, publish the affected issue, generation, entry, exit, queued-state observations, first evidenced run start or missing field, and filing anchors.
+  Recompute the measured directions at the repaired head without changing R4 definitions or thresholds; incomplete readings close no row.
+  No total-runtime KPI is added.
+
+### Auditing the off-workflow projection
+
+Classify each affected generation from retained source evidence before comparing rules.
+Record the entry and exit boundaries, queued-decision identities, initial-state evidence and first evidenced workflow-run start, or the missing field and interval.
+Keep concrete case classifications with their recorded-window evidence rather than as deployment-specific histories in this repository.
+A filing in a generation with no work stage remains an independent recorded arrival and cannot borrow a stage from a closed generation.
+Evaluate recorded gate changes and child statuses at their absolute instants.
+A gate-opening `ran` transition does not establish `lifecycle.OpenUnderWorkflow` or a first-work anchor.
+
+The reader emits generation-fenced `workflow` intervals, queued-decision identities and missing-field records for this audit.
+Record and recorded-length scorecards retain attributable pre-workflow turn and pod spans under `observedActivity`, clipped to each scorecard's span.
+Forecasts do not copy those held-out observed lengths.
+Report measured directions only after the source audit and comparison runs; incomplete readings close no row.
+

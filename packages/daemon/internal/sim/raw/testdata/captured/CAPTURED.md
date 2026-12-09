@@ -103,6 +103,10 @@ They retain the messages, attribute names and types, with neutral issue keys and
 The handover sets `Issue.HandedOverFrom` in `readmit`; promotion clears it without necessarily logging a fresh slot grant.
 A later own-tree phase move establishes only that promotion has already occurred, not its exact time.
 
+The queued-decision samples (`log/workflow-queued-person-decision.json` and `log/workflow-queued-session-decision.json`) were written from the `legion-v19.57.3` (`9542c6fbbecd184ccee73523ab3defa39d6cf23a`) calls in `workflow/parked_decision.go:40` and `:47`, with the observed times and attributes retained in the classification evidence packet.
+They are not fresh log-store captures.
+The messages and attribute types follow those emitters, with neutral decision identities; both emit only when `record.WaitsForSlot` holds.
+
 The following eleven samples were also written from the tags' own log calls, not read from a log store.
 They retain each call's message and attribute names and types, with neutral UIDs and a moment of the fixtures' day.
 The supervisor calls are in `packages/daemon/internal/daemon/podupdate.go`; the runtime calls are in `packages/daemon/internal/runtime/sandbox/drift.go`.

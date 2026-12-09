@@ -40,19 +40,34 @@ func TestReadmissionNoticeDoesNotMoveAChildrenWaitOn(t *testing.T) {
 	}
 }
 
-func TestAnArchitectWorkingWithoutASlotHasALinkWait(t *testing.T) {
+func TestAnArchitectTurnAloneLeavesTheRecordedStartUnestablished(t *testing.T) {
 	t.Parallel()
 	w, err := readerState()
 	if err != nil {
 		t.Fatal(err)
 	}
 	iss := w.Issues["ACME-5"]
-	want := []window.Wait{{Kind: "link", Start: mustAt(t, "2001-03-05T10:00:00Z"), EndedBy: "open", On: []string{"ACME-6"}}}
-	if got := iss.Timeline.Waits; !reflect.DeepEqual(got, want) {
-		t.Errorf("slotless architect link waits = %+v; want %+v (two hours)", got, want)
+	if len(iss.Timeline.Segments) != 0 || len(iss.Timeline.Slots) != 0 || len(iss.Timeline.Waits) != 0 {
+		t.Errorf("a turn alone fabricated admitted work, a flight-dependent link wait or a slot: %+v", iss.Timeline)
 	}
-	if len(iss.Timeline.Slots) != 0 {
-		t.Errorf("invented slots: %+v", iss.Timeline.Slots)
+	if len(iss.Timeline.Turns) != 1 || iss.Timeline.Turns[0].Role != "architect" ||
+		!iss.Timeline.Turns[0].Start.Equal(mustAt(t, "2001-03-05T09:30:00Z")) {
+		t.Errorf("the observed architect turn was discarded: %+v", iss.Timeline.Turns)
+	}
+	// This source fixture records no pod or registration for ACME-5. Neither is
+	// invented to replace the missing start; other fixtures retain both when seen.
+	if len(iss.Timeline.Pods) != 0 || len(iss.Gates) != 0 {
+		t.Errorf("the fixture gained unobserved pod or gate facts: pods=%+v gates=%+v", iss.Timeline.Pods, iss.Gates)
+	}
+	if len(iss.Timeline.Workflow) != 1 || iss.Timeline.Workflow[0].State != window.WorkflowUnknown {
+		t.Errorf("unestablished history was defaulted started or unstarted: %+v", iss.Timeline.Workflow)
+	}
+	found := false
+	for _, input := range w.Unreadable {
+		found = found || input.Kind == "workflow-start" && input.Subject == iss.Key
+	}
+	if !found {
+		t.Errorf("the missing start field/interval was not reported: %+v", w.Unreadable)
 	}
 }
 

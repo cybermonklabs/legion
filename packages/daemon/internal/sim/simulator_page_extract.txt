@@ -106,7 +106,7 @@ to: given apart from the slots (assumption 11).
   It is given apart from the slots (assumption 11).
 
 from: **1.** A work segment takes the length
-to: past-review, in-flight and queue hours under both exit conventions.
+to: No total-runtime KPI is added.
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
   The factor applies to worker pieces only; external `awaiting_person` waits keep their recorded or modeled response timing.
@@ -408,3 +408,21 @@ to: past-review, in-flight and queue hours under both exit conventions.
   Check whether those events would move with entry or still wait on another entry.
   Separate queue-limited completions from issues held by later work.
   Compare their past-review, in-flight and queue hours under both exit conventions.
+
+- **37.** Observed pre-workflow design activity keeps its recorded times and source costs, without becoming executable work or a workflow start.
+  A filing moves only with the first evidenced start of its own generation and lifecycle; otherwise it remains an independent recorded arrival where that projection is established.
+  Evidence: Native queued-decision log lines establish queued state; admission, lifecycle, phase, slot and initial-state evidence determine whether a workflow run has started.
+  A gate-opening event can change native ran without establishing a work stage or lifecycle.OpenUnderWorkflow.
+  Filings in a generation with no work stage remain independent recorded arrivals and cannot borrow a closed generation's stage.
+  A recorded closed gate or open children can independently exclude slot-only waiting at each instant.
+  Per-window classifications and measured directions require a source audit and comparison runs; they are not inferred from an arbitrary turn.
+  If it is wrong, every measure: This projection predicts no arbitrary future design response to another admission rule.
+  Independent arrivals can favour a rule that starts parents later; retained run offsets can postpone a filing when that run moves later and advance it when the run moves earlier.
+  Gates keep absolute times.
+  Unknown history withholds only dependent numeric readings, and a run that actually needs missing lifecycle state is incomplete.
+  If it is wrong, `slotHours`: Removing an unsupported work stage removes its fabricated flight, not observed turn or pod costs.
+  Off-slot design time contributes no held-slot hour.
+  Reference and recorded-length output retain attributable source spans; forecasts copy no held-out observed length.
+  The reading that would test it: For each window, publish the affected issue, generation, entry, exit, queued-state observations, first evidenced run start or missing field, and filing anchors.
+  Recompute the measured directions at the repaired head without changing R4 definitions or thresholds; incomplete readings close no row.
+  No total-runtime KPI is added.

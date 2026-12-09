@@ -1,0 +1,14 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-11-15T01:10:38.614911227Z",
+      "msg": "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start",
+      "actor": "user:person-1@example.invalid",
+      "ask": "00000000-0000-4000-8000-000000000001",
+      "decision": "ask-answered",
+      "issue": "ACME-1",
+      "ref": "dispatch://ACME-1/ask/00000000-0000-4000-8000-000000000001",
+      "root": "ACME-1"
+    }
+  }
+]

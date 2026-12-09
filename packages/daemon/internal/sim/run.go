@@ -79,11 +79,17 @@ func (o Options) registry() *Registry {
 // and each stretch the record shows a worker of each issue in a turn, by its key
 // (recordedTurns), which a run that takes its turns from the models reads none of.
 type windowFit struct {
-	conflicts ConflictModel
-	loops     []ConflictLoop
-	flights   map[string][]window.Span
-	inFlight  []flightAt
-	turns     map[string][]window.Span
+	conflicts      ConflictModel
+	loops          []ConflictLoop
+	flights        map[string][]window.Span
+	inFlight       []flightAt
+	turns          map[string][]window.Span
+	unknownFlights []unresolvedFlight
+}
+
+type unresolvedFlight struct {
+	in   *window.Issue
+	span *window.WorkflowSpan
 }
 
 // fitWindow is what a run reads of the window alone (windowFit): the window's own conflict
@@ -110,6 +116,11 @@ func fitWindow(w window.Window, opts Options) windowFit {
 		fitted.turns = make(map[string][]window.Span, len(w.Issues))
 	}
 	for key, in := range w.Issues {
+		for place := range in.Timeline.Workflow {
+			if span := &in.Timeline.Workflow[place]; span.State == window.WorkflowUnknown {
+				fitted.unknownFlights = append(fitted.unknownFlights, unresolvedFlight{in: in, span: span})
+			}
+		}
 		if flights := recordedFlight(in, end); len(flights) > 0 {
 			fitted.flights[key] = flights
 		}
@@ -118,6 +129,9 @@ func fitWindow(w window.Window, opts Options) windowFit {
 		}
 	}
 	fitted.inFlight = countFlights(fitted.flights)
+	slices.SortFunc(fitted.unknownFlights, func(a, b unresolvedFlight) int {
+		return cmp.Or(strings.Compare(a.in.Key, b.in.Key), a.span.From.Compare(b.span.From))
+	})
 	return fitted
 }
 
@@ -486,7 +500,8 @@ type run struct {
 	end time.Time
 	// incomplete is an unavailable native fact that could change a release or promotion.
 	// No numeric result is returned from a run that reaches such a judgement.
-	incomplete *window.UnreadableInput
+	incomplete     *window.UnreadableInput
+	unknownFlights []unresolvedFlight
 
 	admission AdmissionRule
 	merge     MergeRule
@@ -687,6 +702,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		fitted = &own
 	}
 	r.flights, r.inFlight = fitted.flights, fitted.inFlight
+	r.unknownFlights = fitted.unknownFlights
 	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
 	r.rule, r.shaped = admission.(slotRule)
 	r.holdsStarted = admission.WaitStopsPhase(WaitChildren)
@@ -707,6 +723,10 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.drawAnswers()
 	r.drawLengths()
 	r.signals = newSignalsRun(r)
+	if r.signals.load != nil && r.load != nil && len(r.load.Incomplete) > 0 && r.incomplete == nil {
+		input := r.load.Incomplete[0].Input
+		r.incomplete = &input
+	}
 	for _, key := range r.keys {
 		for _, link := range w.Issues[key].Parents {
 			r.children[link.Parent] = append(r.children[link.Parent], childLink{child: key, from: link.From, to: link.To})
@@ -911,7 +931,7 @@ func (r *run) readFilings() {
 		parent := r.issues[key]
 		for _, filing := range parent.in.Children {
 			child, runs := r.issues[filing.Child]
-			stage := markStage(parent, filing.At)
+			stage := filingStage(parent, filing.At)
 			if !runs || stage == nil || filing.At.Before(stage.recBase) || filing.At.Before(r.w.From) {
 				continue
 			}
@@ -919,6 +939,20 @@ func (r *run) readFilings() {
 			// link, not its birth or any generation's arrival.
 			if filing.Moved && !child.recArrival.IsZero() && child.recArrival.Before(filing.At) {
 				continue
+			}
+			if !stage.recBase.Before(r.w.From) {
+				missing := slices.IndexFunc(parent.in.Timeline.Workflow, func(span window.WorkflowSpan) bool {
+					return span.State == window.WorkflowAnchorUnknown && standing(span.From, span.To, filing.At) &&
+						(stage.entry == nil || span.Generation == stage.entry.Generation)
+				})
+				if missing >= 0 {
+					if r.incomplete == nil {
+						span := parent.in.Timeline.Workflow[missing]
+						r.incomplete = &window.UnreadableInput{Kind: "filing-anchor", Subject: key,
+							Reason: "unestablished-start", Detail: span.Field + " before " + span.From.Format(time.RFC3339Nano)}
+					}
+					continue
+				}
 			}
 			stage.marks = append(stage.marks, mark{rec: filing.At, child: filing.Child})
 			child.filed = true
@@ -935,6 +969,25 @@ func (r *run) readFilings() {
 			slices.SortStableFunc(stage.marks, func(a, b mark) int { return a.rec.Compare(b.rec) })
 		}
 	}
+}
+
+// filingStage resolves the recorded generation before looking for its work.
+// Unlike ready/read/queue marks, a filing cannot borrow an older closed run or
+// the next retained piece when its own generation has no work.
+func filingStage(iss *issueRun, at time.Time) *stage {
+	entry := entryAt(iss.in, at)
+	for place := len(iss.stages) - 1; place >= 0; place-- {
+		each := iss.stages[place]
+		if each.entry != entry || at.Before(each.recBase) ||
+			!each.exit.IsZero() && !at.Before(each.exit) {
+			continue
+		}
+		if leftByRecord(iss.in, at) {
+			return nil
+		}
+		return each
+	}
+	return nil
 }
 
 // markStage is the stage of iss whose work holds the recorded moment rec: the last stage that
@@ -1020,6 +1073,10 @@ func (r *run) scheduleFacts() {
 		for _, at := range treeFacts {
 			r.schedule(event{at: at, kind: PassTree, issue: key})
 		}
+		for _, span := range iss.in.Timeline.Workflow {
+			r.schedule(event{at: span.From, kind: PassTree, issue: key})
+			r.schedule(event{at: span.To, kind: PassTree, issue: key})
+		}
 		if r.shaped && r.rule.rootWaitKeepsSlot {
 			for _, handover := range iss.in.Timeline.Handovers {
 				if !slices.ContainsFunc(treeFacts, handover.At.Equal) {
@@ -1096,6 +1153,9 @@ func (r *run) schedule(ev event) {
 // an admission pass of its kind in the same instant, and records where each issue stands from
 // that instant on, which the measures of R4 read (run.record).
 func (r *run) loop() error {
+	if load := r.signals.load; load != nil && (load.model.Tokens > 0 || load.model.Kills > 0) {
+		r.requireFlightHistory(load.from, r.now.Add(time.Nanosecond), true)
+	}
 	for len(r.events) > 0 && r.incomplete == nil {
 		ev := r.events.pop()
 		if !ev.at.Before(r.end) {
@@ -1104,6 +1164,10 @@ func (r *run) loop() error {
 		if ev.at.After(r.now) {
 			r.recordWaits()
 			if r.signals.load != nil {
+				if load := r.signals.load; (load.model.Tokens > 0 || load.model.Kills > 0) &&
+					!r.requireFlightHistory(r.now, ev.at, false) {
+					break
+				}
 				r.signals.load.advance(ev.at, r.flying)
 				r.signals.kills = r.signals.load.kills
 			}
@@ -1716,10 +1780,11 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		return WaitChildren, since
 	}
 	admitted := iss.standsAtAdmitted()
-	gateOpen, gateSince := true, time.Time{}
+	gate := gateState{open: true}
 	if admitted {
-		gateOpen, gateSince = r.gateOf(tree)
+		gate = r.gateStateOf(tree)
 	}
+	gateOpen, gateSince := gate.open, gate.since
 	// The gate of a tree holds a first worker start alone. A tree's own root whose next piece is
 	// admitted or awaiting_person runs that housekeeping past its own closed gate, and a member
 	// of the tree still waits for the gate before its first worker start.
@@ -1731,6 +1796,9 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	gateHolds := !gateOpen && (tree != iss.key || iss.started) && !rootHousekeeping && !iss.worksWithoutSlot()
 	if r.shaped {
 		if gateHolds {
+			if gate.unmapped {
+				r.requireTreeState(tree)
+			}
 			return WaitGate, gateSince
 		}
 	} else {
@@ -2128,6 +2196,50 @@ func (r *run) treeStoppedAt(key string, at time.Time) bool {
 		return leftByRecord(root.in, at)
 	}
 	return root.out
+}
+
+// requireTreeState is called at an actual admission/retention judgement, after
+// independent blockers have been read. Measurement-only uncertainty does not
+// prevent unrelated work from running.
+func (r *run) requireTreeState(key string) bool {
+	root := r.issues[key]
+	if root == nil || root.inStage(r.now) && root.started {
+		return true
+	}
+	span := workflowUnknownAt(root.in, r.now)
+	if span == nil {
+		return true
+	}
+	if r.incomplete == nil {
+		r.incomplete = &window.UnreadableInput{Kind: "workflow-start", Subject: key,
+			Reason: "unestablished-history",
+			Detail: fmt.Sprintf("%s of tree %s from %s (generation %d)", span.Field, key,
+				span.From.Format(time.RFC3339Nano), span.Generation)}
+	}
+	return false
+}
+
+// requireFlightHistory refuses only a computation that needs the missing flight
+// population: the recorded slowdown baseline or a modeled load signal. A known
+// simulated start settles the latter, but cannot repair the recorded baseline.
+func (r *run) requireFlightHistory(from, to time.Time, recorded bool) bool {
+	for _, missing := range r.unknownFlights {
+		at := maxTime(from, missing.span.From)
+		if !at.Before(minTime(to, orEnd(missing.span.To, to))) || workflowUnknownAt(missing.in, at) == nil {
+			continue
+		}
+		if iss := r.issues[missing.in.Key]; !recorded && iss != nil && iss.started && iss.inStage(r.now) {
+			continue
+		}
+		if r.incomplete == nil {
+			r.incomplete = &window.UnreadableInput{Kind: "workflow-start", Subject: missing.in.Key,
+				Reason: "unestablished-history",
+				Detail: fmt.Sprintf("%s from %s is needed for the flight population", missing.span.Field,
+					missing.span.From.Format(time.RFC3339Nano))}
+		}
+		return false
+	}
+	return true
 }
 
 // childOpen follows record.ChildOpen at each recorded release and today. Done and icebox
@@ -2591,7 +2703,7 @@ func (r *run) suspendStoppedTrees() {
 	}
 	// The bound is read at each step, since a cut appends the issues it takes back.
 	for at := 0; at < len(r.lineDirty); at++ {
-		if iss := r.lineDirty[at]; iss.running && r.treeStopped(r.treeOf(iss)) {
+		if iss := r.lineDirty[at]; iss.running && r.requireTreeState(r.treeOf(iss)) && r.treeStopped(r.treeOf(iss)) {
 			r.cutPiece(iss)
 		}
 	}
@@ -3424,4 +3536,26 @@ func (r *run) result(opts Options) Result {
 	}
 	out.Scorecard = Measure(r.timeline())
 	return out
+}
+
+// requireStageAnchor prevents unknown earlier admitted work from being treated
+// as a fresh admission of the first later retained phase. Carried initial state
+// is fixed across rules, and an already-started simulated stage needs no restart.
+func (r *run) requireStageAnchor(iss *issueRun) bool {
+	stage := iss.current()
+	if stage == nil || iss.started || stage.recBase.Before(r.w.From) {
+		return true
+	}
+	for _, span := range iss.in.Timeline.Workflow {
+		if span.State != window.WorkflowAnchorUnknown || !standing(span.From, span.To, stage.recBase) ||
+			stage.entry != nil && span.Generation != stage.entry.Generation {
+			continue
+		}
+		if r.incomplete == nil {
+			r.incomplete = &window.UnreadableInput{Kind: "workflow-start", Subject: iss.key,
+				Reason: "unestablished-start", Detail: span.Field + " before " + span.From.Format(time.RFC3339Nano)}
+		}
+		return false
+	}
+	return true
 }

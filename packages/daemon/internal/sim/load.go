@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"math"
 	"math/bits"
 	"math/rand/v2"
@@ -19,6 +20,22 @@ type LoadModel struct {
 	RecordedKills  int     `json:"recordedKills"`
 	IssueHours     float64 `json:"issueHours"`
 	Hours          float64 `json:"hours"`
+	// Incomplete retains a fit's missing flight denominator. It cannot become a
+	// zero-rate model or a numeric parameter of a required forecast.
+	Incomplete []ProjectionGap `json:"incomplete,omitempty"`
+}
+
+func (model LoadModel) MarshalJSON() ([]byte, error) {
+	type plain LoadModel
+	if len(model.Incomplete) == 0 {
+		return json.Marshal(plain(model))
+	}
+	return json.Marshal(struct {
+		plain
+		Tokens     *float64 `json:"tokens"`
+		Kills      *float64 `json:"kills"`
+		IssueHours *float64 `json:"issueHours"`
+	}{plain: plain(model)})
 }
 
 // loadRun integrates the run's piecewise-constant flight count as its clock

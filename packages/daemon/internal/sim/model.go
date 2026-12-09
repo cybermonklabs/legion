@@ -1004,11 +1004,13 @@ const (
 
 // gateRow is one required step's row of a tree's design gate as gateAt reads it: whether its
 // root's architect registered it in the generation read, the document and version it stands
-// at, whether it stands open, and whether it has ever stood open in this generation.
+// at, the moment a fact mapped to it last set whether it stands open, whether it stands open,
+// and whether it has ever stood open in this generation.
 type gateRow struct {
 	registered bool
 	artifact   string
 	version    int
+	setAt      time.Time
 	open       bool
 	everOpened bool
 }
@@ -1019,6 +1021,7 @@ type gateState struct {
 	open       bool
 	since      time.Time
 	everOpened bool
+	unmapped   bool
 }
 
 // gateAt reads the design gate of the tree whose root is in at at: whether it stands open,
@@ -1062,6 +1065,7 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 	for range required {
 		rows = append(rows, gateRow{})
 	}
+	var unmappedAt time.Time
 	open, since := false, generation
 	for _, event := range in.Gates {
 		if event.At.After(at) {
@@ -1086,19 +1090,26 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 			if place >= 0 {
 				ever := rows[place].everOpened
 				rows[place] = gateRow{registered: true, artifact: event.Artifact, version: event.Version,
-					open: event.Open, everOpened: ever || event.Open}
+					open: event.Open, everOpened: ever || event.Open, setAt: event.At}
 			}
 		case "opened", "closed":
+			matched := false
 			for place := range rows {
 				if rows[place].registered && rows[place].artifact == event.Artifact {
 					rows[place].open, rows[place].version = event.Kind == "opened", max(rows[place].version, event.Version)
+					rows[place].setAt = event.At
 					rows[place].everOpened = rows[place].everOpened || rows[place].open
+					matched = true
 				}
+			}
+			if event.Kind == "opened" && !matched {
+				unmappedAt = event.At
 			}
 		case "approved", "changes_requested":
 			for place := range rows {
 				if !lines && rows[place].registered && rows[place].artifact == event.Artifact && event.Version >= rows[place].version {
 					rows[place].open, rows[place].version = event.Kind == "approved", event.Version
+					rows[place].setAt = event.At
 					rows[place].everOpened = rows[place].everOpened || rows[place].open
 				}
 			}
@@ -1109,7 +1120,12 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 		}
 	}
 	ever := !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
-	return gateState{open: open, since: since, everOpened: ever}
+	// An opening no row maps to leaves the gate unknown, unless a required row that a mapped fact
+	// closed at or after that opening proves the conjunctive gate closed.
+	unmapped := !open && !unmappedAt.IsZero() && !slices.ContainsFunc(rows, func(row gateRow) bool {
+		return row.registered && !row.open && !row.setAt.Before(unmappedAt)
+	})
+	return gateState{open: open, since: since, everOpened: ever, unmapped: unmapped}
 }
 
 // leftByRecord says whether the record shows in out of the workflow at at, or its tree lingering

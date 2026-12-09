@@ -17,6 +17,13 @@
 // ownership changes alone cannot establish whether a carried row's root was promoted.
 // A release judgement that needs that unknown initial state reports incomplete input.
 //
+// IssueTimeline.Workflow separates positive pre-workflow history, unknown
+// start/lifecycle intervals, and unknown first-run anchors, without executable segments.
+// QueuedDecisions retains the native issue/root/decision identities that establish queued state.
+// A reader rebuilds older raw inputs to obtain these fields; absence in a legacy
+// hand-written window is not a new historical observation. Dependent projections
+// use UnreadableInput rather than interpreting an unknown interval as false.
+//
 // Write encodes a Window as deterministic gzip-compressed JSON and returns its sha256
 // and byte size. Read verifies the format number and expected sha256 (when supplied),
 // accepting both gzip-compressed files and uncompressed hand-written JSON files.

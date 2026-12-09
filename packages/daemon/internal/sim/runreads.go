@@ -260,6 +260,9 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 		out = append(out, handover.At)
 	}
 	out = append(out, entryFacts(in)...)
+	for _, span := range in.Timeline.Workflow {
+		out = append(out, span.From, span.To)
+	}
 	out = append(out, iss.recordedExits()...)
 	r.verifyingFacts(iss, func(at time.Time) { out = append(out, at) })
 	r.nativeAncestorFacts(iss, func(at time.Time) { out = append(out, at) })
@@ -564,6 +567,7 @@ func (r *run) readHolders() {
 	if r.holdersMoved {
 		r.holding = r.holding[:0]
 		for iss := range r.each(r.holders) {
+			r.requireTreeState(r.treeOf(iss))
 			waiting, _ := r.heldOf(iss)
 			iss.holding = len(r.holding)
 			r.holding = append(r.holding, r.keptState(iss, waiting))
@@ -572,6 +576,7 @@ func (r *run) readHolders() {
 	} else {
 		slices.SortFunc(r.holderDirty, func(a, b *issueRun) int { return a.place - b.place })
 		for _, iss := range r.holderDirty {
+			r.requireTreeState(r.treeOf(iss))
 			waiting, _ := r.heldOf(iss)
 			r.holding[iss.holding] = r.keptState(iss, waiting)
 		}
@@ -592,9 +597,11 @@ func (r *run) readLine() {
 	for _, iss := range r.lineDirty {
 		r.lineMarked.drop(iss.place)
 		in := false
-		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot() || r.carriedRootQueued(iss)) {
+		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot() || r.carriedRootQueued(iss)) && r.requireStageAnchor(iss) {
 			waiting, _ := r.heldOf(iss)
-			in = waiting == "" && !r.treeStopped(r.treeOf(iss))
+			if waiting == "" && r.requireTreeState(r.treeOf(iss)) {
+				in = !r.treeStopped(r.treeOf(iss))
+			}
 		}
 		if in {
 			r.lineIn.add(iss.place)

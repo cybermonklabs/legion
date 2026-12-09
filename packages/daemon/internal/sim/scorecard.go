@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -146,6 +147,12 @@ type Scorecard struct {
 	Source string `json:"source"`
 	// R3 is assumption-exposure metadata, not a measure of R4 (MeasuresOf).
 	R3 DemandDiagnostic `json:"r3"`
+	// Incomplete lists only projections that need unavailable source state. They
+	// have no numeric MeasuresOf entry and marshal as null, never a passing zero.
+	Incomplete []ProjectionGap `json:"incomplete,omitempty"`
+	// ObservedActivity preserves attributable pre-workflow source spans in record
+	// and recorded-length output. It is evidence metadata, not a runtime KPI.
+	ObservedActivity []ObservedActivity `json:"observedActivity,omitempty"`
 	// From and To are the span the measures are read over.
 	From time.Time `json:"from"`
 	To   time.Time `json:"to"`
@@ -193,6 +200,70 @@ type Scorecard struct {
 	Waits  map[string]WaitHours    `json:"waits"`
 	Urgent map[string]UrgentWait   `json:"urgent"`
 	Queues map[string]QueueMeasure `json:"queues"`
+}
+
+// ProjectionGap is the existing unreadable-input condition with its affected
+// interval and numeric projections. A settled independent measure remains usable.
+type ProjectionGap struct {
+	Input    window.UnreadableInput `json:"input"`
+	From     time.Time              `json:"from"`
+	To       time.Time              `json:"to"`
+	Measures []string               `json:"measures"`
+}
+
+// ObservedActivity is retained design activity, not executable workflow work.
+// Forecasts do not copy these held-out turn or pod lengths.
+type ObservedActivity struct {
+	Issue string           `json:"issue"`
+	Turns []window.Turn    `json:"turns,omitempty"`
+	Pods  []window.PodSpan `json:"pods,omitempty"`
+}
+
+func (card Scorecard) lacks(name string) bool {
+	if strings.HasPrefix(name, firstDayPrefix) {
+		return card.FirstDay != nil && card.FirstDay.lacks(strings.TrimPrefix(name, firstDayPrefix))
+	}
+	for _, gap := range card.Incomplete {
+		for _, affected := range gap.Measures {
+			if name == affected || strings.HasPrefix(name, affected+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MarshalJSON makes unavailable numeric fields null without changing the Go
+// representation of complete scorecards or any measurement definition.
+func (card Scorecard) MarshalJSON() ([]byte, error) {
+	type plain Scorecard
+	if len(card.Incomplete) == 0 {
+		return json.Marshal(plain(card))
+	}
+	data, err := json.Marshal(plain(card))
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	for name, field := range map[string]string{
+		"inFlight": "inFlight", "startedWithoutSlot": "startedWithoutSlot",
+		"pastReview":      "pastReviewHolding",
+		"waitOnlyForSlot": "waitOnlyForSlot", "workLeft": "workLeft",
+		"neverStarted": "neverStarted", "doneWithoutWork": "doneWithoutWork",
+		"waits":    "waits",
+		"lineWait": "lineWait", "priorityTaken": "priorityTaken", "waitingPods": "waitingPodHours",
+	} {
+		if card.lacks(name) {
+			fields[field] = json.RawMessage("null")
+		}
+	}
+	if card.lacks("pastReview") {
+		fields["pastReviewNotHolding"] = json.RawMessage("null")
+	}
+	return json.Marshal(fields)
 }
 
 // Measured is one number of a scorecard by its name, which is the path of its value in the
@@ -249,6 +320,9 @@ func MeasuresOf(card Scorecard) []Measured {
 func measuresOf(card Scorecard, prefix string) []Measured {
 	measured := make([]Measured, 0, 64)
 	add := func(name string, value float64) {
+		if card.lacks(name) {
+			return
+		}
 		measured = append(measured, Measured{Name: prefix + name, Value: value})
 	}
 	occupancy := func(name string, o Occupancy) {

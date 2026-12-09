@@ -455,6 +455,16 @@ var Assumptions = []Assumption{
 		applies: hasOwnStay,
 		exits:   true,
 	},
+	{
+		Number:   37,
+		Text:     "Observed pre-workflow design activity keeps its recorded times and source costs, without becoming executable work or a workflow start. A filing moves only with the first evidenced start of its own generation and lifecycle; otherwise it remains an independent recorded arrival where that projection is established.",
+		Evidence: "Native queued-decision log lines establish queued state; admission, lifecycle, phase, slot and initial-state evidence determine whether a workflow run has started. A gate-opening event can change native ran without establishing a work stage or lifecycle.OpenUnderWorkflow. Filings in a generation with no work stage remain independent recorded arrivals and cannot borrow a closed generation's stage. A recorded closed gate or open children can independently exclude slot-only waiting at each instant. Per-window classifications and measured directions require a source audit and comparison runs; they are not inferred from an arbitrary turn.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "This projection predicts no arbitrary future design response to another admission rule. Independent arrivals can favour a rule that starts parents later; retained run offsets can postpone a filing when that run moves later and advance it when the run moves earlier. Gates keep absolute times. Unknown history withholds only dependent numeric readings, and a run that actually needs missing lifecycle state is incomplete."},
+			{Measure: "slotHours", Moves: "Removing an unsupported work stage removes its fabricated flight, not observed turn or pod costs. Off-slot design time contributes no held-slot hour. Reference and recorded-length output retain attributable source spans; forecasts copy no held-out observed length."},
+		},
+		Reading: "For each window, publish the affected issue, generation, entry, exit, queued-state observations, first evidenced run start or missing field, and filing anchors. Recompute the measured directions at the repaired head without changing R4 definitions or thresholds; incomplete readings close no row. No total-runtime KPI is added.",
+	},
 }
 
 // hasApproval says whether a work segment of w is a review that ends in the approval of its

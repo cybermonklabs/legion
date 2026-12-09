@@ -242,6 +242,14 @@ func capturedLineReadings(t *testing.T) map[string]LogLine {
 			Issue: "ACME-1", From: "ACME-9"},
 		"admission-orphan.json": RootHandedOver{LineHead: head("admission orphan", "2001-03-05T10:00:00Z"),
 			Issue: "ACME-1"},
+		"workflow-queued-person-decision.json": QueuedDecision{
+			LineHead: head("workflow: a person's decision on a tree waiting for its slot is kept for its architect's start", "2026-11-15T01:10:38.614911227Z"),
+			Issue:    "ACME-1", Root: "ACME-1", Ask: "00000000-0000-4000-8000-000000000001", Decision: "ask-answered",
+			Ref: "dispatch://ACME-1/ask/00000000-0000-4000-8000-000000000001", Actor: "user:person-1@example.invalid"},
+		"workflow-queued-session-decision.json": QueuedDecision{
+			LineHead: head("workflow: a session's decision on a tree waiting for its slot is not kept", "2026-11-15T01:14:39.17302213Z"),
+			Issue:    "ACME-1", Root: "ACME-1", Ask: "00000000-0000-4000-8000-000000000001", Decision: "ask-reply",
+			Ref: "dispatch://ACME-1/comment/00000000-0000-4000-8000-000000000003", Actor: "session:00000000-0000-4000-8000-000000000002"},
 		"design-gate-opened.json": GateOpened{LineHead: head("workflow: design gate opened", "2026-11-21T03:40:14.32409794Z"),
 			Issue: "ACME-11", Artifact: "00000000-0000-4000-8000-000000000002", Event: "approved", Version: 100},
 		"design-gate-closed.json": GateClosed{LineHead: head("workflow: design gate closed", "2026-11-21T03:22:07.596160896Z"),
