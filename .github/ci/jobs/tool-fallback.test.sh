@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # The x86-64 live-fetch carrier. Native programs supply proof, origin and models.
 # Real composite actions run through steps.sh. Go testing reads their actual outputs and windows.
-# .github/ci-notes/ci-job-tool-fallback.md says which cases each carrier runs (Real product cases).
 set -euo pipefail
 shopt -s inherit_errexit
 [ "$(uname -m)" = x86_64 ] || { echo 'tool-fallback needs x86_64' >&2; exit 1; }

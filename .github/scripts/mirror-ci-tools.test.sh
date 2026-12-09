@@ -99,17 +99,18 @@
 # arguments, credentials and call count; their tarball is no release's, so they are no evidence
 # of the canonical installation.
 # The canonical bootstrap: the `canonical` row is this machine's ORAS row of the repository's own
-# .github/ci-tools.yaml, `oras` on x86_64 and `oras-aarch64` on aarch64, read with
-# `conftest parse`, and the origin serves that row's own release archive, CI_TOOLS_ORAS_ARCHIVE
-# (MODULE.bazel's `oras_archive` ci_tool, which Bazel holds to that same row), at the row's own
-# release URL and as its copy in the package. Before any case the harness holds those bytes to
-# the row's digest and runs the `oras` they hold. Each such case leaves a row the package lacks,
-# so the run needs a push and the copier's lazy preparation is what fetches, verifies and
-# extracts the archive; the push is the extracted executable's, since no audited wrapper is in
-# that archive and the run's PATH holds no ORAS it could run. A case's evidence is the source
-# receipt in its request log, the registry's writes and read-back, the run's exit, output and
-# temporary files, and its seconds within the refusal limit; under Bazel its request log and
-# output are also kept in the test's undeclared outputs, under mirror-ci-tools/<case>.
+# manifest, `.github/ci-tools.yaml#oras` on x86_64 and `.github/ci-tools.yaml#oras-aarch64` on
+# aarch64, read with `conftest parse`, and the origin serves that row's own release archive,
+# CI_TOOLS_ORAS_ARCHIVE (the `MODULE.bazel#oras_archive` ci_tool, which Bazel holds to that same
+# row), at the row's own release URL and as its copy in the package. Before any case the harness
+# holds those bytes to the row's digest and runs the `oras` they hold. Each such case leaves a
+# row the package lacks, so the run needs a push and the copier's lazy preparation is what
+# fetches, verifies and extracts the archive; the push is the extracted executable's, since no
+# audited wrapper is in that archive and the run's PATH holds no ORAS it could run. A case's
+# evidence is the source receipt in its request log, the registry's writes and read-back, the
+# run's exit, output and temporary files, and its seconds within the refusal limit; under Bazel
+# its request log and output are also kept in the test's undeclared outputs, under
+# mirror-ci-tools/<case>.
 # The cases with no OCI client run the copier on a private PATH of owned symlinks to the ordinary
 # commands it and its helper run and to this harness's curl, with no ORAS, Docker or other OCI
 # client among them. The PATH such a run inherits starts with recording canaries named oras,
@@ -142,11 +143,11 @@
 # Requires Bash, GNU coreutils and find, tar, curl, jq, Python 3 with PyYAML, which the helper
 # .github/scripts/ci-tools.sh reads the manifest's rows with, Conftest and ORAS 1.4.0 on PATH, the
 # Distribution v3.0.0 executable at CI_TOOLS_PROOF_REGISTRY_BINARY and this machine's canonical
-# ORAS release archive at CI_TOOLS_ORAS_ARCHIVE, as the native test target sets them
-# (bazel/tools/defs.bzl's `distribution` and `oras_archive` tools); a missing one fails the
-# harness rather than skipping it. Set CI_TOOLS_MIRROR_ORIGIN to the path of a built mirrororigin
-# binary, as the native test target does; without it, the harness also needs Go (tools/go.mod) to
-# build that binary.
+# ORAS release archive at CI_TOOLS_ORAS_ARCHIVE, as the native test target sets them (the
+# `bazel/tools/defs.bzl#distribution` and `bazel/tools/defs.bzl#oras_archive` tools); a missing
+# one fails the harness rather than skipping it. Set CI_TOOLS_MIRROR_ORIGIN to the path of a
+# built mirrororigin binary, as the native test target does; without it, the harness also needs
+# Go (tools/go.mod) to build that binary.
 set -euo pipefail
 # Every fixture and every digest below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a tree that failed to build is used anyway and
