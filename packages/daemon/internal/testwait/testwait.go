@@ -28,9 +28,9 @@
 // creator is no longer running and the test binary's own, up to a bound; the goroutines other
 // running tests started are counted, not printed (shared.Fail). WithinPolling and ReceiveWithin
 // fail with their own text and print none. A wait with a failure text of its own that takes its
-// bound from Bounded, Remaining or Context gets the same stacks: the watch's cleanup prints them,
-// read as the test ended, when the test has failed after that bound ended by the time that cleanup
-// runs (shared.Watch). Cleanups run last in, first out, and Go's testing has no hook that runs
+// bound from Bounded, Remaining or Context gets the same stacks: the watch's cleanup reads and
+// prints them when the test has failed after that bound ended by the time that cleanup runs
+// (shared.Watch). Cleanups run last in, first out, and Go's testing has no hook that runs
 // after every cleanup, so a failure that a cleanup makes after the watch's cleanup has run gets no
 // dump of the bounds taken before it. A watcher first made after its test's body ended keeps no
 // span, but still watches deadline bounds.
@@ -95,8 +95,7 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 
 // Context gives a context whose deadline is the binary's deadline less the margin, cancelled when
 // t ends. Under -timeout 0 it has no deadline. Its deadline is watched (shared.Watch): where a test
-// fails after a call under it gave up, the test's cleanup prints the goroutine stacks, read as the
-// test ended.
+// fails after a call under it gave up, the watch's cleanup reads and prints the goroutine stacks.
 func Context(t testing.TB) context.Context {
 	end, bounded := giveUpAt(t)
 	if !bounded {
@@ -114,8 +113,8 @@ func Context(t testing.TB) context.Context {
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
 // A wait with a span or a spare of its own takes those; Eventually and Receive have none. spare is
 // the caller's, not this package's margin. The bound it gives is watched (shared.Watch): where a
-// test fails after its wait gave up at that bound's end, the test's cleanup prints the goroutine
-// stacks, read as the test ended.
+// test fails after its wait gave up at that bound's end, the watch's cleanup reads and prints the
+// goroutine stacks.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
@@ -193,11 +192,14 @@ func marginOf(timeout time.Duration) time.Duration {
 // is written as \n.
 func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
-	start := time.Now()
 	deadline, bounded := t.Deadline()
+	if !bounded {
+		return <-ch
+	}
+	start := time.Now()
 	timeout := timeoutFlag()
 	end := receiveEnd(deadline, timeout)
-	value, ended, ok := receive(end, bounded, ch)
+	value, ended, ok := receive(end, ch)
 	if ok {
 		return value
 	}
@@ -218,13 +220,10 @@ func receiveEnd(deadline time.Time, timeout time.Duration) time.Time {
 	return deadline.Add(-marginOf(timeout))
 }
 
-// receive waits for one receive from ch, until end when bounded. It returns the value and
-// true, or the zero value, false and the wall clock's reading at the moment it gave up.
-func receive[T any](end time.Time, bounded bool, ch <-chan T) (T, time.Time, bool) {
-	var expired <-chan time.Time
-	if bounded {
-		expired = time.After(end.Sub(time.Now()))
-	}
+// receive waits for one receive from ch until end. It returns the value and true, or the zero
+// value, false and the wall clock's reading at the moment it gave up.
+func receive[T any](end time.Time, ch <-chan T) (T, time.Time, bool) {
+	expired := time.After(end.Sub(time.Now()))
 	select {
 	case value := <-ch:
 		return value, time.Time{}, true
@@ -316,8 +315,11 @@ func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
 // began, by an earlier wait that never held or by the run itself.
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
-	started := time.Now()
 	end, bounded := giveUpAt(t)
+	var started time.Time
+	if bounded {
+		started = time.Now()
+	}
 	if !asked(end, bounded, holds) {
 		gaveUp(t, what, started, end, reading)
 	}

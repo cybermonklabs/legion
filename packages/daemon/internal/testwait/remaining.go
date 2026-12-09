@@ -17,8 +17,8 @@ const giveUpMargin = margin
 // 1 << 60 ns, about 36 years, a span no wait reaches. Callers multiply it by small factors (a
 // consumer's handler limit is intake.WindowsPerLimit ack waits, intake.HandlerLimitFor), so it
 // leaves room in an int64 for up to seven times itself (eight times is 1 << 63, which wraps):
-// 1 << 62 times 4 wraps to 0, which made such a limit fall to its floor. Now plus seven times it
-// is still a time after now, as a read deadline or a timer built from it needs.
+// multiplying 1 << 62 by 4 instead wraps to 0, so a limit using that value falls to its floor.
+// Now plus seven times unboundedRemaining is still a time after now, as a read deadline or timer needs.
 const unboundedRemaining = time.Duration(1 << 60)
 
 // Remaining is how long a wait that begins now in t may last: the test binary's deadline, the one
@@ -32,8 +32,8 @@ const unboundedRemaining = time.Duration(1 << 60)
 // testwait wait recorded so far, or that none is recorded yet, then the goroutine stacks where no
 // give-up of the binary has printed them yet. Otherwise the span it gives ends at the deadline less
 // giveUpMargin, which is watched (shared.Watch): where a test fails after its wait gave up there,
-// the test's cleanup prints the goroutine stacks, read as the test ended. It calls t.Fatalf, so it
-// must be called from the goroutine running the test.
+// the watch's cleanup reads and prints the goroutine stacks. It calls t.Fatalf, so it must be
+// called from the goroutine running the test.
 func Remaining(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, ok := t.Deadline()

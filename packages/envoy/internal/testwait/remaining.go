@@ -11,13 +11,9 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// This file holds Remaining and Left for the tests of the Envoy module that have not moved to the
-// one wait of testwait.go yet: each takes a spare from its caller, which no wait of testwait.go
-// does.
-
 // unbounded is Remaining's answer under -timeout 0, which sets no deadline: 1<<60 ns, about 36
 // years, a span no wait reaches that time.Now().Add and a timer still take.
-// A2's callers still use this, through Remaining and Left; A2 deletes it with its last caller.
+// Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
 const unbounded = time.Duration(1 << 60)
 
 // Remaining is how long a wait that begins now in t may last when it must leave its test spare
@@ -29,7 +25,7 @@ const unbounded = time.Duration(1 << 60)
 // the one a wait begun past its end prints (shared.Diagnostics): that its give-up is collateral,
 // and the longest completed testwait wait recorded so far, or that none is recorded yet, then the
 // goroutine stacks where no give-up of the binary has printed them yet.
-// A2's callers still use this; A2 deletes it with its last caller.
+// Callers not yet moved still use this; it goes with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
 	left, err := leftOf(t, spare, "Remaining")
@@ -48,8 +44,8 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // spare or less of the deadline left it fails nothing and returns, as an error, the line Remaining
 // fails with, "testwait: <test>: " and the cause (spent). Otherwise the span it gives ends at the
 // deadline less spare, which is watched (shared.Watch): where a test fails after its wait gave up
-// there, the test's cleanup prints the goroutine stacks, read as the test ended.
-// A2's callers still use this; A2 deletes it with its last caller.
+// there, the watch's cleanup reads and prints the goroutine stacks.
+// Callers not yet moved still use this; it goes with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 	return leftOf(t, spare, "Left")
 }
@@ -75,7 +71,7 @@ func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error)
 // binary had been running its tests, the -timeout it began with less left (testing.M sets the
 // deadline that long after the tests begin, M.startAlarm). known is false when that -timeout could
 // not be read.
-// A2's callers still use this, through Remaining and Left; A2 deletes it with its last caller.
+// Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
 func spent(left, spare, timeout time.Duration, known bool) string {
 	switch {
 	case !known:
@@ -92,7 +88,7 @@ func spent(left, spare, timeout time.Duration, known bool) string {
 
 // binaryTimeout is the -timeout the test binary began its tests under, testing's -test.timeout
 // flag, and false when that flag cannot be read.
-// A2's callers still use this, through Remaining and Left; A2 deletes it with its last caller.
+// Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
 func binaryTimeout() (time.Duration, bool) {
 	registered := flag.Lookup("test.timeout")
 	if registered == nil {

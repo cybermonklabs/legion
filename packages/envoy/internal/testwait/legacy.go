@@ -7,14 +7,12 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// This file holds the waits and constants main had before the one wait of testwait.go, for the
-// tests of the Envoy module that have not moved to that wait yet. Their callers are tests of other
-// packages and internal/testnats, whose waits on a server's own fact keep main's end through Holds at
-// Poll's pace: 30 s before the test binary's deadline, or halfway to it when less than a minute is
-// left (testnats' testDeadline), which is then later than the moment every wait of testwait.go but
-// Eventually gives up.
-// The change that moves a package's tests onto the one wait moves its callers off these, and each
-// goes with its last caller.
+// This file holds waits and constants for tests of other Envoy packages not yet moved to the
+// waits of testwait.go, and for internal/testnats. Its waits on a server's own fact use Holds at
+// Poll's pace and end 30 s before the test binary's deadline, or halfway to it when less than a
+// minute is left (testnats' testDeadline). That is later than the moment every wait of testwait.go
+// but Eventually gives up.
+// Callers not yet moved still use these; each goes with its last caller.
 
 // Poll is how often a condition is asked.
 // Callers not yet moved, internal/testnats's waits on a server's own fact among them, still use
@@ -43,9 +41,12 @@ const PastTheRun = 24 * time.Hour
 // Callers not yet moved still use this; it goes with its last caller.
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {
 	t.Helper()
-	started := currentClock().Now()
 	var value T
 	end, bounded := GiveUpAt(t)
+	var started time.Time
+	if bounded {
+		started = currentClock().Now()
+	}
 	for {
 		var holds bool
 		if value, holds = read(); holds {
@@ -62,8 +63,8 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
 // spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch):
-// where a test fails after its wait gave up at that bound's end, the test's cleanup prints the
-// goroutine stacks, read as the test ended.
+// where a test fails after its wait gave up at that bound's end, the watch's cleanup reads and
+// prints the goroutine stacks.
 // Callers not yet moved still use this; it goes with its last caller.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
