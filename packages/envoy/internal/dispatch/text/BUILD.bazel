@@ -7,6 +7,7 @@ go_library(
         "code.go",
         "dashboard_pages.go",
         "diff.go",
+        "doc.go",
         "mentions.go",
         "origins.go",
         "refs.go",

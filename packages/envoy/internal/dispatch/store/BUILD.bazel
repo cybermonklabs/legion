@@ -86,6 +86,7 @@ go_test(
         "census_idle_listener_test.go",
         "census_test.go",
         "check_results_no_role_migration_test.go",
+        "component_depends_kind_migration_test.go",
         "counts_in_documents_test.go",
         "cursor_fill_test.go",
         "definitions_migration_test.go",

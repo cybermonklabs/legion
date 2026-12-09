@@ -6,6 +6,7 @@ go_library(
         "agent_token.go",
         "app.go",
         "callback.go",
+        "doc.go",
         "people.go",
         "session.go",
     ],
