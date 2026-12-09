@@ -544,6 +544,19 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 	}
 }
 
+// withTestRaceSet adds an unheld test/race set beside api-race's, so a request may omit the
+// configuration while the default pull-request policy requires it.
+func withTestRaceSet(t *testing.T) string {
+	t.Helper()
+	setsOf := `[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`
+	mixed := strings.Replace(skipsConfigurations, setsOf,
+		`[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}, {"from": "test/race", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`, 1)
+	if mixed == skipsConfigurations {
+		t.Fatal("the configuration file holds no api-race set to add test's beside")
+	}
+	return mixed
+}
+
 // A request plans only its source job's pattern sets, so a configuration it leaves out ran no test
 // in the run, whichever sources its sets come from; here arm64-api-race holds a set of test, a
 // source no hold names, beside api-race's, and a request of cipher-legs plans no group
@@ -553,13 +566,7 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 // fails where that run's results did not arrive.
 func TestReportSkipsReadsWhatARequestOrReplacementPlanLeavesOut(t *testing.T) {
 	f := newSkipsFixture(t)
-	setsOf := `[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`
-	mixed := strings.Replace(skipsConfigurations, setsOf,
-		`[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}, {"from": "test/race", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`, 1)
-	if mixed == skipsConfigurations {
-		t.Fatal("the configuration file holds no api-race set to add test's beside")
-	}
-	writeSkipsFile(t, f.configurations, []byte(mixed), 0o644)
+	writeSkipsFile(t, f.configurations, []byte(withTestRaceSet(t)), 0o644)
 	envoy := []skipsTarget{
 		{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")},
 		{proxyrulesAirlockTest, f.log(t, proxyrulesAirlockTest, "internal/cipher/proxyrules", airlockTests)},
@@ -618,19 +625,7 @@ func TestShardOwedInvokesTheRealSkipReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newSkipsFixture(t)
-	// This local derivative uses the producer's recognized broker name, so the old producer
-	// reaches the consumer's missing --workflow error rather than stopping at the separate
-	// configuration-name defect. The shared renaming fixture above remains unchanged.
-	configs := strings.NewReplacer(
-		`"name": "arm64-envoy"`, `"name": "arm64-uncounted"`,
-		`"name": "arm64-cipher"`, `"name": "arm64-envoy"`,
-	).Replace(skipsConfigurations)
-	// A request may omit this configuration even though one of its sets is not held back.
-	// Reading that request as the empty-event pull-request default must therefore fail.
-	configs = strings.Replace(configs,
-		`[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`,
-		`[{"from": "api-race/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}, {"from": "test/race", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`, 1)
-	writeSkipsFile(t, f.configurations, []byte(configs), 0o644)
+	writeSkipsFile(t, f.configurations, []byte(withTestRaceSet(t)), 0o644)
 	for _, path := range []string{
 		".github/scripts/shard-owed.sh",
 		".github/scripts/gh-read.sh",
@@ -700,7 +695,7 @@ printf '%s %s %s\n' "$CACHE_JOB" "$CACHE_INVOCATION" "$*" >> "$CASE/collect.call
 		{
 			name: "the real counter refuses an unexpected skip", event: "merge_group", api: true, plant: true, wantStatus: 1, wantZeros: 1,
 			wantOutput: "\nSKIP github.com/sjawhar/envoy/internal/holdrecord TestPlantedSkip\ndatabase_skips=1\n",
-			wantError:  "broker (arm64-envoy): packages/envoy/scripts/database-skips.sh refused the count (exit 1)",
+			wantError:  "broker (arm64-cipher): packages/envoy/scripts/database-skips.sh refused the count (exit 1)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -709,22 +704,20 @@ printf '%s %s %s\n' "$CACHE_JOB" "$CACHE_INVOCATION" "$*" >> "$CASE/collect.call
 			f.results = filepath.Join(state, "results")
 			first, second := "arm64-1", "arm64-2"
 			if tc.mode == "request" {
-				first, second = "request_cipher-legs_arm64-envoy_1", "request_cipher-legs_arm64-envoy_2"
+				first, second = "request_cipher-legs_arm64-cipher_1", "request_cipher-legs_arm64-cipher_2"
 			}
 			holdrecord := clean
 			if tc.plant {
 				holdrecord = planted
 			}
 			inv := invocation{run: 41, event: tc.event}
-			f.collectAs(t, inv, first, 1, "arm64-envoy", holdrecord, ordinary)
-			f.collectAs(t, inv, second, 1, "arm64-envoy", airlock)
-			own := arm64Entry(1, testGroup("arm64-envoy", holdrecordTest, proxyrulesTest))
-			other := arm64Entry(2, testGroup("arm64-envoy", proxyrulesAirlockTest))
+			f.collectAs(t, inv, first, 1, "arm64-cipher", holdrecord, ordinary)
+			f.collectAs(t, inv, second, 1, "arm64-cipher", airlock)
+			own := arm64Entry(1, testGroup("arm64-cipher", holdrecordTest, proxyrulesTest))
+			other := arm64Entry(2, testGroup("arm64-cipher", proxyrulesAirlockTest))
 			own.Entry, other.Entry = first, second
 			if tc.api {
 				other.Groups = append(other.Groups, testGroup("arm64-api-race", dispatchAPITest))
-				// The API invocation shares an item with a recognized broker group, so it
-				// reaches the consumer even before the producer's membership repair.
 				f.collectAs(t, inv, second, 1, "arm64-api-race", api)
 			}
 			plan := f.plan(t, own, other)
@@ -777,7 +770,7 @@ printf '%s %s %s\n' "$CACHE_JOB" "$CACHE_INVOCATION" "$*" >> "$CASE/collect.call
 				status = exit.ExitCode()
 			}
 			if status != tc.wantStatus || strings.Count(stdout.String(), "\ndatabase_skips=0\n") != tc.wantZeros ||
-				!strings.Contains(stdout.String(), "broker (arm64-envoy): 3 test logs of 2 groups:") ||
+				!strings.Contains(stdout.String(), "broker (arm64-cipher): 3 test logs of 2 groups:") ||
 				!strings.Contains(stdout.String(), tc.wantOutput) || !strings.Contains(stderr.String(), tc.wantError) {
 				t.Fatalf("shard-owed.sh skips: exit %d (want %d)\nstdout:\n%s\nstderr:\n%s", status, tc.wantStatus, &stdout, &stderr)
 			}

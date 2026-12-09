@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """The read-only audit of a window of pull_request runs of ci.yaml: the cancel of a pull request's
-older heads and the same-head skip, judged by the pair, attempt and head-history rules of
-INFRA-7843's check c-7844-production (plan task dispatch://INFRA-7843/artifact/plan-md#b-same-head;
+older heads and the same-head skip, judged by the pair, attempt and head-history rules below.
 .github/ci-notes/ci.md#the-cancel-of-a-pull-requests-older-heads and
-.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run say what the two steps do).
+.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run say what the two steps do.
 
 Modes, one a run:
   --repo OWNER/REPO --start TIME --end TIME --out DIR
@@ -13,17 +12,14 @@ Modes, one a run:
   --recount RAW --out DIR
       judges the answers kept under RAW and writes DIR/report.json and DIR/report.md. No API call.
   --self-test
-      judges the built-in cases (CASES below), one or more for each production negative that plan
-      task lists, each against its expected outcome. No API call.
+      judges the built-in cases (CASES below), each against its expected outcome. No API call.
 Exit status: 0 when acquisition is complete and every comparison passed; 1 when a comparison or
 acquisition is failed or unresolved (or, for --self-test, a case missed its expected outcome);
 2 on a usage error.
 
 The raw layout (testdata/ci-pull-request-audit/README.md holds the capture commands):
   meta.json                {repo, start, end}: the window, RFC 3339 UTC
-  population.json          {v: 1, captured_until, runs, pulls_by_run, windows}: unique initial
-                           runs, run-ID keys mapped to PR-number lists (null when resolution was
-                           refused), and the acquisition windows described below
+  population.json          the version-1 acquisition inventory (see the CI notes below)
   pulls/<n>.json           the pull request: number, state, created_at, closed_at, merged_at, head
                            (ref, sha, repo.full_name); head.sha is its head when it merged or
                            closed, or its current head when it is open
@@ -40,17 +36,10 @@ The raw layout (testdata/ci-pull-request-audit/README.md holds the capture comma
   activity/<n>.json        every page of the head repository's .../activity?ref=refs/heads/<branch>:
                            id, ref, before, after, timestamp, activity_type
 A file that is not there is a read not made or refused: what needs it is unresolved, never passed.
-Each inventory window records start and end (half-open UTC bounds), parent (the split parent's
-zero-based windows index, or null), total_count, listed_count (distinct IDs), run_ids and complete.
-Branch windows also record branch and pull. The API's inclusive upper bound is end minus one
-second. Split parents are not complete leaves. Recount checks contiguous root and child coverage,
-every leaf's distinct IDs against its total_count below 1,000, and the saved runs against those IDs.
-The inventory is saved before PR reads, including known runs and incomplete windows, and updated
-after PR resolution and branch acquisition. Each known initial run must belong to its mapped PR
-by the same event, repository, branch and lifetime rule used to select runs for judging.
-Missing PRs, run files, required reads, ownership and refused routes remain unresolved.
-Legacy captures without source-supplied population.json still yield partial findings, but cannot
-claim completeness or pass; recount never invents their inventory.
+The acquisition inventory and window schema are documented in .github/ci-notes/ci.md,
+"The pull-request audit".
+Legacy captures without population.json retain partial findings, but cannot pass; recount never
+invents their inventory.
 
 What it judges, each comparison on its own, so no later success or cancel erases a failure:
   - each cancel step S (run, attempt, job, step number) of a run created in the window: success,
@@ -77,8 +66,9 @@ counts the spared reasons, the pairs by how they passed, the opportunities (elig
 outlived its S or whose E is unknown) and the same-head events.
 
 Run from anywhere: .github/scripts/ci-pull-request-audit.py --self-test
-Its harness, ci-pull-request-audit.test.sh, runs the self-test, the recount of the captures, and
-broken copies of this file the self-test must fail.
+Its harness, ci-pull-request-audit.test.sh, runs the self-test, the recount of the captures,
+ownership recount controls, broken copies of this file the self-test must fail, and 24 derived
+live-acquisition cases with recounts of their saved answers.
 """
 
 import argparse
@@ -129,6 +119,27 @@ def top(name):
 
 def started_work(jobs):
     return any(top(job.get("name")) not in SKIP_RUN_JOBS and job.get("conclusion") != "skipped" for job in jobs)
+
+
+def runs_to_read(runs, start, in_window):
+    """Yield (run, later-at-this-head) in creation/ID order for the required attempt reads."""
+    runs = runs or []
+    window_heads = {run["head_sha"] for run in runs if in_window(parse_time(run["created_at"]))}
+    seen = set()
+    for run in sorted(runs, key=lambda run: (run["created_at"], run["id"])):
+        later = run["head_sha"] in seen
+        seen.add(run["head_sha"])
+        # A run last updated before the window began forms no older-head pair. Read it only
+        # when a run created in the window shares its head, for the same-head rule.
+        if start and parse_time(run["updated_at"]) < start and run["head_sha"] not in window_heads:
+            continue
+        yield run, later
+
+
+def needs_job_log(job, later):
+    """Read cancel-step evidence and the changes evidence of a later run at the same head."""
+    cancel = any(step["name"] == CANCEL_STEP and step["conclusion"] != "skipped" for step in job.get("steps") or [])
+    return (top(job["name"]) == "changelog-fragments" and cancel) or (later and job["name"] == "changes")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -423,21 +434,14 @@ class Audit:
             if self.raw.get(f"activity/{number}.json") is None:
                 self.finding("acquisition", "unresolved", pull=number, why="the branch's activity records were not read")
             own_runs = self.pull_runs(pull)
-            window_heads = {run["head_sha"] for run in own_runs if self.in_window(parse_time(run["created_at"]))}
-            seen = set()
-            for run in own_runs:
-                later = run["head_sha"] in seen
-                seen.add(run["head_sha"])
-                if self.start and parse_time(run["updated_at"]) < self.start and run["head_sha"] not in window_heads:
-                    continue
+            for run, later in runs_to_read(own_runs, self.start, self.in_window):
                 for k, attempt, jobs in self.attempts(run):
                     for key, value in ((f"attempts/{run['id']}-{k}.json", attempt), (f"jobs/{run['id']}-{k}.json", jobs)):
                         if value is None:
                             self.finding("acquisition", "unresolved", pull=number, run=run["id"], attempt=k,
                                          why=f"the required {key} was not read")
                     for job in jobs or []:
-                        cancel = any(step["name"] == CANCEL_STEP and step["conclusion"] != "skipped" for step in job.get("steps") or [])
-                        if ((top(job["name"]) == "changelog-fragments" and cancel) or (later and job["name"] == "changes")) and self.raw.get(f"job-logs/{job['id']}.txt") is None:
+                        if needs_job_log(job, later) and self.raw.get(f"job-logs/{job['id']}.txt") is None:
                             self.finding("acquisition", "unresolved", pull=number, run=run["id"], attempt=k,
                                          why=f"the required job-logs/{job['id']}.txt was not read")
 
@@ -863,16 +867,7 @@ def read_live(repo, start, end, out):
         reader.keep(f"activity/{number}.json", reader.api(
             f"repos/{head_repo}/activity?ref={quote('refs/heads/' + branch, safe='')}&per_page=100",
             jq=".[] | {id, ref, before, after, timestamp, activity_type}", paginate=True))
-        # A run last updated before the window began ended before every step of it, so it forms no
-        # pair (the judge passes over it by its updated_at); it is read only when it is at the head
-        # of a run of the window, for the same-head rule.
-        window_heads = {run["head_sha"] for run in pull_runs or [] if begin <= parse_time(run["created_at"]) < finish}
-        seen = set()
-        for run in sorted(pull_runs or [], key=lambda r: (r["created_at"], r["id"])):
-            later = run["head_sha"] in seen
-            seen.add(run["head_sha"])
-            if parse_time(run["updated_at"]) < begin and run["head_sha"] not in window_heads:
-                continue
+        for run, later in runs_to_read(pull_runs, begin, lambda moment: begin <= moment < finish):
             for k in range(1, int(run["run_attempt"]) + 1):
                 attempt = reader.api(f"repos/{repo}/actions/runs/{run['id']}/attempts/{k}",
                                      jq="{id, run_attempt, head_sha, status, conclusion, created_at, run_started_at, updated_at}")
@@ -881,16 +876,15 @@ def read_live(repo, start, end, out):
                                   jq=f".jobs[] | {JOB_FIELDS}", paginate=True)
                 reader.keep(f"jobs/{run['id']}-{k}.json", jobs)
                 for job in jobs or []:
-                    cancel = any(s["name"] == CANCEL_STEP and s["conclusion"] != "skipped" for s in job["steps"])
-                    if (top(job["name"]) == "changelog-fragments" and cancel) or (later and job["name"] == "changes"):
+                    if needs_job_log(job, later):
                         reader.keep(f"job-logs/{job['id']}.txt", reader.api(f"repos/{repo}/actions/jobs/{job['id']}/logs", text=True))
     reader.keep("refused.json", reader.refused)
     return write_report(Audit(Raw.directory(reader.out)).run(), out)
 
 
 # ---------------------------------------------------------------------------------------------------
-# The self-test: one case for each production negative the module docstring's plan task lists,
-# each built from the shapes of the captures, and judged with no API call.
+# The self-test: cases built from the shapes of the captures, one or more for each production
+# negative, and judged with no API call.
 
 T0 = 1_796_083_200  # 2026-12-01T00:00:00Z
 REPO = "cybermonklabs/legion"
@@ -898,7 +892,7 @@ H0, H1, H2 = ("a" * 40, "b" * 40, "c" * 40)
 
 
 def at(offset):
-    return datetime.fromtimestamp(T0 + offset, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc(datetime.fromtimestamp(T0 + offset, timezone.utc))
 
 
 class Case:
@@ -1181,8 +1175,7 @@ def finding(report, check, verdict, **fields):
                for entry in report["failures"] + report["unresolved"])
 
 
-# Each case: (name, the production negative of the module docstring's plan task it holds, its
-# fixture, what its report must show).
+# Each case: (name, the production negative it holds, its fixture, what its report must show).
 CASES = [
     ("a cancel of a live older run that GitHub accepted and that ended cancelled passes", "baseline",
      case_clean_cancel, lambda r: r["verdict"] == "pass" and r["counts"]["pairs passed by an accepted request"] == 1 and r["requests"][0]["verdict"] == "pass"),

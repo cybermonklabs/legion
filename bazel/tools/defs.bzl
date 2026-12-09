@@ -31,6 +31,7 @@ TOOLS = {
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
+    "bazel_shards": struct(files = {"LEGION_TEST_BAZEL_SHARDS": "//tools/bazelci/cmd/bazel-shards"}),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
     "changie": struct(path = ["@changie//:changie"]),

@@ -1,9 +1,10 @@
 # Captures for the same-head and older-head cancel audit
 
 The answers GitHub gave about two pull requests and their `pull_request` runs of `ci.yaml`, in the
-layout `.github/scripts/ci-pull-request-audit.py` reads (its docstring gives the layout whole), read
-by its harness, `.github/scripts/ci-pull-request-audit.test.sh`, through `--recount`. They were
-captured before the parsers were written, and each parser reads the shape a file here has.
+layout `.github/scripts/ci-pull-request-audit.py` describes in its docstring, read by its harness,
+`.github/scripts/ci-pull-request-audit.test.sh`, through `--recount`.
+The acquisition inventory schema is in `.github/ci-notes/ci.md`, "The pull-request audit".
+They were captured before the parsers were written, and each parser reads the shape a file here has.
 
 - Pull request #7347 (`legion/INFRA-7844`, closed): its runs 47597819278 and 47607201023 ran the
   cancel step "Cancel the runs of this pull request's older heads" of `changelog-fragments`, as
@@ -100,6 +101,10 @@ The `files.includes` exclusion in `biome.json` keeps its bytes unchanged.
   A complete split must expose the omitted run's failed cancel step, not merely satisfy a row-count assertion.
   The stand-in applies the requested `created` bounds inclusively, as GitHub does, and records each route, its bounds and the response it served.
   Stage cases refuse a selected GET or remove one saved input, then judge both the live result and its saved answers through the existing CLI.
+
+- The ownership recount uses the built-in `Case` builder's complete synthetic inventory.
+  Its control owns the known initial run; its negative changes only that run's head repository while keeping the ID in the branch list.
+  The negative must remain unresolved rather than passing with no judged runs.
 
 ## What the recount of these files shows
 

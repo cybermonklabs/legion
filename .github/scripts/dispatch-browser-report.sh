@@ -102,6 +102,11 @@ attempt_label() {
     printf '%s of run %s' "$1" "$2"
   fi
 }
+# note_passed_over <target> <label>: appends an attempt label in the order it was read.
+note_passed_over() {
+  local target=$1 label=$2
+  passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$label"
+}
 # copy_archives <dest> <blob-report dir>: copies each zip of the directory into <dest>, numbered on
 # from archive_index, which it advances.
 copy_archives() {
@@ -175,7 +180,7 @@ for input in "${inputs[@]}"; do
         echo "::error::$target has two blob reports at attempt $label: ${source_dir[$key]} and $blobs" >&2
         exit 1
       elif [ "$number" -lt "${source_attempt[$key]}" ]; then
-        passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$label"
+        note_passed_over "$target" "$label"
         continue
       fi
     else
@@ -189,12 +194,12 @@ for input in "${inputs[@]}"; do
       taken_dir[$target]=$blobs
     elif [ "$run" -gt "${taken_run[$target]}" ] || { [ "$run" -eq "${taken_run[$target]}" ] && [ "$number" -gt "${taken[$target]}" ]; }; then
       previous=$(attempt_label "${taken[$target]}" "${taken_run[$target]}")
-      passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$previous"
+      note_passed_over "$target" "$previous"
       taken[$target]=$number
       taken_run[$target]=$run
       taken_dir[$target]=$blobs
     else
-      passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$label"
+      note_passed_over "$target" "$label"
     fi
   done < "$listing"
 done

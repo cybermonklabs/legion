@@ -114,6 +114,8 @@ new_case() {
   audit=''
   outcome=success
   replaces_run=''
+  dispatch_mode=''
+  requested_job=''
   next_id=200
   : > "$CASE/runs.jsonl"
   declare -gA row_numbers=()
@@ -306,7 +308,7 @@ run_step() {
   out=$(PATH="$work/bin:$PATH" RUNNER_TEMP="$CASE/temp" TMPDIR="$CASE/temp" \
     ENTRY="$2" RUN_OUTCOME="$outcome" AUDIT="$audit" REPLACES_RUN="$replaces_run" GH_TOKEN=fake \
     GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT="$attempt" \
-    GITHUB_EVENT_NAME="$event" DISPATCH_MODE= REQUESTED_JOB= \
+    GITHUB_EVENT_NAME="$event" DISPATCH_MODE="$dispatch_mode" REQUESTED_JOB="$requested_job" \
     GITHUB_REF="refs/heads/$queue" GITHUB_SHA="$head" \
     GITHUB_STEP_SUMMARY="$CASE/summary" GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=60 RUNNER_ARCH=X64 \
     bash "$shard_owed" "$1" 2>&1) || status=$?
@@ -338,9 +340,9 @@ acted() {
   check "one collect of $1 for shard-$2" "$(contains "$(cat "$CASE/collect.calls")" "^shard-$2 $1 bundle ")"
 }
 
-# The membership is the checkout's metadata, not the old producer's name list. These plans and
-# invocations are derived: group() writes the native plan shape and invocation() writes the
-# captured results layout above, with a fixture label and stored output for each declared member.
+# The checkout's metadata declares the counted configurations. These plans and invocations are
+# derived: group() writes the native plan shape and invocation() writes the captured results
+# layout above, with a fixture label and stored output for each declared member.
 # The shell stand-in inspects transport and placement only; report_test.go runs the real counter.
 counted_configurations_inventory() {
   local declared configuration entry source expected broker current whose acting_entry
@@ -660,7 +662,60 @@ for stored in counted stored; do
   check "new own and carried item layouts" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-1-2/arm64-envoy-0000$')"
   check "carried item's own origin attempt" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-1/arm64-race-3000-0000$')"
   check "stored outputs handed to report" "$(is "$(cat "$CASE/reported/bazel-results-shard-arm64-2-1/arm64-envoy-0000/testlogs/d000001/test.outputs/stored")" stored-output)"
+  check "$stored skip report forwards --config=audit before the target" \
+    "$(contains "$(<"$CASE/bazel.calls")" '^run .* --config=audit .*//tools/bazelci/cmd/bazel-shards -- report-skips ')"
+  check "$stored skip report forwards --plan" \
+    "$(has_text "$(<"$CASE/bazel.calls")" " --plan $CASE/temp/shard-plan/shard-plan.json ")"
+  check "$stored skip report forwards checkout --configurations" \
+    "$(has_text "$(<"$CASE/bazel.calls")" ' --configurations .github/ci/configurations.json ')"
+  check "$stored skip report forwards --workflow" \
+    "$(has_text "$(<"$CASE/bazel.calls")" ' --workflow .github/workflows/ci.yaml ')"
+  check "$stored skip report forwards the --results directory" \
+    "$(contains "$(<"$CASE/bazel.calls")" " --results $CASE/temp/[^ ]*/results ")"
+  check "$stored skip report forwards --event-name merge_group" \
+    "$(contains "$(<"$CASE/bazel.calls")" ' --event-name merge_group\( \|$\)')"
+  check "$stored skip report omits --replaces-plan without staged family sources" \
+    "$(is "$(contains "$(<"$CASE/bazel.calls")" ' --replaces-plan\( \|$\)')" false)"
+  check "$stored skip report omits --replaces-run without staged family sources" \
+    "$(is "$(contains "$(<"$CASE/bazel.calls")" ' --replaces-run\( \|$\)')" false)"
+  check "$stored skip report omits --source without staged family sources" \
+    "$(is "$(contains "$(<"$CASE/bazel.calls")" ' --source\( \|$\)')" false)"
+  check "$stored skip report omits empty --dispatch-mode" \
+    "$(is "$(contains "$(<"$CASE/bazel.calls")" ' --dispatch-mode\( \|$\)')" false)"
+  check "$stored skip report omits empty --requested-job" \
+    "$(is "$(contains "$(<"$CASE/bazel.calls")" ' --requested-job\( \|$\)')" false)"
 done
+
+echo "case: a replacement run's skip count forwards its family and dispatch context"
+new_case; skips_plan; skip_local arm64-1; upload_skips arm64-1
+job arm64-2; upload_skips arm64-2
+mkdir -p "$CASE/temp/family" "$CASE/temp/replaced"
+printf '%s\n' 40 43 42 > "$CASE/temp/family/sources"
+cp "$CASE/temp/shard-plan/shard-plan.json" "$CASE/temp/replaced/shard-plan.json"
+replaces_run=40
+dispatch_mode=replacement
+requested_job=shard:arm64-1
+run_step skips arm64-1
+check "replacement skip count passes" "$(is "$status" 0)"
+acted skips-0000 arm64-1
+check "replacement skip report forwards --replaces-plan" \
+  "$(has_text "$(<"$CASE/bazel.calls")" " --replaces-plan $CASE/temp/replaced/shard-plan.json ")"
+check "replacement skip report forwards --replaces-run 40" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --replaces-run 40\( \|$\)')"
+check "replacement skip report forwards --source 40" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --source 40\( \|$\)')"
+check "replacement skip report forwards --source 43" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --source 43\( \|$\)')"
+check "replacement skip report forwards --source 42" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --source 42\( \|$\)')"
+check "replacement skip report keeps --source file order" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --source 40 --source 43 --source 42\( \|$\)')"
+check "replacement skip report forwards --dispatch-mode replacement" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --dispatch-mode replacement\( \|$\)')"
+check "replacement skip report forwards --requested-job shard:arm64-1" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --requested-job shard:arm64-1\( \|$\)')"
+check "replacement skip report forwards --event-name workflow_dispatch" \
+  "$(contains "$(<"$CASE/bazel.calls")" ' --event-name workflow_dispatch\( \|$\)')"
 
 echo "case: successful own entry without its skip-count upload fails by name after the whole wait schedule"
 new_case; skips_plan; job arm64-2

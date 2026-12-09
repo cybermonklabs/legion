@@ -895,9 +895,12 @@ the head red. The step's 3 minutes hold its list and the jobs read of each run i
 through gh-read.sh's ladder, and the step is `continue-on-error`: a step that fails or runs out of
 time writes no output either, so the run does its work.
 
+### The pull-request audit
+
 The read-only `.github/scripts/ci-pull-request-audit.py` judges the recorded cancel steps, attempt pairs and same-head work decisions.
 Its live mode uses the existing `gh api` reader and records `raw/population.json` before reading individual pull requests.
 The version-1 inventory contains `v: 1`, `captured_until`, unique initial `runs`, `pulls_by_run` keyed by run ID, and `windows`.
+Each `pulls_by_run` value is a PR-number list, or null while PR resolution is unknown or refused.
 Each window records half-open UTC `start` and `end`, its `parent` window's zero-based index or null, `total_count`, distinct `listed_count`, `run_ids` and `complete`; a branch window also records `branch` and `pull`.
 The reader asks for `total_count` first and subdivides a window with 1,000 or more runs until each leaf is below that cap.
 API bounds include their last second, so the query ends at the half-open end minus one second; run IDs are deduplicated.
@@ -906,7 +909,9 @@ The same reader acquires branch history from the pull request's recorded creatio
 Successful PR resolution updates `pulls_by_run` before direct PR and branch reads, and unresolved members remain in the initial inventory.
 
 `--recount` makes no API call.
-It verifies contiguous root and split-child coverage, every leaf's count and saved IDs, each known initial run's membership, and the mapped PRs and required files.
+It verifies contiguous root and split-child coverage, each known initial run's membership, and the mapped PRs and required files.
+It checks each leaf's distinct IDs against its `total_count` below 1,000 and against the saved runs.
+The recorded capture upper bound must reach the measurement window's end.
 A known initial run must satisfy the same event, head-repository, branch and PR-lifetime ownership predicate used to select runs for judging; an ID present in the branch listing alone does not establish ownership.
 A split parent is not a complete leaf, a missing runs file is not a recorded empty list, and every route in `refused.json` is an unresolved acquisition finding.
 Legacy captures without source-supplied `population.json` remain readable for partial cancel, permission, duplicate-work and no-opportunity findings, but their population completeness is unresolved and they cannot pass.
@@ -2482,8 +2487,10 @@ completed `success`, `changes` succeeded, and each job of the same-head and plan
 skipped, since a skip run plans nothing. It
 fails, naming that run, when that run's ci-ok ended otherwise, has not completed, or the read is
 refused at every attempt of gh-read.sh, and it fails naming a same-head or planned job that ran on
-the skip run, whose `if:` then lost the skip term. The skip run waited behind that run in the group of its
-head, so that run's ci-ok has completed when the skip run starts. The reconcile step does not run on
+the skip run, whose `if:` then lost the skip term. The pull-request group of a head
+(`ci-<number>-<head>`, which no run cancels and which queues its runs) holds the skip run pending
+until that run ends, so that run's ci-ok has normally completed when the skip run starts; where it
+has not, ci-ok.sh takes no verdict that is still live and fails, naming that run. The reconcile step does not run on
 a skip run (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion), so a failure of the
 skip run's own read never sets that run's ci-ok. A re-run of that run that passes does not set the
 skip run's ci-ok either: that check run is the skip run's own job's, which the reconcile step

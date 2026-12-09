@@ -1976,10 +1976,11 @@ def _group_term_problems(file: str, where: str, holder: dict, term: str, problem
 
 
 def check_merge_group_terms(documents: dict, problems: list) -> None:
-    """Rule 30: in ci.yaml and each workflow its jobs call, a job ci-ok judges, or a step of one,
-    whose condition runs it only on a positive merge-group test without the replacement's marker
-    term, and a read of github.event.merge_group.base_sha with no fallback to the recorded base,
-    naming the job, the step and the term. The exceptions are the comment's above."""
+    """Rule 30: require an effective replacement-marker sibling disjunct beside each positive
+    merge-group test, preserving surrounding conjuncts, and the recorded base as the immediate
+    next `||` fallback of each github.event.merge_group.base_sha read in a job ci-ok judges or a
+    step of one, in ci.yaml and each workflow its jobs call. Name the job, step and required term;
+    the exceptions are in the comment above."""
     document = documents[WORKFLOW]
     jobs = document.get("jobs") or {}
     try:

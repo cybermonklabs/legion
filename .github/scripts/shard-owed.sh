@@ -35,13 +35,13 @@
 #   GITHUB_EVENT_NAME   for `skips`: the run's event, passed to report-skips;
 #   DISPATCH_MODE, REQUESTED_JOB
 #                       for `skips` on workflow_dispatch: changes' normalized mode and job;
-#   REPLACES_RUN        for `skips` with staged $RUNNER_TEMP/family/sources: the run whose plan
-#                       is staged at $RUNNER_TEMP/replaced/shard-plan.json.
 #   AUDIT               not empty: the step's one `bazel run` adds --config=audit, as the run's
 #                       other Bazel invocations do;
-#   REPLACES_RUN        for `rows`: on a replacement of a shard unit, the run it replaces (changes'
-#                       replaces_run), and empty on every other run, a replacement of changes
-#                       among them, whose plan is whole (below);
+#   REPLACES_RUN        for `rows` on a replacement of a shard unit, the run it replaces (changes'
+#                       replaces_run); empty for `rows` on every other run, a replacement of
+#                       changes among them, whose plan is whole (below); for `skips` with staged
+#                       $RUNNER_TEMP/family/sources, the run whose plan is staged at
+#                       $RUNNER_TEMP/replaced/shard-plan.json;
 #   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT
 #                       for the reads of the run, GITHUB_REF and GITHUB_SHA too for a replacement's
 #                       family, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait.
@@ -804,17 +804,15 @@ for entry in "${owed_entries[@]}"; do
   echo "shard ($entry): ${item_name[$entry]}, placed as $placed"
 done
 # Match the native report step: a staged sources file carries the replaced plan and run, and
-# each line is one source. Dispatch context belongs only to a workflow_dispatch.
+# each line is one source. Nonempty normalized dispatch context is forwarded unchanged.
 report_family=()
 if [ -f "$RUNNER_TEMP/family/sources" ]; then
   report_family=(--replaces-plan "$RUNNER_TEMP/replaced/shard-plan.json" --replaces-run "$REPLACES_RUN")
   while read -r run; do report_family+=(--source "$run"); done < "$RUNNER_TEMP/family/sources"
 fi
 report_mode=()
-if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-  [ -z "${DISPATCH_MODE:-}" ] || report_mode+=(--dispatch-mode "$DISPATCH_MODE")
-  [ -z "${REQUESTED_JOB:-}" ] || report_mode+=(--requested-job "$REQUESTED_JOB")
-fi
+[ -z "${DISPATCH_MODE:-}" ] || report_mode+=(--dispatch-mode "$DISPATCH_MODE")
+[ -z "${REQUESTED_JOB:-}" ] || report_mode+=(--requested-job "$REQUESTED_JOB")
 status=0
 bazel run --config=ci "${audit[@]}" //tools/bazelci/cmd/bazel-shards -- report-skips \
   --plan "$plan" --configurations "$configurations" --workflow .github/workflows/ci.yaml \

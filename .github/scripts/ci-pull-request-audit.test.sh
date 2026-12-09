@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Tests for `ci-pull-request-audit.py`, the read-only audit of a window of pull_request runs of
-# ci.yaml by the pair, attempt and head-history rules of INFRA-7843's c-7844-production (plan
-# #same-head):
-#   - its --self-test passes every case, each case one production negative of #same-head, and
-#     makes no API call;
+# ci.yaml by the pair, attempt and head-history rules in its module docstring:
+#   - its --self-test passes every case, each case one production negative, and makes no API call;
 #   - its --recount of the captures of testdata/ci-pull-request-audit (README.md there says how
 #     each was read) makes no API call and preserves their partial findings, but cannot pass
 #     completeness without source-supplied population.json; a changed fact still changes its comparison;
+#   - its ownership recount passes a complete control and leaves a known initial run unresolved
+#     when its head repository does not belong to its mapped pull request, without API calls;
 #   - each case's negative control: a copy of the script with the one text the case guards replaced
-#     (mutant, below), on which the self-test fails that case.
-# Every run of the script has a stand-in `gh` first on PATH that records its call and exits 3, so a
-# recorded call is an API call the mode made.
+#     (mutant, below), on which the self-test fails that case;
+#   - 24 derived-* live-acquisition cases use a serving stand-in `gh` first on PATH that records
+#     every GET, then recount the saved answers to judge refused reads, missing inputs and query coverage.
+# The self-test, recount and broken-copy runs put a stand-in `gh` first on PATH that records its
+# call and exits 3, so a recorded call is an API call those modes must not make.
 #
 # Run from anywhere: .github/scripts/ci-pull-request-audit.test.sh
 set -euo pipefail
@@ -338,7 +340,10 @@ def serve():
 
 
 def load(path):
-    return json.loads(path.read_text()) if path.exists() else None
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
 
 
 def main():
@@ -351,11 +356,6 @@ def main():
     capture = load(Path(capture_path))
     template = capture["workflow_runs"][0]
 
-    # Keep one captured template in the stand-in's input, rather than copying its metadata
-    # into every stored derived row. serve restores the full response shape before gh's jq.
-    def shaped(run):
-        return copy.deepcopy(run)
-
     stage_case = name.startswith("derived-stage-")
     fork = name == "derived-stage-required-log-refused"
     case = audit.Case(fork=fork)
@@ -364,9 +364,11 @@ def main():
     case.run(11, audit.H0, 101)
     log = [audit.decided(10, 2, audit.H1, -100, "spared: the head reads disagree")] if name == "derived-stage-jobs-refused" else []
     case.attempt(11, 101, 200, "success", cancel=("success", 110, 130), log=log)
-    rows = [shaped(run) for run in case.runs]
-    config = {"files": case.files, "initial": rows, "branches": {"topic": rows}, "run_template": template,
-              "scenario": "", "target": "", "refuse": ""}
+    rows = [copy.deepcopy(run) for run in case.runs]
+    config = {"files": case.files, "initial": rows, "branches": {"topic": rows},
+              # Store one captured template instead of copying its metadata into every derived
+              # row; serve restores the full response shape before gh's jq.
+              "run_template": template, "scenario": "", "target": "", "refuse": ""}
     bad_run = 22
     scope, scenario = "", ""
     if stage_case:
@@ -396,7 +398,7 @@ def main():
             case.run(10, audit.H1, -100)
             case.attempt(10, -100, -50, "success")
             case.attempt(10, 10, 500, "success")
-            config["branches"]["topic"] = [shaped(run) for run in case.runs]
+            config["branches"]["topic"] = [copy.deepcopy(run) for run in case.runs]
             config["refuse_attempt"] = [10, 2]
     else:
         _, scope, scenario = name.split("-", 2)
@@ -440,11 +442,11 @@ def main():
                         record["ref"] = "refs/heads/bad"
                     for run in bad.runs:
                         run["head_branch"], run["pull_requests"] = "bad", [{"number": 2}]
-                    config["branches"]["bad"] = [shaped(run) for run in bad.runs]
+                    config["branches"]["bad"] = [copy.deepcopy(run) for run in bad.runs]
                 for key, value in bad.files.items():
                     if not key.startswith(("meta.", "runs/")):
                         case.files[key] = value
-                population += [shaped(run) for run in bad.runs]
+                population += [copy.deepcopy(run) for run in bad.runs]
             if scenario == "split-boundary" and scope == "window":
                 guards = []
                 for run_id, offset in ((31, 0), (32, 1024)):
