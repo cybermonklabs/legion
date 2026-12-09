@@ -54,13 +54,14 @@
 #
 # AN ANSWER NO RETRY CHANGES ends a read at the attempt that got it (dispatch://INFRA-1545, R1):
 # each read sets its own CI_RETRY_PERMANENT_ERROR, in place of retry_fetch's default. The list's
-# is curl -f's 401, 404 or 410 and not its 403, which GitHub's REST API answers a rate limit with.
+# is curl -f's 401, 404 or 410. Its 403, which GitHub's REST API also answers a rate limit with,
+# is read by the list's own attempt, which writes the file CI_RETRY_PERMANENT_ANSWER names.
 # The zip's reads this script's own attempt line, whose HTTP status is curl's `-w` and no
 # server's text: a 401, 404 or 410 of the artifact's address, and an attempt that read the whole
-# zip from byte 0 and found it of another sha256, which is one download. A 403 is permanent
-# unless gh-read.sh's shared header/message test names a rate limit. curl keeps the final
-# headers and error body for that test; no error body reaches the log or stays in the zip.
-# A rate-limit 403, a 5xx, a stall and a resumed zip that fails the digest are retried.
+# zip from byte 0 and found it of another sha256, which is one download. On either read a 403 is
+# permanent unless gh-read.sh's shared header/message test names a rate limit. curl keeps the
+# final headers and error body for that test; no error body reaches the log, the list's JSON or
+# the zip. A rate-limit 403, a 5xx, a stall and a resumed zip that fails the digest are retried.
 #
 # Each step's `timeout-minutes` holds the ladders of both reads, and the step's own comment
 # derives it. DISPATCH_BROWSER_FETCH_SPEED_LIMIT (1048576) and DISPATCH_BROWSER_FETCH_SPEED_TIME
@@ -121,6 +122,15 @@ retransmitted='$1 == "Tcp:" { if (!seen) { for (i = 2; i <= NF; i++) if ($i == "
     else if (at) { print $at; found = 1 } }
   END { if (!found) print "unknown" }'
 
+# The headers of an answer's final response, with no carriage return: an awk program over curl's
+# --dump-header file, which holds a block for each response curl read (a redirect, a proxy's
+# CONNECT). Each read writes them under the HTTP status and the address it asked for, the answer
+# format gh-read.sh's _gh_read_header and _gh_read_rate_limit read.
+# shellcheck disable=SC2016 # awk's fields, not the shell's
+final_headers='/^HTTP\// { headers = ""; next }
+  { sub(/\r$/, ""); headers = headers $0 "\n" }
+  END { printf "%s", headers }'
+
 # The artifact actions/download-artifact reads under the name: the one with the highest id among
 # the run's artifacts of that name. A re-run uploads the artifact again under the same name, and
 # the first read, given a name and no run id, lists the run's artifacts of that name and takes
@@ -129,11 +139,36 @@ retransmitted='$1 == "Tcp:" { if (!seen) { for (i = 2; i <= NF; i++) if ($i == "
 # digest all come from that one selection. One read of the run's artifact list, at 30 s an
 # attempt: .github/ci-budgets.md's Retries note gives that bound to a `gh api` read, and this is
 # the same read of the same REST API.
+# Each attempt is one run of the `bash -c` text below, which holds one curl and no loop. It gets
+# the work directory, the list's address, the headers program above and gh-read.sh as $1 to $4.
+# Only a successful answer's body becomes artifacts.json; --fail-with-body keeps an error body in
+# a part file for the 403 test, never in the log or the JSON. curl's `-w` status goes to a file,
+# so the text writes nothing on standard output. A 403 whose headers and message name no rate
+# limit writes the file CI_RETRY_PERMANENT_ANSWER names, and retry_fetch ends the read at that
+# attempt.
+# shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $4 and its own variables
 CI_RETRY_PERMANENT_ERROR='^curl: \(22\) The requested URL returned error: (401|404|410)([^0-9]|$)' \
-  retry_fetch "run $run's list of artifacts named $name" 30 -- \
-  curl -sS --fail --connect-timeout 10 -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
-  -o "$work/artifacts.json" \
-  "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
+  CI_RETRY_PERMANENT_ANSWER="$work/list-permanent" \
+  retry_fetch "run $run's list of artifacts named $name" 30 -- bash -c '
+  : > "$1/list-part"
+  status=0
+  curl -sS --fail-with-body --connect-timeout 10 -H @"$1/auth" \
+    -H "Accept: application/vnd.github+json" -w "%{http_code}\n" \
+    --dump-header "$1/list-headers" -o "$1/list-part" "$2" > "$1/list-written" || status=$?
+  read -r code < "$1/list-written" || code=
+  if [ "$status" -eq 0 ]; then
+    mv "$1/list-part" "$1/artifacts.json" || exit "$?"
+  elif [ "$status" -eq 22 ] && [ "$code" = 403 ]; then
+    { printf "%s\n%s\n" "$code" "$2"; awk "$3" "$1/list-headers"; } > "$1/list-answer"
+    source "$4" || exit "$?"
+    if ! _gh_read_rate_limit "$1/list-answer" "$1/list-part"; then
+      echo "HTTP 403, and neither its headers nor its message name a rate limit" \
+        > "$CI_RETRY_PERMANENT_ANSWER"
+    fi
+  fi
+  exit "$status"
+' list-attempt "$work" "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100" \
+  "$final_headers" "$script_dir/gh-read.sh"
 jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
   "$work/artifacts.json" > "$work/artifact.json"
 if [ ! -s "$work/artifact.json" ]; then
@@ -160,11 +195,11 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 
 # The attempts at the zip. retry_fetch runs the `bash -c` text below as its program, so the
 # attempts are the helper's five and no more. The text gets the work directory, the zip's path,
-# the artifact's address, size and digest, the two low-speed settings and the awk program above
-# as $1 to $8, and gh-read.sh as $9. It counts its own attempt in $work/attempts, because
-# retry_fetch tells its command nothing of which attempt it is. --location follows the API's
-# redirect to the blob's signed address; curl sends a header given with -H to the host it was
-# given for and to no other, so the token stays with the API.
+# the artifact's address, size and digest, the two low-speed settings and the retransmission
+# program above as $1 to $8, gh-read.sh as $9 and the headers program as ${10}. It counts its
+# own attempt in $work/attempts, because retry_fetch tells its command nothing of which attempt
+# it is. --location follows the API's redirect to the blob's signed address; curl sends a header
+# given with -H to the host it was given for and to no other, so the token stays with the API.
 # Each answer goes to a part file: --range asks for the bytes after the archive on disk, but,
 # unlike --continue-at, does not replace a resumed HTTP error with curl's range-refusal 33
 # before its body can be read. Only archive bytes (a 200 from byte 0 or a 206) join the zip;
@@ -185,7 +220,7 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 printf '0' > "$work/attempts"
 zip="$work/$name.zip"
 zip_permanent='^attempt [0-9]+: curl exit 22, HTTP (401|404|410), |^attempt [0-9]+ read all [0-9]+ bytes from byte 0, and their sha256 is not the one the artifact names|^attempt [0-9]+: HTTP 403, and neither its headers nor its message name a rate limit$'
-# shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $9 and its own variables
+# shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to ${10} and its own variables
 if ! CI_RETRY_PERMANENT_ERROR=$zip_permanent retry_fetch "the $name artifact" 150 -- bash -c '
   attempt=$(( $(cat "$1/attempts") + 1 ))
   printf "%s" "$attempt" > "$1/attempts"
@@ -203,9 +238,7 @@ if ! CI_RETRY_PERMANENT_ERROR=$zip_permanent retry_fetch "the $name artifact" 15
   read -r code got speed took < "$1/written"
   {
     printf "%s\n%s\n" "${code:-none}" "$3"
-    awk "/^HTTP\\// { headers = \"\"; next }
-      { sub(/\r$/, \"\"); headers = headers \$0 \"\\n\" }
-      END { printf \"%s\", headers }" "$1/headers"
+    awk "${10}" "$1/headers"
   } > "$1/answer"
   source "$9" || exit "$?"
   continued=yes
@@ -257,7 +290,7 @@ if ! CI_RETRY_PERMANENT_ERROR=$zip_permanent retry_fetch "the $name artifact" 15
     exit 1
   fi
 ' fetch-attempt "$work" "$zip" "$url" "$size" "$digest" "$speed_limit" "$speed_time" \
-  "$retransmitted" "$script_dir/gh-read.sh"; then
+  "$retransmitted" "$script_dir/gh-read.sh" "$final_headers"; then
   echo "::error::the $name artifact was not read whole in $(cat "$work/attempts") attempts" \
     "($(stat -c %s "$zip" 2> /dev/null || echo 0) of $size bytes on disk, each attempt's line" \
     "above says how it ended): a failed read of the run's artifact, not a failed browser row" >&2

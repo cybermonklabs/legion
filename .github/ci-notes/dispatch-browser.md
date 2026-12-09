@@ -597,12 +597,13 @@ and one that is ended throws away what it read. So the second read is
 `.github/scripts/dispatch-browser-fetch-artifact.sh`, which reads the named artifact by its REST
 address with curl: an attempt whose connection stays under 1 MiB a second for 10 s ends
 (`--speed-limit`, `--speed-time`), the next one opens a new connection and asks for the bytes
-after the last one's (`--continue-at`), and the whole zip is held to the artifact's sha256
-digest before it is unzipped. An attempt that cannot be continued, or whose zip fails the
-digest, deletes the zip, and the next one starts again from byte 0. Each attempt prints its
-bytes, its speed and the TCP segments the leg retransmitted during it, so the next stall says
-whether the connection was silent or slow. Its first read is actions/download-artifact,
-which reads in seconds on all but about one leg in a thousand.
+after the last one's (`--range`), and the whole zip is held to the artifact's sha256 digest
+before it is unzipped. An attempt that cannot be continued, or whose resumed zip fails the
+digest, deletes the zip, and the next one starts again from byte 0. A zip read whole from
+byte 0 that fails the digest is the bytes the artifact serves, so no attempt follows it. Each
+attempt prints its bytes, its speed and the TCP segments the leg retransmitted during it, so
+the next stall says whether the connection was silent or slow. Its first read is
+actions/download-artifact, which reads in seconds on all but about one leg in a thousand.
 
 Both of the script's reads go through retry_fetch (.github/scripts/ci-retry.sh), the one retry
 of this repository's CI (dispatch://INFRA-1545, R2). The read of the run's artifact list is
@@ -613,8 +614,12 @@ second takes 102 s of its 107 MB, curl's two connections may take 10 s each to o
 curl's own `--max-time 140` ends a transfer under the helper's bound. The dashboard's zip is read
 with the same bound, which holds any zip up to that size. So a zip is read in at most five
 attempts, with the helper's waits of 10, 20, 40 and 80 s between them. An attempt that a bound
-ends loses nothing, since the next resumes at the byte it reached. Each attempt prints its line
-on standard error, because retry_fetch withholds a failed attempt's standard output. Each
+ends loses nothing, since the next resumes at the byte it reached. An answer no retry changes
+ends either read at the attempt that got it: a 401, 404 or 410, and a 403 whose headers and
+message name none of GitHub's rate limits, as the shared test
+`.github/scripts/gh-read.sh#_gh_read_rate_limit` decides; a rate-limit 403 and a 5xx are retried.
+Each attempt prints its line on standard error, because retry_fetch withholds a failed attempt's
+standard output. Each
 step's key, the binaries' and the dashboard's, holds both ladders: the list's
 5 x (30 + 5) + 150 = 325 s and the zip's 5 x (150 + 5) + 150 = 925 s, 1,250 s together,
 so the key is the next minute strictly above it, 21 minutes.

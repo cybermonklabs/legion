@@ -802,6 +802,9 @@ harness_test(
     src = "dispatch-browser-fetch-binaries.test.sh",
     data = [
         "dispatch-browser-fetch-artifact.sh",
+        "ci-log-guard.sh",
+        "ci-retry.sh",
+        "gh-read.sh",
         "test-lib.sh",
     ],
 )

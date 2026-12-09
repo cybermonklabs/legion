@@ -12,8 +12,11 @@
 # digest is not the artifact's; the list hold only the run's other artifacts, hold the one read
 # three times as a re-run does (out of id order, the lower ids serving an older build), hold it
 # expired, hold it with no digest, or answer with every artifact of the run whatever the query
-# names. The script runs against it as a step runs it, for the caller dispatch-browser-pr, with the
-# low-speed bound shortened to the stand-in's scale.
+# names; or the list answer 404, a 403 that names no rate limit, or one of GitHub's rate limits,
+# on every read or on its first read alone. The list is read before anything of the artifact's
+# kind, so its answers are driven for the binaries alone. The script runs against it as a step
+# runs it, for the caller dispatch-browser-pr, with the low-speed bound shortened to the
+# stand-in's scale.
 #
 # The stall case has a control: the same stall with a low-speed bound longer than the case's
 # limit never completes, which shows the stand-in really stalls and the bound is what ends it.
@@ -83,6 +86,17 @@ served = blob if mode != "corrupt" else blob[:100] + bytes([blob[100] ^ 0xFF]) +
 STALL_AT = 65_536
 blob_reads = 0
 zip_reads = 0
+list_reads = 0
+# The API's refusals a mode can name, by the message each answers with; refuse below sends each,
+# as a 403 but for the 429 and the 503.
+API_REFUSALS = {
+    "apiforbidden": "Resource not accessible by integration",
+    "ratelimited": "API rate limit exceeded for installation ID 1.",
+    "secondary": "You have exceeded a secondary rate limit.",
+    "secondarybare": "You have exceeded a secondary rate limit.",
+    "apithrottled": "Too Many Requests",
+    "apibusy": "Service Unavailable",
+}
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -97,8 +111,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "other" if self.headers.get("Authorization") else "no")
         self.write_log(f"{what} auth={auth} range={self.headers.get('Range', 'none')}")
 
+    # The API's answer for one of API_REFUSALS, with the headers GitHub sends with it: a spent
+    # budget's x-ratelimit-remaining of 0, and a secondary limit's retry-after (secondarybare,
+    # the same limit with its message alone).
+    def refuse(self, api_mode):
+        body = json.dumps({"message": API_REFUSALS[api_mode]}).encode()
+        self.send_response({"apithrottled": 429, "apibusy": 503}.get(api_mode, 403))
+        if api_mode == "ratelimited":
+            self.send_header("x-ratelimit-remaining", "0")
+        if api_mode == "secondary":
+            self.send_header("retry-after", "60")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return self.wfile.write(body)
+
     def do_GET(self):
-        global blob_reads, zip_reads
+        global blob_reads, zip_reads, list_reads
         port = self.server.server_address[1]
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/repos/o/r/actions/runs/7/artifacts":
@@ -107,6 +135,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.write_log(f"query name={','.join(asked) if asked else 'none'}")
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self.send_error(401)
+            # list<refusal>: the list answers with that refusal of API_REFUSALS, or listgone with
+            # a 404; listsecondaryonce gives its first read the bare secondary limit, and lists
+            # the run's artifacts on every read after it.
+            list_reads += 1
+            list_mode = mode[len("list"):] if mode.startswith("list") else ""
+            if list_mode == "secondaryonce":
+                list_mode = "secondarybare" if list_reads == 1 else ""
+            if list_mode == "gone":
+                return self.send_error(404)
+            if list_mode in API_REFUSALS:
+                return self.refuse(list_mode)
             # The other caller's binaries and dashboard, and this caller's other artifact, whose
             # address serves nothing: a read of them fails. Their ids are above every id of the
             # artifact read, so a read that took the run's highest id under any name would take
@@ -154,24 +193,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if mode in ("resumesecondary", "resumebusy", "resumeplain403"):
                 api_mode = {"resumesecondary": "secondarybare", "resumebusy": "apibusy",
                             "resumeplain403": "apiforbidden"}[mode] if zip_reads == 2 else ""
-            if api_mode in ("apiforbidden", "ratelimited", "secondary", "secondarybare", "apithrottled", "apibusy"):
-                messages = {
-                    "apiforbidden": "Resource not accessible by integration",
-                    "ratelimited": "API rate limit exceeded for installation ID 1.",
-                    "secondary": "You have exceeded a secondary rate limit.",
-                    "secondarybare": "You have exceeded a secondary rate limit.",
-                    "apithrottled": "Too Many Requests",
-                    "apibusy": "Service Unavailable",
-                }
-                body = json.dumps({"message": messages[api_mode]}).encode()
-                self.send_response({"apithrottled": 429, "apibusy": 503}.get(api_mode, 403))
-                if api_mode == "ratelimited":
-                    self.send_header("x-ratelimit-remaining", "0")
-                if api_mode == "secondary":
-                    self.send_header("retry-after", "60")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                return self.wfile.write(body)
+            if api_mode in API_REFUSALS:
+                return self.refuse(api_mode)
             self.send_response(302)
             self.send_header("Location", f"http://localhost:{port}/{'blob' if self.path == '/zip' else 'old-blob'}")
             self.send_header("Content-Length", "0")
@@ -435,7 +458,7 @@ cases() {
       "$(is "$status|$(grep -c '^zip' "$log")|$(attempts)|$(sleeps)" '1|1|1|')"
     check "$mode: names the permanent answer using the shared rate-limit test" \
       "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 22): attempt 1: HTTP 403, and neither its headers nor its message name a rate limit$")"
-    check "logs no error body" "$(is "$(contains "$output" 'Signature did not match\\|Resource not accessible')" false)"
+    check "logs no error body" "$(is "$(contains "$output" 'Signature did not match\|Resource not accessible')" false)"
     check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
     stop
   done
@@ -461,7 +484,7 @@ cases() {
     check "the resumed archive is byte for byte the artifact" "$(same_tree)"
     check "the error body did not move the resume offset" \
       "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=bytes=65536-')"
-    check "logs no error body" "$(is "$(contains "$output" 'You have exceeded\\|Service Unavailable')" false)"
+    check "logs no error body" "$(is "$(contains "$output" 'You have exceeded\|Service Unavailable')" false)"
     stop
   done
 
@@ -542,6 +565,55 @@ cases() {
 
 cases binaries
 cases dashboard
+
+# The run's artifact list, read before anything of the artifact's kind: for the binaries alone.
+kind=binaries
+artifact=dispatch-browser-pr-binaries
+# What the stand-in's error bodies say, none of which reaches the log.
+list_bodies='Resource not accessible\|Error response\|API rate limit exceeded\|You have exceeded'
+
+for answer in listgone:404 listapiforbidden:403; do
+  mode=${answer%:*}
+  code=${answer#*:}
+  echo "The list: $mode answers $code, an answer no retry changes: one request, and no archive is read"
+  start "$kind" "$mode"
+  fetch_as_step 30
+  check "$mode: exits 22, reads the list once and waits for nothing" \
+    "$(is "$status|$(grep -c '^list' "$log")|$(sleeps)" '22|1|')"
+  check "$mode: names the $code as an answer no retry changes, on its first attempt" \
+    "$(names_at "$output" "::error::run 7's list of artifacts named $artifact " \
+      'attempt 1 of 5' 'answer no retry changes' "$code")"
+  check "$mode: reads no artifact's address" \
+    "$(is "$(grep -c '^\(zip\|old-zip\|other-zip\|blob\)' "$log")" 0)"
+  check "$mode: logs no error body" "$(is "$(contains "$output" "$list_bodies")" false)"
+  check "$mode: unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+done
+
+for mode in listratelimited listsecondary listsecondarybare; do
+  echo "The list: $mode answers a rate-limit 403: all five attempts, and no archive is read"
+  start "$kind" "$mode"
+  fetch_as_step 30
+  check "$mode: exits 22 after five list requests and four waits" \
+    "$(is "$status|$(grep -c '^list' "$log")|$(sleeps)" '22|5|10 20 40 80')"
+  check "$mode: no permanent answer" \
+    "$(is "$(contains "$output" 'answer no retry changes')" false)"
+  check "$mode: reads no artifact's address" \
+    "$(is "$(grep -c '^\(zip\|old-zip\|other-zip\|blob\)' "$log")" 0)"
+  check "$mode: logs no error body" "$(is "$(contains "$output" "$list_bodies")" false)"
+  stop
+done
+
+echo "The list: a secondary rate limit on its first read alone: the next read's list is the one read"
+start "$kind" listsecondaryonce
+fetch_as_step 30
+check "exits 0 after two list requests and one wait ($status)" \
+  "$(is "$status|$(grep -c '^list' "$log")|$(sleeps)" '0|2|10')"
+check "unzips its own caller's artifact, byte for byte, and nothing beside it" "$(same_tree)"
+check "reads that artifact's address once, and no other's" \
+  "$(is "$(grep -c '^zip auth=yes' "$log"):$(grep -c '^\(other-zip\|old-zip\)' "$log")" '1:0')"
+check "logs no error body" "$(is "$(contains "$output" "$list_bodies")" false)"
+stop
 
 echo "An out-dir that already holds a file: refused before any request, and left as it was"
 kind=dashboard
