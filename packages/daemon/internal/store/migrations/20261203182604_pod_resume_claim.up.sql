@@ -27,7 +27,8 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
--- At a rollback, run 20261208143936_step_commits first, where the rollback runs it.
+-- At a rollback, run the ways back of any release that reached main after
+-- 20261208143936_step_commits, then 20261208143936_step_commits, where the rollback runs them.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

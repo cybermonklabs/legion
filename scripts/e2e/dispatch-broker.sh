@@ -44,7 +44,9 @@
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
-# because a skip or a pattern that matches no test can also exit 0.
+# because a skip or a pattern that matches no test can also exit 0. For scripts/red-at-base.sh, it
+# prints `== <test>` for each selected test before go test starts, and after go test `ok <test>`
+# for each that printed its own `--- PASS` line or `FAIL <test>: <why>` for each that did not.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -105,7 +107,18 @@ log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")
 echo "go test's output goes to $log as well"
 check=tests
 cd "$root/packages/daemon"
+printf '== %s\n' "${tests[@]}"
+# go test's status, kept so that each test's result line prints before the script exits with it.
+status=0
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log"
+  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" || status=$?
+for name in "${tests[@]}"; do
+  if go_tests_passed "$log" "$name" >/dev/null; then
+    echo "ok $name"
+  else
+    echo "FAIL $name: go test printed no --- PASS line for it (go test exited $status); see $log" >&2
+  fi
+done
+[ "$status" -eq 0 ] || exit "$status"
 missing=$(go_tests_passed "$log" "${tests[@]}") ||
   fail "go test exited 0, and printed no --- PASS line for $missing: a skipped test, or a -run that matches no test, exits 0; see $log"

@@ -18,7 +18,8 @@
 -- (select version from schema_version order by version desc). A rollback runs the way back of
 -- each migration that the store recorded and that release does not hold, newest release first,
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
--- Run 20261208143936_step_commits first, where the rollback runs it.
+-- Run the ways back of any release that reached main after 20261208143936_step_commits, then
+-- 20261208143936_step_commits, where the rollback runs them.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
