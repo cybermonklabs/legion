@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -61,9 +62,9 @@ func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) uni
 // The control is the same search at a cut taken after every window was embedded: a search at a
 // cut keeps the document and comment arms (searchAsOfMeaningBody), and it answers the comment and
 // the document by meaning, so their windows are near enough to the query to be found, and their
-// absence at the present is the present's statement's. A search of the present naming comments
-// alone runs its keyword statement and finds nothing, since no comment holds the query's word,
-// and the same search at the cut finds the comment by meaning.
+// absence at the present is the present's statement's. A search of the present naming comments,
+// documents or both and no other kind runs its keyword statement and finds nothing, since none of
+// them holds the query's word, and the same search at the cut finds those kinds by meaning.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
@@ -121,9 +122,22 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			}
 		})
 	}
-	onlyComments := v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment"}})
-	if answer := searchUnindexedKinds(t, w.handler, onlyComments); len(answer.hits) != 0 || answer.degraded != "" {
-		t.Errorf("%s answered %v, degraded %q, want no hit and no mark: it runs its keyword statement", onlyComments, answer.hits, answer.degraded)
+	// A search of comments alone, of documents alone and of both: at the present each runs its
+	// keyword statement and finds nothing, since no comment or document holds the query's word,
+	// and at the cut each finds its kinds by meaning (below).
+	onlyThese := []struct {
+		kinds []string
+		want  map[string][]string
+	}{
+		{[]string{"comment"}, map[string][]string{"comment": {comment}}},
+		{[]string{"document"}, map[string][]string{"document": {notes.ID}}},
+		{[]string{"comment", "document"}, map[string][]string{"comment": {comment}, "document": {notes.ID}}},
+	}
+	for _, set := range onlyThese {
+		present := v1(url.Values{"q": {searchAtCutQuery}, "kind": set.kinds})
+		if answer := searchUnindexedKinds(t, w.handler, present); len(answer.hits) != 0 || answer.degraded != "" {
+			t.Errorf("%s answered %v, degraded %q, want no hit and no mark: it runs its keyword statement", present, answer.hits, answer.degraded)
+		}
 	}
 
 	w.fill(t, cut)
@@ -136,9 +150,15 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			t.Errorf("the search at the cut misses the %s %s by meaning, so the control decides nothing: %+v", hit[0], hit[1], at.Results)
 		}
 	}
-	commentsAt := url.Values{"q": {searchAtCutQuery}, "kind": {"comment"}}
-	if at := w.searchAt(t, commentsAt, cut); len(at.Results) != 1 || at.hit("comment", comment) == nil {
-		t.Errorf("the search at the cut naming comments alone answers %+v, want the comment %s by meaning", at.Results, comment)
+	for _, set := range onlyThese {
+		at := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": set.kinds}, cut)
+		found := map[string][]string{}
+		for _, result := range at.Results {
+			found[result.Kind] = append(found[result.Kind], result.ID)
+		}
+		if at.Degraded != "" || !maps.EqualFunc(found, set.want, slices.Equal[[]string]) {
+			t.Errorf("the search at the cut naming %v alone answers %v, degraded %q, want %v by meaning", set.kinds, found, at.Degraded, set.want)
+		}
 	}
 }
 
@@ -191,6 +211,147 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 					record.KeywordsOnly, record.FallbackReason, record.Embedder)
 			}
 		})
+	}
+}
+
+// TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot holds runSearch's keyword route for a
+// search of the present naming comments, documents or both and no other kind
+// (searchKinds.readsMeaning) to taking no meaning slot and asking the embedder for nothing: while
+// every meaning slot is held by a search waiting in the embedder (holdMeaningSlots), each such
+// search answers its kinds' keyword hits, unmarked, and the embedder is called no more
+// (embedderCalls) and asked for no query embedding. The corpus is written through a server of
+// its own over the same database, since an issue create runs the related-item check, which waits
+// on the held server's embedder. The control is a search naming no kind, which has meaning arms:
+// under the same hold it is refused 503 SEARCH_BUSY, so every slot was held.
+func TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot(t *testing.T) {
+	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
+	// so the test must finish inside it.
+	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
+	seed, database, _ := newTestServer(t, testServerOptions{embedder: seeding})
+	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
+	hold := holdMeaningSlotsOn(t, database)
+	before := embedderCalls(&hold.embedder.fakeEmbedder)
+	for _, row := range []struct {
+		target string
+		want   map[string][]string
+	}{
+		{"/api/v1/search/results?q=astrolabe&kind=comment", map[string][]string{"comment": {corpus.commentID}}},
+		{"/api/v1/search?q=astrolabe&kind=document", map[string][]string{"document": {corpus.primaryArtifactID}}},
+		{"/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
+			map[string][]string{"comment": {corpus.commentID}, "document": {corpus.primaryArtifactID}}},
+	} {
+		answer := searchUnindexedKinds(t, hold.handler, row.target)
+		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
+			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
+		}
+	}
+	select {
+	case text := <-hold.embedder.entered:
+		t.Errorf("a search of comments or documents alone asked the embedder for a query embedding of %q", text)
+	default:
+	}
+	if calls := embedderCalls(&hold.embedder.fakeEmbedder) - before; calls != 0 {
+		t.Errorf("the searches of comments or documents alone called the embedder %d times, want none", calls)
+	}
+	requireBusy(t, "a search naming no kind, every meaning slot held", searchRequest(t, hold.handler, "q=astrolabe"))
+}
+
+// searchAnswerWithoutRun is a search's 200 answer to target as alice, as JSON, less the two
+// members that name the run and not the answer: its record's id and how long it took.
+func searchAnswerWithoutRun(t *testing.T, handler http.Handler, target string) (answer map[string]any, total int) {
+	t.Helper()
+	response := serveSearch(handler, searchAs(target, "alice", ""))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	answer = decodeBody[map[string]any](t, response)
+	delete(answer, "search_id")
+	delete(answer, "took_ms")
+	return answer, decodeBody[struct {
+		Total int `json:"total"`
+	}](t, response).Total
+}
+
+// TestASearchOfCommentsOrDocumentsAloneAnswersWhatKeywordsOnlyAnswers holds runSearch's keyword
+// route for a search of the present naming comments, documents or both and no other kind
+// (searchKinds.readsMeaning) to answering exactly what the same search with keywords_only=true
+// answers: every member of the answer but its record's id and its time, so its rows, their order
+// and rank, its total, its reachable count, its filters and its reading of the query. That holds on
+// a first page, a later page and a page past the last, within one project, within one project by
+// an author since a mark, and through GET /api/v2/search-results within two projects to a date
+// window's end and within two projects by an author from the mark. The corpus holds more
+// comments and documents than a page, of two projects and two authors, written either side of
+// the mark, whose counts of the query's word differ, so each filter and page leaves some rows and
+// not others; each keyword answer is held to the rows it must hold, so no comparison is between
+// two empty answers.
+func TestASearchOfCommentsOrDocumentsAloneAnswersWhatKeywordsOnlyAnswers(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	first := createInteractionIssue(t, handler, "KWRA", "Sextant survey", "The sextant measures angles.\n")
+	second := createInteractionIssue(t, handler, "KWRB", "Sextant log", "The sextant sights the sun.\n")
+	for _, post := range []struct{ issue, login, body string }{
+		{first.Key, "alice", "The sextant is level."},
+		{first.Key, "bob", "The sextant sextant needs a new mirror."},
+		{first.Key, "alice", "The sextant sextant sextant is stored in its case."},
+		{second.Key, "bob", "The sextant was read at noon."},
+	} {
+		searchComment(t, handler, post.issue, post.login, post.body)
+	}
+	uploadSearchDocument(t, handler, first.Key, "notes.md", "# Notes\n\nSextant notes on the sextant.\n")
+	uploadSearchDocument(t, handler, second.Key, "log.md", "# Log\n\nThe sextant log.\n")
+	mark := databaseCut(t, database)
+	awaitDatabasePast(t, database, mark.Time())
+	// Each document's author is alice, who uploads it (uploadSearchDocument), so the later posts
+	// are hers too, and the author filter below names her: a filter by bob would leave no document.
+	searchComment(t, handler, first.Key, "alice", "A later sextant remark.")
+	uploadSearchDocument(t, handler, first.Key, "later.md", "# Later\n\nA later sextant sheet.\n")
+	since := mark.Time().UTC().Format(time.RFC3339Nano)
+	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+
+	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
+	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
+	both := []string{"KWRA", "KWRB"}
+	for _, row := range []struct {
+		name, path string
+		query      url.Values
+		// empty is whether the page holds no row, past the last.
+		empty bool
+	}{
+		{"a first page", "v1", url.Values{"q": {"sextant"}, "limit": {"2"}}, false},
+		{"a later page", "v1", url.Values{"q": {"sextant"}, "limit": {"2"}, "offset": {"2"}}, false},
+		{"a page past the last", "v1", url.Values{"q": {"sextant"}, "limit": {"2"}, "offset": {"40"}}, true},
+		{"one project", "v1", url.Values{"q": {"sextant"}, "project": {"KWRA"}}, false},
+		{"one project, by an author since the mark", "v1",
+			url.Values{"q": {"sextant"}, "project": {"KWRA"}, "author": {"alice"}, "updated_since": {since}}, false},
+		{"two projects to a date window's end", "v2", url.Values{"q": {"sextant"}, "project": both, "to": {end}}, false},
+		{"two projects, by an author from the mark", "v2", url.Values{"q": {"sextant"}, "project": both, "author": {"alice"}, "from": {since}}, false},
+	} {
+		for _, kinds := range [][]string{{"comment"}, {"document"}, {"comment", "document"}} {
+			t.Run(row.name+", "+strings.Join(kinds, " and "), func(t *testing.T) {
+				query := maps.Clone(row.query)
+				query["kind"] = kinds
+				target := v1
+				if row.path == "v2" {
+					target = v2
+				}
+				asked := target(query)
+				implicit, _ := searchAnswerWithoutRun(t, handler, asked)
+				query["keywords_only"] = []string{"true"}
+				keywordsOnly := target(query)
+				words, total := searchAnswerWithoutRun(t, handler, keywordsOnly)
+				pageKinds, _ := answeredResults(t, keywordsOnly, serveSearch(handler, searchAs(keywordsOnly, "alice", "")))
+				if total == 0 || row.empty != (len(pageKinds) == 0) {
+					t.Fatalf("%s answered %d rows of a total of %d, want a total above 0 and an empty page: %t",
+						keywordsOnly, len(pageKinds), total, row.empty)
+				}
+				if !reflect.DeepEqual(implicit, words) {
+					got, _ := json.Marshal(implicit)
+					want, _ := json.Marshal(words)
+					t.Errorf("%s answered\n%s\nwant what %s answers\n%s", asked, got, keywordsOnly, want)
+				}
+			})
+		}
 	}
 }
 
