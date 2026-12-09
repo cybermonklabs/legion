@@ -1,4 +1,5 @@
 # check: c-one-writer
+# scenario: head
 # must fail: release-no-value-session
 # must fail: release-no-value-airlock
 # must pass: source-one-writer

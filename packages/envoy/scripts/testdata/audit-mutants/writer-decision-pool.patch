@@ -1,4 +1,5 @@
 # check: c-one-writer
+# scenario: head
 # must fail: decision-atomic
 # must pass: source-one-writer
 # must pass: release-no-value-session

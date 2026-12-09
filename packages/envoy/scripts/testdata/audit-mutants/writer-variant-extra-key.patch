@@ -1,4 +1,5 @@
 # check: c-one-writer
+# scenario: head
 # must fail: writer-compatibility
 # Every request.created row gains a "writer" key under its unchanged catalog variants: their
 # presence predicates still claim each row, so the catalog holds, and the rows differ from the
