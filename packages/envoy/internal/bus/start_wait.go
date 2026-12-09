@@ -374,6 +374,15 @@ func WithResentWriteWait(ctx context.Context, d time.Duration) context.Context {
 	return context.WithValue(ctx, resentWriteWaitKey{}, d)
 }
 
+// realClockBoundOffKey is the context key a test sets (withoutRealClockBound, in this package's
+// tests) for a row on a fake clock it moves that requires an exact number of sends of a write the
+// bus sends again. Under it, resentWriteWait arms no real-clock bound on a clock other than
+// clock.Real(), so only the row's moves of its fake end a try: it moves the real-clock bound out
+// of the row's reach, and a stall of the machine between a send and the row's move cannot end the
+// try and add a send to the count. A row on a held clock, or on a clock it never moves, must not
+// set it: the real-clock bound is what sends its write again. Nothing outside the tests sets it.
+type realClockBoundOffKey struct{}
+
 // resentWriteWait is the wait of one send of a write the bus sends again: the bucket's create
 // step (createBucketStream), the stream's create (ensureStreamWithConfig), and each update of
 // updateStream, including a raise. It uses the shorter of the caller's WithResentWriteWait and
@@ -384,6 +393,9 @@ func WithResentWriteWait(ctx context.Context, d time.Duration) context.Context {
 // whichever comes first, and ends with ctx too. A real-clock client keeps RequestTimeout and
 // any shorter WithResentWriteWait, without an extra timer or goroutine. A fake-clock test can
 // trigger the resend by moving its fake; a held-clock test still resends on the real clock.
+// On a clock other than clock.Real(), a ctx that carries realClockBoundOffKey drops the
+// real-clock bound, so only ctx's clock ends the send, and a row that moves that clock decides
+// alone how many sends the write takes. The key is read only on such a clock.
 // nats.go gets this as the send's own context (nats.Context), in place of the JetStream context's
 // wait or the client's WithRequestWait. The bound ends one try, not the step or test row.
 // The bus sends a write with no answer again. The server answers an equal create as the same
@@ -394,12 +406,17 @@ func resentWriteWait(ctx context.Context) (nats.JSOpt, context.CancelFunc) {
 	if d, _ := ctx.Value(resentWriteWaitKey{}).(time.Duration); d > 0 {
 		wait = min(d, RequestTimeout)
 	}
-	// Bound this try on the real clock too, so holding ctx's clock cannot stop resends.
-	realCtx, cancelReal := context.WithTimeout(ctx, wait)
 	waitClock := waitClockOf(ctx)
 	if waitClock == clock.Real() {
+		realCtx, cancelReal := context.WithTimeout(ctx, wait)
 		return nats.Context(realCtx), cancelReal
 	}
+	if off, _ := ctx.Value(realClockBoundOffKey{}).(bool); off {
+		sendCtx, cancelClock := clock.WithShownTimeout(waitClock, ctx, wait)
+		return nats.Context(sendCtx), cancelClock
+	}
+	// Bound this try on the real clock too, so holding ctx's clock cannot stop resends.
+	realCtx, cancelReal := context.WithTimeout(ctx, wait)
 	sendCtx, cancelClock := clock.WithShownTimeout(waitClock, realCtx, wait)
 	return nats.Context(sendCtx), func() {
 		cancelClock()

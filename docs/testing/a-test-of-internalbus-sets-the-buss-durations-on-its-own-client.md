@@ -22,9 +22,12 @@ This bound ends one try, not the start step or test row.
 The real-clock bound can trigger a resend while the client clock stays held.
 A fake-clock row can still end the try first by moving its fake after the code arms the timer.
 No verdict depends on elapsed duration.
-A row on a held clock, or on a clock it never moves, leaves each try to the real-clock bound: it can observe the dropped send and require at least one resend, and it requires no exact number of tries.
-A row on a fake that it moves ends each try by its own move, so it may require an exact number of tries.
-The real-clock bound adds a try to such a row only if the row stalls `RequestTimeout` on the wall clock between a send and its move, and the row then fails naming the count.
+A row on a held clock, or on a clock it never moves, keeps the real-clock bound, its shorter `WithResentWriteWait` included, and that bound sends its write again.
+Such a row requires at least one resend and no exact number of tries.
+A row on a fake that it moves may require an exact number of tries only once it puts the real-clock bound past every guard that runs it.
+It does so with `withoutRealClockBound` on the context it passes, which turns that bound off on a clock other than the real one, so only the row's moves of its fake end a try.
+Without it, a stall of `RequestTimeout` on the wall clock between a send and the row's move lets the real-clock bound end the try, and the row counts one send more.
+A row on a held clock must not set `withoutRealClockBound`, since the real-clock bound is what sends its write again.
 
 No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
