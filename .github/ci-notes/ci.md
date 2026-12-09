@@ -147,7 +147,7 @@ Retaining a base digest proves no new build or publication and does not replace 
 After main publishes, an independent trusted pin update records the new digest.
 Until then, every requested package check with no recipe delta refuses the stale pin.
 
-The separate launcher tool closure is `packages.postgresql` in `bazel/deb/packages.lock.json`.
+The packages.postgresql entry in `bazel/deb/packages.lock.json` declares the separate launcher tool closure.
 Each architecture includes `postgresql-18-pg-textsearch` version `1.5.1-3.pgdg24.04+2` from the PGDG archive.
 The existing `@postgresql` repository extracts it beside the server and pgvector and includes its files in every PostgreSQL executable's runfiles.
 `TOOLS["postgresql"]`, `PGBIN`, the wrappers and the real `legion-testpg` preload and extension checks remain unchanged.

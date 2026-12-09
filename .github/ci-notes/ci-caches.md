@@ -326,6 +326,11 @@ a family since dropped, hashed its files again, and its key drifted: in run 4508
 ...-85ddfce1... and the save wrote ...-f2bbc22a..., so every push missed the lookup and built for
 seven to ten minutes a leg.
 
+Rule 14 of `.github/scripts/check-workflow-files.sh` resolves a composite call's matrix-dependent inputs only when the action's cache steps read those inputs in a key, restore prefix, path or condition.
+A direct restore keeps its matrix expressions as text when its family cannot overlap a shared fill, without inspecting its save.
+The check separately requires that some save writes the family.
+The check still refuses unresolved matrices needed to match shared fills and saves that name another step's computed key.
+
 ## No entry holds the browsers or the browser suite's apt packages
 
 No entry holds the Playwright browsers or the browser suite's apt packages: the browser targets

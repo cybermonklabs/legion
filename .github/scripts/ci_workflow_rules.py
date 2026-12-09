@@ -435,6 +435,9 @@ INPUT_EXPRESSION = re.compile(r"\$\{\{\s*inputs\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\
 # action_restores' resolution reads an input that has no value in the call, or reads it in an
 # expression this check does not evaluate.
 INPUT_READ = re.compile(r"(?<![\w.'\"-])inputs(?![\w-])", re.I)
+# Named inputs in a cache step's expressions, including an unwrapped if: condition.
+INPUT_REF = re.compile(r"(?<![\w.'\"-])inputs(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
+                       r"""|\[\s*(['"])([A-Za-z_][A-Za-z0-9_-]*)\2\s*\])""", re.I)
 
 
 @cache
@@ -575,7 +578,7 @@ def cache_matrix_include(document: dict, expression: str) -> list:
         if step_read:
             producers = [step for step in source.get("steps") or [] if step.get("id") == step_read.group(1)]
             if len(producers) == 1:
-                lines = script_lines(str(producers[0].get("run", "")))
+                lines = (line.strip() for line in str(producers[0].get("run", "")).splitlines())
                 if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} platforms)" >> "$GITHUB_OUTPUT"' in lines:
                     return cache_matrix_output("platforms")
     raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
@@ -590,8 +593,11 @@ def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
     if not isinstance(matrix, dict):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
     evaluator = Evaluator({"inputs": inputs})
-    axes = {name: interpolate(values, evaluator) if isinstance(values, str) else values
-            for name, values in matrix.items() if name not in ("include", "exclude")}
+    try:
+        axes = {name: interpolate(values, evaluator) if isinstance(values, str) else values
+                for name, values in matrix.items() if name not in ("include", "exclude")}
+    except Refused as failure:
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
     if not all(isinstance(values, list) for values in axes.values()):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
     excluded = matrix.get("exclude")
@@ -622,9 +628,12 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
     return calls or [input_values({"inputs": declared}, {})]
 
 
-def cache_text(value, inputs: dict, matrix: dict) -> str:
-    """Resolve scalar input tokens and matrix expressions with the shared expression reader,
-    preserving all other expressions for the save/restore comparison."""
+def cache_text(value, inputs: dict, matrix: dict | None) -> str:
+    """Resolve inputs and, when a row is supplied, matrix expressions. Keep other expressions
+    as text for the save/restore comparison."""
+    text = resolved(str(value), inputs)
+    if matrix is None:
+        return text
     def matrix_value(match):
         if not MATRIX_READ.search(match.group(1)):
             return match.group(0)
@@ -632,7 +641,7 @@ def cache_text(value, inputs: dict, matrix: dict) -> str:
             return text_of(interpolate(match.group(0), Evaluator({"matrix": matrix})))
         except Refused as failure:
             raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
-    return EMBEDDED.sub(matrix_value, resolved(str(value), inputs))
+    return EMBEDDED.sub(matrix_value, text)
 
 
 
@@ -645,15 +654,44 @@ def cache_condition_runs(holder: dict, values: dict) -> bool:
         return True
 
 
+def fill_families() -> tuple[set[str], bool]:
+    """Literal save-family prefixes of CACHE_WORKFLOWS, and whether any family is unreadable.
+    Resolving input or matrix tokens can extend these prefixes, but cannot remove them."""
+    workflows = directory_workflows()
+    families, unread = set(), False
+    for path in CACHE_WORKFLOWS:
+        for job_id, job in ((workflows.get(path) or {}).get("jobs") or {}).items():
+            found, missed = save_families((job or {}).get("steps") or [], f"job {job_id} of {path}")
+            families |= found
+            unread = unread or bool(missed)
+    return families, unread
+
+
 def cache_jobs(documents: dict):
-    """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
-    expressions keep their text, so a runner's key still pairs with the fill on that runner."""
-    cache_actions = {
-        action_path.rsplit("/", 1)[0]
-        for action_path, action in local_actions().items()
-        if any(str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")
-               for inner in ((action.get("runs") or {}).get("steps") or []))
-    }
+    """Resolve call inputs and matrix values needed for shared-fill cache comparisons.
+    Unrelated caches keep matrix expressions: a self-save under cache-primary-key shares its
+    restore's symbolic key. The family and computed-key checks still read those steps."""
+    cache_action_inputs: dict[str, set[str]] = {}
+    for action_path, action in local_actions().items():
+        cache_steps = [inner for inner in ((action.get("runs") or {}).get("steps") or [])
+                       if str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")]
+        if not cache_steps:
+            continue
+        read_inputs = set()
+        for inner in cache_steps:
+            expressions = [str(inner.get("if", ""))]
+            for name in ("key", "restore-keys", "path"):
+                expressions.extend(EMBEDDED.findall(str((inner.get("with") or {}).get(name, ""))))
+            read_inputs.update((read.group(1) or read.group(3)).lower()
+                               for expression in expressions for read in INPUT_REF.finditer(expression))
+        cache_action_inputs[action_path.rsplit("/", 1)[0]] = read_inputs
+
+    filled, fill_unread = fill_families()
+
+    def relevant_input(step, name):
+        used = str(step.get("uses", "")).removeprefix("./").rstrip("/")
+        return used not in cache_action_inputs or str(name).lower() in cache_action_inputs[used]
+
     for path, document in documents.items():
         for values in workflow_cache_inputs(path):
             for job_id, job in (document.get("jobs") or {}).items():
@@ -662,35 +700,38 @@ def cache_jobs(documents: dict):
                     continue
                 steps = [step or {} for step in job.get("steps") or []]
 
-                def relevant(step, by_matrix=True):
+                def relevant(step):
                     used = str(step.get("uses", ""))
-                    if used.removeprefix("./").rstrip("/") in cache_actions:
+                    return (used.removeprefix("./").rstrip("/") in cache_action_inputs
+                            or used.split("@")[0] in ("actions/cache/save", "actions/cache/restore"))
+
+                def compared(step):
+                    """Require concrete rows when literal family prefixes may overlap. A
+                    matrix in the first expression can extend a restore's family; an unreadable
+                    fill or restore family cannot rule out a shared fill."""
+                    used = str(step.get("uses", ""))
+                    if path in CACHE_WORKFLOWS or used.removeprefix("./").rstrip("/") in cache_action_inputs:
                         return True
-                    action_name = used.split("@")[0]
-                    if action_name == "actions/cache/save":
-                        return True
-                    if action_name == "actions/cache/restore":
-                        key = resolved(str((step.get("with") or {}).get("key", "")), values)
-                        return (path in CACHE_WORKFLOWS or bool(cache_family(key))
-                                or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
-                    return False
+                    if used.split("@")[0] != "actions/cache/restore":
+                        return False
+                    key = resolved(str((step.get("with") or {}).get("key", "")), values)
+                    family, first = cache_family(key), EMBEDDED.search(key)
+                    matrix_family = bool(first and MATRIX_READ.search(first.group(1)))
+                    return (fill_unread or not family
+                            or any(family.startswith(saved) or matrix_family and saved.startswith(family)
+                                   for saved in filled))
 
                 selected = [step for step in steps if relevant(step)]
-                try:
-                    needed = any(MATRIX_READ.search(body) for step in selected
-                                 for value in (step.get("with") or {}).values()
-                                 for body in EMBEDDED.findall(resolved(str(value), values)))
-                    rows = cache_matrix_rows(document, job, values) if needed else [{}]
-                except Refused:
-                    selected = [step for step in steps if relevant(step, by_matrix=False)]
-                    needed = any(MATRIX_READ.search(body) for step in selected
-                                 for value in (step.get("with") or {}).values()
-                                 for body in EMBEDDED.findall(resolved(str(value), values)))
-                    rows = cache_matrix_rows(document, job, values) if needed else [{}]
+                matrixed = [step for step in selected if compared(step)]
+                needed = any(MATRIX_READ.search(body) for step in matrixed
+                             for name, value in (step.get("with") or {}).items() if relevant_input(step, name)
+                             for body in EMBEDDED.findall(resolved(str(value), values)))
+                rows = cache_matrix_rows(document, job, values) if needed else [{}]
                 for row in rows:
                     yield path, job_id, {**job, "steps": [
-                        {**step, "with": {name: cache_text(value, values, row)
-                                         for name, value in (step.get("with") or {}).items()}}
+                        {**step, "with": {name: cache_text(value, values, row if step in matrixed else None)
+                                          if relevant_input(step, name) else value
+                                          for name, value in (step.get("with") or {}).items()}}
                         if step in selected else step for step in steps]}
 
 

@@ -96,7 +96,7 @@ test:ci --test_env=LEGION_SERVICE_IMAGES=nats=ghcr.io/cybermonklabs/legion/ci@sh
 # then a new key for every test. The value holds spaces, so the whole flag is quoted, and a
 # semicolon parts two servers, since a command line can hold a comma.
 # .github/scripts/check-ci-images.sh holds this string to those workflows.
-test:ci "--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream;postgres-5433=-c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200;postgres=postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10 --shm-size=1g"
+test:ci "--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream;postgres-5433=-c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200;postgres=postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 --shm-size=1g"
 test:ci --test_env=LEGION_TEST_PG_DSN
 test:ci --test_env=DISPATCH_TEST_DATABASE_URL
 test:ci --test_env=BROKER_TEST_DATABASE_URL

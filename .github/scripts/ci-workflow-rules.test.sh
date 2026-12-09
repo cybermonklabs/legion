@@ -1191,8 +1191,8 @@ action_cache_fixture "$root"
 replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n' ''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the family nothing of ci.yaml's run restores" \
-  "$(contains "$out" 'saves cache family bazel-repository, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
+check "annotates the fill workflow and bazel-repository family" \
+  "$(contains "$out" '^::error file=\.github/workflows/ci-caches\.yaml::.*bazel-repository')"
 
 echo "case: a composite call's disk-cache key cannot be filled under another job's id"
 root=$(fixture cache-action-job-drift)
@@ -1283,20 +1283,74 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "names no problem of bazel-disk" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
 
-# dynamic_action_fill <root>: the real cache-fill platform producer expands the fill's matrix.
+echo "case: a composite input unused by cache steps does not resolve a runtime matrix"
+root=$(fixture cache-action-unused-runtime-matrix)
+action_cache_fixture "$root"
+replace "$root/.github/workflows/ci.yaml" $'  app:\n    needs: changes' \
+  $'  app:\n    needs: changes\n    strategy:\n      matrix:\n        entry: ${{ fromJSON(needs.changes.outputs.shard) }}'
+replace "$root/.github/workflows/ci.yaml" '          job: app' '          job: shard-${{ matrix.entry.entry }}'
+replace "$root/.github/actions/setup-bazel/action.yml" \
+  $'key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}\n        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-' \
+  $'key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}\n        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[app]-'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a composite input read by a cache step still refuses an unmodelled runtime matrix"
+replace "$root/.github/actions/setup-bazel/action.yml" \
+  'key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}' \
+  'key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "refuses the cache-relevant runtime matrix" \
+  "$(contains "$out" '^::error file=bazel/cache-fill\.sh::')"
+
+echo "case: a runtime-matrix job's restore and its save under the computed key keep the matrix as text"
+# No fill workflow saves the family, so no check compares its key with a fill's save, and the save
+# writes the key the restore computed: the matrix needs no value, as for the fuzz corpus
+# ci-job-formal-models.yaml restores and saves for each model.
+root=$(fixture cache-self-saved-runtime-matrix)
+cache_workflow "$root"
+replace "$root/.github/workflows/ci.yaml" $'  app:\n    needs: changes' \
+  $'  app:\n    needs: changes\n    strategy:\n      matrix:\n        entry: ${{ fromJSON(needs.changes.outputs.shard) }}'
+replace "$root/.github/workflows/ci.yaml" '      - name: Test the app' \
+  $'      - id: corpus\n        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/.cache/app-corpus\n          key: app-corpus-${{ matrix.entry.entry }}-${{ runner.os }}:${{ github.run_id }}\n          restore-keys: \'app-corpus-${{ matrix.entry.entry }}-${{ runner.os }}:\'\n      - name: Test the app'
+replace "$root/.github/workflows/ci.yaml" $'        working-directory: mod\n      - name: Report ci-ok' \
+  $'        working-directory: mod\n      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/.cache/app-corpus\n          key: ${{ steps.corpus.outputs.cache-primary-key }}\n      - name: Report ci-ok'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: that job's save under the computed key of a step that is no restore of it"
+replace "$root/.github/workflows/ci.yaml" 'key: ${{ steps.corpus.outputs.cache-primary-key }}' \
+  'key: ${{ steps.other.outputs.cache-primary-key }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the restore whose family no save it can read writes" \
+  "$(contains "$out" 'job app restores cache family app-corpus, which no actions/cache/save this check can read writes')"
+
+echo "case: that job's runtime-matrix family may match a shared fill and still refuses the matrix"
+replace "$root/.github/workflows/ci.yaml" 'key: ${{ steps.other.outputs.cache-primary-key }}' \
+  'key: ${{ steps.corpus.outputs.cache-primary-key }}'
+replace "$root/.github/workflows/ci.yaml" 'key: app-corpus-' 'key: go-'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "refuses the runtime matrix the fill's key comparison needs" \
+  "$(contains "$out" '^::error file=bazel/cache-fill\.sh::')"
+
+# dynamic_action_fill <root>: the real cache-fill platform producer expands the fill's matrix from
+# the configurations and the changes job's runner, ubuntu-24.04 (X64). The calls of app and of the
+# fill's bazel-repository job, both on X64 runners, ask for the X64 key, and image's for ARM64.
 dynamic_action_fill() {
   second_action_call "$1"
   mkdir -p "$1/bazel" "$1/.github/ci"
   ln -s "$script_dir/../../bazel/cache-fill.sh" "$1/bazel/cache-fill.sh"
   echo '{"configurations":[{"architecture":"x86-64"},{"architecture":"arm64"}]}' > "$1/.github/ci/configurations.json"
-  replace "$1/.github/workflows/ci.yaml" $'  changes:\n' $'  changes:\n    runs-on: ubuntu-24.04\n'
   replace "$1/.github/workflows/ci.yaml" '          job: app' '          job: X64'
   replace "$1/.github/workflows/ci.yaml" '          job: image' '          job: ARM64'
-  replace "$1/.github/workflows/ci-caches.yaml" '          job: app' '          job: X64'
-  replace "$1/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
-    $'  bazel:\n    needs: bazel-platforms\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
   replace "$1/.github/workflows/ci-caches.yaml" \
-    $'  bazel:\n    needs: bazel-platforms\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: X64' \
+    $'  bazel-repository:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app' \
+    $'  bazel-repository:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: X64'
+  replace "$1/.github/workflows/ci-caches.yaml" \
+    $'  bazel:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app' \
     $'  bazel:\n    needs: bazel-platforms\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: ${{ matrix.arch }}'
   replace "$1/.github/workflows/ci-caches.yaml" \
     '[app]-${{ github.sha }}' '[${{ matrix.arch }}]-${{ github.sha }}'
