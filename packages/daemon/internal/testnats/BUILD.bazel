@@ -41,7 +41,6 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/execfile",
-        "//packages/daemon/internal/ghroute/ghroutetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbinary",
         "//packages/daemon/internal/testnkeys",
