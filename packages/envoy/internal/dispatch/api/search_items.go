@@ -24,10 +24,9 @@ const searchItemsWorkerInterval = time.Second
 // the row. An idle tick costs one short transaction that takes the queue's empty head.
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// batch that writes search_items takes, the fill's batches too (store's lockSearchItemsQuery), so
-// two processes' workers and the fill write the table one batch at a time, and each batch reads
-// the live tables only once it holds the lock. A post's delete writes the post's row besides, in
-// its own transaction and under no lock (store.QueueSearchItemWrite).
+// writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
+// processes' workers and the fill write the table one batch at a time, and each batch reads the
+// live tables only once it holds the lock.
 //
 // A batch that fails is logged and its queue rows stay for the next tick, since they go only with
 // the batch's commit; ctx ending is how the loop stops and is no failure.

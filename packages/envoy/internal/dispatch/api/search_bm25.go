@@ -121,6 +121,48 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
      and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
+// searchBM25PostStands keeps out the search_items row of a comment or a message a delete has
+// marked, for each of the two kinds kinds asks for (kinds is the set left out): the deleted_at of
+// the post's own row, read by its primary key, must be null. A delete clears the post's body and
+// stamps deleted_at in its own transaction and leaves the post's search_items row to the search
+// items worker, which rewrites it a tick after the delete commits, and the row stands after that
+// with the cleared body's empty vector. No search of the present answers or counts a deleted post
+// once its delete commits, as a search at a cut answers none (searchAsOfBoundedPosts):
+//
+//   - the count tests each row it counts, since a row the worker has not rewritten matches what
+//     the post matched, and an empty vector meets every query of conditions alone;
+//   - the newest items of a query of conditions alone (searchBM25NewestSQL) test each row they
+//     read, for that empty vector, so a deleted post takes no place in its kind's depth;
+//   - the lists of a query with words take no probe, since a row the worker has rewritten holds
+//     no word to match: a row it has not, in the tick after the delete, is a candidate the
+//     comment and message arms join to the post's row and drop (searchBM25Legs), and the probe
+//     inside a ranked scan read a heap row for each candidate it passed, 6 to 27% of a read of
+//     `spec` on production's shape.
+//
+// The probe reads the post's row through the table's primary key. The index of deleted posts
+// (comments_deleted, messages_deleted), which the read at a cut probes, holds no heap fetch, but a
+// probe naming `deleted_at is not null` let the planner read that partial index whole instead of
+// by the id on a database holding few deleted posts
+// (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex), and a read of the whole index for
+// each row grows with every post ever deleted. The probe is guarded by the row's kind, so a row of
+// another kind reads no post table, and it reads the post's id from the row's as a comment's and a
+// message's id is written there, a uuid's canonical spelling (store.CanonicalUUID).
+func searchBM25PostStands(kinds searchKinds) string {
+	var stands string
+	for _, post := range [...]struct {
+		kind  int
+		table string
+	}{{searchCommentKind, "comments"}, {searchMessageKind, "messages"}} {
+		if kinds&(1<<post.kind) != 0 {
+			continue
+		}
+		stands += `
+     and (s.kind <> ` + store.QuoteLiteral(searchIndexedKinds[post.kind]) + ` or (select post.deleted_at from ` + post.table + ` post
+            where post.id = ` + store.CanonicalUUID("s.id") + `) is null)`
+	}
+	return stands
+}
+
 // searchBM25KindFilter keeps the rows of the kinds a search asks for, and nothing where it asks
 // for every kind. kinds is the set the search leaves out (parseSearchKinds).
 func searchBM25KindFilter(kinds searchKinds) string {
@@ -233,10 +275,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // searchBM25NewestSQL is the body list of a query of conditions alone (searchBM25ReadSQL): for
 // each kind the search asks for (kinds is the set it leaves out), that kind's newest
 // contracts.SearchKindDepth items that meet the conditions and every narrowing of filters, newest
-// first and then by id, each kind one subquery of the read's union. Each reads
-// search_items_kind_written_at (store's searchIndexes), whose order within a kind is that order,
-// and stops at its limit, so the conditions and the reader's visibility are tested on the items
-// the index answers until the kind's depth is met, not on every item that meets the conditions.
+// first and then by id, each kind one subquery of the read's union, none of them a post a delete
+// has marked (searchBM25PostStands). Each reads search_items_kind_written_at (store's
+// searchIndexes), whose order within a kind is that order, and stops at its limit, so the
+// conditions and the reader's visibility are tested on the items the index answers until the
+// kind's depth is met, not on every item that meets the conditions.
 func searchBM25NewestSQL(kinds searchKinds, filters string) string {
 	var reads []string
 	for index, kind := range searchIndexedKinds {
@@ -245,9 +288,10 @@ func searchBM25NewestSQL(kinds searchKinds, filters string) string {
 		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s, s.kind, s.id, s.written_at, null::float8, null::float8
    from search_items s
-  where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
+  where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s%[5]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth))
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth,
+			searchBM25PostStands(searchNoKind&^(1<<index))))
 	}
 	return strings.Join(reads, "\nunion all\n")
 }
@@ -272,7 +316,9 @@ func searchBM25Top(p searchBM25Params) string {
 // title), and the issue arm's second branch is the issues the query names by key, as
 // buildSearchKeywordLegs' is, which lead the page whatever their score (q.own_keys,
 // searchOwnKeyLead), at their place in the body list. A candidate whose item is gone, which the
-// search items worker has not removed yet, joins no row and drops out.
+// search items worker has not removed yet, joins no row and drops out, and so does a comment or a
+// message a delete has marked, whose row the worker has not yet rewritten from the cleared body
+// (searchBM25PostStands says why the lists' scans keep such a candidate).
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -312,7 +358,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
-   where b.kind = 'comment'`
+   where b.kind = 'comment' and c.deleted_at is null`
 	ask := `
   select 'ask' as kind, b.list, k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
@@ -333,7 +379,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from keyword_top b
     join messages m on m.id = ` + store.CastableUUID("b.id") + `
     join issues i on i.key = m.issue_key
-   where b.kind = 'message'`
+   where b.kind = 'message' and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
@@ -396,7 +442,7 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
 	count := `(select count(*) from (select 1 from search_items s
-   where ` + matches + searchBM25Filters(projects, kinds, p) + `
+   where ` + matches + searchBM25Filters(projects, kinds, p) + searchBM25PostStands(kinds) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
