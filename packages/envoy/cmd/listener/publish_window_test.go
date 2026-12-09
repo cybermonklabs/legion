@@ -195,7 +195,7 @@ type forwardGate struct {
 func (rig *senderLimitRig) gateForwards(answer func() (bus.StoredAck, error)) *forwardGate {
 	gate := &forwardGate{calls: make(chan struct{}, 1024)}
 	delivery := *rig.deps.delivery
-	delivery.forwardRole = func(string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(string, contracts.Envelope, string, time.Duration, bus.Keep) (func() (bus.StoredAck, error), error) {
 		gate.made.Add(1)
 		select {
 		case gate.calls <- struct{}{}:

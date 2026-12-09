@@ -61,7 +61,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 		{graphstore.KindPerson, brokerTestPerson},
 		{graphstore.KindSession, brokerTestSession},
 	} {
-		if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, absent.kind, absent.id); err != nil || held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, absent.kind, absent.id); err != nil || held {
 			t.Fatalf("the store already holds %s %s: %t (err %v), so two new nodes are not what this races",
 				absent.kind, absent.id, held, err)
 		}

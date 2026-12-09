@@ -47,7 +47,7 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 	published := map[string][]string{}
 	var settled atomic.Int32
 	cfg := harness.config
-	cfg.forwardRole = func(subject string, item contracts.Envelope, _ string, _ time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, _ string, _ time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		published[subject] = append(published[subject], item.EventID)
 		mu.Unlock()
@@ -513,11 +513,11 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	releaseForward := func() { releaseOnce.Do(func() { close(released) }) }
 	cfg := harness.config
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if subject == contracts.LegacyAgentSubject(otherID) {
 			startOnce.Do(func() { close(started); <-released })
 		}
-		return forward(subject, item, msgID, timeout)
+		return forward(subject, item, msgID, timeout, keep)
 	}
 	cfg = wireTestRoleForwarder(t, cfg)
 	t.Cleanup(func() { releaseForward(); cfg.roleForwards.settled(t) })

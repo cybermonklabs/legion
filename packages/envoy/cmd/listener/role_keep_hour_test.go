@@ -117,10 +117,15 @@ type hourListener struct {
 
 func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigOn(t, testnats.URL(t))
+}
+
+func newHourRigOn(t *testing.T, uri string) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		// Stream resets and restores must not race a keeper's metadata repair.
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepClock(clocktest.Held())), session.WithSessionClock(rig.sessionClock.Now))
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, uri, bus.WithKeepClock(clocktest.Held())), session.WithSessionClock(rig.sessionClock.Now))
 		holdHarnessDeliveryBounds(t, &harness)
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
@@ -156,11 +161,17 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 
 // hourSweepClock keeps the configuration's existing held bounds, while the simultaneous-sweep
 // driver advances only Sleep pauses. A lane-head read and a busy-lane pause are both one minute;
-// putting their timers on one fake lets endedOrPaused mistake the read for the pause.
+// putting their timers on one fake lets endedOrPaused mistake the read for the pause. Now reads
+// the pause fake too: a handover schedules each lane's next walk as Now plus its pause and sleeps
+// until then (handOverKeptLanes), so its Now and its Sleep must be one clock, or the sleep it arms
+// is a moment short of the pause and the walk it waits for is never due after the fake's move.
+// The held clock keeps every timer, so a read's deadline still never ends.
 type hourSweepClock struct {
 	clock.Clock
 	pauses *clocktest.Fake
 }
+
+func (c hourSweepClock) Now() time.Time { return c.pauses.Now() }
 
 func (c hourSweepClock) Sleep(ctx context.Context, d time.Duration) error {
 	return c.pauses.Sleep(ctx, d)
@@ -1314,8 +1325,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		// A copy of a publish under source dispatch that names a source session, as a listener
 		// before the publish route refused that source stored one: the route answers such a
-		// publish 400 naming source now (publisherSourceRefusal). It is the listener's copy, under
-		// a key the route minted, and no copy of Dispatch's delivery of a post.
+		// publish 400 naming source now (publisherSourceRefusal), unless it is Dispatch's role
+		// publish with a keep time (keep_for); Dispatch's delivery of a post names no source
+		// session (refuseDispatchPost). It is the listener's copy, under a key the route minted,
+		// and no copy of Dispatch's delivery of a post.
 		item := listenerCopy(role, sender, "a publish that names source dispatch")
 		item.Source = "dispatch"
 		held := rig.keep(role, item)

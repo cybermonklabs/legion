@@ -659,13 +659,14 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // handover's resolution, a keep and a forward are answered by the bus and the code under test,
 // however long a loaded machine takes over them, and never by one of those bounds that machine
 // outlasted: each product timer a row depends on reads the row's clock. Lane-head and wake-read
-// bounds use it too. Only a kept-lane walk's lifetime (roleKeepDrainWindow) stays on the machine's
-// clock, as its server-stamped claim's hold does (its doc says why). The session relays' own bounds - a
-// frame's receipt wait (relayReceiptWait), the budget of each consumer call
-// (sessionConsumerCallTimeout) and of each gap-mark write (repositoryGapWriteTimeout) - read the
-// relays' clock (sessionRelays.clock), which the crash, copies, deliverer and lost-lane rigs and
-// the relay bench set to a newRelayBounds. A delivery configuration takes newHeldBounds, so every
-// moment its work stamps or judges from Now is the machine's.
+// bounds use it too, as lane discovery (keptRoleLanes) does, which claims nothing. Only a kept-lane
+// walk's lifetime (roleKeepDrainWindow) stays on the machine's clock, as its server-stamped claim's
+// hold does (its doc says why). The session relays' own bounds - a frame's receipt wait
+// (relayReceiptWait), the budget of each consumer call (sessionConsumerCallTimeout) and of each
+// gap-mark write (repositoryGapWriteTimeout) - read the relays' clock (sessionRelays.clock), which
+// the crash, copies, deliverer and lost-lane rigs and the relay bench set to a newRelayBounds. A
+// delivery configuration takes newHeldBounds, so every moment its work stamps or judges from Now is
+// the machine's.
 //
 // Its pauses (Sleep) and its timers (After, NewTimer, AfterFunc) are clock.Real's. A pause of
 // the configuration's work delays a row and never decides it: a publish's wait while the stream

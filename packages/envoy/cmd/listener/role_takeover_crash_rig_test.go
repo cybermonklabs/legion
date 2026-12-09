@@ -183,11 +183,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout)
+		wait, err := forward(subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -274,13 +274,13 @@ func (rig *crashRig) anchorIssueTimes(cfg *listenerDeliveryHandlerConfig, now fu
 		return at.(int64)
 	}
 	forward, keep := cfg.forwardRole, cfg.keepPublish
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keepFor bus.Keep) (func() (bus.StoredAck, error), error) {
 		item.IssuedAt = issuedAt(item.EventID)
-		return forward(subject, item, msgID, timeout)
+		return forward(subject, item, msgID, timeout, keepFor)
 	}
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor bus.Keep) (bus.StoredAck, error) {
 		item.IssuedAt = issuedAt(item.EventID)
-		return keep(ctx, subject, item, msgID)
+		return keep(ctx, subject, item, msgID, keepFor)
 	}
 }
 
