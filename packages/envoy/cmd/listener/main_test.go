@@ -4334,61 +4334,167 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 
 func TestHealthzConsumerLag(t *testing.T) {
 	t.Parallel()
-	const consumer = "listener-healthz-consumer-lag"
-	client := setupTestNATS(t)
-	delivered := make(chan *natsgo.Msg, 1)
-	get := setupUnboundDurableFixture(t, client, consumer, func(msg *natsgo.Msg) {
-		delivered <- msg
-	})
+	natsURI := testnats.URL(t)
+	conn := testnats.Connect(t, natsURI)
+	defer conn.Close()
+
+	// Create a bus client
+	client, err := bus.ConnectOwningStream([]string{natsURI})
+	if err != nil {
+		t.Fatalf("failed to create bus client: %v", err)
+	}
+	defer bustest.Close(t, client)
+
+	// Create a consumer
+	consumerName := "listener-test-machine"
+	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
+	_, err = client.Subscribe(
+		"",
+		func(msg *natsgo.Msg) { _ = msg.Ack() },
+		natsgo.BindStream(bus.Stream),
+		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
+		natsgo.Durable(consumerName),
+		natsgo.AckExplicit(),
+		natsgo.ManualAck(),
+	)
+	if err != nil {
+		t.Fatalf("failed to create subscription: %v", err)
+	}
+	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
+
+	// Get consumer info to verify it exists and has the expected fields
+	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
+	if err != nil {
+		t.Fatalf("failed to get consumer info: %v", err)
+	}
+
+	// Verify consumer info has the fields we need for /healthz
+	if consumerInfo == nil {
+		t.Fatal("expected consumer info, got nil")
+	}
+
+	// Keep the original client's single subscription slot intact; the route has its own client
+	// and durable on the same account.
+	routeClient, err := bus.ConnectOwningStream([]string{natsURI})
+	if err != nil {
+		t.Fatalf("failed to create the route's bus client: %v", err)
+	}
+	// Registered before openHealthzDeps, so the cleanups it registers (the session and interest
+	// watchers' stops, then the subscription's) run before this close.
+	t.Cleanup(func() { bustest.Close(t, routeClient) })
+	const routeConsumer = "listener-healthz-consumer-lag"
+	// The durable callback returns without blocking or acknowledging.
+	deps := openHealthzDeps(t, routeClient, routeConsumer, func(*natsgo.Msg) {})
+	var state atomic.Pointer[listenerDeps]
+	state.Store(deps)
+	// Reuse one handler so a closure-local cached answer cannot hide behind a new handler.
+	handler := healthzHandler(&state, nil)
+
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()
-
-	info, err := client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
+	routeInfo, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("read the durable: %v", err)
+		t.Fatalf("read the route's durable: %v", err)
 	}
-	config := info.Config
-	// No acknowledgement or redelivery may change the counters while /healthz reads them.
+	if routeInfo == nil {
+		t.Fatal("the read of the route's durable answered no info")
+	}
+	if routeInfo.Config.MaxAckPending != 256 {
+		t.Fatalf("the route's durable has MaxAckPending %d, want the listener's 256, which the counts below rest on", routeInfo.Config.MaxAckPending)
+	}
+	// Preserve the complete policy, extending only AckWait.
+	config := routeInfo.Config
 	config.AckWait = testwait.Remaining(t, 0)
 	if _, err := client.JS().UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
-		t.Fatalf("keep the delivery unacknowledged until the test binary's deadline: %v", err)
-	}
-	if _, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", []byte(`{}`), natsgo.Context(ctx)); err != nil {
-		t.Fatalf("publish the message: %v", err)
-	}
-	testwait.Receive(t, "the durable to deliver the message without acknowledging it", delivered)
-
-	info, err = client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatalf("read the durable after delivery: %v", err)
-	}
-	if info.NumPending != 0 || info.NumAckPending != 1 {
-		t.Fatalf("the durable has %d pending and %d awaiting acknowledgement, want 0 and 1", info.NumPending, info.NumAckPending)
+		t.Fatalf("extend the route durable's ack wait past the test binary's deadline: %v", err)
 	}
 
-	code, body := get()
-	if code != http.StatusOK || body["status"] != "healthy" {
-		t.Fatalf("/healthz = %d %v, want 200 healthy", code, body)
-	}
-	for _, field := range []struct {
-		name string
-		want float64
+	// This durable receives no acknowledgements. Its AckWait starts on each delivery
+	// after the update above and expires beyond the binary deadline, so neither
+	// acknowledgements nor redeliveries move its counters during these observations.
+	published := 0
+	for _, observation := range []struct {
+		name       string
+		publish    int
+		breakView  bool
+		status     string
+		report     string
+		ackPending int
+		pending    uint64
 	}{
-		{"num_pending", float64(info.NumPending)},
-		{"num_ack_pending", float64(info.NumAckPending)},
+		{"below MaxAckPending", 5, false, "healthy", "", 5, 0},
+		{"at MaxAckPending with messages left to deliver", 254, false, "healthy", "", 256, 3},
+		{"degraded at MaxAckPending", 0, true, "degraded", "role claim view unavailable", 256, 3},
 	} {
-		value, present := body[field.name]
-		if !present {
-			t.Errorf("/healthz has no %s: %v", field.name, body)
-			continue
+		for range observation.publish {
+			published++
+			ack, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", fmt.Appendf(nil, `{"n":%d}`, published),
+				natsgo.MsgId(fmt.Sprintf("%s-%d", routeConsumer, published)), natsgo.Context(ctx))
+			if err != nil {
+				t.Fatalf("%s: publish message %d: %v", observation.name, published, err)
+			}
+			if ack == nil || ack.Duplicate {
+				t.Fatalf("%s: the stream answered message %d with %+v, want it stored as a new message", observation.name, published, ack)
+			}
 		}
-		got, ok := value.(float64)
-		if !ok {
-			t.Errorf("/healthz %s = %v (%T), want a JSON number", field.name, value, value)
-			continue
+		want := fmt.Sprintf("%d awaiting acknowledgement and %d pending", observation.ackPending, observation.pending)
+		before := testwait.Until(t, observation.name+": the route's durable to hold "+want, func() (*natsgo.ConsumerInfo, bool) {
+			info, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+			if err != nil {
+				t.Fatalf("%s: read the route's durable before /healthz: %v", observation.name, err)
+			}
+			if info == nil {
+				t.Fatalf("%s: the read of the route's durable before /healthz answered no info", observation.name)
+			}
+			return info, info.NumAckPending == observation.ackPending && info.NumPending == observation.pending
+		})
+		if observation.breakView {
+			breakRoleClaimView(t, deps.registry)
 		}
-		if got != field.want {
-			t.Errorf("/healthz %s = %v, want %v from the durable", field.name, got, field.want)
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: /healthz answered %d %q, not a JSON object: %v", observation.name, recorder.Code, recorder.Body.String(), err)
+		}
+		if recorder.Code != http.StatusOK || body["status"] != observation.status {
+			t.Fatalf("%s: /healthz = %d %v, want 200 %s", observation.name, recorder.Code, body, observation.status)
+		}
+		if reported := fmt.Sprint(body["error"]); observation.report != "" && !strings.Contains(reported, observation.report) {
+			t.Errorf("%s: /healthz reported %q, want it naming %q", observation.name, reported, observation.report)
+		}
+		for _, field := range []struct {
+			name string
+			want float64
+		}{
+			{"num_ack_pending", float64(before.NumAckPending)},
+			{"num_pending", float64(before.NumPending)},
+		} {
+			value, present := body[field.name]
+			if !present {
+				t.Errorf("%s: /healthz has no %s: %v", observation.name, field.name, body)
+				continue
+			}
+			got, ok := value.(float64)
+			if !ok {
+				t.Errorf("%s: /healthz %s = %v (%T), want a JSON number", observation.name, field.name, value, value)
+				continue
+			}
+			if got != field.want {
+				t.Errorf("%s: /healthz %s = %v, want %v, the durable's count", observation.name, field.name, got, field.want)
+			}
+		}
+
+		after, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("%s: read the route's durable after /healthz: %v", observation.name, err)
+		}
+		if after == nil {
+			t.Fatalf("%s: the read of the route's durable after /healthz answered no info", observation.name)
+		}
+		if after.NumAckPending != observation.ackPending || after.NumPending != observation.pending {
+			t.Fatalf("%s: after /healthz the route's durable holds %d awaiting acknowledgement and %d pending, want %s", observation.name, after.NumAckPending, after.NumPending, want)
 		}
 	}
 }
