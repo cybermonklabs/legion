@@ -63,6 +63,7 @@ go_test(
         "client_test.go",
         "contract_test.go",
         "live_guard_test.go",
+        "live_test.go",
         "long_outage_test.go",
         "op_test.go",
         "outage_test.go",
@@ -85,28 +86,25 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
+        "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/buildversion",
-            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/buildversion",
-            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/buildversion",
-            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/buildversion",
-            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
         ],
         "@rules_go//go/platform:windows": [
             "//packages/envoy/internal/buildversion",
-            "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
         ],
         "//conditions:default": [],
     }),
