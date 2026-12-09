@@ -8,8 +8,12 @@ name: CI job envoy-infra-go
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
+# them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it
@@ -48,6 +52,7 @@ env:
 
 jobs:
   envoy-infra-go:
+    name: envoy-infra-go-share
     if: inputs.job == 'envoy-infra-go'
     runs-on: ubuntu-24.04-arm
     # The limit the job ran under while it also held envoy-infra-build's steps: the worst job
@@ -63,6 +68,12 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      BAZEL_UNIT: envoy-infra-go/envoy-infra-go
+      BAZEL_TARGETS: >-
+        //packages/envoy/infra/core:core_test
+        //packages/envoy/infra/seed:seed_test
+        //packages/envoy/infra/gcp:gcp_test
+        //.github/ci/jobs:envoy-infra-go_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,19 +85,18 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
       # runner's architecture, the Go version and the hash of the files that choose the module
       # versions, so a run whose module files main has already filled restores an entry built from
-      # the same versions. That fill builds the natslive binaries of the three packages below.
+      # the same versions. The live step below is a Bazel run, whose test binaries Bazel's caches
+      # hold; the host go its tests run reads this entry.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
       - name: Pull the NATS and Postgres test container images
         uses: ./.github/actions/pull-test-images
@@ -95,18 +105,28 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
-      - name: Live tests of envoy-infra against nats-server (natslive)
-        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
-        run: scripts/natslive.sh ./core ./seed ./gcp
-        working-directory: packages/envoy/infra
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: envoy-infra-go
+          export-go-env: 'true'
+      # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
+      # under -race, so the filter comes from go-tagged-tests.sh at run time.
+      - name: List the natslive-tagged tests to run
+        id: tagged-tests
+        run: |
+          f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/core)
+          f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
+          f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
+          echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
+      - name: Live tests of envoy-infra against nats-server (natslive)
+        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-infra-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy-infra-go
+          flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -116,6 +136,7 @@ jobs:
           job-status: ${{ job.status }}
 
   envoy-infra-build:
+    name: envoy-infra-build-share
     if: inputs.job == 'envoy-infra-build'
     runs-on: ubuntu-24.04-arm
     # The limit the two halves ran under as one job, whose derivation envoy-infra-go's comment
@@ -126,6 +147,13 @@ jobs:
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: envoy-infra-build/envoy-infra-build
+      BAZEL_TARGETS: >-
+        //packages/envoy/infra/...
+        -//packages/envoy/infra/internal/textcheck:all
+        -//packages/envoy/infra/scripts:all
+        -//packages/envoy/infra/host/heldportwrapper:heldport_image
+        //.github/ci/jobs:envoy-infra-build_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,71 +165,44 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
-      # envoy-infra job fills it with both vets and this job's race unit step.
+      # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
+      # The race tests are a Bazel run, whose objects Bazel's caches hold.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-infra-build
+          export-go-env: 'true'
+      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
       - name: Check Go formatting
         run: |
-          unformatted=$(gofmt -l .)
+          unformatted=$(gofmt -l packages/envoy/infra)
           if [ -n "$unformatted" ]; then
             echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
             echo "$unformatted"
             exit 1
           fi
-        working-directory: packages/envoy/infra
-      - name: Vet envoy-infra, its live-test tags included
-        run: go vet -tags pulumilive,natslive ./...
-        working-directory: packages/envoy/infra
-      # The same vet as macOS compiles the module: its commands ship for darwin
-      # (.github/envoy-infra-targets.json), and a file with no build constraint that uses a symbol
-      # only a `//go:build linux` file defines compiles on this runner and nowhere else. The vet
-      # runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
-      # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
-      # One darwin architecture is enough: no file of the module tells amd64 from arm64 on darwin.
-      - name: Vet envoy-infra for darwin, its live-test tags included
-        run: |
-          flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-        working-directory: packages/envoy/infra
-      # Every package of the module except internal/textcheck, whose tests are the text-check
-      # job's: a change to only what they read must not start this job, and they must not run
-      # twice. scripts/race-unit.sh lists the packages, drops that one and runs go test -count=1
-      # -race over the rest; ci-caches.yaml's envoy-infra fill runs the same script's compile mode,
-      # so the race objects the cache holds are the ones this step links, and neither caller can
-      # name another package or flag than the other. .github/scripts/ci_job_reads.py pins this
-      # step's run: and the script's pattern, which it builds from the package name the text-check
-      # job's own steps are built from. The vet step above still compiles the text checks, which
-      # keeps them compiling as the module changes.
-      # Under the race detector: the gate's tests drive an httptest server from a child process,
-      # whose handler shares state with the test, and two of them raced that way unseen while this
-      # step ran without it. With the fill's entry the step took 50 s (run 44565671151); with none,
-      # 234 s (run 44563221379), against 28 to 34 s for the plain step.
-      # These are the untagged tests of core, seed and gcp that envoy-infra-go's live step leaves
-      # out by its -run, so the TAG_RUNS entry of .github/ci-gates/envoy-infra-go.py holds this
-      # job's filter to every file that step reads.
-      - name: Unit test envoy-infra
-        run: scripts/race-unit.sh run
-        working-directory: packages/envoy/infra
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      # Runs the reached envoy-infra unit tests under the race detector and its two vet targets
+      # (//packages/envoy/infra:go_vet_live and :go_vet_darwin), which their exclusive tag runs
+      # one at a time after the race build: beside it, the runner stopped
+      # (packages/envoy/infra/BUILD.bazel says why). internal/textcheck belongs to text-checks,
+      # scripts to envoy-go-checks, and heldport_image to envoy-smoke.
+      - name: Vet and race-test envoy-infra
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: envoy-infra-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy-infra-build
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=1800
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
