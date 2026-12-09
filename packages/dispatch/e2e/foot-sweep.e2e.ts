@@ -612,10 +612,12 @@ test("the floats leave the foot of the issue page clear in every combination at 
 
 // The new issue page, in its frame, which `withIssuePage` turns on for alice as every row of
 // `e2e/issue-page-*.e2e.ts` does: the same issue, its words and its questions, read in the frame.
-// The document scrolls the frame's column (`IssueOutlinePage.tsx`), which takes end room for the
-// floats, so each reading with a float shown is followed by one of the frame's icon rail, its
-// Contents pane and every element stuck in `main` at the end of the scroll
-// (`expectStuckInPlace`): the room must carry none of them off its place.
+// The frame's column carries `data-document-scroll` at every width, and the row that holds it
+// carries it too at 760 px and below, where the sidebar and the page's own foot stand after the
+// column (`IssueOutlinePage.tsx`), which take end room for the floats, so each reading with a
+// float shown is followed by one of the frame's icon rail, its Contents pane and every element
+// stuck in `main` at the end of the scroll (`expectStuckInPlace`): the room must carry none of
+// them off its place.
 // SLOW(>=2s): twelve questions seeded one at a time, and four combinations of the floats at seven
 // sizes, each a settled reading at the end of every scroller, and the stuck elements' places.
 test("the floats leave the foot of the new issue page's frame clear in every combination at seven sizes @foot", async ({

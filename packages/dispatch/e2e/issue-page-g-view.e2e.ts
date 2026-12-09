@@ -248,10 +248,16 @@ test("no cut moves the words at the middle of the view after a long jump or a la
       );
 
       await openTallRows(page, seeded, size, at);
-      // At the foot the last row is in view, which decision 261 keeps whole, so the foot's batch
-      // is waited out on the row lying wholly above the view, which it cuts.
+      // The jump to the foot puts the issue column's bottom at the view's bottom: the outline's
+      // end with the box under it, which is the document's foot at the desktop width, while at
+      // 760 px and below the sidebar and the page's own foot stand after the column. There the
+      // last row is in view, which decision 261 keeps whole, so the foot's batch is waited out on
+      // the row lying wholly above the view, which it cuts.
       const above = await page.evaluate((rows) => {
-        window.scrollTo(0, document.documentElement.scrollHeight);
+        const column = document.querySelector('[data-testid="issue-column"]');
+        if (column === null) throw new Error("the page draws no issue column");
+        const { bottom } = column.getBoundingClientRect();
+        window.scrollTo(0, window.scrollY + bottom - window.innerHeight);
         return (
           [...rows]
             .reverse()
