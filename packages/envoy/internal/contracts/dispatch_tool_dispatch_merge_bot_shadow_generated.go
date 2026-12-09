@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_merge_bot_shadow = dispatchToolEntry{
-	next: &tool_dispatch_results,
+	next: &tool_dispatch_merge_bot_staging,
 	tool: DispatchTool{
 		Name:        "dispatch_merge_bot_shadow",
 		Description: "Print the merge bot's print-only day of a repository beside GitHub's merge-group runs (GET /api/v2/merge-bot/shadow). Each recorded group shows its ordered members, their ranks and the fixed maximum size N for that pass from DISPATCH_MERGE_BOT_GROUP_SIZES. Each omitted pull request has a reason code. Merge-group runs appear oldest first, with their conclusions, members, each member's outcome and the bot's group beside them. Membership is unknown when no queue read holds the merge group. Each failed run's cause comes from the recorded cause for that run, attempt and merge-group commit, not from member outcomes. Missing or unknown causes stay unknown. The comparison gives a bot verdict only when the proposed group exactly matches the run's ordered members and heads. Otherwise its verdict is not_tested. The report ends with any CI runs the bot started and each reason the day fails as a print-only day. These reasons are no group, no run, no known membership, a CI run the bot started, or a day not over. With no such reason, it says the day stands. --json prints the complete wire answer.",

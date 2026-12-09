@@ -45,6 +45,7 @@ import {
   searchCommand,
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
+import { mergeBotStagingCommand } from "./merge-bot-staging";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -208,6 +209,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploy: acting(deployCommand),
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: acting(mergeBotShadowCommand),
+  dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
   // `content` is the text `dispatch artifact` stores as a Markdown document, and `path` names the
   // file it uploads, which it stores as one when the file is Markdown.
   dispatch_artifact: {

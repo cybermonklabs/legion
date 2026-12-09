@@ -40,6 +40,14 @@ func (s *finalReviewStore) DayStagings(ctx context.Context, repo string, day tim
 	return nil, errors.ErrUnsupported
 }
 
+func (s *finalReviewStore) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]TreeCheck, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s *finalReviewStore) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]StagingLeftTold, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (s *finalReviewStore) StartStaging(ctx context.Context, staging Staging) (bool, error) {
 	return false, errors.ErrUnsupported
 }

@@ -26,7 +26,8 @@
         "waits_for_layer",
         "waits_for_cap",
         "not_judged",
-        "fact_not_read"
+        "fact_not_read",
+        "left_staging"
       ],
       "type": "string"
     }

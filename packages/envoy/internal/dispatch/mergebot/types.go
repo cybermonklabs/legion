@@ -224,6 +224,10 @@ type Store interface {
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// DayStagings answers the stagings that started on that UTC day, oldest first.
 	DayStagings(ctx context.Context, repo string, day time.Time) ([]Staging, error)
+	// DayTreeChecks answers checks intended on the UTC day, including unfinished checks.
+	DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]TreeCheck, error)
+	// DayStagingLeft answers departures of the day's stagings with their tell state.
+	DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]StagingLeftTold, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
@@ -315,6 +319,14 @@ type StagingLeft struct {
 	Reason   string
 	Run      int64  // zero for a conflict
 	Test     string // failed target, cancelled works or conflicting files
+}
+
+// StagingLeftTold is a departure with its persisted report state. A tell can have
+// no comment when the pull request has no Dispatch issue.
+type StagingLeftTold struct {
+	StagingLeft
+	Told      bool
+	CommentID string
 }
 
 // ExecutedTarget is a test target's status and spawns in an executed-target file.

@@ -37,7 +37,7 @@ type mergeBotShadowReads interface {
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
 
 // mergeBotStagingBranches is the prefix of the bot's staging branches,
-// automation/merge-bot/<group>: a CI run on one of them is a run the bot started.
+// automation/merge-bot/<group>/<n>: a CI run on one of them is a run the bot started.
 const mergeBotStagingBranches = "automation/merge-bot/"
 
 // mergeBotShadowTail is how long past the day's end the report reads the records of the day's
@@ -56,6 +56,7 @@ const (
 	shadowDayNotOver         = "day_not_over"
 	shadowGroupsNotTested    = "groups_not_tested"
 	shadowNoKnownCause       = "no_known_cause"
+	shadowStageDay           = "stage_day"
 )
 
 // mergeBotRunV2 is one GitHub Actions run of mergeBotShadowWorkflow: its id and attempt, the
@@ -123,7 +124,7 @@ type mergeBotShadowDifferenceV2 struct {
 // mergeBotShadowFailureV2 is one reason the day cannot establish the print-only comparison.
 // Records with no members, no tested proposal and no known failed cause are not evidence.
 type mergeBotShadowFailureV2 struct {
-	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,groups_not_tested,no_known_cause"`
+	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,groups_not_tested,no_known_cause,stage_day"`
 	Detail string `json:"detail"`
 }
 
@@ -418,6 +419,12 @@ func shadowFailures(repo string, day, through, now time.Time, groups []mergeBotG
 	}
 	if !nonempty {
 		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
+	}
+	if slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool {
+		return group.Mode == mergebot.ModeStage || group.Mode == mergebot.ModeLand
+	}) {
+		failures = append(failures, mergeBotShadowFailureV2{shadowStageDay,
+			fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
 	}
 	switch {
 	case len(runs) == 0:
