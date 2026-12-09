@@ -771,7 +771,7 @@ type Recorder struct {
 	waiting func()
 }
 
-// NewRecorder starts a Recorder on a loopback address of its own, closed when the test ends.
+// NewRecorder starts a Recorder on a port the kernel chooses, at the loopback address testport.ListenLoopback picks (one of 127.0.0.0/8 other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), closed when the test ends.
 func NewRecorder(t testing.TB) *Recorder {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
