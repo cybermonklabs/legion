@@ -52,6 +52,33 @@ func HeldLimit(bytes int64) Option {
 	}
 }
 
+// DeliveriesLimit is the delivery stream's byte limit, so a test can fill it to its bytes.
+func DeliveriesLimit(bytes int64) Option {
+	return func(store *stores.Store) {
+		if store.Stream != nil && store.Stream.Name == natsgrant.IntakeDeliveriesStream {
+			store.Stream.MaxBytes = bytes
+		}
+	}
+}
+
+// DeliveriesMessages is the delivery stream's message limit, so a test can fill it to its count.
+func DeliveriesMessages(n int64) Option {
+	return func(store *stores.Store) {
+		if store.Stream != nil && store.Stream.Name == natsgrant.IntakeDeliveriesStream {
+			store.Stream.MaxMsgs = n
+		}
+	}
+}
+
+// BodiesLimit is the body store's byte limit, so a test can fill it.
+func BodiesLimit(bytes int64) Option {
+	return func(store *stores.Store) {
+		if store.Object != nil && store.Object.Bucket == natsgrant.IntakeBodiesBucket {
+			store.Object.MaxBytes = bytes
+		}
+	}
+}
+
 // Unacknowledged is route's durable's bound of unacknowledged deliveries, so a test can fill it.
 func Unacknowledged(route delivery.Route, n int) Option {
 	return func(store *stores.Store) {
@@ -88,7 +115,7 @@ func withinTheTestServer(store *stores.Store) {
 
 // MakeStores makes each store stores.Declared names on conn, with one copy, as the test's
 // one-server NATS holds, and each byte limit within the test server (testBytes), as
-// dispatch://INFRA-7052's provisioning makes them, each changed by options after: a stream and its
+// the hub's topology provisioning makes them, each changed by options after: a stream and its
 // durables, a key-value bucket, an object store.
 func MakeStores(t testing.TB, conn *natsgo.Conn, options ...Option) {
 	t.Helper()
