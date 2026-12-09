@@ -268,8 +268,13 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if len(credential) < 2 {
 		t.Fatalf("GitHub was reached with %q, want at least the first fill's read of GitHub's HEAD and its fetch", credential)
 	}
+	// Each record is the token file's path, a space, and what it held: the path may hold a space.
 	for _, line := range credential {
-		if tokenFile, held, _ := strings.Cut(line, " "); held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
+		tokenFile, held := line, ""
+		if i := strings.LastIndexByte(line, ' '); i >= 0 {
+			tokenFile, held = line[:i], line[i+1:]
+		}
+		if held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}

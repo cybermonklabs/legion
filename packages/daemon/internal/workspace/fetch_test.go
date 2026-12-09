@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -987,7 +988,8 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	t.Setenv("GIT_CONFIG_SYSTEM", config)
-	t.Setenv("GIT_CONFIG_PARAMETERS", "'init.templatedir'='"+template+"'")
+	// git reads GIT_CONFIG_PARAMETERS with the shell's single-quote rules.
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'init.templatedir'="+shellprefix.Literal(template))
 	req := fetchRequest(t)
 	// The clock stands still, so the fetch is given the whole bound it shares with the read before.
 	req.Clock = newTestClock()
@@ -1206,12 +1208,12 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 	t.Parallel()
 	for name, plant := range map[string]func(t *testing.T, cache, marker string) (kept string){
 		"a hook": func(t *testing.T, cache, marker string) string {
-			writeExecutable(t, filepath.Join(cache, "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+marker+"\n")
+			writeExecutable(t, filepath.Join(cache, "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
 			return ""
 		},
 		"core.hooksPath": func(t *testing.T, cache, marker string) string {
 			hooks := t.TempDir()
-			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+marker+"\n")
+			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
 			runSetup(t, cache, "git", "--git-dir="+cache, "config", "core.hooksPath", hooks)
 			return hooks
 		},
@@ -1268,7 +1270,7 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 		// this form; whoever wrote the file by hand could.
 		"a hooks path on a section header's line": func(t *testing.T, cache, marker string) string {
 			hooks := filepath.Join(filepath.Dir(cache), "h")
-			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+marker+"\n")
+			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
 			appendConfig(t, cache, "[core]hooksPath="+hooks+";]\n")
 			return hooks
 		},
@@ -2758,11 +2760,11 @@ func recordPackWindows(t *testing.T, run *recordingRunner) string {
 		"      ahead=\n" +
 		"    fi\n" +
 		"  done\n" +
-		"  '" + realGit + "' \"$@\" config --show-scope --get-regexp '^(" + strings.Join(keys, "|") + ")$'\n" +
+		"  " + shellprefix.Literal(realGit) + " \"$@\" config --show-scope --get-regexp '^(" + strings.Join(keys, "|") + ")$'\n" +
 		"}\n" +
 		"reads=$(scoped \"$@\" | tr '\\t\\n' ' ;')\n" +
-		"printf '%s\\t%s\\n' \"$*\" \"$reads\" >> '" + sink + "'\n" +
-		"exec '" + realGit + "' \"$@\"\n"
+		"printf '%s\\t%s\\n' \"$*\" \"$reads\" >> " + shellprefix.Literal(sink) + "\n" +
+		"exec " + shellprefix.Literal(realGit) + " \"$@\"\n"
 	if err := execfile.Write(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
