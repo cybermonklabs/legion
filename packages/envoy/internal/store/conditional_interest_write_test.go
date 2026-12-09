@@ -65,7 +65,20 @@ func TestAnInterestWriteIsRefusedByARowStoredUnderTheRevisionItRead(t *testing.T
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg, kv := coldRegistry(t, conn)
+	// coldRegistry's registry without its role bucket: no topic this write plans or stores names
+	// a controller notice lane, so neither the plan nor the write reads a role claim
+	// (ReadLaneHolders). The plan reads the seeded row through the watcher built here, which
+	// nothing starts, and the write goes through the racing one below.
+	_, kv := rawInterestBucket(t, conn)
+	still := clocktest.New(registryClockStart)
+	reg := &Registry{now: still.Now, timers: still, index: newSubjectIndex()}
+	reg.cache = newInterestCopy(reg)
+	reg.chunks = kvchunk.NewChunks(reg.now)
+	bucket, err := bus.WrapKeyValue(conn, kv)
+	if err != nil {
+		t.Fatalf("wrap the bucket the plan reads through: %v", err)
+	}
+	reg.watcher = kvwatch.New("interest registry", bucket, interestCache{reg})
 
 	const sessionID = "ses_interest_cas"
 	const planned, won = "notifications.planned", "notifications.won"
