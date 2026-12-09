@@ -182,7 +182,7 @@ describe("ask census since #1671", () => {
     ]);
 
     expect(stderr).toBe(
-      `dispatch: ${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}\n`
+      `dispatch: warning: ${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}\n`
     );
     expect(exitCode).toBe(0);
     expect(requests).toBeGreaterThan(0);

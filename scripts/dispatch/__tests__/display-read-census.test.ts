@@ -1,4 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { cliRefusals } from "../../../packages/envoy-client/src/dispatch-cli.ts";
 import fixture from "../__fixtures__/display-read-census.json" with { type: "json" };
 import {
   CLASSES,
@@ -21,6 +25,14 @@ import {
   visibleText,
 } from "../display-read-census.ts";
 import { holdDeadlines } from "./held-deadlines.ts";
+
+const script = join(import.meta.dir, "..", "display-read-census.ts");
+const makeDirectory = temporaryDirectories("display-read-census");
+const servers: Array<{ stop: (force?: boolean) => void }> = [];
+
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop(true);
+});
 
 interface FixtureCase {
   readonly id: string;
@@ -302,6 +314,96 @@ describe("reading production", () => {
       expect(spend.requests).toBe(1);
     } finally {
       held.restore();
+    }
+  });
+});
+
+describe("the census command", () => {
+  test("fetch-only prints a checkout's unread config warning on stderr without starting either reader", async () => {
+    const root = await realpath(makeDirectory());
+    const home = join(root, "home");
+    const tmp = join(root, "tmp");
+    const chosen = join(root, "envoy.json");
+    await mkdir(home);
+    await mkdir(tmp);
+    await writeFile(chosen, "{}");
+
+    const requests: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        requests.push(`${request.method} ${url.pathname}${url.search}`);
+        if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
+        if (url.pathname !== "/api/v1/projects") {
+          return new Response("not found", { status: 404 });
+        }
+        return Response.json([]);
+      },
+    });
+    servers.push(server);
+    const isolatedEnv = {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      TMPDIR: tmp,
+      ENVOY_CONFIG_FILE: chosen,
+      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_TOKEN: "token",
+    };
+
+    for (const [name, separator] of [
+      ["plain", ""],
+      ["LF", "\n"],
+      ["CR", "\r"],
+      ["CRLF", "\r\n"],
+      ["U+2028", "\u2028"],
+      ["U+2029", "\u2029"],
+    ] as const) {
+      const directory = join(root, name);
+      const checkout = join(
+        directory,
+        `checkout${separator}dispatch: refused${separator}dispatch projects was not called: 1 problem`
+      );
+      const work = join(directory, "display-work");
+      const corpus = join(work, "corpus.jsonl");
+      const old = join(checkout, ".opencode", "envoy.json");
+      await mkdir(join(checkout, ".opencode"), { recursive: true });
+      await mkdir(work);
+      await writeFile(old, "{}");
+
+      const census = Bun.spawn(
+        ["bun", script, "--fetch-only", "--work", work, "--corpus", corpus],
+        { cwd: checkout, env: isolatedEnv, stdout: "pipe", stderr: "pipe" }
+      );
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(census.stdout).text(),
+        new Response(census.stderr).text(),
+        census.exited,
+      ]);
+
+      expect(exitCode, `${name}: ${stderr}`).toBe(0);
+      expect(stdout, name).toBe("");
+      const notice = `${old} is not read: mkdir -p ${join(checkout, ".envoy")} && mv ${old} ${join(checkout, ".envoy", "envoy.json")}`;
+      const categorized =
+        separator === "" ? notice : notice.replaceAll(separator, `${separator}dispatch: warning: `);
+      const warning = `dispatch: warning: ${categorized}\n`;
+      expect(stderr, name).toBe(
+        warning +
+          `census: 0 projects into ${corpus}\n` +
+          "projects: 0 of 0 units left to read\n" +
+          "issues: 0 of 0 units left to read\n" +
+          "versions: 0 of 0 units left to read\n" +
+          `census: 0 units, 0 requests, in ${corpus}\n`
+      );
+      for (const line of stderr.slice(0, warning.length - 1).split(/\r\n|[\n\r\u2028\u2029]/)) {
+        expect(line, name).toStartWith("dispatch: warning: ");
+      }
+      expect(cliRefusals(stderr), name).toEqual([]);
+      for (const line of stderr.split("\n")) {
+        expect(cliRefusals(line), `${name}: ${JSON.stringify(line)}`).toEqual([]);
+      }
+      expect(requests.splice(0), name).toEqual(["GET /api/v1/projects"]);
     }
   });
 });
