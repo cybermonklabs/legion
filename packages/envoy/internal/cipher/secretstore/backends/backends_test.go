@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/textcheck"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
@@ -133,7 +134,12 @@ func TestEachStoreStaysInItsPackage(t *testing.T) {
 		t.Fatal("the registry holds no store")
 	}
 	const modulePath = "github.com/sjawhar/envoy"
-	pkgs, err := textcheck.ModuleImports(moduleRoot, modulePath)
+	// Under Bazel the package's runfiles directory holds no module: read the checkout's sources.
+	root, err := testcheckout.Path(moduleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := textcheck.ModuleImports(root, modulePath)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}

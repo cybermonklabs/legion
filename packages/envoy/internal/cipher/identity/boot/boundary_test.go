@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/textcheck"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const module = "github.com/sjawhar/envoy"
@@ -43,10 +44,8 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 	for _, kind := range kinds {
 		providers[module+"/internal/cipher/identity/"+string(kind)] = true
 	}
-	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The module's root in the checkout: under Bazel the runfiles directory holds no module.
+	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	packages, err := textcheck.ModuleImports(root, module)
 	if err != nil {
 		t.Fatal(err)
