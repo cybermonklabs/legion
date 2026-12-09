@@ -605,7 +605,7 @@ run_interrupt() {
 # by the tick's Check fails both shapes.
 live_shape() {
   local shape=$1 pads=$2 dir=$3 n=$live_count pad offset line now_ms ready_ms probe_ms recreate_ms
-  local renewed_from renewed_to
+  local renewed_from renewed_to recreate_error recreate_evidence
   local before="same=${n}:1,chg=${n}:1,hb=1:1" after="new=${n}:2,chg=${n}:2,same=${n}:1,hb=1:2"
   local universe="same=${n},chg=${n},new=${n},hb=1"
   fresh "$dir"
@@ -638,14 +638,20 @@ live_shape() {
     -timeout 40s -signal STOP -pid "$nats_pid" -cont-after "${live_stop_seconds}s"
   sleep_until_ms "$recreate_ms"
   say "recreate-live (${shape}): recreating the session bucket with ${after}, the listener running"
-  if ! "$rig" recreate -nats "$nats_url" -bucket sessions -sets "$after" -fill-log "${run_dir}/fill.json" >&2; then
+  recreate_evidence="${run_dir}/recreate.stderr"
+  if ! "$rig" recreate -nats "$nats_url" -bucket sessions -sets "$after" -fill-log "${run_dir}/fill.json" \
+    >&2 2>"$recreate_evidence"; then
+    cat "$recreate_evidence" >&2
     kill "$awaiter" 2>/dev/null || true
     await_finish || true
     kill -CONT "$nats_pid" 2>/dev/null || true
     poll_stop
-    phase_result="INVALID the rig could not recreate the session bucket"
+    printf -v recreate_error '%q' "$(cat "$recreate_evidence")"
+    printf -v recreate_evidence '%q' "$recreate_evidence"
+    phase_result="INVALID the rig could not recreate the session bucket: ${recreate_error}; evidence=${recreate_evidence}"
     return 0
   fi
+  cat "$recreate_evidence" >&2
   await_finish || say "recreate-live (${shape}): the watcher never logged that it found the recreate; NATS was not stopped"
   await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
     -after-ns "$((recreate_ms * 1000000))" -timeout 60s >/dev/null || true

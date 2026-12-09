@@ -121,7 +121,9 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   a later attempt's evidence in `recreate-live/<shape>-attempt-<n>`. A missed window is never a
   pass, so another attempt changes no judgement. A `PASS` or `FAIL` on a later attempt says so and
   quotes the `INVALID` reason of each earlier attempt. Three `INVALID` attempts give `INVALID`, with
-  all three reasons.
+  all three reasons. Each attempt saves the recreate command's raw stderr in its own
+  `recreate.stderr`, prints it, and includes its safely quoted guard refusal, creation-message
+  count, ordinary-subject count and evidence path in the INVALID reason when recreation refuses.
 - `refuse`: a start on 40,000-record buckets, where every list answer is the refilling `503` with
   `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses; NATS down
   past the 2-minute stale bound, where both lists answer the refilling `503` and `/metrics` has

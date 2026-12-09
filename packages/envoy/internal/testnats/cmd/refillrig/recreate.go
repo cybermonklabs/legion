@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
 	"os"
 	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // runRecreate deletes the bucket's stream and adds it again with the config it had, so the
@@ -37,7 +43,25 @@ func runRecreate(args []string) error {
 		return err
 	}
 	defer conn.Close()
-	stream := "KV_" + config.Bucket
+	return recreate(conn, js, recreateOptions{
+		kind: *kind, bucket: config.Bucket, sets: sets, role: *role,
+		markers: *markers, fillLogPath: *fillLogPath,
+	})
+}
+
+type recreateOptions struct {
+	kind        string
+	bucket      string
+	sets        []recordSet
+	role        string
+	markers     int
+	fillLogPath string
+}
+
+// recreate keeps the prefill checkpoint before every application publish. conn is the guard's
+// reader; js owns the native delete, create, marker lookup and fill.
+func recreate(conn *nats.Conn, js nats.JetStreamContext, options recreateOptions) error {
+	stream := "KV_" + options.bucket
 	info, err := js.StreamInfo(stream)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", stream, err)
@@ -53,22 +77,19 @@ func runRecreate(args []string) error {
 	if err != nil {
 		return fmt.Errorf("add %s again: %w", stream, err)
 	}
-	// nats-server removes a deleted stream's files in the background, and a create that comes
-	// before that recovers the deleted stream's messages (internal/testnats says how), so a
-	// recreate that is not empty is refused rather than filled.
-	if created.State.Msgs != 0 {
-		return fmt.Errorf("the recreated %s already holds %d messages of the deleted one", stream, created.State.Msgs)
+	if err := guardRecreatedStream(conn, js, options.bucket, created); err != nil {
+		return err
 	}
 	var steps *[]fillStep
-	if *fillLogPath != "" {
+	if options.fillLogPath != "" {
 		steps = &fill.Steps
 	}
-	n, err := put(js, *kind, sets, *role, *markers, steps)
+	n, err := put(js, options.kind, options.sets, options.role, options.markers, steps)
 	if err != nil {
-		return fmt.Errorf("fill %s: %w", config.Bucket, err)
+		return fmt.Errorf("fill %s: %w", options.bucket, err)
 	}
 	fill.Filled = time.Now().UnixNano()
-	if *fillLogPath != "" {
+	if options.fillLogPath != "" {
 		filled, err := js.StreamInfo(stream)
 		if err != nil {
 			return fmt.Errorf("read %s after its fill: %w", stream, err)
@@ -78,13 +99,73 @@ func runRecreate(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(*fillLogPath, data, 0o644); err != nil {
+		if err := os.WriteFile(options.fillLogPath, data, 0o644); err != nil {
 			return err
 		}
 	}
-	fmt.Printf("recreated %s (created %s, was %s) with %d records and %d delete markers in %s\n", config.Bucket,
+	fmt.Printf("recreated %s (created %s, was %s) with %d records and %d delete markers in %s\n", options.bucket,
 		created.Created.UTC().Format(time.RFC3339Nano), info.Created.UTC().Format(time.RFC3339Nano), n,
-		*markers, time.Since(started).Round(time.Millisecond))
+		options.markers, time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
+func guardRecreatedStream(conn *nats.Conn, js nats.JetStreamContext, bucket string, created *nats.StreamInfo) error {
+	stream := "KV_" + bucket
+	if created.Config.MaxMsgsPerSubject != 1 {
+		return fmt.Errorf("prefill guard refused %s: creation messages=%d, ordinary subjects=unknown: history must be 1 (MaxMsgsPerSubject=%d)",
+			stream, created.State.Msgs, created.Config.MaxMsgsPerSubject)
+	}
+	keys, err := recreatedOrdinaryKeys(conn, js, bucket)
+	if err != nil {
+		return fmt.Errorf("prefill guard refused %s: creation messages=%d, ordinary subjects=unknown: %w", stream, created.State.Msgs, err)
+	}
+	if len(keys) != 0 {
+		return fmt.Errorf("prefill guard refused %s: creation messages=%d, ordinary subjects=%d: the recreated stream already holds ordinary keys before fill",
+			stream, created.State.Msgs, len(keys))
+	}
+	if err := recreatedMarker(js, bucket); err != nil {
+		return fmt.Errorf("prefill guard refused %s: creation messages=%d, ordinary subjects=%d: %w", stream, created.State.Msgs, len(keys), err)
+	}
+	return nil
+}
+
+// recreatedOrdinaryKeys opens the existing config and inventories stored subjects, including
+// ordinary DEL/PURGE records. No failed or partial list can establish an empty checkpoint.
+func recreatedOrdinaryKeys(conn *nats.Conn, js nats.JetStreamContext, bucket string) ([]string, error) {
+	ctx := context.Background()
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bucket)
+	if err != nil {
+		return nil, fmt.Errorf("open the prefill bucket handle: %w", err)
+	}
+	state, err := kv.ReadStreamState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the prefill stream state: %w", err)
+	}
+	keys, err := kv.StoredKeys(ctx, ">", state.LastSeq)
+	if err != nil {
+		return nil, fmt.Errorf("list the prefill ordinary subjects: %w", err)
+	}
+	return keys, nil
+}
+
+// StoredKeys excludes the reserved name, not malformed records under it. Under this rig's
+// publisher invariant and checked history 1, replacing a canonical marker can hide no ordinary
+// key. Neither a marker's sequence nor the create response's raw count is an emptiness proof.
+func recreatedMarker(js nats.JetStreamContext, bucket string) error {
+	stream := "KV_" + bucket
+	subject := "$KV." + bucket + "." + bus.BarrierKey
+	msg, err := js.GetLastMsg(stream, subject)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the prefill reserved marker: %w", err)
+	}
+	if msg.Subject != subject || msg.Header.Get("KV-Operation") != "DEL" ||
+		len(msg.Data) != 0 || msg.Header.Get(nats.ExpectedStreamHdr) != stream {
+		return fmt.Errorf("the prefill reserved marker is not canonical: subject=%q, operation=%q, bytes=%d, expected stream=%q",
+			msg.Subject, msg.Header.Get("KV-Operation"), len(msg.Data), msg.Header.Get(nats.ExpectedStreamHdr))
+	}
 	return nil
 }
 
