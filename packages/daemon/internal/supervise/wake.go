@@ -293,8 +293,7 @@ type wake struct {
 // suspension or stop kept a position for the claim's launch (Machine.keptPlace), back at that
 // position. Returning an unspent kept position gives up its earlier waiting place under the
 // pacer's lock (wakepace.KeptPlace.Rejoin), before bindWake. For a carried or fresh place, bindWake
-// disarms the previous TimerWake and gives up the first place (placeTimer). Either way, the turn
-// the first place would have taken goes to the wake behind it.
+// disarms the previous TimerWake and gives up the first place (placeTimer).
 // The replaced wake's work is the same launch the new one makes, and the intent of a stale-plugin
 // relaunch it carried goes with it unwritten, so nothing of the first relaunch is left to put
 // right (wake.pluginMark). Neither stale-plugin relaunch raises such a second launch at all:
