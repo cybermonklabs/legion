@@ -241,10 +241,10 @@ type forwardRepairPublicationState struct {
 	AfterRepairWrites forwardRepairPublications `json:"after_repair_writes"`
 }
 
-func readForwardRepairPublications(t *testing.T, conn eventPublicationQuerier) forwardRepairPublications {
+func readForwardRepairPublications(t *testing.T, conn *pgx.Conn) forwardRepairPublications {
 	t.Helper()
 	var state forwardRepairPublications
-	if err := conn.QueryRow(testwait.Context(t), `
+	if err := conn.QueryRow(context.Background(), `
 		select count(*) filter (where published_at is not null),
 		       count(*) filter (where `+unpublishedEventPredicate+`)
 		from events
@@ -266,9 +266,8 @@ func waitForForwardRepairPublications(t *testing.T, conn *pgx.Conn, before int64
 
 func forwardRepairInstances(t *testing.T, conn *pgx.Conn, count int) []string {
 	t.Helper()
-	ctx := testwait.Context(t)
 	return testwait.Until(t, "the live builds to register their server processes", func() ([]string, bool) {
-		rows, err := conn.Query(ctx, "select instance::text from server_processes order by instance")
+		rows, err := conn.Query(context.Background(), "select instance::text from server_processes order by instance")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,6 +428,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	for artifact, want := range map[string]string{
 		notesR: "Shared document updated by the failed build.",
 		notesF: "Document committed by the failed build.",
+		specF:  "The failed build's surviving specification.",
 	} {
 		requireForwardRepairDocument(t, procR, artifact, want)
 	}

@@ -329,21 +329,8 @@ func asReaderOfAsks(login string) http.Header {
 
 // ───── the notification stream ──────────────────────────────────────────────
 
-type eventPublicationQuerier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
 // The outbox never publishes a subscription command whose payload says pending.
 const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
-
-func countUnpublishedEvents(t *testing.T, database eventPublicationQuerier) int64 {
-	t.Helper()
-	var unpublished int64
-	if err := database.QueryRow(testwait.Context(t), "select count(*) from events where "+unpublishedEventPredicate).Scan(&unpublished); err != nil {
-		t.Fatalf("count unpublished events: %v", err)
-	}
-	return unpublished
-}
 
 // waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
 // A row whose payload says `pending` is a subscription command the outbox never publishes, so it
@@ -352,8 +339,14 @@ func countUnpublishedEvents(t *testing.T, database eventPublicationQuerier) int6
 // last read, where every shared wait gives up (testwait.Until).
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int64, bool) {
-		unpublished := countUnpublishedEvents(t, database.Pool)
+	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
+		var unpublished int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*) from events
+			where `+unpublishedEventPredicate+`
+		`).Scan(&unpublished); err != nil {
+			t.Fatalf("count unpublished events: %v", err)
+		}
 		return unpublished, unpublished == 0
 	})
 }
