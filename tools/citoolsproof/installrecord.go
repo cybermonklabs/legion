@@ -64,9 +64,8 @@ func CheckSingleSourceReceipt(receipt *SingleSourceReceipt, row, exactURL string
 	return nil
 }
 
-// SelectInstallSource reads current-window observations rather than trusting a
-// caller's source label. Corrupted bytes and ambiguous successful sources refuse.
-// An observed primary 504 establishes the declared alternate only for this row.
+// SelectInstallSource requires a successful transfer for this row and install window
+// rather than trusting a caller's source label. Corrupted bytes and ambiguous sources refuse.
 func SelectInstallSource(row InventoryRow, window ObservationWindow, receipts []SourceReceipt) (SourceReceipt, error) {
 	if err := obsWindow(window); err != nil {
 		return SourceReceipt{}, err
@@ -96,22 +95,7 @@ func SelectInstallSource(row InventoryRow, window ObservationWindow, receipts []
 	if selected.ID != "" {
 		return selected, nil
 	}
-	if len(row.Sources) != 2 {
-		return SourceReceipt{}, errors.New("no observed source transfer")
-	}
-	primary, err := url.Parse(row.PrimaryURL)
-	if err != nil {
-		return SourceReceipt{}, err
-	}
-	for _, receipt := range receipts {
-		if receipt.Kind != "proxy-refusal" || receipt.Source != row.Sources[1] || (primary.Hostname() != "" && !strings.EqualFold(receipt.Host, primary.Hostname())) {
-			continue
-		}
-		if err := obsReceipt(receipt, window, row.Row); err == nil {
-			return receipt, nil
-		}
-	}
-	return SourceReceipt{}, errors.New("no observation says which source served this install")
+	return SourceReceipt{}, errors.New("no observed source transfer")
 }
 
 // ObserveInstall reads, hashes and checks the actual installed file before

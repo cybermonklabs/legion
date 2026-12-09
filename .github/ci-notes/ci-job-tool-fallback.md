@@ -59,6 +59,8 @@ The exact PID is saved immediately in `RUNNER_TEMP/ci-tools-proof/origin.pid`.
 The existing fault proxy starts separately with its bounded port readiness and its own `fault.pid`.
 The four proxy variables name the same loopback proxy and both bypass lists are empty.
 `TestFaultAssociation` performs the actual 504 fault-host and 502 reserved-host probes and retains the `Probed` mark.
+A primary 504 proves refusal, not an alternate transfer.
+Installed-source attribution requires the origin's successful GET for that row and install window.
 The proxy faults GitHub release hosts and get.helm.sh, not the GHCR store redirect host.
 
 On every exit, `steps.sh` signals only the recorded origin and proxy PIDs whose current command lines still name this job's work directory.

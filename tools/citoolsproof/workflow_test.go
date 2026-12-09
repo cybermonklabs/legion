@@ -506,8 +506,7 @@ func wfRouteSource(sources []string, route string) string {
 	return ""
 }
 
-// rowReceipts are this window's observations about one row: every origin GET of it, and every
-// 504 the fault proxy answered, which a row's install reads as its primary refused.
+// rowReceipts are this window's origin GET observations about one row.
 func (r *wfReading) rowReceipts(row InventoryRow, exit int) []SourceReceipt {
 	var receipts []SourceReceipt
 	for i, record := range r.origin {
@@ -515,13 +514,6 @@ func (r *wfReading) rowReceipts(row InventoryRow, exit int) []SourceReceipt {
 			continue
 		}
 		receipts = append(receipts, SourceReceipt{ID: fmt.Sprintf("origin-%d", i), WindowID: r.window.ID, Row: row.Row, Source: wfRouteSource(row.Sources, record.Route), Kind: "transfer", Host: "127.0.0.1", Method: record.Method, HTTPStatus: record.Status, ExitStatus: exit, Bytes: record.Bytes, Corrupt: record.Corrupted, ObservedAt: record.Time})
-	}
-	if len(row.Sources) == 2 {
-		for i, line := range r.proxy {
-			if line.Status == "504" {
-				receipts = append(receipts, SourceReceipt{ID: fmt.Sprintf("fault-%d", i), WindowID: r.window.ID, Row: row.Row, Source: row.Sources[1], Kind: "proxy-refusal", Host: line.Host, Method: line.Method, HTTPStatus: 504, ObservedAt: r.window.EndedAt})
-			}
-		}
 	}
 	wfEvidenceJSON(r.t, row.Row+".source-receipts.json", receipts)
 	return receipts
