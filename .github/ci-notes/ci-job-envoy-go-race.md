@@ -27,7 +27,8 @@ It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.baz
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-The linked and v2.15.3 targets give `forced-order.sh` `-timeout 12m`, and the other targets keep the 10-minute `GO_TEST_TIMEOUT`.
+The linked and v2.15.3 targets set Go's timeout with `-timeout 12m`.
+The other targets keep the 10-minute `GO_TEST_TIMEOUT`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3: in run 48123142241 (job 147684657931) `internal/bus` took 409 s on the linked server and 392 s on v2.15.3, and each whole step took under 8 minutes.
 A 12-minute package deadline fits the target's 900-second bound if compilation and listing take at most three minutes.
 Bazel can end a slower target before Go prints its timeout dump.
