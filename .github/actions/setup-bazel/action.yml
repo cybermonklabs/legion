@@ -324,9 +324,7 @@ runs:
       run: |
         set -euo pipefail
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-        # Bazel's fetch errors, a server's reply among them, stay text (ci-log-guard.sh).
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
-        goroot=$(ci_log_guard_stderr bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+        goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
         if [ ! -x "$goroot/bin/go" ]; then
           echo "::error::setup-bazel: bazel run @rules_go//go -- env GOROOT printed '$goroot', which holds no bin/go" >&2
           exit 1
@@ -439,14 +437,13 @@ runs:
         set -euo pipefail
         # No OIDC request variable in these Bazel commands' build events, as in the Go SDK step.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         bin="$RUNNER_TEMP/bazel-ci-bin"
         mkdir -p "$bin"
         # Discover outputs before the build, so these queries cannot replace its native logs.
         execroot=$(bazel info execution_root)
-        cache_binary="$execroot/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-cache)"
+        cache_binary="$execroot/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-cache)"
         status=0
-        ci_log_guard bazel build --config=ci --remote_download_outputs=toplevel //tools/bazelci/cmd/bazel-cache || status=$?
+        bazel build --config=ci --remote_download_outputs=toplevel //tools/bazelci/cmd/bazel-cache || status=$?
         ln -s -- "$cache_binary" "$bin/bazel-cache"
         "$bin/bazel-cache" bundle \
           --bep "$RUNNER_TEMP/bazel-invocation/bep.json" \

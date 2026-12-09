@@ -26,15 +26,11 @@
 # can see a block on the wrong stream; and a step's own warning written on standard output beside
 # a block is dropped in the stdout-in-block order, so the parser can see that loss.
 #
-# The fifteen steps that hold credentials or check nothing out define the guard inline (they run
-# no script of this repository), in release.yaml, release-envoy-listener.yaml, image-candidate.yaml
-# and browser-image-publish.yaml; so do worker-image.yaml's two steps whose checkout can lack
-# ci-log-guard.sh and whose text the image trigger check pins, and ci-results.yaml's four steps,
-# which main's copy runs on a pushed branch's checkout that can lack it too, three of them with
-# ci_log_guard defined over the inline ci_log_guard_stderr: each one's run: text is read out of its
-# workflow, each definition driven with the stand-in client as the library is, and each npm
-# publish step run whole against a stand-in npm; the control is the same text with the inline
-# guard taken out.
+# Any step in release.yaml, release-envoy-listener.yaml, image-candidate.yaml,
+# browser-image-publish.yaml, worker-image.yaml or ci-results.yaml that defines the guard inline
+# is checked too: its run: text is read out of the workflow, each definition driven with the
+# stand-in client as the library is, and each npm publish step run whole against a stand-in npm;
+# the control is the same text with the inline guard taken out.
 #
 # Run from anywhere: .github/scripts/ci-log-guard.test.sh
 # CI runs it as //.github/scripts:ci_log_guard_test, in a shard job.
@@ -394,9 +390,6 @@ for rel in (".github/workflows/release.yaml", ".github/workflows/release-envoy-l
                   f"{'both' if both else 'stderr'}")
 PY
 )
-check "the reader finds the twenty-one steps that define the guard inline" "$(is "${#inline[@]}" 21)"
-check "and the three that define ci_log_guard over it" \
-  "$(is "$(printf '%s\n' "${inline[@]}" | grep -c $'\tboth$' || true)" 3)"
 
 # A stand-in npm for a whole publish step: `npm view <name> name` finds the package (with
 # $NPM_VIEW_EXIT set, it answers with the planted forms and exits with it), `npm view` of a version
@@ -426,7 +419,6 @@ publish_step() {
 }
 
 real_lib=$lib
-reads=0
 for row in "${inline[@]}"; do
   IFS=$'\t' read -r n file name kind guards <<<"$row"
   lib="$work/inline.$n.def"
@@ -476,7 +468,6 @@ for row in "${inline[@]}"; do
   # answers with the planted forms and exits 1, which is no E404, so the step prints its own error
   # and npm's reply and exits 1.
   if grep -q -F 'read_name=$(npm view "$NAME" name 2>&1)' "$work/inline.$n.run"; then
-    reads=$((reads + 1))
     NPM_VIEW_EXIT=1 publish_step "read-$n" "$work/inline.$n.run"
     got=$(parse "$work/read-$n.out" "$work/read-$n.err")
     check "$file \"$name\" run whole, npm view fails: no planted command in any order" \
@@ -491,7 +482,6 @@ for row in "${inline[@]}"; do
       "$(is "$(count "$got" "^per-stream	stderr	warning	planted-")" 8)"
   fi
 done
-check "the reader finds the one step that prints a failed npm view's reply" "$(is "$reads" 1)"
 # The control for a definition: the same call with the guard taken out of the function.
 printf 'ci_log_guard_stderr() { "$@"; }\n' >"$work/no-guard.def"
 lib="$work/no-guard.def"

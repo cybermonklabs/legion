@@ -159,9 +159,7 @@ jobs:
       # Built here rather than left to run-server.sh, which would build it inside the harness's
       # own boot wait, as the multiprocess job does for the same reason.
       - name: Build the Dispatch server
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
+        run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Build dispatch dashboard
         run: bun run build:web
@@ -169,9 +167,7 @@ jobs:
       # Chromium alone: both stub projects launch it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         timeout-minutes: 4
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard bunx playwright install chromium
+        run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness
         timeout-minutes: 22

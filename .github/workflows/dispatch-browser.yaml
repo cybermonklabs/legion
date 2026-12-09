@@ -73,10 +73,8 @@ jobs:
         env:
           LANE: ${{ inputs.lane }}
           SHARD: ${{ matrix.shard }}
-        # Bazel's output, a test log or a server's reply among it, stays text (ci-log-guard.sh).
         run: >-
-          . .github/scripts/ci-log-guard.sh &&
-          ci_log_guard .github/scripts/dispatch-browser-run-legs.sh x86-64-browser-full "$RUNNER_TEMP/kept"
+          .github/scripts/dispatch-browser-run-legs.sh x86-64-browser-full "$RUNNER_TEMP/kept"
           "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -107,7 +105,7 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.configuration }}), the configuration's targets
         env:
           CONFIGURATION: ${{ matrix.configuration }}
-        run: . .github/scripts/ci-log-guard.sh && ci_log_guard .github/scripts/dispatch-browser-run-legs.sh "$CONFIGURATION" "$RUNNER_TEMP/kept"
+        run: .github/scripts/dispatch-browser-run-legs.sh "$CONFIGURATION" "$RUNNER_TEMP/kept"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -139,7 +137,7 @@ jobs:
           pattern: ${{ inputs.job }}-kept-*
           path: ${{ runner.temp }}/kept
       - name: Merge the legs' blob reports and read them
-        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel run --config=ci //packages/dispatch:e2e_report_merge -- "$RUNNER_TEMP/report" "$RUNNER_TEMP/kept"
+        run: bazel run --config=ci //packages/dispatch:e2e_report_merge -- "$RUNNER_TEMP/report" "$RUNNER_TEMP/kept"
       # Found by its id by packages/dispatch/e2e/tools/shard-weights.ts, which reads the merged
       # report by the artifact name this step gives on a run's first attempt, with the job input
       # dispatch-browser-nightly.yaml passes.

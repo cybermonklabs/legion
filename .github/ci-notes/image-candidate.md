@@ -79,11 +79,3 @@ It refuses a digest that does not match the read-back bytes.
 The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.
 After both platform copies pass, `docker buildx imagetools create` writes their index under `<image>:<full head sha>`, the tag that the load test reads.
 The job checks the index's digest and writes `<image>:<sha> is <image>@<digest>` to the run summary.
-
-## The inline stop-commands block
-
-"Look for the run's archives" and "Push the candidate" define `ci_log_guard_stderr` inline, since the job checks nothing out and runs no script of this repository, so neither step can source `.github/scripts/ci-log-guard.sh`.
-The copy writes the same block as that library: a fresh token from `/dev/urandom`, both markers on stderr, and the end marker on a line of its own after the command exits.
-So GitHub's reply that `gh` prints, and a registry's that `skopeo` and `docker buildx imagetools` print, stay text.
-Each step's own workflow commands after a block go to stderr, where they stay in order with it.
-`.github/scripts/ci-log-guard.test.sh` reads each inline definition out of this workflow and drives it with the forms a server can plant.

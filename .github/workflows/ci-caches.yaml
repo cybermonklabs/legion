@@ -74,8 +74,7 @@ jobs:
         name: Put the Go SDK Bazel fetched on PATH, and the entry's caches in GOMODCACHE and GOCACHE
         run: |
           set -euo pipefail
-          . .github/scripts/ci-log-guard.sh
-          goroot=$(ci_log_guard_stderr bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+          goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
           goversion=$("$goroot/bin/go" env GOVERSION)
           version=${goversion#go}
           echo "go-version=${version%% *}" >> "$GITHUB_OUTPUT"
@@ -170,9 +169,7 @@ jobs:
 
       # The listener and natsd, the two binaries the Envoy stacks start.
       - name: Build the listener and natsd of the envoy module
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
       # No go vet in this fill, on purpose (PR #5289): it more than doubled the saved entry.
@@ -240,9 +237,7 @@ jobs:
 
       # The envoy job's build of the same name, so this entry holds those objects too.
       - name: Build the listener and natsd of the envoy module
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
       # Each test binary of the envoy module built and started; `-run '^$'` runs no test, so no
@@ -254,9 +249,7 @@ jobs:
       # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go test -count=1 -run '^$' ./...
+        run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
@@ -269,14 +262,13 @@ jobs:
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
         run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux GOARCH=386 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /dev/null ./cmd/cipher
           stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
           for store in $stores; do
-            CGO_ENABLED=0 GOOS=linux ci_log_guard go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
+            CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
           done
         working-directory: packages/envoy
 
@@ -477,8 +469,7 @@ jobs:
         if: steps.go-modules.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          . .github/scripts/ci-log-guard.sh
-          goroot=$(ci_log_guard_stderr bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+          goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
           export PATH="$goroot/bin:$PATH"
           .github/scripts/check-go-work-sum.sh
           # A repository's file is under the output base, where the fetch puts it: the execution
@@ -486,12 +477,12 @@ jobs:
           output_base=$(bazel info output_base)
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
-            tar -xzf "$output_base/$(ci_log_guard_stderr bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
-            (cd "$RUNNER_TEMP/$repo" && ci_log_guard go mod download)
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            (cd "$RUNNER_TEMP/$repo" && go mod download)
           done
-          ci_log_guard packages/envoy/scripts/forced-order.sh -resolve-only -C packages/daemon -server 2.15.3 ./internal/testnats/
-          ci_log_guard packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/
-          ci_log_guard packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.10.29 ./internal/testnats/hooktest/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/daemon -server 2.15.3 ./internal/testnats/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.10.29 ./internal/testnats/hooktest/
           live=packages/envoy/infra/gcp/clusteredhub_live_test.go
           mapfile -t tools < <(sed -n 's/^\t[A-Za-z]*Tool *= "\(.*@v.*\)"$/\1/p' "$live")
           if [ "${#tools[@]}" != 4 ]; then
@@ -499,14 +490,14 @@ jobs:
             exit 1
           fi
           for tool in "${tools[@]}"; do
-            GOWORK=off GOBIN="$RUNNER_TEMP/tools" ci_log_guard go install "$tool"
+            GOWORK=off GOBIN="$RUNNER_TEMP/tools" go install "$tool"
           done
           pin=tools/quality/internal/tools/golangci.go
           version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' "$pin")
-          [ -n "$version" ] || { echo "::error file=$pin::GolangciVersion names no pinned golangci-lint version" >&2; exit 1; }
+          [ -n "$version" ] || { echo "::error file=$pin::GolangciVersion names no pinned golangci-lint version"; exit 1; }
           module=github.com/golangci/golangci-lint/v2
-          GOWORK=off ci_log_guard go mod download "$module@$version"
-          (cd "$(go env GOMODCACHE)/$module@$version" && GOWORK=off GOFLAGS=-mod=readonly ci_log_guard_stderr go list -deps ./cmd/golangci-lint > /dev/null)
+          GOWORK=off go mod download "$module@$version"
+          (cd "$(go env GOMODCACHE)/$module@$version" && GOWORK=off GOFLAGS=-mod=readonly go list -deps ./cmd/golangci-lint > /dev/null)
       - if: steps.go-modules.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -563,14 +554,13 @@ jobs:
         if: steps.bun-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          . .github/scripts/ci-log-guard.sh
-          ci_log_guard bazel fetch --repo=@bun_deps
+          bazel fetch --repo=@bun_deps
           # Under the output base, as the go-modules job reads its sources above.
           output_base=$(bazel info output_base)
-          bun="$output_base/$(ci_log_guard_stderr bazel cquery --output=files @bun//:bun)"
+          bun="$output_base/$(bazel cquery --output=files @bun//:bun)"
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
-            tar -xzf "$output_base/$(ci_log_guard_stderr bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
             (cd "$RUNNER_TEMP/$repo" && "$bun" install --frozen-lockfile --ignore-scripts)
           done
       - if: steps.bun-cache.outputs.cache-hit != 'true'

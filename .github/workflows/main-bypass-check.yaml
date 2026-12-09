@@ -121,8 +121,8 @@ jobs:
 
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
-            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA" >&2
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it" >&2
+            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
+            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."

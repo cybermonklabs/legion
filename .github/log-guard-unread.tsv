@@ -1,6 +1,0 @@
-# Every word naming a shell script that a step, or a script a step runs, executes, and that no file of this repository
-# answers, with the reason .github/scripts/check-log-guard.sh need not read it: the check refuses such a word no row
-# names, and a row whose word now names a file it reads or that no script holds. Tab-separated: the file that holds
-# the word, the word as the check reads it, the reason.
-.github/workflows/private-names.yaml	$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh	main's copy of check-pr-text.sh, which the step's second checkout puts under trusted/ so a pull request cannot change the script that judges it; the check reads this tree's copy of that script through the steps that run it
-.github/workflows/private-names.yaml	$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh	main's copy of check-private-names.sh, which the step's second checkout puts under trusted/ so a pull request cannot change the script that judges it; the check reads this tree's copy of that script through the steps that run it

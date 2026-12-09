@@ -762,20 +762,10 @@ jobs:
           VERSION: ${{ needs.pi_envoy_build.outputs.version }}
           STEM: ${{ steps.pi_envoy_handed.outputs.stem }}
         run: |
-          # why: .github/ci-notes/release.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           if npm view "$(jq -r .name package.json)@$VERSION" version >/dev/null 2>&1; then
             echo "npm already has $VERSION; skipping publish"
           else
-            ci_log_guard_stderr npm publish "$RUNNER_TEMP/pi-envoy-tarball/$STEM.tgz" --access public --provenance >&2
+            npm publish "$RUNNER_TEMP/pi-envoy-tarball/$STEM.tgz" --access public --provenance
           fi
         working-directory: packages/pi-envoy
 
@@ -859,20 +849,10 @@ jobs:
           VERSION: ${{ needs.pi_legion_build.outputs.version }}
           STEM: ${{ steps.pi_legion_handed.outputs.stem }}
         run: |
-          # why: .github/ci-notes/release.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           if npm view "$(jq -r .name package.json)@$VERSION" version >/dev/null 2>&1; then
             echo "npm already has $VERSION; skipping publish"
           else
-            ci_log_guard_stderr npm publish "$RUNNER_TEMP/pi-legion-tarball/$STEM.tgz" --access public --provenance >&2
+            npm publish "$RUNNER_TEMP/pi-legion-tarball/$STEM.tgz" --access public --provenance
           fi
         working-directory: packages/pi-legion
 
@@ -955,20 +935,10 @@ jobs:
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
           STEM: ${{ steps.claude_envoy_handed.outputs.stem }}
         run: |
-          # why: .github/ci-notes/release.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           if npm view "$(jq -r .name package.json)@$VERSION" version >/dev/null 2>&1; then
             echo "npm already has $VERSION; skipping publish"
           else
-            ci_log_guard_stderr npm publish "$RUNNER_TEMP/claude-envoy-tarball/$STEM.tgz" --access public --provenance >&2
+            npm publish "$RUNNER_TEMP/claude-envoy-tarball/$STEM.tgz" --access public --provenance
           fi
         working-directory: packages/claude-envoy
 
@@ -1051,29 +1021,18 @@ jobs:
           NAME: ${{ steps.codex_envoy_handed.outputs.name }}
           STEM: ${{ steps.codex_envoy_handed.outputs.stem }}
         run: |
-          # why: .github/ci-notes/release.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           if ! read_name=$(npm view "$NAME" name 2>&1); then
             if grep -q E404 <<<"$read_name"; then
               echo "::warning::npm has no package $NAME yet, and trusted publishing cannot create one: an owner of its scope publishes it once by hand and names this workflow its trusted publisher. Not publishing $VERSION."
               exit 0
             fi
-            echo "::error::reading $NAME from npm failed" >&2
-            ci_log_guard_stderr printf '%s\n' "$read_name" >&2
+            echo "::error::reading $NAME from npm failed: $read_name"
             exit 1
           fi
           if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
             echo "npm already has $NAME $VERSION; skipping publish"
           else
-            ci_log_guard_stderr npm publish "$RUNNER_TEMP/codex-envoy-tarball/$STEM.tgz" --access public --provenance >&2
+            npm publish "$RUNNER_TEMP/codex-envoy-tarball/$STEM.tgz" --access public --provenance
           fi
 
       # why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
@@ -1305,21 +1264,11 @@ jobs:
       # why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
       - name: Tag the worker image with the legion version
         run: |
-          # why: .github/ci-notes/release.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           test -n "$IMAGE"
           test -n "$DIGEST"
           test -n "$VERSION"
-          ci_log_guard_stderr docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST" >&2
-          tagged=$(ci_log_guard_stderr docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
+          docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           # The registry's answer is printed only once it is a digest's form.
           if ! [[ $tagged =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::$IMAGE:$VERSION names no sha256 digest in the registry's answer" >&2

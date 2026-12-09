@@ -245,21 +245,6 @@ A native conversion is prepared separately, including placement of the Darwin cl
 A fork restores no Actions cache, so cold proof must cover the real lint job and each other job in the cleaned prefix, each counted once.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
-## Every Bazel step's output is text, not workflow commands
-
-The changes job's plan step, the "Run this entry's configuration groups" step of the shard, browser and lint jobs, and browser-report's two Bazel steps run their `bazel run` under `ci_log_guard` (`.github/scripts/ci-log-guard.sh`), inside a stop-commands block: the runner acts on no line of what Bazel prints there.
-Bazel's output can hold a server's reply: a failed fetch of an external repository prints the fetcher's own words, and a `go_repository`'s carries go's `server response:` lines, a module proxy's body; a remote cache's error can quote what the cache answered; and `--test_output=errors` prints each failed target's test.log, where a target that reaches the network (bun_lock_check's install, actionlint's pull of its image, check_daemon_api_contract's fetch, testcontainers_links' go list) leaves what its server answered.
-`.github/scripts/check-log-guard.sh` holds every `bazel` command a step runs to this, as it holds go, git and the other clients of its NETWORK.
-
-The lines the job's own tools write to annotate the run stay annotations.
-bazel-shards' `run` and `report-skips` write their own `::error::` lines (a failed configuration group, a failed collection, a failed skip report) into the file `--annotations` names, and the step prints that file on stderr once the block has ended (`tools/bazelci/cmd/bazel-shards`'s package doc).
-A failed target's own `::error`, `::warning` and `::group` lines become text in the step's log: check_workflow_files' and the lint checks' `::error file=…` lines, and the tool fallback proof's `::group::` lines, among them.
-Bazel prints them in the same test.log as any server's reply the target met, and no line of that log says whose it is, so no step can print them after the block without printing the server's too.
-The job's results artifact keeps each target's test.log as it was.
-The same holds for the merge of the browser targets' blob reports, browser-report's step here and the report job's of `.github/workflows/dispatch-browser.yaml`, both `bazel run //packages/dispatch:e2e_report_merge` under `ci_log_guard`.
-Its script, `.github/scripts/dispatch-browser-report.sh`, writes its own `::error::` lines on stderr inside that block: a merged report that holds failed rows, a merge that wrote no report, a blob report with no invocation manifest and two blob reports of one target at one attempt.
-They become text in the step's log, beside the merge's own output, Playwright's words among it; the step still fails with the script's status, and the merged report the job uploads names each failed row.
-
 ## What the lint job runs
 
 The lint job's entry is the lint configurations of `.github/ci/configurations.json`, both on arm64: the configuration named `lint`, and the one named `lint-base`.
@@ -277,7 +262,6 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:check_ci_images_tree`, `:check_ci_tools`, `:check_action_pins` | the image rows, the tool rows and the action pins, every buildx step's `cleanup: false` among them (#why-every-buildx-step-skips-the-builders-teardown) |
 | `//.github/scripts:check_plugin_names`, `:check_kept_for_one_release`, `:check_fireevent_reasons`, `:check_readers_place` | the plugin names, the things kept for one release, the fireEvent reasons and the reader's place |
 | `//.github/scripts:check_release_credentials`, `:release_push_fold_orphans` | the release workflows' credentials and the changelog fragments' packages |
-| `//.github/scripts:check_log_guard` | Check every network command a step runs is guarded or allowed with its reason (#every-bazel-steps-output-is-text-not-workflow-commands, `docs/research/ci-log-guard-audit.md`) |
 | `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
 | `//.github/scripts:check_legion_release_paths`, `:go_release_notices` | the legion release's version paths, and the Go release archives' notices and cross builds |
 | `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |
@@ -2537,16 +2521,6 @@ What stays the same: a branch's test code still runs in the job that writes the 
 still print a false verdict, as it could when the job wrote its results through the broker. The
 commit, the job and the check of each result are read from GitHub's record of the run and from
 the files at its commit, never from the job.
-
-## The inline stop-commands guard of the CI results workflow
-
-The steps of `.github/workflows/ci-results.yaml` that run go or `.github/scripts/postgres-service-settings.sh` define `ci_log_guard_stderr`, and where they need it `ci_log_guard`, inline, rather than source `.github/scripts/ci-log-guard.sh`.
-A push of a branch runs main's copy of the workflow on the pushed commit (#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input), so the checkout is the branch's, and a branch that has not merged main since that library came holds no copy of it: a step that sourced it would fail there before it ran a check.
-The inline copy writes the same block as the library: a fresh token from /dev/urandom, both markers on stderr, and the end marker on a line of its own after the command exits; `ci_log_guard` sends the command's stdout to stderr inside that block.
-`.github/scripts/ci-log-guard.test.sh` reads each inline definition out of the workflow and drives it with the forms a server can plant.
-
-The read-back step runs the whole script inside the block, where the other workflows run it bare: a newer copy of the script guards its own fetch of the workflow revision, and an older branch's copy does not.
-So in this step the script's own `::error::` lines are text, not annotations; the step still fails, and its log names each setting that is off.
 
 ## Where a job's tools come from, and the steps that became targets
 

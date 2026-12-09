@@ -100,8 +100,7 @@
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.
 #   RUNNER_TEMP        where the fetch's repository is made.
 #
-# Every ::error:: line goes to stderr, and so does merge-group-entries.sh's log, which holds the
-# stop-commands blocks of its fetches; every other line goes to stdout. A pull request's title is
+# Every ::error:: line goes to stderr, every other line to stdout. A pull request's title is
 # written in an ::error:: line alone, escaped, and every other line names a pull request by its
 # number, so no title can start a line of the log.
 #
@@ -248,7 +247,7 @@ for candidate in "${candidates[@]}"; do
   heads+=("${candidate#* }")
 done
 started=$SECONDS
-if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}" >&2; then
+if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}"; then
   fail "git could not fetch the commit of $change and the heads of the priority pull requests it is checked against from $server/$repository.git, $unread"
 fi
 echo "Fetched the commit of $change and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
@@ -265,16 +264,14 @@ if [ "$event_name" = pull_request ]; then
 else
   # The group's pull requests, from merge-group-entries.sh run in the fetched repository, whose
   # HEAD it reads as the group's head. What it says goes to stdout when it answers, and to stderr,
-  # its ::error:: line among it, when it does not. Its log goes to stderr either way: it holds
-  # the stop-commands blocks of the base script's fetches, which stay in order with the rest of
-  # the step's blocks only there (ci-log-guard.sh).
+  # its ::error:: line among it, when it does not.
   git -C "$repo" update-ref --no-deref HEAD "$head" ||
     fail "git could not point the fetched repository's HEAD at $head, $unread"
   if ! range=$(cd "$repo" && "$script_dir/merge-group-entries.sh" "$number" 2> "$work/entries.log"); then
     cat "$work/entries.log" >&2
     fail "merge-group-entries.sh could not tell which pull requests $change lands (its lines are above), $unread"
   fi
-  cat "$work/entries.log" >&2
+  cat "$work/entries.log"
   # Each commit of the range and the pull request it squashes, as `<sha> <number>`, oldest first.
   mapfile -t entries <<<"$range"
   own=()

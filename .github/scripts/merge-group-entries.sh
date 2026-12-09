@@ -63,11 +63,7 @@ fi
 head=$GITHUB_SHA
 group="the merge group of #$number"
 
-# The base script's lines go to stderr as they come, each of its fetches inside a stop-commands
-# block of its own (edited-migrations-base.sh's header), so git's words stay text and its own
-# ::error:: lines stay annotations. A script the bound kills inside a fetch leaves that block
-# open, so the lines after it, the bound's ::error:: below among them, read as text; the step
-# fails all the same.
+# The base script's lines go to stderr as they come.
 base_seconds=180
 status=0
 base=$(timeout -k 5 "$base_seconds" "$script_dir/edited-migrations-base.sh") || status=$?

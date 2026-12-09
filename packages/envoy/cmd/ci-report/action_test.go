@@ -42,14 +42,11 @@ type actionStep struct {
 	Uses  string            `yaml:"uses"`
 }
 
-// buildLines is the whole script of the step build: ci-log-guard.sh, sourced from beside the
-// action's own directory, then agent-secrets from cmd/cipher and ci-report, each under ci_log_guard
-// so a reply go copies to the log stays text, and each named by its own -o, since cmd/cipher's base
-// name is not its binary's.
+// buildLines is the whole script of the step build: agent-secrets from cmd/cipher and ci-report,
+// each named by its own -o, since cmd/cipher's base name is not its binary's.
 var buildLines = []string{
-	`. "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"`,
-	`ci_log_guard go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher`,
-	`ci_log_guard go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report`,
+	`go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher`,
+	`go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report`,
 }
 
 // reportCommand is the command line of the step report: ci-report under agent-secrets
@@ -165,12 +162,12 @@ type actionRun struct {
 }
 
 // TestTheActionRunsTheReporter reads .github/actions/dispatch-results and holds its step build to
-// the two go builds under ci_log_guard and its step report to ci-report under agent-secrets
-// result-grant, and runs both steps as a runner runs a `shell: bash` step, in a checkout of the
-// probe's spec files (probeSpec), with their inputs resolved as the runner resolves them and the
-// environment a calling job gives them. go, agent-secrets and bun are fakes on PATH: go copies in
-// the ci-report this test built and a fake agent-secrets, which gives its command the placeholder
-// as cmd/cipher's result-grant does, and bun runs the stub dispatch command. So the steps' own
+// the two go builds and its step report to ci-report under agent-secrets result-grant, and runs
+// both steps as a runner runs a `shell: bash` step, in a checkout of the probe's spec files
+// (probeSpec), with their inputs resolved as the runner resolves them and the environment a
+// calling job gives them. go, agent-secrets and bun are fakes on PATH: go copies in the ci-report
+// this test built and a fake agent-secrets, which gives its command the placeholder as
+// cmd/cipher's result-grant does, and bun runs the stub dispatch command. So the steps' own
 // scripts, their environment and the file of lines are what the test holds, the reporter is the
 // real one, and each dispatch call shows the credential it held.
 func TestTheActionRunsTheReporter(t *testing.T) {
@@ -230,22 +227,16 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	}
 	// The job's environment: this process's, less every variable of Dispatch, of agent-secrets and
 	// of GitHub's OIDC token, which this machine's own settings could give, and with what a
-	// calling job sets: GitHub's GITHUB_ACTIONS, the runner's GITHUB_ACTION_PATH (this
-	// repository's own directory of the action, from which the step build sources
-	// ci-log-guard.sh), the three settings the action's description asks the calling step for,
-	// and the OIDC token request of a job with `id-token: write` (oidcEnv). go and bun are the
-	// fakes; agent-secrets is reached by the path the step build wrote.
-	actionDir, err := filepath.Abs(filepath.Dir(actionPath))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// calling job sets: GitHub's GITHUB_ACTIONS, the three settings the action's description asks
+	// the calling step for, and the OIDC token request of a job with `id-token: write`
+	// (oidcEnv). go and bun are the fakes; agent-secrets is reached by the path the step build
+	// wrote.
 	jobEnv := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return strings.HasPrefix(name, "DISPATCH_") || strings.HasPrefix(name, "AGENT_SECRETS_") ||
-			strings.HasPrefix(name, "ACTIONS_ID_TOKEN_") || name == "GITHUB_ACTIONS" || name == "GITHUB_ACTION_PATH"
+			strings.HasPrefix(name, "ACTIONS_ID_TOKEN_") || name == "GITHUB_ACTIONS"
 	})
-	jobEnv = slices.Concat(jobEnv, oidcEnv, []string{"GITHUB_ACTIONS=true", "GITHUB_ACTION_PATH=" + actionDir,
-		"DISPATCH_URL=https://dispatch.example.test",
+	jobEnv = slices.Concat(jobEnv, oidcEnv, []string{"GITHUB_ACTIONS=true", "DISPATCH_URL=https://dispatch.example.test",
 		"AGENT_SECRETS_URL=https://broker.example.test", "AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example.test",
 		"PATH=" + fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"CI_REPORT_BINARY=" + binary, "CI_REPORT_AGENT_SECRETS=" + filepath.Join(fakes, "agent-secrets")})

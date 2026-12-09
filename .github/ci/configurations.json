@@ -1451,7 +1451,6 @@
             "//.github/scripts:check_fireevent_reasons",
             "//.github/scripts:check_readers_place",
             "//.github/scripts:check_release_credentials",
-            "//.github/scripts:check_log_guard",
             "//.github/scripts:release_push_fold_orphans",
             "//.github/scripts:gofmt_check",
             "//.github/scripts:check_legion_release_paths",

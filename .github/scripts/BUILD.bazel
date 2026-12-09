@@ -45,7 +45,6 @@ harness_test(
     name = "gh_read_test",
     src = "gh-read.test.sh",
     data = [
-        "ci-log-guard.sh",
         "gh-read.sh",
         "gh-read-stand-in.py",
         "test-lib.sh",
@@ -64,7 +63,6 @@ harness_test(
     timeout = "long",
     src = "release-push.test.sh",
     data = [
-        "ci-log-guard.sh",
         "ci-tools.sh",
         "gh-read.sh",
         "go-release-notices.sh",
@@ -374,7 +372,6 @@ harness_test(
     name = "postgres_service_settings_test",
     src = "postgres-service-settings.test.sh",
     data = [
-        "ci-log-guard.sh",
         "fetch-depth-if-shallow.sh",
         "postgres-service-settings.sh",
         "test-lib.sh",
@@ -392,7 +389,6 @@ harness_test(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
-        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "find-pr-payload.sh",
@@ -411,7 +407,6 @@ harness_test(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
-        "ci-log-guard.sh",
         "gh-read.sh",
         "test-lib.sh",
     ],
@@ -427,7 +422,6 @@ harness_test(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
-        "ci-log-guard.sh",
         "gh-read.sh",
         "test-lib.sh",
     ],
@@ -464,7 +458,6 @@ harness_test(
     src = "check-changelog-fragments.test.sh",
     data = [
         "check-changelog-fragments.py",
-        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -588,10 +581,8 @@ harness_test(
 )
 
 # Job test: the stop-commands block a guarded network command's output goes through, read by a
-# parser of the runner's rules, with the copies the steps that hold credentials, check nothing out
-# or can run on a checkout without the library define inline, read out of their six workflows
-# (release.yaml, release-envoy-listener.yaml, image-candidate.yaml, browser-image-publish.yaml,
-# worker-image.yaml and ci-results.yaml, all in //:github_workflows).
+# parser of the runner's rules, and any inline copies present in the release and reporting
+# workflows (all in //:github_workflows).
 harness_test(
     name = "ci_log_guard_test",
     src = "ci-log-guard.test.sh",
@@ -641,7 +632,6 @@ harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
     data = [
-        "ci-log-guard.sh",
         "ci-ok.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
@@ -657,7 +647,6 @@ harness_test(
     name = "large_pr_lanes_test",
     src = "large-pr-lanes.test.sh",
     data = [
-        "ci-log-guard.sh",
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
@@ -672,7 +661,6 @@ harness_test(
     name = "ci_ok_report_test",
     src = "ci-ok-report.test.sh",
     data = [
-        "ci-log-guard.sh",
         "ci-ok.sh",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",
@@ -691,7 +679,6 @@ harness_test(
     name = "ci_ok_reconcile_test",
     src = "ci-ok-reconcile.test.sh",
     data = [
-        "ci-log-guard.sh",
         "ci-ok-reconcile.sh",
         "gh-read.sh",
         "test-lib.sh",
@@ -705,7 +692,6 @@ harness_test(
     name = "find_pr_payload_test",
     src = "find-pr-payload.test.sh",
     data = [
-        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "find-pr-payload.sh",
@@ -722,7 +708,6 @@ harness_test(
     name = "priority_conflicts_test",
     src = "priority-conflicts.test.sh",
     data = [
-        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
@@ -748,7 +733,6 @@ harness_test(
     src = "cancel-started-act.test.sh",
     data = [
         "cancel-started-act.sh",
-        "ci-log-guard.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
@@ -771,7 +755,6 @@ harness_test(
     name = "edited_migrations_base_test",
     src = "edited-migrations-base.test.sh",
     data = [
-        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -940,7 +923,6 @@ harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
     data = glob(["testdata/dispatch-worker-image/**"]) + [
-        "ci-log-guard.sh",
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
@@ -987,7 +969,6 @@ harness_test(
     src = "check-go-work-sum.test.sh",
     data = [
         "check-go-work-sum.sh",
-        "ci-log-guard.sh",
         "test-lib.sh",
         "//packages/daemon:go.mod",
     ],
@@ -1016,7 +997,6 @@ harness_test(
     src = "cache-superseded.test.sh",
     data = [
         "cache-superseded.sh",
-        "ci-log-guard.sh",
         "gh-read.sh",
         "test-lib.sh",
     ],
@@ -1036,7 +1016,6 @@ harness_test(
     src = "check-go-work-sum.sh",
     checkout = True,
     data = [
-        "ci-log-guard.sh",
         "//:go_work",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
@@ -1058,7 +1037,6 @@ harness_test(
     src = "check-legion-release-paths.test.sh",
     data = [
         "check-legion-release-paths.sh",
-        "ci-log-guard.sh",
         "gh-read.sh",
         "release-build-legion.sh",
         "release-bump.sh",
@@ -1402,20 +1380,6 @@ harness_test(
     tags = ["manual"],
 )
 
-# "Check every network command a step runs is guarded or allowed with its reason": every workflow,
-# every composite action and every shell script of the tree a step of them runs, against
-# .github/log-guard-allow.tsv and .github/log-guard-unread.tsv.
-harness_test(
-    name = "check_log_guard",
-    src = "check-log-guard.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "manual",
-        "no-sandbox",
-    ],
-)
-
 # "Check every changelog fragment belongs to a listed package": release-push.sh fold-orphans over
 # the packages .github/changelog-packages lists, which reads HEAD's tree for every .changes file.
 harness_test(
@@ -1611,7 +1575,6 @@ step_test(
     ],
     data = [
         "check-private-names.sh",
-        "ci-log-guard.sh",
         "go-release-notices.sh",
         "release-build-legion.sh",
         "release-push.sh",
@@ -1738,7 +1701,6 @@ step_test(
     data = [
         "check-ci-images.sh",
         "browser-image.sh",
-        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "ci_images.py",
@@ -1954,7 +1916,6 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/ci-report:__pkg__",
         "//packages/envoy/infra:__pkg__",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",

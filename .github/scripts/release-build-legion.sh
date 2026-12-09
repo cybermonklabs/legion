@@ -64,19 +64,13 @@ release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
-# go prints a module proxy's reply on stderr when a fetch of a module fails, so the build runs
-# inside a stop-commands block (ci-log-guard.sh, beside this script, which build and the link mode
-# source before they build). The list and modules modes leave go's words bare, for
-# check-legion-release-paths.sh, which reads them from a file.
 go_build() {
-  for_target "$1" ci_log_guard go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
 
 build() {
   local list target dir flags
   local -a each
-  # shellcheck source=.github/scripts/ci-log-guard.sh
-  . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
   # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
@@ -88,7 +82,7 @@ build() {
     mkdir -p "out/$dir"
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
     (cd packages/daemon && for_target "$target" \
-      ci_log_guard ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
+      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }
@@ -117,8 +111,6 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-      # shellcheck source=.github/scripts/ci-log-guard.sh
-      . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
       go_build "$target" "$flags" /dev/null
     fi
     ;;

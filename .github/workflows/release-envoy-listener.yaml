@@ -149,14 +149,13 @@ jobs:
         env:
           SHA: ${{ github.sha }}
         run: |
-          . ../../.github/scripts/ci-log-guard.sh
           mkdir -p out
-          GOOS=linux GOARCH=${{ matrix.arch }} ci_log_guard go build -buildvcs=false \
+          GOOS=linux GOARCH=${{ matrix.arch }} go build -buildvcs=false \
             -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
             -o out/envoy-listener ./cmd/listener
           go version -m out/envoy-listener | grep -F -- "buildversion.commit=$SHA" >/dev/null \
-            || { echo "::error::out/envoy-listener was not built with buildversion.commit=$SHA" >&2; exit 1; }
-          GOOS=linux GOARCH=${{ matrix.arch }} ci_log_guard ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
+            || { echo "::error::out/envoy-listener was not built with buildversion.commit=$SHA"; exit 1; }
+          GOOS=linux GOARCH=${{ matrix.arch }} ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
           tar czf legion-envoy-${{ matrix.arch }}.tar.gz -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -245,9 +244,7 @@ jobs:
       # budget.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-smoke-tests-5-minute-bound-covers
       - name: Container smoke test (testcontainers)
-        run: |
-          . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go test -tags smoke -v -timeout 5m ./internal/smoke/
+        run: go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -353,16 +350,6 @@ jobs:
         env:
           ARCHIVE: ${{ runner.temp }}/oci/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
         run: |
-          # why: .github/ci-notes/release-envoy-listener.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           shopt -s nullglob
           files=("$RUNNER_TEMP"/digests/*)
           hex=${files[0]##*/}
@@ -371,7 +358,7 @@ jobs:
             exit 1
           fi
           for attempt in 1 2 3; do
-            if ci_log_guard_stderr skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex" >&2; then
+            if skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -380,7 +367,7 @@ jobs:
             sleep "$attempt"
           done
           for attempt in 1 2 3; do
-            if ci_log_guard_stderr skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"; then
+            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -390,7 +377,7 @@ jobs:
           done
           pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
           if [ "${pushed%% *}" != "$hex" ]; then
-            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex" >&2
+            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex"
             exit 1
           fi
 
@@ -488,25 +475,15 @@ jobs:
             fi
             sources+=("$IMAGE@sha256:$hex")
           done
-          # why: .github/ci-notes/release-envoy-listener.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
-          ci_log_guard_stderr docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
-            --tag "$IMAGE:$SHA" "${sources[@]}" >&2
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+            --tag "$IMAGE:$SHA" "${sources[@]}"
           digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE" >&2
+            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          ci_log_guard_stderr docker buildx imagetools inspect "$IMAGE@$digest" >&2
+          docker buildx imagetools inspect "$IMAGE@$digest"
 
   merge_window_index:
     needs: [merge_window_push, targets]
@@ -620,17 +597,16 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          . ../../.github/scripts/ci-log-guard.sh
           test -n "$TAG"
           mkdir -p ../../agent-secrets-assets
           for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
             mkdir -p "out/$arch/agent-secrets/bin"
             for entry in agent-secrets=cipher agent-secrets-helper=cipher-helper; do
-              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" ci_log_guard go build -buildvcs=false \
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -buildvcs=false \
                 -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.tag=$TAG" \
                 -o "out/$arch/agent-secrets/bin/${entry%%=*}" "./cmd/${entry#*=}"
             done
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" ci_log_guard ../../scripts/go-third-party-notices.sh \
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" ../../scripts/go-third-party-notices.sh \
               "out/$arch/agent-secrets/THIRD_PARTY_NOTICES" ./cmd/cipher ./cmd/cipher-helper
             tar czf "../../agent-secrets-assets/agent-secrets-$arch.tar.gz" -C "out/$arch" agent-secrets
           done
@@ -639,10 +615,10 @@ jobs:
             arch=${target#*/}
             dir="out/$os-$arch"
             mkdir -p "$dir/agent-secrets/bin"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" ci_log_guard go build -buildvcs=false \
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -buildvcs=false \
               -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.tag=$TAG" \
               -o "$dir/agent-secrets/bin/agent-secrets" ./cmd/cipher
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" ci_log_guard ../../scripts/go-third-party-notices.sh \
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" ../../scripts/go-third-party-notices.sh \
               "$dir/agent-secrets/THIRD_PARTY_NOTICES" ./cmd/cipher
             tar czf "../../agent-secrets-assets/agent-secrets-$os-$arch.tar.gz" -C "$dir" agent-secrets
           done
@@ -749,17 +725,7 @@ jobs:
           OWN_DIGEST: ${{ needs.image_index.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # why: .github/ci-notes/release-envoy-listener.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
-          ci_log_guard_stderr git fetch origin main --tags >&2
+          git fetch origin main --tags
 
           image_digest() {
             local sha=$1
@@ -776,21 +742,21 @@ jobs:
               rm -f "$error_file"
               return 1
             fi
-            ci_log_guard_stderr cat "$error_file" >&2
+            cat "$error_file" >&2
             rm -f "$error_file"
             exit 1
           }
 
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "should_tag_latest=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Latest promotion skipped::The event SHA is no longer on main." >&2
+            echo "::notice title=Latest promotion skipped::The event SHA is no longer on main."
           else
             latest_exists=false
             if image_digest latest; then
               latest_exists=true
               latest_digest="$IMAGE_DIGEST"
-              if ! latest_manifest=$(ci_log_guard_stderr docker buildx imagetools inspect --raw "$IMAGE:latest"); then
-                echo "::error title=Cannot establish latest provenance::Unable to read latest's manifest." >&2
+              if ! latest_manifest=$(docker buildx imagetools inspect --raw "$IMAGE:latest"); then
+                echo "::error title=Cannot establish latest provenance::Unable to read latest's manifest."
                 exit 1
               fi
               latest_has_revision=$(printf '%s\n' "$latest_manifest" | jq -r '(.annotations // {}) | has("org.opencontainers.image.revision")')
@@ -806,13 +772,13 @@ jobs:
               if [ "$latest_has_revision" = false ]; then
                 package=${IMAGE#"ghcr.io/$GITHUB_REPOSITORY_OWNER/"}
                 package=${package//\//%2F}
-                if ! legacy_source=$(ci_log_guard_stderr gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions?per_page=100" --paginate --jq '.[] | select(.metadata.container.tags | index("latest")) | [.name, (.metadata.container.tags[] | select(test("^[0-9a-f]{40}$")))] | @tsv'); then
-                  echo "::error title=Cannot establish latest provenance::Unable to resolve legacy latest through GHCR." >&2
+                if ! legacy_source=$(gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions?per_page=100" --paginate --jq '.[] | select(.metadata.container.tags | index("latest")) | [.name, (.metadata.container.tags[] | select(test("^[0-9a-f]{40}$")))] | @tsv'); then
+                  echo "::error title=Cannot establish latest provenance::Unable to resolve legacy latest through GHCR."
                   exit 1
                 fi
                 case "$legacy_source" in
                   *$'\n'*)
-                    echo "::error title=Cannot establish latest provenance::GHCR returned multiple latest sources." >&2
+                    echo "::error title=Cannot establish latest provenance::GHCR returned multiple latest sources."
                     exit 1
                     ;;
                 esac
@@ -820,13 +786,13 @@ jobs:
                 if [ -z "$legacy_digest" ] || [ -z "$latest_sha" ] || [ "$legacy_digest" != "$latest_digest" ] ||
                   ! git cat-file -e "${latest_sha}^{commit}" 2>/dev/null ||
                   ! git merge-base --is-ancestor "$latest_sha" origin/main; then
-                  echo "::error title=Cannot establish latest provenance::Legacy latest has no matching main SHA image." >&2
+                  echo "::error title=Cannot establish latest provenance::Legacy latest has no matching main SHA image."
                   exit 1
                 fi
                 echo "Resolved legacy latest to $latest_sha"
               elif [ -z "$latest_sha" ] || ! git cat-file -e "${latest_sha}^{commit}" 2>/dev/null ||
                 ! git merge-base --is-ancestor "$latest_sha" origin/main; then
-                echo "::error title=Cannot establish latest provenance::latest has an unknown or non-main revision annotation." >&2
+                echo "::error title=Cannot establish latest provenance::latest has an unknown or non-main revision annotation."
                 exit 1
               fi
             fi
@@ -836,7 +802,7 @@ jobs:
             promote_sha="$GITHUB_SHA"
             promote_digest="$OWN_DIGEST"
             if ! candidate_shas=$(git rev-list --first-parent "$GITHUB_SHA..origin/main"); then
-              echo "::error title=Cannot establish latest provenance::Unable to enumerate newer main commits." >&2
+              echo "::error title=Cannot establish latest provenance::Unable to enumerate newer main commits."
               exit 1
             fi
             if [ -n "$candidate_shas" ]; then
@@ -887,21 +853,11 @@ jobs:
           SHA: ${{ steps.latest.outputs.latest_sha }}
           DIGEST: ${{ steps.latest.outputs.latest_digest }}
         run: |
-          # why: .github/ci-notes/release-envoy-listener.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           test -n "$DIGEST"
-          ci_log_guard_stderr docker buildx imagetools create \
+          docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.revision=$SHA" \
             --tag "$IMAGE:latest" \
-            "$IMAGE@$DIGEST" >&2
+            "$IMAGE@$DIGEST"
 
       # The version computed again inside the group. If another run took it, nothing is published,
       # and on exit 4 release-push.sh restart sees to it that a run releases this commit.
@@ -1093,16 +1049,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.assets.outputs.tag }}
         run: |
-          # why: .github/ci-notes/release-envoy-listener.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
             --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
           if [ -z "$previous" ]; then
@@ -1111,7 +1057,7 @@ jobs:
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
           echo "the release before $TAG is $previous, commit $commit"
-          if ! ci_log_guard_stderr gh workflow run ci.yaml --ref "$TAG" -f two-builds-previous="$commit" >&2; then
-            echo "::error::ci.yaml was not dispatched at $TAG; run: gh workflow run ci.yaml --repo $GH_REPO --ref $TAG -f two-builds-previous=$commit" >&2
+          if ! gh workflow run ci.yaml --ref "$TAG" -f two-builds-previous="$commit"; then
+            echo "::error::ci.yaml was not dispatched at $TAG; run: gh workflow run ci.yaml --repo $GH_REPO --ref $TAG -f two-builds-previous=$commit"
             exit 1
           fi

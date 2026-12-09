@@ -44,7 +44,6 @@ step_test(
         "check.sh",
         "//:dispatch_architecture",
         "//.github/scripts:build-envoy-command.sh",
-        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:tree",
     ],
     tags = [

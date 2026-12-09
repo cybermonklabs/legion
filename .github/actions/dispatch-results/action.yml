@@ -58,9 +58,8 @@ runs:
       name: Build agent-secrets and ci-report
       shell: bash
       run: |
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
-        ci_log_guard go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher
-        ci_log_guard go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report
+        go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher
+        go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report
     # The inputs reach the script as environment variables and never as text of `run:`, so no
     # input can become shell code. Their names leave out the INPUT prefix, which this repository's
     # Bun pin check reserves for an action's own inputs. AGENT_SECRETS_MACHINE_IDENTITY makes

@@ -68,25 +68,15 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
           RECIPE_TAG: ${{ needs.build.outputs.recipe-tag }}
         run: |
-          # why: .github/ci-notes/browser-image-publish.md#the-inline-stop-commands-block
-          ci_log_guard_stderr() {
-            local t s=0
-            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-            [ "${#t}" -eq 32 ] || return 1
-            printf '::stop-commands::%s\n' "$t" >&2
-            "$@" || s=$?
-            printf '\n::%s::\n' "$t" >&2
-            return "$s"
-          }
           skopeo --version
           for tag in "$TAG" "$RECIPE_TAG"; do
-            ci_log_guard_stderr skopeo copy --preserve-digests "oci-archive:$ARCHIVE" "docker://$REGISTRY:$tag" >&2
-            served="sha256:$(ci_log_guard_stderr skopeo inspect --raw "docker://$REGISTRY:$tag" | sha256sum | cut -d' ' -f1)"
+            skopeo copy --preserve-digests "oci-archive:$ARCHIVE" "docker://$REGISTRY:$tag"
+            served="sha256:$(skopeo inspect --raw "docker://$REGISTRY:$tag" | sha256sum | cut -d' ' -f1)"
             if [ "$served" != "$DIGEST" ]; then
               echo "::error::$REGISTRY:$tag serves the manifest $served, and the build recorded $DIGEST: the push did not keep the manifest the build wrote, so nothing may pin or attest this image." >&2
               exit 1
             fi
-            echo "pushed $REGISTRY:$tag at $DIGEST" >&2
+            echo "pushed $REGISTRY:$tag at $DIGEST"
           done
           {
             echo "### Browser image published from main"

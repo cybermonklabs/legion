@@ -443,18 +443,3 @@ release_build's entries become the release body's one "## Changelog" section, be
 sentence the release step writes. release-section replaces a section that heading already holds, and
 says there why the write is a replace and not an append. The artifact holds the one file fold-notes
 wrote, under the name release_build gave it, `envoy-release-notes`.
-
-## The inline stop-commands block
-
-Five steps of this workflow define `ci_log_guard_stderr` inline: "Push the archive by its digest",
-which docker_push and merge_window_push share, "Create the image index", which image_index and
-merge_window_index share, "Determine latest", "Advance latest image" and "Run the two-build job at
-this release, beside the release before it". Each runs in a job that holds `packages: write` or
-`contents: write`, and .github/scripts/check-release-credentials.sh keeps such a job from running
-any script of this repository, so the step cannot source .github/scripts/ci-log-guard.sh. The
-inline copy writes the same block as that library: a fresh token from /dev/urandom, both markers
-on stderr, and the end marker on a line of its own after the command exits. So a registry's or
-GitHub's reply that `skopeo`, `docker buildx imagetools`, `git` or `gh` copies to the log stays
-text. Each step's own workflow commands after a block go to stderr, where they stay in order with
-the block. .github/scripts/ci-log-guard.test.sh reads each inline definition out of
-.github/workflows/release-envoy-listener.yaml and drives it with the forms a server can plant.

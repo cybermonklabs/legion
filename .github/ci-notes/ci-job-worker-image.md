@@ -51,16 +51,6 @@ That read covers the embed patterns and the imports of those closures; it is no 
 The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
 Every merge group requests `//packages/envoy:smoke_image` and `//packages/envoy:merge_window_image` with every other configured target, so it builds both on the tree that lands where its change reaches their inputs.
 
-## The inline stop-commands block
-
-The `contract_order` and `pins` steps of `.github/workflows/worker-image.yaml#build` each define `ci_log_guard_stderr` inline.
-The first runs a `git fetch` of this repository, whose stderr carries the server's `remote:` lines and its error reply, and the second a `go run`, which prints a module proxy's reply on stderr where the module cache misses.
-Neither may source `.github/scripts/ci-log-guard.sh`.
-A caller can run this workflow from a newer revision than the commit the job checks out, so the checkout can be a head from before that file existed, as `.github/scripts/worker-image-contract-order.test.sh` runs the step.
-And `.github/scripts/check-image-trigger-paths.sh` pins each step's text as the build's own plumbing, so a file the step read would join the inputs the image's trigger owes.
-The inline copy writes the same block as that library: a fresh token from /dev/urandom, both markers on stderr, and the end marker on a line of its own after the command exits.
-`.github/scripts/ci-log-guard.test.sh` reads each inline definition out of the workflow and drives it with the forms a server can plant.
-
 ## Why the contract-order step keeps its pre-cutover branch
 
 The stamp records the built commit's contract entries in main's merge order.

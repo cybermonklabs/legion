@@ -1391,20 +1391,6 @@ BUILD_PLUMBING = {
 # tree, or none that the job's trigger would owe a pattern for. What may not: work of the
 # job's own, which is what makes the job do more than build — the filter gating it then owes
 # that work's files, and rule 6's other direction must leave that trigger alone.
-# The stop-commands guard two worker-image.yaml steps define inline, line for line
-# (.github/ci-notes/ci-job-worker-image.md#the-inline-stop-commands-block): it reads /dev/urandom
-# and no file of the tree.
-INLINE_GUARD = (
-    'ci_log_guard_stderr() {',
-    'local t s=0',
-    "t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')",
-    '[ "${#t}" -eq 32 ] || return 1',
-    "printf '::stop-commands::%s\\n' \"$t\" >&2",
-    '"$@" || s=$?',
-    "printf '\\n::%s::\\n' \"$t\" >&2",
-    'return "$s"',
-    '}',
-)
 BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     # (workflow file, job id, step id, the step's exact commands, why it is the build's plumbing)
     (
@@ -1462,15 +1448,14 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     (
         ".github/workflows/worker-image.yaml", "build", "contract_order",
         (
-            *INLINE_GUARD,
             "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",
             'echo "stamp=" >> "$GITHUB_OUTPUT"',
             'exit 0',
             'fi',
-            'ci_log_guard_stderr git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main >&2',
+            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
             'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
             'if [ -z "$stamp" ]; then',
-            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one" >&2',
+            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
             'exit 1',
             'fi',
             'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"',
@@ -1487,8 +1472,7 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     (
         ".github/workflows/worker-image.yaml", "build", "pins",
         (
-            *INLINE_GUARD,
-            'args=$(GOWORK=off ci_log_guard_stderr go run -C tools ./bazelci/cmd/bazel-pins build-args -root ..)',
+            'args=$(GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins build-args -root ..)',
             '{',
             "echo 'args<<PINS'",
             'echo "${args//--build-arg /}"',

@@ -183,11 +183,10 @@ jobs:
         env:
           PACKAGES: ${{ matrix.apt }}
         run: |
-          . .github/scripts/ci-log-guard.sh
-          ci_log_guard sudo apt-get update
+          sudo apt-get update
           # Each word is one package name of .github/e2e-scripts.json.
           # shellcheck disable=SC2086
-          ci_log_guard sudo apt-get install -y --no-install-recommends $PACKAGES
+          sudo apt-get install -y --no-install-recommends $PACKAGES
 
       # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
       # both import this repository's packages.

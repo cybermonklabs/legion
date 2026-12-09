@@ -1210,7 +1210,6 @@ run_name_step() {
 mkdir -p "$work/wir-bare" "$work/wir-checkout/.github/scripts"
 cp "$release_push" "$work/wir-checkout/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$work/wir-checkout/.github/scripts/gh-read.sh"
-cp "$script_dir/ci-log-guard.sh" "$work/wir-checkout/.github/scripts/ci-log-guard.sh"
 leak_rules_into "$work/wir-checkout"
 run_name_step "$work/wir-bare"
 check "with no checkout: the step exits 127, having called no gh, as every legion release did" \
@@ -1590,7 +1589,6 @@ check "the release-section write, a passing engine: viewed the body and edited i
 mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
 leak_rules_into "$work/scanner-checkout"
 cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
-cp "$script_dir/ci-log-guard.sh" "$work/scanner-checkout/.github/scripts/ci-log-guard.sh"
 cp "$work/bin/leak-engine" "$work/gitleaks"
 tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
 scanner_digest=$(sha256sum "$work/scanner.tar.gz")
@@ -1725,8 +1723,6 @@ cp "$release_push" "$k7/none/.github/scripts/release-push.sh"
 cp "$release_push" "$k7/bad/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$k7/none/.github/scripts/gh-read.sh"
 cp "$script_dir/gh-read.sh" "$k7/bad/.github/scripts/gh-read.sh"
-cp "$script_dir/ci-log-guard.sh" "$k7/none/.github/scripts/ci-log-guard.sh"
-cp "$script_dir/ci-log-guard.sh" "$k7/bad/.github/scripts/ci-log-guard.sh"
 printf 'this file is no TOML at all {{{\n' > "$k7/bad/.github/private-names.toml"
 # k7_run <tree>: the `release` create from that tree's copy of the script, against the stub gh.
 k7_run() {
@@ -1921,7 +1917,6 @@ if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
     "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
   check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
   mkdir -p "$pt/swapped/.github/scripts"
-  cp "$script_dir/ci-log-guard.sh" "$pt/swapped/.github/scripts/ci-log-guard.sh"
   leak_rules_into "$pt/swapped"
   ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
   python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
@@ -2160,8 +2155,7 @@ check "no legion target: exits 1 with legion-targets' message, with no output" \
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh, release-build-legion.sh and the ci-log-guard.sh that one's build
-# sources beside it, symlinked into a tree
+# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
 # whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
 # notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them
 # on every pull request.)
@@ -2170,7 +2164,6 @@ mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
 ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
 ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
-ln -s "$script_dir/ci-log-guard.sh" "$nf/.github/scripts/ci-log-guard.sh"
 printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
 set +e
 out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
@@ -3052,14 +3045,12 @@ echo "Case: release-envoy-listener.yaml's 'Determine latest' reads only buildx's
 # though the body said "not found" or "manifest unknown"; and a token endpoint answering 404 prints
 # `failed to authorize: failed to fetch anonymous token: unexpected status from GET request to
 # <url>: 404 Not Found`, which the step's earlier `grep -Eqi 'manifest unknown|name unknown|not
-# found'` read as no image. The function, and the inline stop-commands guard it prints buildx's
-# words through, are read out of the step's own `run:` text and run with a stand-in docker.
+# found'` read as no image. The function is read out of the step's own `run:` text and run with a
+# stand-in docker.
 listener_workflow="$script_dir/../workflows/release-envoy-listener.yaml"
 latest_step=$(workflow="$listener_workflow" workflow_step_run release_publish "Determine latest")
 image_digest_fn=$(awk '/^image_digest\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { exit }' <<<"$latest_step")
 check "the step defines image_digest" "$(contains "$image_digest_fn" '^image_digest() {$')"
-guard_fn=$(awk '/^ci_log_guard_stderr\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { exit }' <<<"$latest_step")
-check "and the guard it prints buildx's words through" "$(contains "$guard_fn" '^ci_log_guard_stderr() {$')"
 mkdir -p "$work/buildx-bin"
 cat > "$work/buildx-bin/docker" <<'SH'
 #!/usr/bin/env bash
@@ -3074,7 +3065,7 @@ chmod +x "$work/buildx-bin/docker"
 latest_read() {
   set +e
   out=$(PATH="$work/buildx-bin:$PATH" IMAGE=ghcr.io/example/repo/envoy BUILDX_ANSWER="$1" \
-    bash -e -o pipefail -c "$guard_fn"$'\n'"$image_digest_fn"'
+    bash -e -o pipefail -c "$image_digest_fn"'
 if image_digest latest; then echo "found $IMAGE_DIGEST"; else echo "no latest image"; fi' 2>&1)
   rc=$?
   set -e

@@ -105,16 +105,6 @@ The push writes two tags: the row tag `.github/scripts/ci_images.py#row_tag` giv
 remove), and the tag `.github/scripts/ci_images.py#recipe_tag` gives the recipe, which names
 main's image of one recipe so the pin tool finds it from the tree alone.
 
-## The inline stop-commands block
-
-The push step defines `ci_log_guard_stderr` inline, since its job runs no script of this
-repository (above), so it cannot source `.github/scripts/ci-log-guard.sh`. The copy writes the
-same block as that library: a fresh token from `/dev/urandom`, both markers on stderr, and the end
-marker on a line of its own after the command exits. So the registry's reply that `skopeo` prints
-stays text, and the step's own lines after a block go to stderr, where they stay in order with it.
-`.github/scripts/ci-log-guard.test.sh` reads the inline definition out of this workflow and drives
-it with the forms a server can plant.
-
 ## Why each main commit publishes its own image
 
 The concurrency group is keyed on the commit, with `cancel-in-progress: false`: a run that publishes

@@ -79,10 +79,6 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-# crane prints a registry's error reply on stderr, so every crane call whose words reach the log runs
-# inside a stop-commands block.
-# shellcheck source=.github/scripts/ci-log-guard.sh
-. .github/scripts/ci-log-guard.sh
 
 case "$#:${1:-}" in
   0: | 2:pin-built) ;;
@@ -129,11 +125,11 @@ PY
   )
   IFS=$'\t' read -r registry recipe tag old_tag old_digest source_label <<<"$plan"
   echo "recipe $recipe of $dockerfile"
-  if ! digest=$(ci_log_guard_stderr crane digest "$registry:$tag"); then
+  if ! digest=$(crane digest "$registry:$tag"); then
     echo "::error::$registry:$tag names no image: .github/workflows/browser-image-publish.yaml has not published this recipe from main. Merge the change to the recipe, wait for that workflow's run on the merge to pass, and run pin-built from a checkout of main." >&2
     return 1
   fi
-  if ! config=$(ci_log_guard_stderr crane config --platform linux/amd64 "$registry@$digest"); then
+  if ! config=$(crane config --platform linux/amd64 "$registry@$digest"); then
     echo "::error::crane could not read the config of $registry@$digest, the image $registry:$tag names, so its recipe label is unread." >&2
     return 1
   fi
@@ -260,9 +256,7 @@ fi
 # image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
 # build writes there. Prints nothing where the config carries no such entry.
 image_go() {
-  local config
-  config=$(ci_log_guard_stderr crane config --platform linux/amd64 "$1") || return
-  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+  crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
 import sys
 
@@ -270,7 +264,7 @@ for entry in (json.load(sys.stdin).get("config") or {}).get("Env") or []:
     name, separator, value = entry.partition("=")
     if separator and name == "GOLANG_VERSION":
         print(value)
-' <<<"$config"
+'
 }
 
 check_go() {
@@ -315,8 +309,8 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     check_go "$source" "$claimed_go" "${source%@*}"
   fi
   echo "copy   $source -> $registry:$tag"
-  ci_log_guard crane copy "$source" "$registry:$tag"
-  have=$(ci_log_guard_stderr crane digest "$registry:$tag")
+  crane copy "$source" "$registry:$tag"
+  have=$(crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
     echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run ci.yaml's changes job." >&2
     exit 1

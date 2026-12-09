@@ -45,16 +45,9 @@
 # no error is printed, and the sync changes nothing. Compare each used module's go.mod in the
 # checkout and the copy. Unverified hashes and synced files stay in the copy, even if a kill
 # prevents its cleanup.
-#
-# Each go command's output goes to a file of the scratch directory, and a module proxy's reply
-# is in it where a fetch failed: the script prints that file after its own ::error:: line, inside
-# a stop-commands block (ci_log_guard, .github/scripts/ci-log-guard.sh), so the reply stays text
-# and the ::error:: stays an annotation.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-# shellcheck source=.github/scripts/ci-log-guard.sh
-. .github/scripts/ci-log-guard.sh
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -64,14 +57,12 @@ mkdir -- "$copy"
 # The used modules' directories, relative to the repository's root, as go.work names them.
 uses=()
 
-# copy_inputs writes its own ::error:: to fd 3, the script's stderr, which the group below opens
-# before it sends its stderr to check.err, so that line stays an annotation.
 copy_inputs() {
   local dir other
   jq -j '.Use[]? | .DiskPath + "\u0000"' "$scratch/work.json" > "$scratch/uses" || return
   while IFS= read -r -d '' dir; do
     if [[ "$dir" = /* || "/$dir/" = */../* ]]; then
-      printf '::error file=go.work::use path must stay inside the root workspace: %s\n' "$dir" >&3
+      printf '::error file=go.work::use path must stay inside the root workspace: %s\n' "$dir" >&2
       return 1
     fi
     uses+=("${dir#./}")
@@ -104,9 +95,9 @@ copy_inputs() {
     GOTOOLCHAIN=local "$goroot/bin/go" work edit -json go.work > "$scratch/work.json" &&
     copy_inputs &&
     (cd "$copy" && GOWORK="$copy/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all >&2)
-} 3>&2 2> "$scratch/check.err" || {
+} 2> "$scratch/check.err" || {
   echo '::error::Could not download the root workspace in a copy, so this check says nothing about the committed checksums:' >&2
-  ci_log_guard cat -- "$scratch/check.err"
+  cat -- "$scratch/check.err" >&2
   exit 1
 }
 
@@ -165,7 +156,7 @@ compare_workspace_sum || status=1
 
 if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
   echo '::error::Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' >&2
-  ci_log_guard cat -- "$scratch/sync.err"
+  cat -- "$scratch/sync.err" >&2
   exit 1
 fi
 compare_module_files || status=1
