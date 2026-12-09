@@ -22,12 +22,12 @@ import (
 //
 // Before the reconnect, a run's wait doubles to relayRetryMax and starts again from
 // relayRetryFirst only when the run's pull last heard the server at least relayRetryMax after its
-// restart took the session's lock, which this row's fake clock never reaches, and a registration
-// under a new epoch restarts the running relay rather than replacing its run
-// (sessionRelays.registered). So the backoff that run had reached, 8 s, is the one the reconnect
-// meets, and relayReconnected also starts the wait again from relayRetryFirst: without that, a run
-// that had met a few failed restarts would cost its session up to relayRetryMax, 30 s, at every
-// later reconnect.
+// restart took the session's lock, which this row's fake clock never reaches. A registration
+// under a new epoch cancels the running relay and starts a new run (sessionRelays.apply).
+// All three failed restarts happen in the run the epoch-2 registration started, so its wait
+// has doubled to 8 s by the reconnect. relayReconnected also starts the wait again from
+// relayRetryFirst: without that, a run that had met a few failed restarts would cost its
+// session up to relayRetryMax, 30 s, at every later reconnect.
 func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_reconnect_")
