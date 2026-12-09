@@ -93,6 +93,7 @@ go_test(
         "connected_test.go",
         "connection_changed_test.go",
         "connection_name_test.go",
+        "consumer_update_test.go",
         "core_permission_test.go",
         "count_connection_event_test.go",
         "credential_printed_test.go",
@@ -210,6 +211,7 @@ go_test(
         "stream_max_consumers_live_test.go",
         "stream_max_consumers_test.go",
         "stream_replicas_test.go",
+        "stream_start_test.go",
         "stream_state_test.go",
         "stream_subjects_test.go",
         "stream_unanswered_test.go",
@@ -266,7 +268,7 @@ go_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for the envoy-go-race-impossible job.
+# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "bus_norace_test",

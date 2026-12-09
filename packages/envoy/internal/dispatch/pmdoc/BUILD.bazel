@@ -272,7 +272,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -288,6 +288,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_yuin_goldmark//:goldmark",
@@ -390,11 +391,13 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its render, named in their data.
+# compares with its render, named in their data. scripts/gen-go.test.ts copies schema/blocks.json
+# into the web stage's tree it runs gen:go in.
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "schema/blocks.json",
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",
@@ -404,12 +407,21 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, and the fixture table tests/live-headless-parity.test.ts holds the editor's
-# reading to.
+# the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
+# grid for tests/hard-break-before-html.test.ts, the code-span rows both writers are held to for
+# tests/code-span-lines.test.ts and tests/code-span-line-context.test.ts, and the two typed-depth
+# documents tests/code-span-typed-depth.test.ts writes.
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["schema/**"]) + ["testdata/fixtures.json"],
+    srcs = glob(["schema/**"]) + [
+        "testdata/code-span-lines.json",
+        "testdata/code-span-opening-lines.json",
+        "testdata/corpus-errors/typed-blocks-nested-33-deep.md",
+        "testdata/corpus/typed-blocks-nested-32-deep.md",
+        "testdata/fixtures.json",
+        "testdata/hard-break-before-html-grid.json",
+    ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
@@ -435,4 +447,15 @@ filegroup(
         exclude = ["**/*_test.go"],
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
+# tree at HEAD for dispatch-two-builds-same: the corpus and the block manifest
+# (//.github/ci/jobs:dispatch-two-builds-same_steps). The package's Go sources reach that target
+# through cmd/dispatch's go_srcs.
+# keep
+filegroup(
+    name = "head_build_inputs",
+    srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

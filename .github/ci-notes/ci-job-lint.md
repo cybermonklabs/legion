@@ -4,31 +4,40 @@ The derivations and the history of `.github/workflows/ci-job-lint.yaml` and of t
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its rule rests on.
 A value's own arithmetic stays beside the value.
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
-The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the-harness-pool`.
+The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Which steps run in the pool, and in which group
 
-lint queues its thirty independent check commands through the harness pool, longest first, each
-multi-line script an exported shell function as in envoy-go-build, in two groups. Twenty-five are
-queued after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check, the
-base step and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
+lint queues its twenty-seven independent check commands through the harness pool, longest first,
+each multi-line script an exported shell function as in envoy-go-build, in two groups.
+Twenty-three are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step
+and the base-commit fetch: the install gives them node_modules; the bun.lock check rewrites
 bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
 step finds main's commit under the group and fetches it; and the fetch step fetches each base commit
 the daemon API contract check, ShellCheck and the quality report compare with that the checkout
 lacks. Those two steps are the job's only fetches with a depth, and they run one after the other, so
-no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
+no pooled command fetches with a depth. Four are queued after setup-go and the `go-notices` restore,
 since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
-failed. The citation check's test and check share one command (`&&`, so the check runs only when its
-test passes). The quality report's build, the boundary step and the report's worktree step stay
-plain steps after those five are queued, and the report runs in a second pool of its own
-(`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own `continue-on-error` wait after
-the job pool's wait, so it overlaps the required checks without entering their verdict. Both waits
-come before the quality-report upload and check-run post, and before "Keep the bun test reports".
-On a pull request, the listing of its changed Go packages and the Bazel setup are plain steps after
-the report is queued, and the Gazelle check runs after the job pool's wait
-(#the-gazelle-check-of-a-pull-requests-go-packages).
+failed.
+
+The steps after those four are queued are plain steps, and they run while the pool works.
+The citation check's test and the check stay two steps of their own: the test is one of the
+harnesses `.github/scripts/go_cpu_record.py#DIRECT_HARNESS_STEPS` judges by its step's
+conclusion, and a pooled step's conclusion says only that it queued its command.
+The boundary step, the quality report's build and the report's worktree step come next, and the
+report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
+its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks
+without entering their verdict.
+The steps that ask Bazel about the tree come last: setup-bazel, the image trigger check, the
+inventory cases of `.github/scripts/ci-bazel-jobs.test.sh`, the Gazelle diff and
+`bazel/test-inventory.sh`.
+One Bazel server runs one command at a time, and a second command waits for the first, so a
+pooled Bazel command would run no sooner than a plain step does; as plain steps after every pooled
+command is queued, they run one after another while both pools work.
+Both waits come after them, before the quality-report upload and check-run post, and before
+"Keep the bun test reports".
 
 ## Why the quality report reads a worktree of HEAD
 
@@ -37,15 +46,16 @@ composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.
 and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
 `bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
 `tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
-a pull request, those writes would race the pooled required checks that read the checkout:
-`check-ts-filters` lists `packages/dispatch/.tsbuild/` when it exists. So the plain step
+a pull request, those writes would race the pooled required checks and the Bazel steps that read
+the checkout: the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under
+`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists. So the plain step
 `quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is
 queued, and the report reads it through `--repo`. The report takes the worktree for the head, since
 its HEAD is the head, and reads its base, the head's first parent, from the object store the two
 trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
 reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
 dependency-cruiser or Knip run, an install into the worktree, in the report's pool. An order that
-held the report behind `check-ts-filters` would cover only the readers named today, and
+held the report behind the Bazel steps would cover only the readers named today, and
 `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 ## Why the boundary step ends before the quality report starts
@@ -106,39 +116,15 @@ Whether the lock is still what the compile command would write today is settled 
 The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
-The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group and needs no path filter.
+The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group, and no Bazel unit selects it.
 On a change that touches neither file it costs two file reads.
-`.github/scripts/check-azure-cli-lock.test.sh`, in the test job, holds each refusal, and runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target `//.github/scripts:check_azure_cli_lock_test` runs in the test job's unit.
+It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
-## The Gazelle check of a pull request's Go packages
+## The full-tree Gazelle check
 
-`.github/scripts/gazelle-changed-packages.sh` runs `bazel run --config=ci //:gazelle` on the checkout, in write mode, and fails when the BUILD.bazel of a Go package the pull request changes is not the one Gazelle writes.
-The fix it prints is the one command: run `bazel run //:gazelle` from the repository root and commit the BUILD.bazel files it writes.
-
-The packages are the directories of the `.go` files that `git diff --no-renames --name-only HEAD^1 HEAD` lists, each one that still exists in the checkout.
-`--no-renames` names both sides of a move, so a file moved out of a package checks the package it left as well as the one it joined.
-The root `BUILD.bazel` holds `gazelle:exclude` paths and globs, and they are applied to the changed files before the listing or setup.
-Each value and its descendant form use Git's `:(exclude,glob)` pathspecs: `**` matches zero or more directories, and an excluded directory's contents stay excluded.
-This leaves Go fixtures under `testdata`, sources under `node_modules`, and `tools/` and `packages/envoy/infra/`, which use their own Go workspaces, outside the check.
-HEAD is the merge commit GitHub builds the run on and HEAD^1 the base branch's commit under it, so the diff is the pull request's own change, and main's commits since the branch's base are no part of it.
-The step "Fetch the base commits the daemon API contract check, ShellCheck and the quality report read" fetches HEAD^1 one commit deep without blobs, and the diff compares trees alone, so the check fetches nothing.
-The checkout grafts HEAD's parents away, so the script reads them off `git cat-file commit HEAD`, as `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` does, and refuses a HEAD with fewer than two parents.
-
-After Gazelle, `git status --porcelain --untracked-files=all` over each of those packages' BUILD.bazel files lists both ways a change can lack Gazelle's output: a BUILD.bazel Gazelle edited, and one it wrote for a new package that has none.
-The check prints the diff and each new file whole.
-Gazelle writes the whole tree, and the check reads only those files, so a package on main that is already stale fails no pull request that leaves it alone.
-Staleness that two pull requests make only together, each passing on its own, is written by the next pull request that touches the package.
-Write mode and `git status`, not `-mode=diff`: at gazelle v0.54.0, `-mode=diff` exits 1 both when it finds a difference and on any failure (`cmd/gazelle/main.go`), so a Gazelle that failed would read as a difference, where here Gazelle's own failure fails the step as a failure.
-
-It runs on a pull request alone, never in a merge group: it is the pull request's own change it holds, and a merge group's HEAD is no merge ref of one pull request.
-It is a plain step, in neither pool and with no `continue-on-error`, so its exit status fails lint, and with it ci-ok.
-Gazelle writes into the checkout, which the pooled checks read (Biome's whole-tree check and the tree-wide scans among them), so the step runs after the job pool's wait, and before the quality report's, so it overlaps the report's end; the report reads its own worktree.
-
-The listing, `gazelle-changed-packages.sh --list`, is a plain step after the quality report is queued, and so is `.github/actions/setup-bazel`, which runs only where the listing names a package: a pull request that changes no covered `.go` file runs no Bazel and restores no Bazel cache.
-The setup comes after every step that runs `go`, since it writes `$GITHUB_ENV` and `$GITHUB_PATH`, and runs while the pool works, so its fetches and restores add nothing to the job's time but where they outlast the pool.
-If setup fails, the job stays failed and the Gazelle check does not run; when setup is skipped because no covered Go package changed, the check still prints that fact.
-It restores the two caches `.github/workflows/ci-caches.yaml`'s bazel job fills on main (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores), so Gazelle runs from a build Bazel already holds: 6 to 11 s, where Gazelle's build from an empty cache took 195 s.
-The step's 10 minutes are about three times that cold build.
-
-`.github/scripts/gazelle-changed-packages.test.sh`, in the test job, holds each verdict over fixture merge commits checked out as lint's checkout is, with a stand-in Bazel: a prepared change passes, a Go file added without its rule and a new package without its BUILD.bazel fail, a stale package the change leaves alone passes, a Gazelle that fails fails the check, a change with no covered `.go` file runs no Bazel, and a HEAD with one parent is refused.
-Excluded-file additions, deletions and moves run with a failing Bazel stand-in, so invoking Bazel would fail the case; mixed edits and moves across the exclusion boundary keep only the covered side.
+Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on both pull requests and merge groups.
+It does not filter packages by the changed paths and does not write into the checkout.
+A difference or a failed Gazelle command fails lint and therefore ci-ok.
+The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
+The step runs after setup-bazel, with the caches ci-caches.yaml fills, alongside the pooled non-Bazel checks and before their waits.
