@@ -3488,7 +3488,7 @@
         "an issue shows its spec's task list and its children counted, on its page, in the list and on the board @pr": 3.42
       },
       "project-default-assignee.e2e.ts": {
-        "a question on an issue nobody holds follows its project's default assignee between two open Inboxes": 6.01,
+        "a question without an explicit recipient on an unassigned issue follows its project's default assignee between two open Inboxes": 6.01,
         "issue and document pages follow a default move: a question's Asked-of badge names the new default on the issue page and on the document page": 7.03,
         "issue and document pages follow a default move: a question's card names the new default as the person it waits on, on the issue page and on the document page": 5.47
       },
@@ -5349,7 +5349,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28 --run 47661211315",
+    "command": "bun e2e/tools/shard-weights.ts --main 28 --run 47661211315 # the first project-default-assignee.e2e.ts row carries the weight the reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes",
     "read": "2026-12-08T18:18:26.518Z",
     "runs": [
       {

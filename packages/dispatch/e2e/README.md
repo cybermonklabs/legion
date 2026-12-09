@@ -85,7 +85,7 @@ credential-request feature is on, and tests seed its pending requests with
 deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
 switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
-The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer.
+The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
@@ -203,10 +203,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name; CI's visual, multiprocess and embedder jobs and the two-build job's
-browser half use it too, since they run on the runner. On a machine with a
-Postgres installation and no Docker, such as an issue pod or CI's shard and
-alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
+job's browser half also use it because they run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's shard
+and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
@@ -313,7 +313,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -391,11 +391,16 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the two timeout diagnostics that INFRA-3904's checks record.
+`e2e/tools/forced-bounded-diagnostic.sh` forces the timeout diagnostics of two bounded rows: the generic bounded child and the public leg's T5 relay hold.
+Each row then names its own forced timeout, so its result does not rely on machine load.
 Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
 At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
 At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
+Before it runs the tests, the script copies three files from the head into the base: the two test files and `e2e/__tests__/outside-agent-fixture.ts`.
+The public test imports that fixture.
+The script copies no `e2e/__tests__/bounded-subprocess.ts`.
+The fixture runs no leg and imports no `bounded-subprocess.ts`.
+So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
 ## Projects

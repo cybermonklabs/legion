@@ -1,12 +1,5 @@
 package textcheck
 
-// The list of every reader of an issue's pull request stands here, beside the list of the readers
-// of phase.RoleFor (role_for_readers_test.go), for the same reason: it reads every Go file of
-// packages/daemon, test files included, for the test names the list points at, and a test of
-// internal/record or internal/workflow that read them would put every test file of the module on
-// the filter of the daemon's Go job.
-//ci:reads packages/daemon/**/*.go walks every .go file under packages/daemon (../..) and TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads parses each one
-
 import (
 	"go/ast"
 	"slices"
@@ -198,6 +191,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"},
 	{file: "internal/workflow/scope.go", fn: "Engine.scopePullRequestRow"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P5",
 		test: "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"},
+	{file: "internal/workflow/steps.go", fn: "Engine.taskHead"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
+		test: "TestAPlannerBeforeAnyPullRequestNamesNoStartCommit"},
 	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P4",
 		test: "TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne"},
 }

@@ -12,10 +12,13 @@ import {
   createPriority,
   createProject,
   createProjectDocument,
+  getArtifact,
   getArtifactText,
+  getIssue,
   syncArchitectureSource,
 } from "./api";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
+import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -911,6 +914,23 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
+    // mentionOptions (packages/dispatch/web/src/features/refs/party-options.ts) sorts agents by
+    // last_seen descending, then title. fake-envoy.ts gives these sessions tied timestamps,
+    // so alpha precedes beta. Equal search matches follow updated_at desc after the score in
+    // packages/envoy/internal/dispatch/api/search.go.
+    const expected = trigger === "@" ? [...candidates.keys()] : [...candidates.keys()].reverse();
+    // Autosave can make the typed query find this spec and its own issue, which the picker lists
+    // after the candidates: the issue, then its spec.
+    const autosaved: string[] = [];
+    if (trigger !== "@") {
+      const host = await getIssue(document.owner.issue);
+      autosaved.push(`Issues: ${host.title}`);
+      if (trigger === "[[") {
+        const spec = await getArtifact(document.id);
+        autosaved.push(`Documents: ${spec.name}`);
+      }
+    }
+
     await openSpec(page, document.owner.issue, ANCHOR);
     await placeCaret(page, "after", ANCHOR);
     await page.keyboard.press("Enter");
@@ -928,7 +948,12 @@ for (const trigger of ["@", "#", "[["] as const) {
           ] as const
       )
     );
-    for (const row of seeded.values()) await expect(row).toBeVisible();
+    // Require the exact candidate prefix, with only the complete host tail allowed after it.
+    await expect
+      .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
+        message: `the ${trigger} door's rows`,
+      })
+      .toBeUndefined();
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
@@ -944,11 +969,10 @@ for (const trigger of ["@", "#", "[["] as const) {
       await expect(parts).toHaveCount(0);
       for (const row of seeded.values()) await expect(row).toBeVisible();
     }
-    // Editing the host can add its own document and issue to the results. Pick a seeded target
-    // from the visible order, without assuming that those are the only results.
-    const pickedName = (await pickerRows(list)).filter((name) => candidates.has(name))[1];
-    const picked = pickedName === undefined ? undefined : candidates.get(pickedName);
-    const intended = pickedName === undefined ? undefined : seeded.get(pickedName);
+    // The exact candidate prefix keeps the second row a candidate even if the host tail arrives later.
+    const pickedName = (await pickerRows(list))[1];
+    const picked = candidates.get(pickedName);
+    const intended = seeded.get(pickedName);
     if (picked === undefined || intended === undefined) {
       throw new Error("The picker lists fewer than two seeded references");
     }

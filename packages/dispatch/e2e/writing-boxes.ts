@@ -231,10 +231,12 @@ export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "#": ["Issues: Zephyr rollout"],
 };
 
-/** The rows the document body's `[[` door may add after `DOOR_ROWS["[["]`, in this order: the body
- *  saves the trigger as it is typed, so the slower search made once the typing pauses also finds
- *  the host's own issue and its spec, which rank after the rows the query names. */
-export const HOST_ROWS: readonly string[] = [`Issues: ${HOST_TITLE}`, "Documents: spec.md"];
+/** The complete, ordered host tail a spec can find once autosave stores the typed query. */
+export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
+  "[[": [`Issues: ${HOST_TITLE}`, "Documents: spec.md"],
+  "@": [],
+  "#": [`Issues: ${HOST_TITLE}`],
+};
 
 /** The covered rows of one box, in the list's own order. */
 export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxRow[] {

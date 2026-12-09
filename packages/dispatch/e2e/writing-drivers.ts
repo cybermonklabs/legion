@@ -13,6 +13,7 @@ import {
   requestApproval,
 } from "./api";
 import { pressMenuItem, startAskBack } from "./ask-card";
+import { doorRowsFault } from "./door-rows";
 import {
   barAction,
   composer,
@@ -38,11 +39,11 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
-import { settledValue } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
+  AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
   type CommentRecipients,
@@ -52,7 +53,6 @@ import {
   expectDescription,
   expectOffIssuePerson,
   expectSend,
-  HOST_ROWS,
   heldRow,
   heldRows,
   keyboardOnly,
@@ -483,28 +483,15 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
             ? page.waitForResponse((response) => isMeaning(response.url(), QUERY))
             : undefined;
         await page.keyboard.type(`${door}${QUERY}`);
-        if (door === "#") {
-          // Autosave can make this document's own issue match. Keep the target first.
-          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
-          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
-        } else if (whole !== undefined) {
-          // The body saves the trigger as it is typed, so the whole search can also find the
-          // host's own issue and spec (`HOST_ROWS`), after the rows the query names. The list is
-          // the named rows alone, or the named rows and then exactly those two: any other row,
-          // a missing one or another order fails.
-          await whole;
-          const named = DOOR_ROWS[door];
-          const withHost = [...named, ...HOST_ROWS];
-          // Read until two reads a poll apart agree, so the rows are the ones that answer draws.
-          const rows = await settledValue(`the ${door} door's rows`, () => pickerRows(list));
-          expect(rows, `the ${door} door's rows`).toEqual(
-            JSON.stringify(rows) === JSON.stringify(withHost) ? withHost : named
-          );
-        } else {
-          await expect
-            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
-            .toEqual(DOOR_ROWS[door]);
-        }
+        await whole;
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
+        await expect
+          .poll(
+            async () =>
+              doorRowsFault(await pickerRows(list), DOOR_ROWS[door], AUTOSAVED_DOOR_ROWS[door]),
+            { message: `the ${door} door's rows` }
+          )
+          .toBeUndefined();
         await clearLine();
       }
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);

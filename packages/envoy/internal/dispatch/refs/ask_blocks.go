@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -283,7 +284,7 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.T
 	return ask, writtenAt, nil
 }
 
-func askForParts(ctx context.Context, q Queryer, askID string) (model.Ask, time.Time, bool, error) {
+func askForParts(ctx context.Context, q store.Queryer, askID string) (model.Ask, time.Time, bool, error) {
 	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+` from asks a where a.id = $1::uuid
 	`, askID), askID)
@@ -305,7 +306,7 @@ func askForParts(ctx context.Context, q Queryer, askID string) (model.Ask, time.
 // (Replacement.SettlingForms). The question's and the options' short ids resolve for the ask's
 // author, whom its row records (NewReader), and the answer's for its answerer (askPartPairs).
 // The caller holds the ask's owner.
-func planAskIfOwed(ctx context.Context, q Queryer, askID string, origins text.Origins) (ItemRepair, error) {
+func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins text.Origins) (ItemRepair, error) {
 	var stated, owed bool
 	var sum *string
 	var author []byte
@@ -409,7 +410,7 @@ type AskIDs struct {
 // with the same scan and matches the parts the same way, for a caller that reads the ids beside
 // its other reads (api.queueAskDetails, for the issue read's batch and every list of asks), so
 // the two paths cannot drift.
-func AskPartIDs(ctx context.Context, q Queryer, asks []*model.Ask) ([]AskIDs, error) {
+func AskPartIDs(ctx context.Context, q store.Queryer, asks []*model.Ask) ([]AskIDs, error) {
 	if len(asks) == 0 {
 		return nil, nil
 	}
@@ -517,7 +518,7 @@ const askPartRowsStatement = `
 
 // askPartRows runs askPartRowsStatement on q, keyed by ask id; an ask with no state row, which
 // no build with the part index has written, is absent.
-func askPartRows(ctx context.Context, q Queryer, askIDs []string) (map[string]storedAskParts, error) {
+func askPartRows(ctx context.Context, q store.Queryer, askIDs []string) (map[string]storedAskParts, error) {
 	rows, err := q.Query(ctx, askPartRowsStatement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read ask parts: %w", err)
