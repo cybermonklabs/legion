@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Forces the two timeout diagnostics that INFRA-3904 records. At the merge base the runner copies
-# the head's two tests, so each reaches the old bounded-subprocess implementation; at the head it
-# runs the checked-in tests. The generic child and the public T5 relay hold then name their own
-# forced timeout rather than relying on machine load.
+# Forces the timeout diagnostics of two bounded rows. One is the generic bounded child in
+# bounded-subprocess.test.ts. The other is the public leg's T5 relay hold in
+# outside-agent-public.test.ts. Each row names its own forced timeout, so machine load does not
+# decide its result. At the head, the script runs the checked-in tests. At the merge base
+# (BASE_DIR), it first copies three files from the head (FORCED_HEAD_DIR): the two test files and
+# outside-agent-fixture.ts, which the public test imports. The script copies no
+# bounded-subprocess.ts. The fixture runs no leg and imports no bounded-subprocess.ts. So both
+# tests run their children through the base's own bounded-subprocess.ts, unchanged.
 set -u
 
 if [ "$PWD" = "${BASE_DIR:-}" ]; then
@@ -11,6 +15,8 @@ if [ "$PWD" = "${BASE_DIR:-}" ]; then
     packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
   cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/__tests__/outside-agent-public.test.ts" \
     packages/dispatch/e2e/__tests__/outside-agent-public.test.ts
+  cp "$FORCED_HEAD_DIR/packages/dispatch/e2e/__tests__/outside-agent-fixture.ts" \
+    packages/dispatch/e2e/__tests__/outside-agent-fixture.ts
 fi
 
 cd packages/dispatch || exit 2

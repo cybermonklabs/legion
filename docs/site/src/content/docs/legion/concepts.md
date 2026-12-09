@@ -236,7 +236,17 @@ sub-architect's, is an owner of each issue that stands in that tree now, and can
 some of `planner implementer tester reviewer acceptance:owner`, in the order the owner names them,
 with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
 since each of those reads the pull request the implementer opens,
-where `acceptance:owner` is the architect's own acceptance in `accepting`. It writes
+where `acceptance:owner` is the architect's own acceptance in `accepting`.
+Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
+which records that one agent works the steps of that key.
+A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
+To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
+no step of the type implementation in that task holds, since an agent passes no work that it
+wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
+key and the name of its agent, but still runs each step in the
+agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
+the name of its first step's role, so a later version that needs a name another agent or key
+holds is refused. The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
@@ -244,7 +254,9 @@ starts: for a child, before `release_children` releases it, since a released chi
 first step in the same admission pass. Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
-planner and no tester. Legion refuses any other plan with `PLAN_REFUSED` and its reasons: the
+planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
+rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
+take, a key's 32 bytes and a name another agent or key holds. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
@@ -256,6 +268,7 @@ so does an issue whose work started before its owner gave it a plan, until the o
 task with `stop_task` and gives a plan whose one task replaces it.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
+A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
 An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
 its earlier owner gave: at its first step Legion deletes that plan, logs
 `workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
@@ -834,7 +847,7 @@ After its merge, the issue stands in `verifying`, with the Dispatch status `test
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
-- each check of its Verification document passes, as Dispatch computes it at the newest merge;
+- each check of its Verification document passes at a basis that counts for the recorded merge;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
@@ -850,6 +863,16 @@ for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
 A role's word that the issue is done closes nothing: the close reads the checks.
+
+An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
+It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
+The proof binds both merge commits, the repository and the base branch to that read.
+A missing or failed proof leaves a different merge unread.
+Legion reads again on its existing backoff.
+Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
+A `before_merge` check still needs its pass at the recorded primary pull request's final head.
+A pass at an independent repair's head cannot replace it.
+The ancestry proof changes no `default_branch` rule.
 
 What the close waits for is in the issue's document `close-wait.md`, and in `legion state`'s
 `closeWait`.
@@ -905,7 +928,7 @@ Where your project asks for it, the close also waits for a production check:
 default.
 The check opens at the first read of the issue's checks after its merge that counts, where no issue
 beneath it is in the workflow.
-A read counts only where Dispatch read each check at the newest merge.
+A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
 It opens at no read where a check fails or a defect waits: the next change's merge opens its own.
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
@@ -920,10 +943,14 @@ carries the role, written when the check opened, so changing the setting leaves 
 the role it started under, and only that role may report on it.
 The look's task names each check of the issue whose `when` is `after_merge` or `default_branch`
 and that names no `ci_check`, and the checking role runs each of them at each look.
-A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the
-newest merge.
-A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the
-live system runs, which holds the merge.
+The production check keeps the recorded merge's identity, even when a read counts at a later containing merge.
+Only the look's production target and its `after_merge` result basis use that accepted later merge.
+The task lists the recorded pull request and its merge separately from that production target.
+Checks owned by CI contribute to that target even though the task does not list them as work for the look.
+A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
+A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
+A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the live system runs, which holds that basis.
+The task keeps the recorded merge as the result basis for `default_branch` checks.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
 of the change, never from the implementer: the tester qualifies.
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit

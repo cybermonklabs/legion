@@ -1,8 +1,5 @@
 //go:build windows
 
-// This file holds both of this package's clocks on Windows, the process clock (Process) and the
-// thread clock (thread); process_unix.go holds both on unix.
-
 package cputest
 
 import (
@@ -45,8 +42,7 @@ func thread() time.Duration {
 }
 
 // filetimeSpan is a FILETIME that holds a span, not a moment, as a Duration: a count of 100 ns
-// intervals. Filetime.Nanoseconds would take 1601's epoch off it, which a span has none of. Both
-// clocks read into a windows.Filetime, so neither converts.
+// intervals. Filetime.Nanoseconds would take 1601's epoch off it, which a span has none of.
 func filetimeSpan(span windows.Filetime) time.Duration {
 	return time.Duration(int64(span.HighDateTime)<<32|int64(span.LowDateTime)) * 100
 }

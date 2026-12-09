@@ -9,8 +9,6 @@
 
 package main
 
-//ci:reads packages/contracts/fixtures/short-thumbprint.json TestTheSignInKeyPrintsInTheFixturesShortForm reads it through ../../../contracts/fixtures
-
 import (
 	"bytes"
 	"context"
@@ -792,9 +790,11 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "invalid_grant", "error_description": revoked})
 		}}, exit: 1, stderr: revoked, page: answerPage},
 		{name: "interrupted", polls: []loginTrade{func(w http.ResponseWriter, r *http.Request) {
+			// FindProcess hands back a Process that holds a handle (a pidfd on Linux), which the
+			// case releases once it has sent the interrupt.
 			self, err := os.FindProcess(os.Getpid())
 			if err == nil {
-				err = self.Signal(os.Interrupt)
+				err = errors.Join(self.Signal(os.Interrupt), self.Release())
 			}
 			if err != nil {
 				t.Errorf("interrupt login: %v", err)

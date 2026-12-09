@@ -181,6 +181,9 @@
 #   backend-count step headers and verdicts; both race leg 6 jobs' forced-order harness header and
 #   verdicts; 46936024858's attempt-2 `test` job 143703254466, only the `go_cpu_record.test.sh`
 #   and `ci-router-outputs.test.sh` pool group boundaries, case headings and verdict lines.
+#   The Bazel heads of the K cases (bazel_head) are made here from these excerpts, not captured:
+#   the line .github/actions/bazel-test prints before a leg's targets, a BEP file with the fields
+#   kept reads, and as each target's test.log the verdicts of the captured log, with no timestamp.
 #
 # `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
 # package skip), and the `kept` capture of the as-of message test in job 143658483116.
@@ -206,8 +209,8 @@ sha=09bf0bc6aa0aaa1a1d208260d5d6447196db1d38
 leg1="envoy-go / envoy-go (leg 1)"
 leg2="envoy-go / envoy-go (leg 2)"
 leg4="envoy-go / envoy-go (leg 4)"
-checks="envoy-go-checks / envoy-go-checks"
-skips="envoy-go / envoy-go (skip counter)"
+checks="envoy-go-checks / envoy-go-checks-share"
+skips="envoy-go / envoy-go (skip counter share)"
 
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" << 'EOF'
@@ -318,7 +321,7 @@ fixture "$work/fixture"
 
 run1=46131638614
 leg5="envoy-go / envoy-go (leg 5)"
-alone="envoy-go / envoy-go (alone)"
+alone="envoy-go / envoy-go (alone share)"
 leg5_job=140938293835
 leg2_job=140938293813
 skips_job=140938293829
@@ -900,74 +903,64 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0: the nine probed job names match the workflow's Postgres jobs"
-workflow="$script_dir/../workflows/ci-job-envoy-go.yaml"
-workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
-  .[] | select(.services.postgres)
-  | if .strategy.matrix.leg then .name as $name | .strategy.matrix.leg[]
-    | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
-actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by"
+check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
+  "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
-print(*r.GO_JOBS, sep="\n")')
-check "both inventories have the same nine job names" \
-  "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
+match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
+print(str(match is not None and match.groups() == ("envoy-go", "skips", "1", "9")).lower())')"
 
-echo "case R0 step names: the reader's copied names match named workflow steps"
-step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-
-def step(symbol, files, match="exact"):
-    print(symbol, files, match, getattr(r, symbol), sep="\t")
-
-step("POOL_WAIT_STEP", "ci-job-test.yaml")
-step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
-step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml")
-step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
-# Run, setup and cleanup labels come from Actions rather than workflow step names.
-for prefix in r.SETUP_STEPS:
-    if prefix not in ("Set up job", "Initialize containers", r.IDLE_ROUNDTRIPS_STEP_PREFIX) and not prefix.startswith("Run "):
-        print("SETUP_STEPS", "ci-job-envoy-go.yaml", "prefix", prefix, sep="\t")
-')
-while IFS=$'\t' read -r symbol workflow_list match step_name; do
-  read -ra workflow_files <<< "$workflow_list"
-  found=false
-  for workflow_file in "${workflow_files[@]}"; do
-    step_names=$(yq -r '.jobs[].steps[] | select(has("name")) | .name' "$script_dir/../workflows/$workflow_file")
-    while IFS= read -r workflow_step; do
-      if [[ $workflow_step == "$step_name" || ( $match == prefix && $workflow_step == "$step_name"* ) ]]; then
-        found=true
-        break 2
-      fi
-    done <<< "$step_names"
-  done
-  check "$symbol ($step_name) matches a step in $workflow_list" "$found"
-done <<< "$step_specs"
-
-echo "case R0 direct steps: each named workflow step runs its mapped harness"
-direct_pairs=$(
-  yq -o=json -I=0 '.jobs[].steps[] | select(has("name") and has("run")) | {"name": .name, "run": .run}' \
-    "$script_dir/../workflows/"{ci-job-test,ci-job-envoy-go,ci-job-envoy-go-race}.yaml |
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+echo "case R0 Bazel events: an invocation's window is its test binary's own CPU rows"
+# bazel-test writes each Go target's events after it ran, with no Time, so its window comes from
+# the CPU rows go-cpu-exec recorded while the binary ran: the rows whose -test.run selects the file's
+# tests, else the whole-package rows. Two targets of one package that ran at once keep their rows.
+bazel_art="$work/bazel-events"
+mkdir -p "$bazel_art/cpu"
+bazel_event() { # bazel_event <file> <package> <test>...
+  local file=$1 package=$2 test
+  shift 2
+  for test in "$@"; do
+    printf '{"Action":"run","Package":"%s","Test":"%s"}\n{"Action":"pass","Package":"%s","Test":"%s"}\n' \
+      "$package" "$test" "$package" "$test"
+  done > "$bazel_art/$file.jsonl"
+  printf '{"Action":"pass","Package":"%s","Elapsed":1}\n' "$package" >> "$bazel_art/$file.jsonl"
+}
+bazel_row() { # bazel_row <id> <start> <wall> <cwd> [-test.run regex]
+  local args='[]'
+  [[ -z ${5:-} ]] || args=$(jq -cn --arg run "$5" '["-test.run", $run]')
+  jq -cn --arg id "$1" --argjson start "$2" --argjson wall "$3" --arg cwd "$4" --argjson args "$args" \
+    '{v:1, id:$id, parent:null, binary:"api.test", start:$start, wall_s:$wall, cwd:$cwd, args:$args,
+      user_s:1, sys_s:0.5, self_user_s:0, self_sys_s:0, children_user_s:0, children_sys_s:0, exit:0}' \
+    > "$bazel_art/cpu/$1.json"
+}
+api_pkg=github.com/sjawhar/envoy/internal/dispatch/api
+bazel_event bazel-legs-1-packages-envoy-internal-dispatch-api-api_test "$api_pkg" TestA TestB
+bazel_event bazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test "$api_pkg" TestSlow
+bazel_row whole 1796427000.5 30 packages/envoy/internal/dispatch/api
+bazel_row part 1796427010.25 5 packages/envoy/internal/dispatch/api '^(TestSlow)$'
+bazel_windows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import json
 import sys
+from pathlib import Path
 
 import go_cpu_record as r
 
-paths = {}
-for line in sys.stdin:
-    step = json.loads(line)
-    run = step["run"]
-    if isinstance(run, str) and (path := r.direct_path("Run " + run.partition("\n")[0].strip())):
-        paths.setdefault(step["name"], set()).add(path)
-
-for script, name in r.DIRECT_HARNESS_STEPS.items():
-    found = any(r.harness_is(script, path) for path in paths.get(name, ()))
-    print(str(found).lower(), script, name, sep="\t")
-'
-)
-while IFS=$'\t' read -r found script step_name; do
-  check "$script matches the run line of step \"$step_name\"" "$found"
-done <<< "$direct_pairs"
+art = Path(sys.argv[1])
+invs = r.artifact_invocations(art)
+for inv in invs:
+    print("window", inv.name, inv.first_ns, inv.last_ns, ",".join(sorted(inv.rows)), sep="\t")
+rows = [("test", json.loads(p.read_text())) for p in sorted((art / "cpu").glob("*.json"))]
+entry = {"name": r.GO_JOBS[0], "job": {"steps": []}}
+for row in r.invocation_rows(entry, rows, invs, "github.com/sjawhar/envoy", None):
+    print("row", row.row_id, row.invocation, sep="\t")
+' "$bazel_art" 2>&1)
+check "the whole-package file's window is its unfiltered row's start and end" \
+  "$(contains "$bazel_windows" $'^window\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_test\t1796427000500000000\t1796427030500000000\twhole$')"
+check "the part's file takes the row whose -test.run selects its tests" \
+  "$(contains "$bazel_windows" $'^window\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test\t1796427010250000000\t1796427015250000000\tpart$')"
+check "each row reads under its own file though their times overlap" \
+  "$(is "$(grep '^row' <<< "$bazel_windows" | sort)" \
+    $'row\tpart\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test\nrow\twhole\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_test')"
 
 echo "case R1: roundtrips selects executions, and keeps invocation, service and exact window"
 rt="$work/roundtrips"
@@ -975,8 +968,8 @@ captured="$work/roundtrips-captured"
 mkdir "$captured"
 python3 -m tarfile --filter data -e "$fixtures/roundtrips-captured.tar.xz" "$captured"
 rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (leg 4)" "envoy-go (leg 5)"
-  "envoy-go (alone)" "envoy-go (race-impossible)" "envoy-go (skip counter)" "envoy-go (natslive)")
-race="envoy-go / envoy-go (race-impossible)"
+  "envoy-go (alone share)" "envoy-go (race-impossible share)" "envoy-go (skip counter share)" "envoy-go (natslive share)")
+race="envoy-go / envoy-go (race-impossible share)"
 helper="$leg2:half-bound:internal/cipher/helper"
 api=internal/dispatch/api
 default_inv=race-impossible-internal-dispatch-api
@@ -1370,8 +1363,8 @@ for i in 5 6; do
 done
 page="$rt/jobs-91001-all-p1.json"
 mv "$page" "$work/with-natslive"
-jq -c '.jobs |= map(select(.name | endswith("(natslive)") | not)) | .total_count -= 1' "$work/with-natslive" > "$page"
-rt_refuses 'missing envoy-go / envoy-go (natslive)' --runs 91001
+jq -c '.jobs |= map(select(.name | endswith("(natslive share)") | not)) | .total_count -= 1' "$work/with-natslive" > "$page"
+rt_refuses 'missing envoy-go / envoy-go (natslive share)' --runs 91001
 mv "$work/with-natslive" "$page"
 cp "$page" "$work/one-page"
 jq -c '.jobs[:-1] as $jobs | {total_count:31,jobs:($jobs+[range(($jobs|length);30)|{id:.,name:("unrelated "+tostring)}])}' \
@@ -1396,6 +1389,20 @@ mv "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl" "$work/remove
 rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91001
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
+# A Bazel run's pg-stat events are the file bazel-test writes for api_pg_stat_test: in the
+# race-impossible unit now, which runs the job's four targets in one bazel test, and in a unit of
+# its own (pg-stat) before. The race job's probe declares that name: it reads on the same service.
+for bazel_stat_inv in bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test \
+  bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test; do
+  mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
+  cp "$race_art/pg/services.tsv" "$work/stat-services"
+  printf '%s\t%s\n' "$bazel_stat_inv" pg-stat-statements > "$race_art/pg/services.tsv"
+  read_captured "$rt" roundtrips --runs 91001
+  check "a Bazel run's pg-stat invocation, declared under its own name ($bazel_stat_inv), reads its own service" \
+    "$(is "$status:$(pick 'roundtrips rows' "key=$race:$bazel_stat_inv:$api" service localhost_p50_us)" $'0:pg-stat-statements\t3100')"
+  mv "$race_art/$bazel_stat_inv.jsonl" "$race_art/$stat_inv.jsonl"
+  mv "$work/stat-services" "$race_art/pg/services.tsv"
+done
 
 printf '%s\t%s\n' half-bound private > "$art/pg/services.tsv"
 rt_load "$art/pg/roundtrips-private.tsv" "$rt_start.100000" 7200 4800
@@ -1871,9 +1878,9 @@ k_change "$outside/artifacts/go-test-events-$race_id/cpu/$api_cpu.json" '.start=
 read_captured "$outside" cpu --by-invocation --run 92101
 check "a CPU row outside both invocation windows exits 1 and is named" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: no invocation window holds start")" '1:true')"
-# The pooled step runs the two API commands at once: here both windows run from the default
-# file's first event to the pg-stat file's last, so each holds both rows' starts, and each file's
-# top-level run events name the tests of its own command's -test.run.
+# Before the race-impossible step ran Bazel targets, it ran the two API commands at once: here both
+# windows run from the default file's first event to the pg-stat file's last, so each holds both
+# rows' starts, and each file's top-level run events name the tests of its own command's -test.run.
 overlapping="$k/race-overlapping-api-windows"
 cp -R "$race_b" "$overlapping"
 art="$overlapping/artifacts/go-test-events-$race_id"
@@ -2371,50 +2378,106 @@ mv "$log.new" "$log"
 kept_read "$kept_variant" "$kept_changed_go"
 kept_expect "a passing skip counter case line missing from the head fails" 1 'control 4: the same run without --timeout passes #1: absent'
 
+echo "case Kept4b: a Bazel skip counter's targets against a skip counter from before the cutover"
+# bazel_head <dir> <run> <job id> <job>/<unit> <label>=<status>[=<test.log>]...: makes that staged
+# job a Bazel run's. Its steps gain "Set up Bazel"; its log becomes the line
+# .github/actions/bazel-test prints before leg 1's targets, then the targets; and that leg's
+# artifact holds a BEP file with each target's verdict and test.log URI, and each test.log given,
+# where bazel-test keeps it. A target with no status is in the log alone. The log's timestamp is
+# the captured skip counter log's.
+bazel_head() {
+  local dir=$1 run=$2 id=$3 leg=$4 target label status source logs stamp
+  local art="$1/artifacts/bazel-bep-${4/\//-}-1" log="$1/logs/$3.txt"
+  shift 4
+  stamp=$(head -c 28 "$fixtures/log-$skip_h.kept.excerpt.txt")
+  k_change "$dir/jobs-$run-all-p1.json" --argjson id "$id" \
+    '(.jobs[] | select(.id == $id)).steps += [{name: "Set up Bazel", conclusion: "success"}]'
+  rm -rf -- "$art"
+  mkdir -p "$art"
+  : > "$art/bep.json"
+  printf '%s bazel-test: %s leg 1 of 1 runs %s target(s):\n' "$stamp" "$leg" "$#" > "$log"
+  for target in "$@"; do
+    IFS='=' read -r label status source <<< "$target"
+    logs=${label#//}
+    logs=${logs/://}
+    printf '%s %s\n' "$stamp" "$label" >> "$log"
+    [[ -n $status ]] || continue
+    jq -cn --arg label "$label" --arg status "$status" \
+      --arg uri "file:///execroot/bazel-out/k8-fastbuild/testlogs/$logs/test.log" \
+      '{id: {testResult: {label: $label, run: 1, shard: 1, attempt: 1}},
+        testResult: {status: $status, testActionOutput: [{name: "test.log", uri: $uri}]}},
+       {id: {testSummary: {label: $label}}, testSummary: {overallStatus: $status}}' >> "$art/bep.json"
+    if [[ -n $source ]]; then
+      mkdir -p "$art/testlogs/$logs"
+      cp "$source" "$art/testlogs/$logs/test.log"
+    fi
+  done
+}
+
+# The harness's test.log: the verdicts the captured head skip counter's log holds, without their
+# timestamps, under the line Bazel's test runner prints first.
+skip_target=//packages/envoy/scripts:database_skips_test
+skip_test_log="$work/database-skips-test.log"
+{
+  echo "Executing tests from $skip_target"
+  sed -n 's/^.\{28\} \(PASS: .*\)$/\1/p' "$fixtures/log-143658820420.kept.excerpt.txt"
+} > "$skip_test_log"
+read -r backend_cipher backend_api <<< "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(*r.BACKEND_COUNT_TARGETS)')"
+skip_leg=(envoy-go/skips "$skip_target=PASSED=$skip_test_log" "$backend_cipher=PASSED" "$backend_api=PASSED")
+skip_artifact=bazel-bep-envoy-go-skips-1
 kept_skip_ranks="$work/kept-skip-ranks"
 kept_stage "$kept_skip_ranks" 93001 "$skip_h" "$skip_h" "$kept_base"
 kept_stage "$kept_skip_ranks" 93002 143658820420 143658820420 "$kept_changed_skip_harness"
-skip_step='Test the database skip counter'
-k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skip_step" \
-  ".jobs[0].steps += [{name:\$name, conclusion:\"success\"}]"
+bazel_head "$kept_skip_ranks" 93002 143658820420 "${skip_leg[@]}"
+k_change "$kept_skip_ranks/jobs-93002-all-p1.json" --arg name "$skips" '.jobs[0].name=$name'
 kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
-kept_expect "a known direct step passes with a successful head conclusion and no base jobs-page step" 0 '0 failure(s)'
-
-kept_variant="$work/kept-base-direct-step-renamed"
-cp -R "$kept_skip_ranks" "$kept_variant"
-k_change "$kept_variant/jobs-93001-all-p1.json" \
-  '.jobs[0].steps += [{name:"Check the database skip counter", conclusion:"success"}]'
-kept_read "$kept_variant" "$kept_changed_skip_harness"
-kept_expect "a renamed base jobs-page step does not fail the direct harness" 0 '0 failure(s)'
-
-kept_direct="$work/kept-direct-verdict"
-cp -R "$kept_skip_ranks" "$kept_direct"
-log="$kept_direct/logs/143658820420.txt"
-for failure in 'FAIL: a new check failed' '##[error]Process completed with exit code 7.'; do
-  cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
-  printf '2026-12-02T18:22:21.5000000Z %s\n' "$failure" >> "$log"
-  kept_read "$kept_direct" "$kept_changed_skip_harness"
-  kept_expect "the direct harness fails on $failure" 1 "harness $skip_harness did not pass"
-done
-cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
-printf '%s\n' \
-  '2026-12-02T18:22:21.5000000Z ##[error]Process completed with exit code 0.' \
-  '2026-12-02T18:22:22.0000000Z ##[group]Run another-step' \
-  '2026-12-02T18:22:22.5000000Z ##[error]Process completed with exit code 1.' >> "$log"
-kept_read "$kept_direct" "$kept_changed_skip_harness"
-kept_expect "exit code zero and a later step's failure do not fail the direct harness" 0 '0 failure(s)'
-cp "$fixtures/log-143658820420.kept.excerpt.txt" "$log"
-k_change "$kept_direct/jobs-93002-all-p1.json" --arg name "$skip_step" \
-  ".jobs[0] |= (.conclusion=\"failure\" | (.steps[] | select(.name==\$name)).conclusion=\"failure\")"
-kept_read "$kept_direct" "$kept_changed_skip_harness"
-kept_expect "a known direct step with a failed head conclusion fails by harness name even with no log error" 1 "harness $skip_harness did not pass"
-k_change "$kept_direct/jobs-93002-all-p1.json" --arg name "$skip_step" \
-  ".jobs[0] |= (.conclusion=\"success\" | .steps |= map(select(.name!=\$name)))"
-kept_read "$kept_direct" "$kept_changed_skip_harness"
-check "a known direct step with no head conclusion fails by harness and step name" \
-  "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $skip_harness: its step \"$skip_step\" has no conclusion")"
+kept_expect "the harness target's test.log and the backend-count targets' verdicts keep every base proof and case" \
+  0 '0 failure(s)'
 
 description='control 4: the same run without --timeout passes'
+kept_variant="$work/kept-bazel-skip-case-failed"
+cp -R "$kept_skip_ranks" "$kept_variant"
+sed "s/^PASS: $description — /FAIL: $description — /" "$skip_test_log" > "$kept_variant/test.log"
+bazel_head "$kept_variant" 93002 143658820420 envoy-go/skips "$skip_target=FAILED=$kept_variant/test.log" \
+  "${skip_leg[@]:2}"
+kept_read "$kept_variant" "$kept_changed_skip_harness"
+kept_expect "a FAIL line in the harness's test.log fails the harness" 1 "harness $skip_harness did not pass"
+kept_expect "and that case, which the base passed" 1 "$skip_harness::$description:1: fail (base passed)"
+kept_expect "and that proof" 1 "$skip_harness:$description #1: fail (base passed)"
+
+kept_variant="$work/kept-bazel-skip-target-failed"
+cp -R "$kept_skip_ranks" "$kept_variant"
+bazel_head "$kept_variant" 93002 143658820420 envoy-go/skips "$skip_target=FAILED=$skip_test_log" "${skip_leg[@]:2}"
+kept_read "$kept_variant" "$kept_changed_skip_harness"
+check "a harness target Bazel failed fails by harness name though every case line passes" \
+  "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $skip_harness did not pass")"
+
+kept_variant="$work/kept-bazel-skip-log-missing"
+cp -R "$kept_skip_ranks" "$kept_variant"
+bazel_head "$kept_variant" 93002 143658820420 envoy-go/skips "$skip_target=PASSED" "${skip_leg[@]:2}"
+kept_read "$kept_variant" "$kept_changed_skip_harness"
+unread="$skip_artifact holds no test.log of $skip_target"
+kept_expect "a harness target whose artifact holds no test.log fails by harness name and why" 1 \
+  "head run 93002: harness $skip_harness: $unread"
+kept_expect "and each base proof it held, naming why" 1 "$skip_harness:$description #1: absent ($unread) (base passed)"
+check "and no case of it is called absent one by one" "$(is "$(grep -c "$skip_harness::.*: absent" <<< "$err")" 0)"
+
+kept_variant="$work/kept-bazel-skip-no-summary"
+cp -R "$kept_skip_ranks" "$kept_variant"
+bazel_head "$kept_variant" 93002 143658820420 envoy-go/skips "$skip_target=" "${skip_leg[@]:2}"
+kept_read "$kept_variant" "$kept_changed_skip_harness"
+kept_expect "a target the log names and the BEP file holds no verdict of fails, naming why" 1 \
+  "harness $skip_harness: the bep.json of $skip_artifact holds no test summary of $skip_target"
+
+kept_variant="$work/kept-bazel-backend-count-failed"
+cp -R "$kept_skip_ranks" "$kept_variant"
+bazel_head "$kept_variant" 93002 143658820420 envoy-go/skips "${skip_leg[@]:1:2}" "$backend_api=FAILED"
+kept_read "$kept_variant" "$kept_changed_skip_harness"
+check "a backend-count target Bazel failed is the backend-count go test's failed exit" \
+  "$(is "$status:$err" "1:go_cpu_record.py kept: base Bk run 93001 -> head run 93002, $skips, scripts/backend-count.sh:go_test_exit #1: fail (base passed)")"
+
 log="$kept_skip_ranks/logs/$skip_h.txt"
 repeat=$(grep -F "PASS: $description — " "$log")
 printf '%s\n' "$repeat" >> "$log"
@@ -2422,7 +2485,7 @@ kept_read "$kept_skip_ranks" "$kept_changed_skip_harness"
 expected="go_cpu_record.py kept: base Bk run 93001 -> head run 93002, $skips, $skip_harness:$description #2: absent (base passed)
 go_cpu_record.py kept: base run 93001 -> head run 93002, $skip_harness::$description:2: absent"
 rank_result=$(is "$status:$err" "1:$expected")
-check "the second verdict in a direct skip harness is both proof #2 and shell case #2" "$rank_result"
+check "the second verdict in a skip harness is both proof #2 and shell case #2" "$rank_result"
 [[ $rank_result == true ]] || printf '%s\n' "$err"
 
 printf '%s::%s:2\tremoved\tduplicate shell case\n' "$skip_harness" "$description" > "$kept_skip_ranks/changes.tsv"
@@ -2466,6 +2529,26 @@ for variant in missing failed; do
   kept_read "$kept_variant" "$kept_base"
   kept_expect "the callout assertion $variant at head fails by property" 1 "$property #1: $expected"
 done
+
+# The callout proof of a Bazel run: the natslive-plain unit's target, whose test.log holds the
+# verdicts the captured head natslive log holds, without their timestamps.
+callout_test_log="$work/callout-check-test.log"
+sed -n 's/^.\{28\} \(PASS .*\)$/\1/p' "$fixtures/log-143701406261.kept.excerpt.txt" > "$callout_test_log"
+callout_target=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(next(label for label, proof in r.PROOF_TARGETS.items() if proof == r.CALLOUT_PROOF))')
+kept_variant="$work/kept-bazel-natslive"
+cp -R "$kept_nats" "$kept_variant"
+bazel_head "$kept_variant" 93002 143701406261 envoy-go/natslive-plain "$callout_target=PASSED=$callout_test_log"
+k_change "$kept_variant/jobs-93002-all-p1.json" --arg name 'envoy-go / envoy-go (natslive share)' \
+  '.jobs[0].name=$name'
+kept_read "$kept_variant" "$kept_base"
+kept_expect "the callout target's test.log keeps the six assertions of a natslive job from before the cutover" \
+  0 '0 failure(s)'
+sed "s/^PASS $property/FAIL $property/" "$callout_test_log" > "$kept_variant/test.log"
+bazel_head "$kept_variant" 93002 143701406261 envoy-go/natslive-plain "$callout_target=FAILED=$kept_variant/test.log"
+kept_read "$kept_variant" "$kept_base"
+kept_expect "a FAIL line in the callout target's test.log fails by property" 1 "$property #1: fail (base passed)"
 
 echo "case Kept5: changed shell harness cases and their identities"
 kept_shell="$work/kept-shell"
@@ -2572,6 +2655,42 @@ cp -R "$kept_nats" "$kept_variant"
 rm -r -- "$kept_variant/artifacts/go-test-events-143701406261"
 kept_read "$kept_variant" "$kept_base"
 kept_expect "a successful selected job without its own artifact fails as missing evidence" 1 'no artifact go-test-events-143701406261'
+
+echo "case Kept5b: changed harnesses read from a Bazel test job's test logs"
+# pool_lines <log> <harness>: what the captured test job's pool printed for the harness, without
+# the timestamps: the lines its harness_test target prints in its test.log.
+pool_lines() {
+  awk -v header="##[group]$2: " 'index($0, header) { inside = 1; next }
+    inside && index($0, "##[endgroup]") { exit } inside' "$1" | cut -c30-
+}
+kept_bazel_shell="$work/kept-bazel-shell"
+kept_stage "$kept_bazel_shell" 93001 "$shell_job" "$shell_job" "$kept_base"
+kept_stage "$kept_bazel_shell" 93002 "$shell_job" 93025 "$kept_changed_shell"
+cpu_harness=.github/scripts/go_cpu_record.test.sh
+for harness in "$cpu_harness" "$router"; do
+  pool_lines "$fixtures/log-$shell_job.kept.excerpt.txt" "$harness" > "$kept_bazel_shell/${harness##*/}.log"
+done
+router_target=//.github/scripts:ci_router_outputs_test
+cpu_leg="//.github/scripts:go_cpu_record_test=PASSED=$kept_bazel_shell/${cpu_harness##*/}.log"
+bazel_head "$kept_bazel_shell" 93002 93025 test/test "$cpu_leg" \
+  "$router_target=PASSED=$kept_bazel_shell/${router##*/}.log"
+kept_read "$kept_bazel_shell" "$kept_changed_shell"
+kept_expect "each changed harness's test.log keeps every case the pool printed before the cutover" 0 '0 failure(s)'
+
+kept_variant="$work/kept-bazel-shell-case-failed"
+cp -R "$kept_bazel_shell" "$kept_variant"
+sed "s/PASS: $description\$/FAIL: $description/" "$kept_variant/${router##*/}.log" > "$kept_variant/failed.log"
+bazel_head "$kept_variant" 93002 93025 test/test "$cpu_leg" "$router_target=FAILED=$kept_variant/failed.log"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a harness whose test.log holds a FAIL line fails by name" 1 "harness $router did not pass"
+kept_expect "and its case the base passed fails" 1 "$router:$section:$description:1: fail (base passed)"
+
+kept_variant="$work/kept-bazel-shell-log-missing"
+cp -R "$kept_bazel_shell" "$kept_variant"
+bazel_head "$kept_variant" 93002 93025 test/test "$cpu_leg" "$router_target=PASSED"
+kept_read "$kept_variant" "$kept_changed_shell"
+check "a harness whose test.log the artifact does not hold fails once, naming why, with no case called absent" \
+  "$(is "$status:$err" "1:go_cpu_record.py kept: head run 93002: harness $router: bazel-bep-test-test-1 holds no test.log of $router_target")"
 
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"
