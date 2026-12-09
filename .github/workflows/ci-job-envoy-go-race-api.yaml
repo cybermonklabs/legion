@@ -243,8 +243,8 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/pg-service-readings.py after
 
-      # Keep each Go run's test2json events and the CPU record beside them, including on failure,
-      # from a leg that ran a target: a leg that takes none keeps no events.
+      # Keep Go events and other diagnostics on failure and success.
+      # Service readings may exist even when no test binary starts.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether the leg kept go test events
         id: go-test-events

@@ -238,7 +238,7 @@ An unreached target, a cache-served one, a missing live Time, CPU row, counter r
 The invocation, kept-test and bar readers also use the producer's result identities and filename contract.
 They download the job's BEP artifacts beside its events and resolve live files by configuration, run, shard and attempt, never by package or test selector.
 Each matched live result replaces only its own replay; unmatched replays still supply coverage and outcomes, with missing timelines and ambiguous identities reported explicitly.
-The upload decision keeps any retained file, including service readings, runner facts and Bazel execution ledgers when no terminal test events exist.
+The upload decision keeps retained files, including service readings and runner facts, even when no terminal test events exist.
 An absent or file-empty directory skips upload, but never proves that a planned leg was empty.
 
 Pack workflows check the output helper's exit before reading its result.
