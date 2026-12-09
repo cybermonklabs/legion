@@ -386,7 +386,7 @@ for (const { before, caret, after, commands, place } of [
       const event = new KeyboardEvent("keydown", { cancelable: true, key: "Tab", keyCode: 9 });
       expect(textareaListKey(event, field)).toBe(true);
       expect(event.defaultPrevented).toBe(true);
-      expect(made).toEqual(commands);
+      expect(made).toEqual([...commands]);
       expect(field.value).toBe(after);
       expect([field.selectionStart, field.selectionEnd]).toEqual([place, place]);
     } finally {
