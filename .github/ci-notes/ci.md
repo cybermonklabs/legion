@@ -1878,6 +1878,29 @@ posts failure when the file is missing, as it is when the 15-minute bound ended 
 fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
 job summary still holds the report.
 
+The report writes trace records to standard error through `tools/quality/internal/run/trace.go`.
+The quality pool's wait prints this log, including partial output after cancellation.
+The harness-times artifact keeps its timestamped lines
+(`docs/testing/when-each-shell-harness-ran-its-cases.md`).
+`stage-start` and `stage-end` records describe each tool's plan and each side's run.
+`command-start` and `command-end` share an `op` for children started through the quality tool's
+command helper. Git processes are not traced.
+Each command record identifies the tool, stage, fixed step label, and applicable TypeScript program or Go module.
+Each stage record identifies the tool and stage.
+Program and module identifiers are repository paths.
+The `tree` field is `base`, `head`, or `other` when the directory belongs to neither tree.
+Records contain no arguments, environment values, child output, error text, or other paths.
+
+Each context field is `open`, `deadline`, or `canceled`.
+`ctx_report` describes the report context, including its `--deadline` and the time `--job-timeout` leaves.
+`ctx_stage` describes the stage context, which also ends when the report context ends.
+`ctx_command` describes the context used to start the child.
+`finished=true` requires a child that exited with a status while its command context remained open.
+The `exit` and `signal` fields describe how the child ended.
+An abandoned stage lists its running commands in `command-unfinished` records.
+An external process kill writes no final record and ends no context.
+After the pool's 15-minute bound or the job timeout, inspect start records without matching end records.
+
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
 The guide layout step in `tooling-checks` still runs the tests with Bun.

@@ -38,6 +38,7 @@ go_test(
         "ryl_test.go",
         "shellcheck_test.go",
         "sqruff_test.go",
+        "trace_test.go",
         "tsc_composite_test.go",
         "tsc_test.go",
         "unread_test.go",
@@ -55,6 +56,7 @@ go_test(
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
         "//tools/quality/internal/run",
         "//tools/quality/internal/testgit",
     ],

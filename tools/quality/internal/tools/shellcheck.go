@@ -99,7 +99,7 @@ func ShellCheck(ctx context.Context, root string, files []string, severity strin
 // it in root.
 func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string, error) {
 	name, args := shellcheckCommand(root, docker, "shellcheck", []string{"--version"})
-	out, err := command(ctx, root, nil, name, args...)
+	out, err := command(ctx, run.Work{Step: "version"}, root, nil, name, args...)
 	if err != nil {
 		return "", err
 	}
@@ -113,7 +113,7 @@ func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string,
 // there, and reads its output with shellcheckEachParse.
 func shellcheckRun(ctx context.Context, root string, docker bool, files []string, severity string) ([]diag.Finding, error) {
 	name, args := shellcheckCommand(root, docker, "sh", append([]string{"-c", shellcheckLoop, "sh", severity}, files...))
-	out, err := command(ctx, root, nil, name, args...)
+	out, err := command(ctx, run.Work{Step: "lint"}, root, nil, name, args...)
 	if err != nil {
 		return nil, err
 	}

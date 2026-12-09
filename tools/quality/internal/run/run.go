@@ -159,7 +159,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	if deadline <= 0 {
 		deadline = DefaultDeadline
 	}
-	plan, err := within(ctx, deadline, func(ctx context.Context) (Plan, error) {
+	plan, err := within(ctx, deadline, newStageTrace(t.Name(), "plan", env, ""), func(ctx context.Context) (Plan, error) {
 		return t.Plan(ctx, env, baseFiles, headFiles, whole)
 	})
 	if err != nil {
@@ -179,7 +179,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
 			return failed(side.Name + ": " + err.Error())
 		}
-		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
+		res, err := within(ctx, deadline, newStageTrace(t.Name(), side.Name, env, side.Root), func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
 		})
 		if err != nil {
@@ -222,32 +222,38 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-// within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>"; one the caller's context ends is that context's cause; and one that does not
-// return on its context is left behind abandonAfter after the context ended.
-func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
+// within runs call under a deadline of its own, and writes the stage's trace (trace.go). A call
+// the deadline ends is the error "did not end within <deadline>"; one the caller's context ends is
+// that context's cause; and one that does not return on its context is left behind abandonAfter
+// after the context ended.
+func within[T any](ctx context.Context, deadline time.Duration, trace *stageTrace, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	trace.begin(ctx, callCtx, deadline)
 	type answer struct {
 		value T
 		err   error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		value, err := call(callCtx)
+		value, err := call(context.WithValue(callCtx, stageKey{}, trace))
 		done <- answer{value, err}
 	}()
+	abandoned := false
 	select {
 	case a := <-done:
 		if a.err == nil || callCtx.Err() == nil {
+			trace.end(a.err != nil, false)
 			return a.value, a.err
 		}
 	case <-callCtx.Done():
 		select {
 		case <-done:
 		case <-time.After(abandonAfter):
+			abandoned = true
 		}
 	}
+	trace.end(true, abandoned)
 	var zero T
 	if ctx.Err() != nil {
 		return zero, context.Cause(ctx)

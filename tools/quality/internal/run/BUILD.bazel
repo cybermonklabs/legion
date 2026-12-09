@@ -6,6 +6,7 @@ go_library(
         "env.go",
         "run.go",
         "select.go",
+        "trace.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/run",
     visibility = ["//tools/quality:__subpackages__"],
@@ -21,6 +22,7 @@ go_test(
     srcs = [
         "env_test.go",
         "run_test.go",
+        "trace_test.go",
     ],
     embed = [":run"],
     deps = [

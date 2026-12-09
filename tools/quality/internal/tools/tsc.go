@@ -196,7 +196,7 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	}
 	if err == nil {
 		err = tscEach(steps.Check, func(i int, check tscCheck) error {
-			out, err := command(ctx, side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
+			out, err := command(ctx, run.Work{Step: "check", Program: check.Program}, side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
 			if err != nil {
 				return err
 			}
@@ -296,7 +296,7 @@ type tscConfig struct {
 // configuration. The capture is a file (command): --showConfig prints a program's files, and a
 // pipe would cut a long list.
 func tscConfigs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
-	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+	return tscReadEach(ctx, compiler, root, programs, "show-config", func(program string) []string {
 		return []string{"--showConfig", "-p", program}
 	}, tscConfigParse)
 }
@@ -349,7 +349,7 @@ func tscChecked(programs []string, configs map[string]tscConfig) []string {
 // tscListFiles runs `tsc -p <program> --listFilesOnly` in root for each program and returns each
 // program's files as tsc prints them: absolute paths.
 func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
-	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+	return tscReadEach(ctx, compiler, root, programs, "list-files", func(program string) []string {
 		return []string{"-p", program, "--listFilesOnly"}
 	}, func(_ string, stdout []byte) ([]string, error) { return tscListParse(stdout) })
 }
@@ -480,13 +480,14 @@ func tscEach[T any](items []T, fn func(i int, item T) error) error {
 }
 
 // tscReadEach runs `tsc <args(program)>` in root for each program, through tscEach, and reads
-// each capture with parse. An exit other than 0, or a capture parse refuses, makes the program
-// unreadable, named with the command and, for an exit, with its last lines.
-func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
+// each capture with parse. Each command's work is step of its program. An exit other than 0, or a
+// capture parse refuses, makes the program unreadable, named with the command and, for an exit,
+// with its last lines.
+func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, step string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
 	read := make([]T, len(programs))
 	err := tscEach(programs, func(i int, program string) error {
 		argv := args(program)
-		out, err := command(ctx, root, nil, "bun", append([]string{compiler}, argv...)...)
+		out, err := command(ctx, run.Work{Step: step, Program: program}, root, nil, "bun", append([]string{compiler}, argv...)...)
 		if err != nil {
 			return err
 		}
@@ -576,14 +577,14 @@ func tscBuild(ctx context.Context, compiler, root string, clean bool, programs [
 	if len(programs) == 0 {
 		return nil
 	}
-	args := []string{compiler, "-b"}
+	args, step := []string{compiler, "-b"}, "build"
 	if clean {
-		args = append(args, "--clean")
+		args, step = append(args, "--clean"), "clean"
 	} else {
 		args = append(args, "--noCheck")
 	}
 	args = append(args, programs...)
-	out, err := command(ctx, root, nil, "bun", args...)
+	out, err := command(ctx, run.Work{Step: step}, root, nil, "bun", args...)
 	if err != nil {
 		return err
 	}
