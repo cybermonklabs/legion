@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,10 +22,11 @@ import (
 )
 
 // sideQuestionKillSweepInterval is the maintenance loop's period
-// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in both processes below, in place of a deployment's
-// minute. The side question has a minute to be answered, so a successor must have passes within
-// that wait; two seconds gives it those passes without changing the side question's own wait.
-const sideQuestionKillSweepInterval = 2 * time.Second
+// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in the two Dispatch processes the test starts, in
+// place of a deployment's minute; the test's own process sets no period. The side question has a
+// minute to be answered, so a successor must have passes within that wait; 100 ms gives it those
+// passes soon after it starts without changing the side question's own wait.
+const sideQuestionKillSweepInterval = 100 * time.Millisecond
 
 // A process killed after a Define commits but before its side question reaches the asking session
 // leaves the question for its successor. The listener holds the first process's send without
@@ -203,6 +205,17 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		t.Fatalf("the side question's send ended before SIGKILL; this is not a process killed between the commit and the send:\n%s", killed.Output.String())
 	}
 	t.Logf("the killed process's Define request ended with: %v", testwait.Receive(t, "the killed process's Define request to end", posted))
+
+	// The delivery sweep leaves a side question younger than the listener client's window
+	// (dispatchenvoy.CallWindow) to its own process's send. That process is killed, so the test
+	// ages the row past the window instead of waiting it out.
+	const agedBy = dispatchenvoy.CallWindow + time.Second
+	if err := database.Pool.QueryRow(ctx, `
+		update definitions set created_at = created_at - make_interval(secs => $2)
+		where id = $1::uuid
+		returning created_at`, committed.id, agedBy.Seconds()).Scan(&committed.createdAt); err != nil {
+		t.Fatalf("age definition %s by %s, past the listener client's window: %v", committed.id, agedBy, err)
+	}
 
 	answer.Store(true)
 	letRelease()
