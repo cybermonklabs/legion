@@ -254,6 +254,8 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep
+        # TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks every *_test.go in the module.
+        "//packages/daemon:tree",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep

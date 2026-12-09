@@ -92,7 +92,9 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 }
 
 // publicParentURL asks GitHub afresh about the destination, using the guard's ordinary REST
-// credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read.
+// credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read. The
+// URL is at the origin of the guard's reads with no credential (lsRemoteOrigin), github.com
+// outside a test.
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
@@ -121,7 +123,7 @@ func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error
 	if answer.Parent.Visibility != Public {
 		return "", fmt.Errorf(`the fork lookup returned "parent" visibility %q, not public, private or internal`, answer.Parent.Visibility)
 	}
-	return githubOrigin + "/" + parent.String() + ".git", nil
+	return g.lsRemoteOrigin() + "/" + parent.String() + ".git", nil
 }
 
 // parentAdvertisement lists the direct parent's public branches and tags with no credential.

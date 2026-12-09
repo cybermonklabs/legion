@@ -45,11 +45,8 @@
 // one commit the entries of its files with a zero byte git is still to be asked about, never their
 // blobs, and with one merge the paths its diff against its first parent lists.
 //
-// The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
-// shared check. That is a decision of this issue's approved spec, not an omission: with those two
-// switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository that the guard checks would be refused.
-// A later reader who wants either switch is changing that decision, not filling a gap.
+// The guard leaves PUBLIC_LEAK_CHECK_REPO_NAMES and PUBLIC_LEAK_CHECK_INTERNAL unset for the shared check.
+// Those switches refuse dispatch:// links, which this repository permits in published content.
 package leakguard
 
 import (
@@ -84,9 +81,10 @@ const (
 // the environment it resolves the machine's check in (Env), and a caller that is no role may set,
 // on every call, the check it resolved for that call, the environment the guard's children start
 // from, which names the deployment's rule file where the deployment names one, and the directory
-// of the private copy (Check, Env and PrivateCopyBase). Visibility, Clock and Curl are seams a
-// test fills. The engine needs no seam: it is linked into this binary, and the rules it runs are
-// the deployment's, so a test names a fixture rule file in Env as a deployment names its own.
+// of the private copy (Check, Env and PrivateCopyBase). Visibility, Clock, Curl and LsRemoteOrigin
+// are seams a test fills. The engine needs no seam: it is linked into this binary, and the rules it
+// runs are the deployment's, so a test names a fixture rule file in Env as a deployment names its
+// own.
 type Options struct {
 	// Check is the shared public leak check's path, which stands in front of every place Resolve
 	// reads. Empty, every call resolves the check for itself (Resolve), as a role's `legion gh`
@@ -161,6 +159,14 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
+	// LsRemoteOrigin is the origin of the guard's reads with no credential, the part of a
+	// repository's URL before `/<owner>/<name>.git`: the visibility read (Guard.lsRemote) and the
+	// fork parent's ls-remote and fetch (Guard.publicParentURL). Empty is the ordinary case,
+	// githubOrigin. A test fills it with an origin no network serves, so that a read its stand-in
+	// git does not answer cannot reach github.com: no shipped binary sets it, and cmd/legion's test
+	// binary sets leakguardtest.NoGitHub (its TestMain, and the -X its tests link into a `legion`
+	// they build).
+	LsRemoteOrigin string
 	// BeforeCurl runs at CurlGet's request boundary, after its local checks and before curl
 	// starts. path is the REST path without its leading slash. An error refuses the read
 	// without starting curl or calling finish. Otherwise, a non-nil finish runs once with the

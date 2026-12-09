@@ -75,7 +75,7 @@ func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string,
 	}
 	call.repository, call.owner = repo.String(), ghCallOwner(call.env, call.env["GH_CONFIG_DIR"], "")
 	response, err := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindCredential),
+		Curl: leakguardCurl, LsRemoteOrigin: leakguardLsRemoteOrigin, BeforeCurl: call.curlRead(ghKindCredential),
 	}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {
 		return "", "", fmt.Errorf("the helper could not read %s from GitHub: %w", repo, err)
