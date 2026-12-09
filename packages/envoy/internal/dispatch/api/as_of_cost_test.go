@@ -601,7 +601,7 @@ func mainsAsOfCorpusDerivation(t *testing.T) string {
 	return strings.Replace(statements, analyzed, "", 1)
 }
 
-// firstIssueSessionsMigration is the first of dispatch://INFRA-7766's migrations,
+// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
 // 20261204124950_issue_sessions.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 

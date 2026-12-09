@@ -26,7 +26,8 @@ export interface Room {
   sync(): void;
 }
 
-interface RoomOptions extends Pick<CreateProofEditorOptions, "blockSchema" | "undo"> {
+interface RoomOptions
+  extends Pick<CreateProofEditorOptions, "blockSchema" | "proofMarks" | "undo"> {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
 }
@@ -82,6 +83,7 @@ export async function withTwoEditors(
             heatMapMode: "hidden",
             onMarkClick: () => {},
             onMarkHover: () => {},
+            proofMarks: options.proofMarks,
             undo: options.undo,
             user: { color: "#0369a1", name },
             ydoc: doc,

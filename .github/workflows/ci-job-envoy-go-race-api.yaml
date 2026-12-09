@@ -139,6 +139,7 @@ jobs:
         id: leg
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
@@ -209,6 +210,7 @@ jobs:
       - name: Race-test the Dispatch API
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs

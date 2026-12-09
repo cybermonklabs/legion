@@ -29,3 +29,9 @@ The router harness (`.github/scripts/ci-router-outputs.test.sh`) tests job admis
 It leaves the step clauses intact, so the negative control isolates job admission.
 Separate target lists and flags keep non-Go and plain targets out of the race-configured invocation.
 The job and test timeouts remain unchanged.
+
+## The infra import checks read sources, not compiled providers
+
+`//packages/envoy/infra/internal/textcheck:textcheck_test` runs host `go list -deps -f {{.ImportPath}}` for `./core` and `./gcp` from the infra module directory.
+`//packages/envoy/infra:tree` already supplies their sources and the module metadata through the infra package's `all_files` and the `core:all_files` and `gcp:all_files` filegroups.
+Keep the compiled `//packages/envoy/infra/core` and `//packages/envoy/infra/gcp` libraries out of the target's `data`: the tests do not read their archives, and those edges make Bazel compile cloud providers.
