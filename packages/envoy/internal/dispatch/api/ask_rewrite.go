@@ -305,7 +305,10 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	edit := model.AskRewriteEdit{
 		By: model.RewriteByPerson, AskedBy: run.person, AgentAnswer: answer.Text != "", QuestionMessage: question,
 	}
-	if reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit); err != nil {
+	// The model rewrote the question as the record holds it: for a decision block, the block's
+	// question as a render wrote it, whose rewrite is read back in that render's grammar.
+	questionRead := renderingRead{rendered: record.Text.BodyRendered, math: record.Text.BodyMath}
+	if reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, questionRead, edit); err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
 		slog.Warn("dispatch: write an ask's rewrite", "ask", run.askID, "error", err)
 	} else if reason != "" {
@@ -464,13 +467,15 @@ func (s *server) askAddress(ctx context.Context, id string) string {
 
 // applyAskRewrite writes rewrite into the ask as the run's rewrite, in one transaction with the
 // run's row: through rewriteDecisionBlock for a decision block, else through the edit route's
-// writer (writeAskEdit), as Dispatch's quiet edit carrying record. It writes nothing, and answers
-// "", where the run is no longer the ask's run in progress; it writes nothing, and answers why,
-// where the ask is no longer open or its wording is no longer read, the wording the run read. A
-// refusal of the edit path, the document's or the route's own (askRewriteRefusal), is a reason
-// too. Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue
-// their writes on the ledger, and Commit sends them as one batch.
-func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
+// writer (writeAskEdit), as Dispatch's quiet edit carrying record. questionRead is how the record
+// read the question rewrite rewrote (reviewer.Text.BodyRendered and BodyMath), which a decision
+// block's rewritten question is read back as. It writes nothing, and answers "", where the run is
+// no longer the ask's run in progress; it writes nothing, and answers why, where the ask is no
+// longer open or its wording is no longer read, the wording the run read. A refusal of the edit
+// path, the document's or the route's own (askRewriteRefusal), is a reason too. Everything up to
+// Commit is the read phase (Docs.Join): the edit and the run's row queue their writes on the
+// ledger, and Commit sends them as one batch.
+func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, questionRead renderingRead, record model.AskRewriteEdit) (string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return "", err
@@ -510,7 +515,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 		event     *model.Event
 	)
 	if ask.BlockID != nil {
-		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, record)
+		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, questionRead, record)
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
 	}
@@ -556,15 +561,18 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 // question is written back as markdown, its pictures, links and marks with it, while the row takes
 // the plain text the block parses back to; a rewrite that would drop a picture or a link the block
 // holds is refused, as *docs.ErrAskBlockUnrepresentable, which askRewriteRefusal gives as the reason
-// it was not applied. ctx is the document context of tx's ledger (docs.API.Join), whose writes
-// the rewrite queues on ledger, and the caller has taken the ask's owner's lock and read the ask
-// under it; it publishes the event once its Commit has run the write phase.
-func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
+// it was not applied. The markdown is read back as questionRead says the record read the question
+// it rewrote: in the grammar the render of that question wrote, so a formula the rewrite kept stays
+// a formula, or, where the record kept the row's wording, as request input. ctx is the document
+// context of tx's ledger (docs.API.Join), whose writes the rewrite queues on ledger, and the caller
+// has taken the ask's owner's lock and read the ask under it; it publishes the event once its
+// Commit has run the write phase.
+func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, questionRead renderingRead, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}
 	wording := rewriteWording(rewrite)
-	wording.QuestionMarkdown = true
+	wording.QuestionMarkdown, wording.QuestionRead = true, questionRead
 	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record)
 	return rewritten, event, err
 }

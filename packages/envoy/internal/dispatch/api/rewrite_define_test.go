@@ -935,6 +935,66 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 	}
 }
 
+// A person's Rewrite of a decision block whose question holds a formula reads the question as a
+// render of the block wrote it, in the math grammar of the version a math renderer stamped, and
+// writes the rewrite back in that grammar on a build that reads math and creates none: the
+// formula the rewrite keeps, `$x$`, stands in the document's next version as the formula the
+// block's question held, not as the text `$x$`.
+func TestARewriteOfADecisionBlockKeepsTheFormulaItsQuestionHolds(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy while the block's
+	// document is written.
+	const (
+		asked = "Ship the reviewer at a cost of $x$ a run?"
+		kept  = "Ship it today at a cost of $x$ a run, or wait for a fix?"
+	)
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: rewriteMarker,
+		Reply:    modeltest.Reply{Text: rewriteJSON(t, kept, false, option("Ship it", "Release it today."), option("Do not file", "Wait."))},
+	})
+	var id string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		id = rig.uploadBlock("# Rollout\n\nThe plan for the rollout.\n\n:::ask{urgency=\"med\"}\n" + asked +
+			"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n")
+	}()
+	document, version := rig.blockDocument(id)
+	var stamp *int
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select renderer_version from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		document, version).Scan(&stamp); err != nil {
+		t.Fatal(err)
+	}
+	if !pmdoc.StampReadsMath(stamp) {
+		t.Fatalf("the decision block's document is stamped %v at version %d, want the math renderer's stamp that wrote its formula", stamp, version)
+	}
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	var (
+		markdown string
+		written  *int
+	)
+	pollUntil(t, 20*time.Second, "a new version of the document holding the rewrite", func() bool {
+		err := rig.database.Pool.QueryRow(context.Background(), `
+			select coalesce(markdown, ''), renderer_version from artifact_versions where artifact_id = $1::uuid
+			order by number desc limit 1`, document).Scan(&markdown, &written)
+		return err == nil && strings.Contains(markdown, "Ship it today at a cost of")
+	})
+	tree, err := pmdoc.ParseStoredRendering(markdown, written)
+	if err != nil {
+		t.Fatalf("read the version holding the rewrite by its stamp %v: %v\n%s", written, err, markdown)
+	}
+	var formulas []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "math_inline" {
+			formulas = append(formulas, pmdoc.MathSource(node))
+		}
+		return true
+	})
+	if !slices.Equal(formulas, []string{"x"}) {
+		t.Fatalf("the version holding the rewrite, stamped %v, holds the formulas %q, want the question's x kept as one:\n%s", written, formulas, markdown)
+	}
+}
+
 // A refusal of the document's own write reaches the person as the failed rewrite's reason, in the
 // words the edit route would answer it with (handlerRefusalOf), and not as Dispatch's own failure:
 // a rewrite of a decision block that would grow its document past the 1 MiB one upload may hold
@@ -1645,6 +1705,32 @@ func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
 				t.Fatalf("the past version sent a side question: %t, want %t", asked, row.formula)
 			}
 		})
+	}
+}
+
+// A Define of a decision block's words that names no version reads the block's question as the
+// record reads it, rendered again from the document's newest version, and shows it in the grammar
+// that render wrote rather than in this build's input grammar: where a math renderer stamped that
+// version, `$x$` is a formula, so the words the card draws, "We choose x now.", are the block's
+// own and get the side question; where this release's base renderer stamped it, `$x$` is text,
+// and those words are no words of the block's.
+func TestADefineAtTheNewestVersionShowsTheBlocksQuestionInTheGrammarItsRenderWrote(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	blockID := rig.uploadBlock(strings.Replace(rewriteDocument("Wait."), "We spin up the node.", "We choose $x$ now.", 1))
+	document, newest := rig.blockDocument(blockID)
+	for _, row := range []struct {
+		name    string
+		stamp   int
+		formula bool
+	}{
+		{"a math-stamped formula", pmdoc.MathRendererVersion, true},
+		{"base-stamped dollars", pmdoc.RendererVersion, false},
+	} {
+		stampVersion(t, rig.database, document, newest, &row.stamp)
+		if _, asked := rig.defineAsks(map[string]any{"ask_id": blockID, "words": []string{"We choose x now."}}); asked != row.formula {
+			t.Errorf("%s: a Define of the words the card draws sent a side question: %t, want %t", row.name, asked, row.formula)
+		}
 	}
 }
 

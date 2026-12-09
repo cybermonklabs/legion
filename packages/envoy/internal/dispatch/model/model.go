@@ -5291,6 +5291,12 @@ type Decision struct {
 	ChangedAt      *time.Time     `json:"changed_at"`
 	Kept           *DecisionKeep  `json:"kept"`
 	WaitingReview  bool           `json:"waiting_review"`
+	// TextMath is the grammar Text is written in: for a `decision` block, the grammar the render
+	// of its own words wrote (decisionread's ownWords), which can differ from the stamp of the
+	// version its words were read off and from this build's input grammar; false for an ask, whose
+	// Text is its authored question, drawn in the input grammar. No wire shape carries it: the
+	// Decisions read draws Text's tree by it.
+	TextMath bool `json:"-"`
 	// NodeKind and NodeID name the node a decision node's read answered this for
 	// (decisionread.Decisions): an ask's own node, or a decision's block node. No wire shape
 	// carries them; a caller that asked for several decisions finds each one by them.

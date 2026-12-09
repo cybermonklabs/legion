@@ -281,8 +281,10 @@ func TestAuthor(t *testing.T) {
 }
 
 // A decision block's record holds its question as the document holds it, picture and link with
-// it, which the ask's row leaves out; every other kind's text, a block the version does not
-// hold yet, and a version the parser cannot read keep the text they were given.
+// it, which the ask's row leaves out, marked as that render with the grammar it wrote, here the
+// base grammar of a question holding no formula; every other kind's text, a block the version
+// does not hold yet, and a version the parser cannot read keep the text they were given, read in
+// the input grammar.
 func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 	const (
 		markdown = "# Rollout\n\n:::ask{#flip urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
@@ -295,34 +297,40 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		markdown string
 		blockID  string
 		want     string
+		rendered bool
 	}{
-		"decision block": {KindDecisionBlock, markdown, "flip", "Run the audit first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)"},
-		"ask":            {KindAsk, markdown, "flip", "the row's question"},
-		"block not held": {KindDecisionBlock, markdown, "elsewhere", "the row's question"},
-		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
+		"decision block": {KindDecisionBlock, markdown, "flip", "Run the audit first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)", true},
+		"ask":            {KindAsk, markdown, "flip", "the row's question", false},
+		"block not held": {KindDecisionBlock, markdown, "elsewhere", "the row's question", false},
+		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question", false},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
 		blockQuestion(&text, test.markdown, test.blockID, nil)
-		if text.Body != test.want {
-			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
+		if text.Body != test.want || text.BodyRendered != test.rendered || text.BodyMath {
+			t.Errorf("%s: the record's question is %q (rendered %t, math %t), want %q (rendered %t, math false)",
+				name, text.Body, text.BodyRendered, text.BodyMath, test.want, test.rendered)
 		}
 	}
 }
 
-// A historical record reads wording and preservation rules from the same version's stamp.
-// Base dollars stay editable text on a creating reader; a math-stamped option still keeps its
-// formula markup on a non-creating reader and cannot be replaced through a plain option edit.
+// A historical record reads wording and preservation rules from the same version's stamp, and
+// marks the question it reads as rendered in the grammar its render wrote, which a creating build
+// writes as math whatever the stamp and a reading build as math only where the question holds a
+// formula. Base dollars stay editable text on a creating reader and on a reading one; a
+// math-stamped option still keeps its formula markup on a non-creating reader and cannot be
+// replaced through a plain option edit.
 func TestHistoricalDecisionWordingAndPreservationUseTheVersionsRendererStamp(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	ctx := context.Background()
 	for _, row := range []struct {
 		name, question, wantQuestion, option string
 		stamp                                *int
-		creating, refuse                     bool
+		creating, refuse, wantMath           bool
 	}{
-		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", new(pmdoc.RendererVersion), true, false},
-		{"no stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", nil, true, false},
-		{"math stamp on a reading build", "Pay $x$ beside \\$y\\$ now?", "Pay $x$ beside \\$y\\$ now?", "Pay x now", new(100), false, true},
+		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", new(pmdoc.RendererVersion), true, false, true},
+		{"no stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", nil, true, false, true},
+		{"base stamp on a reading build", "Pay $x$ now?", "Pay $x$ now?", "Pay $x$ now", new(pmdoc.RendererVersion), false, false, false},
+		{"math stamp on a reading build", "Pay $x$ beside \\$y\\$ now?", "Pay $x$ beside \\$y\\$ now?", "Pay x now", new(100), false, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -358,6 +366,10 @@ func TestHistoricalDecisionWordingAndPreservationUseTheVersionsRendererStamp(t *
 			}
 			if record.Text.Body != row.wantQuestion || record.Document == nil || record.Document.Markdown != markdown {
 				t.Fatalf("historical wording = %q in %+v, want %q from version 1", record.Text.Body, record.Document, row.wantQuestion)
+			}
+			if !record.Text.BodyRendered || record.Text.BodyMath != row.wantMath {
+				t.Fatalf("historical wording %q is rendered %t in the math grammar %t, want rendered in the math grammar %t",
+					record.Text.Body, record.Text.BodyRendered, record.Text.BodyMath, row.wantMath)
 			}
 			rewrite := record.Text
 			rewrite.Options = []model.AskOption{{Label: "A", Description: row.option + " please"}, {Label: "B", Description: "Wait"}}

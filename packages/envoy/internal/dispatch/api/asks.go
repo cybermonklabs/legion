@@ -657,13 +657,18 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
 // is. Urgency is already normalized (normalizeAskUrgency). QuestionMarkdown is whether Question is
 // markdown, which a decision block's rewrite alone writes (rewriteDecisionBlock,
-// docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text.
+// docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text. QuestionRead is
+// how such a markdown question is read: as a rendering in the grammar of the block's question the
+// rewrite rewrote, where the record read that question as a render wrote it
+// (reviewer.Text.BodyRendered, docs.AskBlockEdit.QuestionRendered), else as request input, the zero
+// read.
 type askWording struct {
 	Question         *string
 	Options          *[]model.AskOption
 	Multiple         *bool
 	Urgency          *string
 	QuestionMarkdown bool
+	QuestionRead     renderingRead
 }
 
 // applyTo is ask with the wording's named fields in place of its own.
@@ -712,6 +717,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		edit := docs.AskBlockEdit{
 			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
 			QuestionMarkdown: wording.QuestionMarkdown,
+			QuestionRendered: wording.QuestionRead.rendered, QuestionMath: wording.QuestionRead.math,
 		}
 		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor)
 		if err != nil {

@@ -28,7 +28,7 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	seedServiceText(t, service, artifactID, flipDecision)
 	settleCurrentGeneration(t, service, artifactID)
 
-	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, artifactID), "flip", nil)
+	question, _, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, artifactID), "flip", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 		"Should the audit run first? See [the run](https://ci.test/runs/7)\n\n" +
 		"- Ship: Release it\n- Hold: Wait for review\n\n" +
 		":::reading{#r1}\nThe agent reads it as [Ship](https://ci.test/ship).\n:::\n::::\n"
-	question, err := AskBlockQuestionMarkdown(markdown, "flip", nil)
+	question, _, err := AskBlockQuestionMarkdown(markdown, "flip", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +174,50 @@ func TestSetAskBlockTextKeepsAnUnchangedFormulaOnABuildThatOnlyReadsMath(t *test
 	requireFormulas("the saved version", tree)
 }
 
+// A rewrite's markdown question is the model's rewrite of the block's question as a render wrote
+// it (AskBlockQuestionMarkdown), so it is read back in the grammar that render wrote
+// (AskBlockEdit.QuestionRendered, AskBlockEdit.QuestionMath): on a build that only reads math,
+// the formula the rewrite keeps stays a formula, which the block's question already holds. The
+// same markdown sent as request input is read in this build's input grammar, which reads its
+// dollars as text.
+func TestSetAskBlockTextReadsARewrittenQuestionInTheGrammarItsRenderWrote(t *testing.T) {
+	// Not parallel: seedHoldingMath calls pmdoc.CreateStagedForTest, which changes the process-wide
+	// creation policy.
+	actor := model.Actor{Kind: "system", ID: "dispatch-reviewer"}
+	service, artifactID := seedHoldingMath(t, ":::ask{#price urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
+		"Pay $x$ now?\n\n- Low: Pay less\n- High: Pay more\n:::\n")
+	formulas := func() int {
+		count := 0
+		pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+			if node.Type == "math_inline" && pmdoc.MathSource(node) == "x" {
+				count++
+			}
+			return true
+		})
+		return count
+	}
+	for _, row := range []struct {
+		name, question string
+		rendered       bool
+		formulas       int
+	}{
+		{"a rewrite of the rendered question", "Pay $x$ today?", true, 1},
+		{"request input", "Pay $x$ tomorrow?", false, 0},
+	} {
+		question := row.question
+		edit := AskBlockEdit{Question: &question, QuestionMarkdown: true, QuestionRendered: row.rendered, QuestionMath: row.rendered}
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			_, err := service.SetAskBlockText(ctx, artifactID, "price", edit, actor)
+			return err
+		}); err != nil {
+			t.Fatalf("%s: the write of %q: %v", row.name, question, err)
+		}
+		if got := formulas(); got != row.formulas {
+			t.Fatalf("%s: the block holds %d formulas x after %q, want %d:\n%s", row.name, got, question, row.formulas, liveMarkdownOf(t, service, artifactID))
+		}
+	}
+}
+
 // An options edit reparses the merged list in its render's grammar without converting an
 // existing math-language code block into a formula or changing another option's formula.
 func TestAskOptionsEditKeepsExistingMathAndMathLanguageCode(t *testing.T) {
@@ -254,8 +298,8 @@ func TestStoredAskBlockWordingReadsItsRendererStamp(t *testing.T) {
 				t.Fatalf("wording = %q (math %t), %+v, %v, want %q (math %t) and option %q",
 					question, math, options, err, row.wantQuestion, row.wantMath, row.wantOption)
 			}
-			if question, err := AskBlockQuestionMarkdown(markdown, "price", row.stamp); err != nil || question != row.wantQuestion {
-				t.Fatalf("question markdown = %q, %v, want %q", question, err, row.wantQuestion)
+			if question, math, err := AskBlockQuestionMarkdown(markdown, "price", row.stamp); err != nil || question != row.wantQuestion || math != row.wantMath {
+				t.Fatalf("question markdown = %q (math %t), %v, want %q (math %t)", question, math, err, row.wantQuestion, row.wantMath)
 			}
 		})
 	}

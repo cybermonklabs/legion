@@ -1500,3 +1500,36 @@ func TestALinkOfADecisionWhoseWordsReturnToThoseTheRequirementChangedBesideIsNot
 	fixture.say("gRPC for every service.")
 	fixture.requireStale("after the words changed back to those the requirement changed beside", false)
 }
+
+// compatDecisionTree is the text_tree of the decision of the block blockID in the Decisions read's
+// old decisions member, read as alice with trees.
+func compatDecisionTree(t *testing.T, handler http.Handler, key, blockID string) json.RawMessage {
+	t.Helper()
+	view := readIssueDecisions(t, handler, key)
+	for index, decision := range view.Decisions {
+		if decision.BlockID == blockID {
+			return treeAt(t, handler, "/api/v1/issues/"+key+"/decisions", fmt.Sprintf("decisions.%d.text_tree", index))
+		}
+	}
+	t.Fatalf("the decisions member holds no decision of the block %q: %s", blockID, asJSON(t, view.Decisions))
+	return nil
+}
+
+// A decision's entry carries its own words, which the read renders alone from the block it reads
+// off its version, so it draws their tree, and the tree of the old decisions member's copy, in
+// the grammar that render wrote, never in this build's input grammar: the words `$x$` of a block
+// read off a version a math renderer stamped are a formula, and those of a version this release's
+// base renderer stamped are the text `$x$`, on a build that creates math and on one that does not.
+// The words call no note, so the read finds no footnote for them, and reads them in that grammar
+// all the same.
+func TestTheDecisionsReadDrawsADecisionsWordsInTheGrammarTheirRenderWrote(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", ":::decision{#d-cost}\nCosts $x$ here.\n:::\n")
+	eachBuildAndStamp(t, database, issue.PrimaryArtifactID, 1, func(t *testing.T, formula bool) {
+		tree, _ := decisionEntryTree(t, handler, issue.Key, "d-cost")
+		requireDollarTree(t, tree, formula)
+		requireDollarTree(t, compatDecisionTree(t, handler, issue.Key, "d-cost"), formula)
+	})
+}

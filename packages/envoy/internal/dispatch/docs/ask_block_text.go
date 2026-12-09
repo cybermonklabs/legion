@@ -49,6 +49,14 @@ type AskBlockEdit struct {
 	// a picture or a link the question holds is refused (refuseDroppedInlines). Every other edit
 	// writes its question as the plain text a person or an agent sends.
 	QuestionMarkdown bool
+	// QuestionRendered is whether a markdown question is a rewrite of the block's question as a
+	// server render wrote it (AskBlockQuestionMarkdown), and QuestionMath is the grammar that
+	// render wrote. Such a question keeps the render's formulas and its escaped dollars, so it is
+	// read in that grammar (pmdoc.ParseRenderedFragment): a formula it kept stays a formula rather
+	// than becoming the text of its dollars. Any other markdown question is request input, read in
+	// this build's input grammar (pmdoc.ParseFragment). Either read holds the write to what this
+	// build creates (questionMarkdownBlocks).
+	QuestionRendered, QuestionMath bool
 }
 
 // ErrAskBlockUnrepresentable reports text the `:::ask` block cannot carry unchanged. The ask row
@@ -278,11 +286,16 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 	edit = withoutUnchanged(current, edit)
 
 	if edit.Question != nil {
-		build := questionBlocks
+		question := normalizeAskQuestion(*edit.Question)
+		var (
+			rebuilt []*pmdoc.Node
+			err     error
+		)
 		if edit.QuestionMarkdown {
-			build = questionMarkdownBlocks
+			rebuilt, err = questionMarkdownBlocks(question, edit, &pmdoc.Node{Type: "doc", Children: paragraphs}, budget)
+		} else {
+			rebuilt, err = questionBlocks(question, budget)
 		}
-		rebuilt, err := build(normalizeAskQuestion(*edit.Question), budget)
 		if err != nil {
 			return nil, err
 		}
@@ -366,11 +379,24 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 
 // questionMarkdownBlocks is the paragraphs a markdown question is written as
 // (AskBlockEdit.QuestionMarkdown): the markdown parsed on budget, the write's, by the document's
-// own pipeline, as an upload parses it, so its pictures, links and marks are the document's own
-// and its paragraphs carry the attributes and block ids a parse gives. Markdown that reads as
-// anything but paragraphs, or as nothing at all, is no question, and is refused.
-func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+// own pipeline, so its pictures, links and marks are the document's own and its paragraphs carry
+// the attributes and block ids a parse gives. A rewrite of the block's question as a render wrote
+// it (AskBlockEdit.QuestionRendered) is read in the grammar that render wrote
+// (AskBlockEdit.QuestionMath), as parsedBlockBody reads its own render back, so a formula it kept
+// stays one, and it may hold an element this build cannot create only where held, the question
+// paragraphs the block holds now, holds one. Any other markdown question is request input, read
+// as an upload reads it, in this build's input grammar, and holds no such element. Markdown that
+// reads as anything but paragraphs, or as nothing at all, is no question, and is refused.
+func questionMarkdownBlocks(question string, edit AskBlockEdit, held *pmdoc.Node, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	var (
+		doc *pmdoc.Node
+		err error
+	)
+	if edit.QuestionRendered {
+		doc, err = pmdoc.ParseRenderedFragment(question, edit.QuestionMath, budget, held)
+	} else {
+		doc, err = pmdoc.ParseFragment(question, false, budget)
+	}
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -382,12 +408,14 @@ func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdo
 
 // AskBlockQuestionMarkdown is the question of the ask block blockID of stored markdown, read by
 // its renderer stamp: its paragraphs' own markdown, with their pictures, links and marks, which
-// an ask's row leaves out (parseAskBlock reads the text alone). A rewrite of a decision block
-// reads it (reviewer.BuildRecord) and writes its own back the same way
-// (AskBlockEdit.QuestionMarkdown). It is AskBlockWording's question.
-func AskBlockQuestionMarkdown(markdown, blockID string, stamp *int) (string, error) {
-	question, _, _, err := AskBlockWording(markdown, blockID, stamp)
-	return question, err
+// an ask's row leaves out (parseAskBlock reads the text alone), and math, the grammar that render
+// of them wrote, which need not be the stored version's grammar and is the one the markdown is
+// read back in. A record of a decision block reads it (reviewer.BuildRecord): a Define reads the
+// question in that grammar, and a rewrite writes its own back the same way
+// (AskBlockEdit.QuestionMarkdown, AskBlockEdit.QuestionMath). It is AskBlockWording's question.
+func AskBlockQuestionMarkdown(markdown, blockID string, stamp *int) (question string, math bool, err error) {
+	question, math, _, err = AskBlockWording(markdown, blockID, stamp)
+	return question, math, err
 }
 
 // AskBlockWording is the wording of the ask block blockID of stored markdown, read in one parse

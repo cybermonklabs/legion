@@ -515,9 +515,20 @@ func heldWords(own string, words []string) []string {
 // issue's title is no part of it. Each part is held as it is kept, as it is shown (shownText), and,
 // where it shows a `dispatch://` reference, as the card draws it (referenceNames,
 // drawnReferences), for person, who reads the card: an issue's reference as the issue's key, its
-// title nowhere.
+// title nowhere. A decision block's question is a render of the block's, shown in the grammar that
+// render wrote: defineSubject.blockMath at a past version, and at the newest reviewer.Text.BodyMath,
+// where the record holds the block's question as a render wrote it (reviewer.Text.BodyRendered).
+// Every other part is authored text, shown in the input grammar.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
 	wording := where.block
+	inputGrammar := pmdoc.DisplayGrammarNow()
+	questionGrammar := inputGrammar
+	switch {
+	case wording != nil:
+		questionGrammar = pmdoc.DisplayRenderingGrammar(where.blockMath)
+	case record.Text.BodyRendered:
+		questionGrammar = pmdoc.DisplayRenderingGrammar(record.Text.BodyMath)
+	}
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
 	}
@@ -526,11 +537,10 @@ func (s *server) definedText(ctx context.Context, where defineSubject, record re
 		kept = wordingParts(kept, *where.original)
 	}
 	shown := make([]string, len(kept))
-	inputGrammar := pmdoc.DisplayGrammarNow()
 	for index, part := range kept {
 		grammar := inputGrammar
-		if where.block != nil && index == 0 {
-			grammar = pmdoc.DisplayRenderingGrammar(where.blockMath)
+		if index == 0 {
+			grammar = questionGrammar
 		}
 		shown[index] = shownText(part, grammar)
 	}

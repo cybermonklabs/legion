@@ -69,8 +69,10 @@ func TextSum(text string) string {
 //     own (refs.DecisionWords), read off the block's text as the block index recorded it last
 //     (document_block_texts), so a reading it closes with is none of them. A decision whose
 //     document owes its block index is read off the document's newest version, whose markdown
-//     holds it as it stands (walker.changed). A person's words are the ask's question, from its
-//     row: the answer is the ask node's, and no other field restates it.
+//     holds it as it stands (walker.changed). TextMath is the grammar the render of those words
+//     wrote (renderedWords), which a reader draws them in. A person's words are the ask's
+//     question, from its row, authored text with no TextMath: the answer is the ask node's, and
+//     no other field restates it.
 //   - Kind, `person` for an ask and `agent` for a `decision` block, the node's shape whoever
 //     decided it; Heading, the ask's question or the decision's first paragraph; Ref, the node's
 //     own address; Asks, the ask an agent's decision settles (from_ask) or the ask itself; Unsure,
@@ -563,7 +565,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			return model.Decision{}, staleBasis{}, err
 		}
 		if changed.block != nil {
-			decision.Text = changed.words.text
+			decision.Text, decision.TextMath = changed.words.text, changed.words.math
 			content, _ := pmdoc.TypedContent(changed.block)
 			for _, child := range content {
 				if heading := plainText(child); heading != "" {
