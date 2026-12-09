@@ -272,7 +272,7 @@ func TestMethodCaseAndPathMetadataDoNotAddRoutes(t *testing.T) {
 func gitForTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
-	cmd.Dir = testcheckout.In(t, dir)
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -282,8 +282,9 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 
 func scratchRepository(t *testing.T) string {
 	t.Helper()
-	base := gitForTest(t, "", "rev-parse", "HEAD")
-	objects := gitForTest(t, "", "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	checkout := testcheckout.Dir(t)
+	base := gitForTest(t, checkout, "rev-parse", "HEAD")
+	objects := gitForTest(t, checkout, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	root := t.TempDir()
 	gitForTest(t, root, "init", "--quiet")
 	// Reuse the existing commit without copying its objects or relying on a
