@@ -67,6 +67,72 @@ func heldRequiredRows() []string {
 		"secret/http-before-release", "secret/http-complete", "secret/worker-complete", "secret/one-listener")
 }
 
+type heldControlDefinition struct {
+	target, before, after string
+	mustFail, mustPass    []string
+}
+
+// Build and run share the label's mutation and ordered expectation declarations.
+// Retained inputs record this contract; they cannot redefine a caught control.
+func heldControl(t *testing.T, label string) heldControlDefinition {
+	t.Helper()
+	control := heldControlDefinition{}
+	switch label {
+	case "head":
+	case "omitted-notify":
+		control.target = "internal/cipher/requests/machine_state.go"
+		control.before = "\tif updated.RowsAffected() != 0 {\n\t\tif err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {\n\t\t\treturn Decision{}, false, err\n\t\t}\n\t}"
+		control.after = "\t_ = updated // private causal control: omit decision hints"
+		for _, name := range []string{"approve", "deny", "judge_approve", "judge_deny"} {
+			control.mustFail = append(control.mustFail, "writer/"+name+"/notifications", "writer/"+name+"/wake")
+		}
+	case "synchronous-listener":
+		control.target = "internal/cipher/reread/reread.go"
+		control.before = "\thub.Handle(Channel, w.enqueue)"
+		control.after = "\thub.Handle(Channel, func(payload string) {\n\t\tnote, err := parse(payload)\n\t\tif err == nil && note.Sender != w.sender {\n\t\t\tw.notified(context.Background(), note)\n\t\t}\n\t})"
+		control.mustFail = []string{"secret/http-before-release"}
+	case "polling-500ms":
+		control.target = "internal/cipher/api/handlers_requests.go"
+		control.before = "requestWaitFallback   = 5 * time.Second"
+		control.after = "requestWaitFallback   = 500 * time.Millisecond"
+		for _, name := range []string{"idle", "unrelated_ids", "duplicate_pending", "short_wait", "judge_lapse", "held_deadline", "already_lapsed"} {
+			control.mustFail = append(control.mustFail, "timer/"+name+"/cadence", "timer/"+name+"/budget")
+		}
+		for _, name := range []string{"lost", "reconnected"} {
+			control.mustFail = append(control.mustFail, "timer/"+name+"/cadence")
+		}
+		for _, name := range []string{"zero_rows", "judge_unknown", "judge_no_hold", "judge_lapsed_hold", "enrollment_dormant",
+			"adoption_same_owner", "handover_same_owner", "resolved_person_pod_owner_mapped",
+			"rollback_decision", "rollback_judge_handover", "rollback_adoption", "rollback_enrollment_end"} {
+			control.mustFail = append(control.mustFail, "writer/"+name+"/budget")
+		}
+	default:
+		t.Fatal("unknown held control label")
+	}
+	for _, row := range heldRequiredRows() {
+		if !slices.Contains(control.mustFail, row) {
+			control.mustPass = append(control.mustPass, row)
+		}
+	}
+	return control
+}
+
+func heldValidateControl(t *testing.T, manifest heldInputManifest, label string) []string {
+	t.Helper()
+	control := heldControl(t, label)
+	if manifest.Label != label || !slices.Equal(manifest.MustFail, control.mustFail) || !slices.Equal(manifest.MustPass, control.mustPass) {
+		t.Fatal("retained held label/control expectations differ from the assertion driver")
+	}
+	if label == "head" {
+		if len(manifest.Overlay) != 0 {
+			t.Fatal("head inputs must contain the unmodified candidate")
+		}
+	} else if len(manifest.Overlay) != 1 || manifest.Overlay[filepath.Join(manifest.Root, "packages/envoy", control.target)] == "" {
+		t.Fatal("retained held mutation differs from its control label")
+	}
+	return control.mustFail
+}
+
 type heldBinaryIdentity struct {
 	SHA256   string            `json:"sha256"`
 	Flags    []string          `json:"flags"`
@@ -234,6 +300,7 @@ func TestCipherdHeldReadProcess(t *testing.T) {
 	}
 	var manifest heldInputManifest
 	heldReadJSON(t, filepath.Join(inputs, "manifest.json"), &manifest)
+	e.mustFail = heldValidateControl(t, manifest, label)
 	candidate, _ := heldSource(t, root, nil)
 	effective, sources := heldSource(t, root, manifest.Overlay)
 	sourceHead := exec.Command("git", "rev-parse", "HEAD")
@@ -252,7 +319,6 @@ func TestCipherdHeldReadProcess(t *testing.T) {
 			t.Fatal("missing or mismatched supplied executable " + name)
 		}
 	}
-	e.mustFail = manifest.MustFail
 	driver, err := os.Executable()
 	if err != nil {
 		t.Fatal("cannot identify held driver")
@@ -291,7 +357,7 @@ func heldBuildInputs(t *testing.T, root, out, baseline, label string) {
 		t.Fatal("cannot create private inputs")
 	}
 	candidate, _ := heldSource(t, root, nil)
-	overlay, fails := heldMutation(t, root, out, label)
+	overlay := heldMutation(t, root, out, label)
 	effective, sources := heldSource(t, root, overlay)
 	cmd := exec.Command("git", "rev-parse", "HEAD")
 	cmd.Dir = root
@@ -299,14 +365,10 @@ func heldBuildInputs(t *testing.T, root, out, baseline, label string) {
 	if err != nil {
 		t.Fatal("cannot read candidate HEAD")
 	}
+	control := heldControl(t, label)
 	manifest := heldInputManifest{Label: label, Root: root, Head: strings.TrimSpace(string(head)), Baseline: baseline,
 		Candidate: candidate, Effective: effective, Sources: sources, Overlay: overlay,
-		Binaries: map[string]heldBinaryIdentity{}, MustFail: fails}
-	for _, row := range heldRequiredRows() {
-		if !slices.Contains(fails, row) {
-			manifest.MustPass = append(manifest.MustPass, row)
-		}
-	}
+		Binaries: map[string]heldBinaryIdentity{}, MustFail: control.mustFail, MustPass: control.mustPass}
 	for _, name := range slices.Sorted(maps.Keys(heldPrograms)) {
 		flags := []string{"-trimpath", "-buildvcs=false"}
 		if len(overlay) != 0 {
@@ -342,58 +404,29 @@ func heldBuildInputs(t *testing.T, root, out, baseline, label string) {
 
 // Mutations exist only as retained private inputs to go build -overlay. Each anchor must
 // occur exactly once in the candidate whose complete digest the manifest records.
-func heldMutation(t *testing.T, root, out, label string) (map[string]string, []string) {
+func heldMutation(t *testing.T, root, out, label string) map[string]string {
 	t.Helper()
-	var target, before, after string
-	var fails []string
-	switch label {
-	case "head":
-		return nil, nil
-	case "omitted-notify":
-		target = "internal/cipher/requests/machine_state.go"
-		before = "\tif updated.RowsAffected() != 0 {\n\t\tif err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {\n\t\t\treturn Decision{}, false, err\n\t\t}\n\t}"
-		after = "\t_ = updated // private causal control: omit decision hints"
-		for _, name := range []string{"approve", "deny", "judge_approve", "judge_deny"} {
-			fails = append(fails, "writer/"+name+"/notifications", "writer/"+name+"/wake")
-		}
-	case "synchronous-listener":
-		target = "internal/cipher/reread/reread.go"
-		before = "\thub.Handle(Channel, w.enqueue)"
-		after = "\thub.Handle(Channel, func(payload string) {\n\t\tnote, err := parse(payload)\n\t\tif err == nil && note.Sender != w.sender {\n\t\t\tw.notified(context.Background(), note)\n\t\t}\n\t})"
-		fails = []string{"secret/http-before-release"}
-	case "polling-500ms":
-		target = "internal/cipher/api/handlers_requests.go"
-		before = "requestWaitFallback   = 5 * time.Second"
-		after = "requestWaitFallback   = 500 * time.Millisecond"
-		for _, name := range []string{"idle", "unrelated_ids", "duplicate_pending", "short_wait", "judge_lapse", "held_deadline", "already_lapsed"} {
-			fails = append(fails, "timer/"+name+"/cadence", "timer/"+name+"/budget")
-		}
-		for _, name := range []string{"lost", "reconnected"} {
-			fails = append(fails, "timer/"+name+"/cadence")
-		}
-		for _, name := range []string{"zero_rows", "judge_unknown", "judge_no_hold", "judge_lapsed_hold", "enrollment_dormant",
-			"adoption_same_owner", "handover_same_owner", "resolved_person_pod_owner_mapped",
-			"rollback_decision", "rollback_judge_handover", "rollback_adoption", "rollback_enrollment_end"} {
-			fails = append(fails, "writer/"+name+"/budget")
-		}
+	control := heldControl(t, label)
+	if label == "head" {
+		return nil
 	}
-	original := filepath.Join(root, "packages/envoy", target)
+	original := filepath.Join(root, "packages/envoy", control.target)
 	raw, err := os.ReadFile(original)
-	if err != nil || strings.Count(string(raw), before) != 1 {
+	if err != nil || strings.Count(string(raw), control.before) != 1 {
 		t.Fatal("UNKNOWN: exact-candidate control anchor missing or ambiguous for " + label)
 	}
-	mutant := filepath.Join(out, "mutation", filepath.Base(target))
+	mutant := filepath.Join(out, "mutation", filepath.Base(control.target))
 	if err := os.MkdirAll(filepath.Dir(mutant), 0o700); err != nil {
 		t.Fatal("cannot retain private mutation")
 	}
-	if err := os.WriteFile(mutant, []byte(strings.Replace(string(raw), before, after, 1)), 0o600); err != nil {
+	if err := os.WriteFile(mutant, []byte(strings.Replace(string(raw), control.before, control.after, 1)), 0o600); err != nil {
 		t.Fatal("cannot retain private mutation source")
 	}
 	overlay := map[string]string{original: mutant}
 	heldWriteJSON(t, filepath.Join(out, "overlay.json"), map[string]any{"Replace": overlay})
 	heldWriteJSON(t, filepath.Join(out, "mutation", "identity.json"), map[string]string{
 		"label": label, "original": original, "candidate_sha256": heldDigest(t, original), "mutant_sha256": heldDigest(t, mutant)})
-	return overlay, fails
+	return overlay
 }
 
 func heldSource(t *testing.T, root string, replacements map[string]string) (string, map[string]string) {
@@ -529,6 +562,7 @@ func heldPassingHead(t *testing.T, capture string, control heldInputManifest, dr
 			t.Fatal("head lacks required held row " + row)
 		}
 	}
+	heldValidateControl(t, head, "head")
 	if head.Candidate != control.Candidate || head.Effective != head.Candidate || head.Baseline != control.Baseline || head.Head != control.Head || head.Binaries["broker"].SHA256 == control.Binaries["broker"].SHA256 {
 		t.Fatal("control is not a private mutation of this exact passing candidate")
 	}

@@ -1617,7 +1617,12 @@ The run verifies the complete candidate digest, exact mutated effective digest, 
 | `polling-500ms` | Change only the five-second held fallback constant to 500 ms. | Both `cadence` and `budget` of `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `judge_lapse`, `held_deadline` and `already_lapsed`; `cadence` alone of `lost` and `reconnected`; and `budget` of `zero_rows`, `judge_unknown`, `judge_no_hold`, `judge_lapsed_hold`, `enrollment_dormant`, `adoption_same_owner`, `handover_same_owner`, `resolved_person_pod_owner_mapped` and all four rollback rows (28 rows). |
 
 `manifest.json` also lists these literal `must_fail` and `must_pass` IDs.
-The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
+Build and run share one definition of each label's mutation and ordered failure/pass declarations.
+Before accepting inputs, run requires both stored declarations to match the driver exactly and the retained mutation target to match the label.
+Missing, stale, reassigned, duplicated or reordered declarations are refused, not repaired.
+The passing head's embedded manifest must declare no required failures, all 262 required passes, label `head` and no overlay.
+The terminal summary uses the driver's canonical failure set, never a set supplied by the stored manifest.
+It says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
 A caught control still has summary verdict `FAIL` and raw driver exit `1`; that exit alone proves nothing.
 Measured `FAIL` rows fail the native test only when the terminal summary is written, after cleanup.
 Until then, a native test failure identifies an unrelated error, including provider-evidence output or teardown errors.
@@ -1644,6 +1649,9 @@ Never consume the incomplete file as a process result.
 It checks native exit status and persisted rows with no added error, a native failure, a provider JSON write failure, an owned-file cleanup failure and missing cleanup.
 `TestHeldEvidenceInvalidatesUnpersistedTerminal` checks file invalidation after a terminal write failure.
 `TestHeldEvidenceRejectsUninvalidatableTerminal` checks native exit `2` after a real close error and refused rename/remove operations, even when a complete head or caught-control candidate remains readable.
+`TestHeldInputsRejectStaleControlDeclarations` exercises accepted inputs and refused stale, relabelled, reassigned, duplicated and reordered declarations, including a mutation target from another control.
+`TestHeldPassingHeadRejectsStaleControlDeclarations` refuses stale head manifests even when their surrounding evidence has every required passing row and a recorded zero exit status.
+Both regressions read retained JSON in child test processes and check native exit status and whether validation accepted the inputs.
 
 The safe capture consists of `evidence.jsonl`, the source/binary identities, retained private mutation inputs and per-scenario `*-provider.json` files from `ReadStand.Events`.
 It contains only synthetic IDs/status fields, timing brackets, statement-count deltas, digests and value-free provider events.

@@ -220,7 +220,7 @@ func TestHeldEvidenceContractChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := &heldEvidence{file: file, label: label, action: "run", expected: heldRequiredRows(),
-		seen: map[string]string{}, mustFail: heldContractFailures(label)}
+		seen: map[string]string{}, mustFail: heldControl(t, label).mustFail}
 	if label != "head" {
 		e.head = &heldInputManifest{}
 	}
@@ -244,13 +244,14 @@ func TestHeldEvidenceContractChild(t *testing.T) {
 		}
 	})
 	t.Run("observations", func(t *testing.T) {
+		failures := heldContractFailures(label)
 		// Even a passing recorded cleanup row must not mask a later native error.
 		// Leave cleanupFailed unset to exercise errors outside its explicit paths.
 		for _, id := range e.expected {
 			if id == "cleanup" && fault == "missing-cleanup" {
 				continue
 			}
-			e.judge(t, id, !slices.Contains(e.mustFail, id), nil)
+			e.judge(t, id, !slices.Contains(failures, id), nil)
 		}
 		switch fault {
 		case "native":

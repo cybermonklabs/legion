@@ -1,0 +1,12 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  Use one held-read process control definition for private mutations and build/run
+  expectations. Reject retained labels, mutation targets and ordered must-fail/must-pass
+  declarations that disagree with the driver before accepting evidence. Require the
+  passing head's embedded manifest to declare the unmodified head and all 262 passing
+  rows. Classify caught controls from the driver's canonical failure sets, not stored
+  declarations, while preserving the exact 8, 1 and 28 required failures. Cover stale,
+  reassigned, relabelled, duplicated and reordered inputs and stale passing-head
+  manifests with behavioral child-process regressions.
