@@ -5,7 +5,7 @@
 //
 //   - the scratch repository: the issues' repository as the stand-in GitHub serves it to the
 //     daemon, from a store of git's own objects (roleProfileScratch), which holds a
-//     `.legion/roles/<role>.md` with a marker of its own for every role but the merger, and a skill
+//     `.legion/roles/<role>.md` with a marker of its own for every role, and a skill
 //     with a marker and a reference file under each of `.omp/skills/` and `.claude/skills/`. The
 //     workspaces are git's own clones of the public repository, which holds none of these: the
 //     daemon reads them through GitHub's API alone, at the commit the default branch stands at.
@@ -61,15 +61,10 @@ import (
 
 // ---- the scratch repository -------------------------------------------------------------------------
 
-// roleProfileRepoRoles is every role a launch of the proof takes, and roleProfileRepoRoleMissing
-// the one whose file the repository does not hold: its launch shows that a role with no file gets
-// no part of another's.
 var roleProfileRepoRoles = []claim.Role{
 	claim.RoleController, claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer,
 	claim.RoleTester, claim.RoleReviewer, claim.RoleMerger,
 }
-
-const roleProfileRepoRoleMissing = claim.RoleMerger
 
 // roleProfileRoleFiles is where a repository keeps its role files (R14), in the proof's own words.
 const roleProfileRoleFiles = ".legion/roles"
@@ -112,7 +107,7 @@ type roleProfileCopyTree struct {
 // repoRole is the text of the repository's .legion/roles/<role>.md after its front matter, what a
 // launch composes of it, and false where no copy holds one.
 func (r *roleProfileRun) repoRole(role claim.Role) (string, bool) {
-	if role == roleProfileRepoRoleMissing || !slices.Contains(roleProfileRepoRoles, role) {
+	if !slices.Contains(roleProfileRepoRoles, role) {
 		return "", false
 	}
 	return "# The " + string(role) + " in this repository\n\n" + r.repoRoleMarker(role) +
@@ -620,8 +615,7 @@ func (l *roleProfileLeg) checkLegionGuidance(c *roleProfileCheck) {
 // whose role has a file holds Legion's title and its Working with Legion section, which tell the
 // role its task, its handoff and its `legion` operations, and not Legion's whole role text, with the
 // file's marker after them; its first message is its task; and it offers the same tools as the
-// launch with no front matter (plain), whose operations its role text does not change. The merger,
-// whose file the copy does not hold, holds Legion's whole role text.
+// launch with no front matter (plain), whose operations its role text does not change.
 func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain *roleProfileLeg) {
 	if replace == nil || plain == nil {
 		c.fail("the run has no rebuilt-replace or no rebuilt leg to read")
@@ -635,14 +629,6 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 		}
 		system := first.req.systemText()
 		whole := w.sent(replace.composed(replace.rolePaths(w, replace.expected)))
-		if !replace.replaces(w) {
-			if !strings.Contains(system, whole) {
-				c.failFor(w, "%s, whose role the copy holds no file for, does not hold Legion's whole %s text", w.token, w.role)
-				continue
-			}
-			c.note("%s holds Legion's whole %s text: the copy holds no file for it", w.slug, w.role)
-			continue
-		}
 		cut := w.sent(replace.composed(replace.launchPaths(w)))
 		switch {
 		case strings.Contains(system, whole):

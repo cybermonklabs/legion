@@ -85,6 +85,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -735,8 +736,8 @@ func (r *rolePromptRuleLive) bareHome() string {
 }
 
 // startComposition starts `omp --mode rpc --append-system-prompt <file>` under home, its standard
-// input held open so it runs until the test ends, and reads the prompt back from the process's own
-// command line (promptOf).
+// input held open so it runs until the test ends. It waits for a readable, nonempty command line
+// and reads the prompt from those process bytes (promptFromCmdline), failing on an early exit.
 func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt {
 	t := r.t
 	t.Helper()
@@ -749,15 +750,65 @@ func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt 
 	if err != nil {
 		t.Fatal(err)
 	}
+	logPath := file + ".log"
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		_ = stdin.Close()
+		t.Fatalf("open Oh My Pi's output for %s: %v", file, err)
+	}
+	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = logFile.Close()
 		t.Fatalf("start Oh My Pi for %s: %v", file, err)
 	}
+	ended := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		_ = logFile.Close()
+		close(ended)
+	}()
+	failExit := func() {
+		output, readErr := os.ReadFile(logPath)
+		r.fails("composition-process", "Oh My Pi for %s (pid %d) exited before the proof stopped it: %s (Wait: %v); output from %s (read error: %v):\n%s",
+			file, cmd.Process.Pid, cmd.ProcessState, waitErr, logPath, readErr, output)
+	}
+	checkExit := func() {
+		select {
+		case <-ended:
+			failExit()
+		default:
+		}
+	}
 	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		defer stdin.Close()
+		checkExit()
+		killErr := cmd.Process.Kill()
+		<-ended
+		status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if killErr != nil || !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+			failExit()
+		}
 	})
-	return r.promptOf(cmd.Process.Pid, 0, "the process started for "+file)
+	pid := cmd.Process.Pid
+	path := "/proc/" + strconv.Itoa(pid) + "/cmdline"
+	var read launchedPrompt
+	r.await("a readable, nonempty "+path+" carrying the prompt for "+file+" (output: "+logPath+")",
+		testwait.Bounded(t, paneReady, 30*time.Second), func() bool {
+			checkExit()
+			raw, err := os.ReadFile(path)
+			checkExit()
+			if err != nil || len(raw) == 0 || raw[0] == 0 {
+				return false
+			}
+			// Only an unavailable command line is retried. Missing arguments and unreadable
+			// prompt files fail in the same parser every other process uses.
+			read = r.promptFromCmdline(pid, 0, "the process started for "+file, raw)
+			checkExit()
+			return true
+		})
+	return read
 }
 
 // descendantCarrying is the pid of a live process below root, its child or a child of those, whose
@@ -944,6 +995,14 @@ func (r *rolePromptRuleLive) promptOf(pid, shim int, what string) launchedPrompt
 		t.Fatalf("read %s, the command line %s was launched with: %v; the panes' own output is under %s",
 			path, what, err, r.rt.paneLogs)
 	}
+	return r.promptFromCmdline(pid, shim, what, raw)
+}
+
+// promptFromCmdline reads the prompt named by one actual /proc/<pid>/cmdline snapshot, so a
+// readiness read and the prompt read use the same process bytes.
+func (r *rolePromptRuleLive) promptFromCmdline(pid, shim int, what string, raw []byte) launchedPrompt {
+	t := r.t
+	t.Helper()
 	argv := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 	// From the end, because Oh My Pi applies the last such word. A launch builds exactly one, so
 	// the two readings agree today; this one is the word the process runs under whatever the argv
