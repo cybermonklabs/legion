@@ -10,6 +10,7 @@ import (
 )
 
 func TestAnExactStoredMessageReadReturnsAbsenceOrTheCompleteRecord(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatal(err)

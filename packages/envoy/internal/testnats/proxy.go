@@ -63,10 +63,25 @@ type Proxy struct {
 	// The slice is replaced and never written, so a relay reads the one it was handed (relaying)
 	// without the lock.
 	withholds []*Withheld
+	// observe reads each complete client publication before it is forwarded. It is immutable
+	// after StartProxy and never sees server replies, advisories or CONNECT credentials.
+	observe func(subject string, body []byte)
 }
 
 // ProxyOption configures a Proxy.
 type ProxyOption func(*Proxy)
+
+// StartObservedProxy is StartProxy with a required read-only observer of every complete client
+// PUB and HPUB, including replyless publications. body holds raw headers and payload together,
+// valid only during the call. Observation completes before the publication's final bytes cross,
+// so a completed client flush is its barrier. It changes no forwarding or withholding decision.
+func StartObservedProxy(t testing.TB, target string, observe func(subject string, body []byte)) *Proxy {
+	t.Helper()
+	if observe == nil {
+		t.Fatal("testnats: an observed proxy requires a publication callback")
+	}
+	return StartProxy(t, target, func(p *Proxy) { p.observe = observe })
+}
 
 // ProxyLatency holds every chunk read from either side for half of rtt before writing it on, in
 // the order it was read, so a connection through the proxy sees rtt added to each round trip and
@@ -417,7 +432,7 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	var operations *clientOperations
 	if !serverToClient {
 		reader = src.RemoteAddr().String()
-		operations = &clientOperations{}
+		operations = &clientOperations{observe: p.observe}
 	}
 	go func() {
 		defer queue.close()
@@ -499,7 +514,13 @@ type clientOperations struct {
 	subject [2]int
 	body    int
 	// broken says the stream cannot be read as NATS protocol.
-	broken bool
+	broken  bool
+	observe func(subject string, body []byte)
+	// observed is a separate copy of an operation for the observer. It never controls which
+	// bytes are streamed through or kept for a Withhold.
+	observed        []byte
+	observedSubject [2]int
+	observedBody    int
 }
 
 // split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns
@@ -526,6 +547,9 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 			continue
 		}
 		taken := min(s.payload, len(data))
+		if s.observed != nil {
+			s.observed = append(s.observed, data[:taken]...)
+		}
 		if s.message != nil {
 			s.message = append(s.message, data[:taken]...)
 		} else {
@@ -533,6 +557,10 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		}
 		s.payload -= taken
 		data = data[taken:]
+		if s.payload == 0 && s.observed != nil {
+			s.observe(string(s.observed[s.observedSubject[0]:s.observedSubject[1]]), s.observed[s.observedBody:len(s.observed)-len("\r\n")])
+			s.observed = nil
+		}
 		if s.payload == 0 && s.message != nil {
 			// split runs on the reader, the queue's only closer, which closes it only once its
 			// reads have ended, so the queue is open for this send.
@@ -587,6 +615,10 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			return out
 		}
 		s.payload = size + len("\r\n")
+		if s.observe != nil {
+			s.observed = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
+			s.observedSubject, s.observedBody = subject, len(s.line)
+		}
 		switch {
 		case !kept:
 		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == string(s.line[subject[0]:subject[1]]) }):

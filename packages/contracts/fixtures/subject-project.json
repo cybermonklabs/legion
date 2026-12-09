@@ -202,19 +202,84 @@
       "repo": "",
       "ok": true
     },
-    { "subject": "notifications.envoy.kept.withdrawn.legion-acme-acme-1-reviewer.42", "project": "ACME", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.ACME.lead-reviewer.42", "project": "ACME", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.18446744073709551615", "project": "PRIV", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.lead-reviewer.1", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.0", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.01", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.-1", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.18446744073709551616", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.*", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.42.extra", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV..42", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.kept.withdrawn.PRIV.BAD_ROLE.42", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.legion-acme-acme-1-reviewer.42",
+      "project": "ACME",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.ACME.lead-reviewer.42",
+      "project": "ACME",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.18446744073709551615",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.lead-reviewer.1",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.0",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.01",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.-1",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.18446744073709551616",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.*",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.lead-reviewer.42.extra",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV..42",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.withdrawn.PRIV.BAD_ROLE.42",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
     {
       "subject": "notifications.envoy.takeover.legion-priv-priv-1-architect.ses_a.0123",

@@ -95,6 +95,10 @@ func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
 			t.Fatalf("readRoleFrame(%q): %v", data, err)
 		}
 		item := frame.envelope()
+		eligible := frame.eligibility()
+		if eligible.IssuedAt != item.IssuedAt || !reflect.DeepEqual(eligible.KeptAt, item.KeptAt) {
+			t.Fatalf("the relay's scalar eligibility differs from its full copy: scalar=%+v envelope=%+v", eligible, item)
+		}
 		expires := "none"
 		if item.ExpiresAt != nil {
 			expires = strconv.FormatInt(*item.ExpiresAt, 10)
@@ -111,6 +115,16 @@ func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
 		issued, expires := read(t, `{"topic":"notifications.role.reader","issued_at":"1795191371979","expires_at":"7"}`)
 		if issued != 0 || expires != "none" {
 			t.Errorf("envelope reads issued_at %d and expires_at %s; want 0 and none, as encoding/json reads neither", issued, expires)
+		}
+	})
+	t.Run("kept timestamp eligibility uses exact keys and the last value", func(t *testing.T) {
+		for _, data := range []string{
+			`{"topic":"notifications.role.reader","issued_at":12.0,"kept_at":7.0}`,
+			`{"topic":"notifications.role.reader","ISSUED_AT":99,"issued_at":12,"KEPT_AT":9,"kept_at":"7"}`,
+			`{"topic":"notifications.role.reader","issued_at":12,"issued_at":13,"kept_at":7,"kept_at":null}`,
+			`{"topic":"notifications.role.reader","issued_at":{"nested":[1]},"kept_at":[7]}`,
+		} {
+			read(t, data)
 		}
 	})
 }

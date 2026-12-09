@@ -295,12 +295,14 @@ func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
 // answer still names the holder this send resolved, or none for a frame of another role. A copy
 // that cannot be read is answered as heldCopy answers it.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	held, storedAt, read := s.heldCopy(ctx, recipient, seq)
+	held, read := s.heldCopy(ctx, recipient, seq)
 	if !read {
 		return
 	}
-	if err := settleRoleStoredCopy(ctx, *s.d.delivery, held, seq, storedAt, s.role, contracts.LegacyAgentSubject(recipient), s.holder); err != nil {
+	winner, _, err := settleRoleStoredCopy(ctx, *s.d.delivery, held, s.role, s.holder)
+	if err != nil {
 		if errors.Is(err, errLateFrameKeyConflict) {
+			s.record.holder = s.holder
 			s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
 			s.settle(sendDeliveryFailed)
 		} else {
@@ -308,7 +310,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 		}
 		return
 	}
-	s.deliveredCopy(held, outcome)
+	s.deliveredCopy(winner.frame, outcome)
 }
 
 // heldCopy reads back the forward the stream holds at seq on recipient's agent subject
@@ -324,10 +326,10 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 // scope shows (edgeScope.namesHolderConfirmed), and otherwise answered in the listener's own words
 // (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
 // shownHolder does.
-func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, time.Time, bool) {
-	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (roleStoredFrame, bool) {
+	held, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err == nil {
-		return held, storedAt, true
+		return held, true
 	}
 	if s.unanswered {
 		err = mayBeOwnUnread{err}
@@ -342,7 +344,7 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 		}
 	}
 	s.refused(err)
-	return contracts.Envelope{}, time.Time{}, false
+	return roleStoredFrame{}, false
 }
 
 // deliveredCopy answers held, a forward the stream holds for this send's key as heldCopy read it
@@ -824,8 +826,8 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		}
 		// Recorded under this request too, as a forward the stream confirmed is (confirm), so
 		// its sender's repeat after it takes the role, an echo, answers the same copy.
-		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
-		s.deliveredCopy(held, sendDedupe)
+		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, held.stored.Sequence)
+		s.deliveredCopy(held.frame, sendDedupe)
 	default:
 		s.record.holder = s.holder
 		// The refusal names the holder and its title, which an edge answer names only for a
@@ -870,11 +872,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // Nats-Msg-Id was still in process, which is the 503 maybe_stored (windowEnded).
 // A duplicate acknowledgement names a forward the stream already held under that id: an earlier
 // attempt's, or an earlier send's of the same key. It is read back with the time the stream stored
-// it (heldCopy) and answered as that forward (deliveredCopy), at once for a frame no withdrawal
-// can have marked (frameStoredLate), and for a late one once the stream answers that no mark
-// stands for it (standing, lateFrameWithdrawn). A withdrawn one is forwarded again past it
-// (pastWithdrawn), and the next pass answers that forward. A late frame whose mark cannot be
-// settled is the 503 maybe_stored (maybeStored), never 200. The request's own expects_reply bytes
+// it (heldCopy). A kept forward stamped KeptAt skips withdrawal lookup. A prompt original reads
+// its exact fact and completes validated canonical recovery before acceptance. A late original
+// retains its existing kept-lane arbitration (standing, lateFrameWithdrawn). An unsettled read
+// or recovery is 503 maybe_stored, never 200. The request's own expects_reply bytes
 // are what each answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the
 // envelope this send forwards and keeps carries the envelope's own value. scope is the edge's
 // scope of the request, nil on every other listener: an answer names only a holder it shows
@@ -958,20 +959,20 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
 					return
 				}
-				held := attempt
+				held := roleStoredFrame{frame: attempt, stored: bus.StoredMessage{Sequence: ack.Sequence}}
 				if ack.Duplicate {
 					var withdrawn, answered bool
 					if held, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence)}
+						past = pastWithdrawn{frame: held.frame, holder: send.holder, msgID: withdrawnForwardMsgID(cmp.Or(held.stored.MsgID, msgID), ack.Sequence)}
 						continue
 					}
 				}
-				d.confirm(item, send.holder, ack.Sequence)
+				d.confirm(item, send.holder, held.stored.Sequence)
 				if ack.Duplicate || past.msgID != "" {
-					send.deliveredCopy(held, sendDelivered)
+					send.deliveredCopy(held.frame, sendDelivered)
 					return
 				}
 				send.delivered(sendDelivered, send.shown)

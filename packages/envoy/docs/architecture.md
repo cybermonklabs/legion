@@ -659,12 +659,14 @@ the claim cannot be read, or no mark can be published at all, the send is answer
 under a new event id if a later pass copies the forward and the sender retries: that duplicate is
 accepted in place of a loss nothing reports.
 
-A forward the stream answers as a duplicate of a frame another send stored, a retry under the
-same key among them, withdraws nothing: it reads that frame back with the time the stream stored
-it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
-copy) or that the stream stored less than the fence and the budget, less one minute, after its
-own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
-holds, at any age, with no read of the kept lane. For a frame stored late the route asks the
+A duplicate withdraws nothing new: the listener classifies the actual acknowledged frame and its
+server store time, not the pending request. Only a forward already stamped `kept_at` skips prompt
+withdrawal lookup. An unstamped prompt original reads
+`notifications.envoy.kept.withdrawn.<role>.<original-stream-sequence>`: one filtered stream-info
+request establishes absence, and a present subject adds one complete stored-message read.
+Absence adds no data write. A malformed, contradictory or unreadable fact is unsettled.
+A validated fact starts replacement recovery; the fact alone never confirms delivery.
+For a late frame the route keeps its existing arbitration and asks the
 stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
 names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the
 lane hands it to the role's holder, and the send is answered `200` for the frame. A duplicate is
@@ -684,6 +686,22 @@ answer for the frame that stands. The drain ends a conflicting kept copy with a 
 sender or a notice to Dispatch, as applicable. If the copy names no sender session and is not
 Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
 continues with the next copy.
+
+Prompt recovery resolves an eligible live holder and checks its age bound again after that read,
+immediately before forwarding.
+It uses the same holder-specific key and message id as the role lane and kept drain.
+For a named upstream event, the first canonical record stored on the holder's agent subject wins,
+even when a later HTTP operation built another envelope for that same event.
+For other key classes, the envelope's event id remains its identity.
+The listener validates the actual replacement receipt's subject, sequence, message id, role, key,
+identity class and deliverable meaning before accepting HTTP, acknowledging the original or
+advancing a takeover cursor.
+A replacement that is itself withdrawn extends the complete stored message-id chain.
+No eligible holder or an ambiguous receipt leaves the original unsettled; successful recovery
+lets the same takeover pass continue to its next unread frame.
+The initial moved-role HTTP keep confirms its own kept or handoff record, reads no former-target
+index and publishes nothing to that former target.
+Its initial kept record has no `kept_at`; the drain stamps its forwarded copy.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
@@ -706,6 +724,11 @@ last attempt ended while the stream still refused its forward as in process is a
 this message is still being stored: <reason>`, recorded `earlier_attempt_in_process`: the stream
 may yet store the earlier forward for the holder (`roleSend.maybeStored`). The route publishes an
 exception only behind its 404, as below: its sender has every other answer.
+
+Exact withdrawal facts use the existing retained `notifications.envoy.kept.>` storage too, but
+remain outside ordinary consumer filters and the role-copy walk's `kept.role.>` selection.
+Explicit operator audit is read-only; supplied-set bootstrap materializes only validated legacy
+prompt-withdrawal metadata and never copies a user message or enables a prompt writer.
 
 The listener keeps a role message on a stored subject of its own,
 `notifications.envoy.kept.role.<role>`. No session may register that subject, and no consumer of

@@ -3931,30 +3931,48 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	var id nats.PubOpt
-	if msgID != "" {
-		id = nats.MsgId(msgID)
+	if msgID == "" {
+		return c.publishStoredRaw(ctx, subject, data)
 	}
-	return c.publishStoredRaw(ctx, subject, data, id)
+	return c.publishStoredRaw(ctx, subject, data, nats.MsgId(msgID))
+}
+
+// PublishRetainedIfAbsent is the retained metadata write with both a stable message id and an
+// expected-empty subject. It refuses another writer's intervening record instead of overwriting
+// it. Its connect, acknowledgement bound, resend and ambiguous-error rules are PublishRetained's.
+func (c *Client) PublishRetainedIfAbsent(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if !StreamCaptures(subject) {
+		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
+	}
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	return c.publishStoredRaw(ctx, subject, data, nats.MsgId(msgID), nats.ExpectLastSequencePerSubject(0))
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of
-// the caller's own rather than an envelope - under extra, one publish option beyond the context
-// the send already carries, or none when extra is nil, and returns the server's acknowledgement.
-// It is the body of every raw write of the stored path: the subject check, the acknowledgement
-// bound, the connect and the send (sendStored). Its callers name their own failures, since what
-// a refusal means is theirs: PublishCursorAt and Client.WriteTakeoverRecordAt, which write under a
-// precondition and read a lost one by preconditionLost; Client.WriteTakeoverRecord, which writes
-// only while its subject holds nothing and reads the subject back after a resend's refusal, to
-// tell its own claim's record from another's; Client.WriteHandoverRecord, which writes only while
-// its subject holds nothing and reads any refusal of that as the record being there already; and
+// the caller's own rather than an envelope - under extra, the publish options beyond the context
+// the send already carries, and returns the server's acknowledgement. It is the body of every raw
+// write of the stored path: the subject check, the acknowledgement bound, the connect and the send
+// (sendStored). Its callers name their own failures, since what a refusal means is theirs:
+// PublishCursorAt and Client.WriteTakeoverRecordAt, which write under a precondition and read a
+// lost one by preconditionLost; Client.WriteTakeoverRecord, which writes only while its subject
+// holds nothing and reads the subject back after a resend's refusal, to tell its own claim's record
+// from another's; Client.WriteHandoverRecord, which writes only while its subject holds nothing and
+// reads any refusal of that as the record being there already;
 // SessionConsumers.recordResumeFloorAt, which writes a record whose one writer keeps no sequence
-// to write against, so the newest write stands.
+// to write against, so the newest write stands; and PublishRetainedIfAbsent, which writes a
+// withdrawal fact under its stable message id only while its subject holds nothing, so a resend of
+// its own write comes back Duplicate and another writer's intervening fact is refused rather than
+// overwritten.
 //
-// extra is one option rather than a variadic list because each caller has exactly one or none:
-// a list would have the caller build a slice and this method append to it, where the two sends
-// below build sendStored's own variadic slice once, exactly as each caller built it before.
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (StoredAck, error) {
+// Every caller passes at most two options, and PublishRetainedIfAbsent alone passes two. The
+// switch below hands sendStored its own variadic list directly, as each caller built it before,
+// so extra does not escape and a raw write builds no options slice on the heap.
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra ...nats.PubOpt) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -3967,10 +3985,16 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if ctx.Done() != nil {
 		data = bytes.Clone(data)
 	}
-	if extra == nil {
+	switch len(extra) {
+	case 0:
 		return c.sendStored(ctx, subject, data, nats.Context(ctx))
+	case 1:
+		return c.sendStored(ctx, subject, data, nats.Context(ctx), extra[0])
+	case 2:
+		return c.sendStored(ctx, subject, data, nats.Context(ctx), extra[0], extra[1])
+	default:
+		return StoredAck{}, fmt.Errorf("bus: a raw stored write takes at most two publish options, not %d", len(extra))
 	}
-	return c.sendStored(ctx, subject, data, nats.Context(ctx), extra)
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it

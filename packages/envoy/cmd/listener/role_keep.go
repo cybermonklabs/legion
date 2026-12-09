@@ -11,6 +11,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -607,7 +608,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		// A duplicate that came back Resent may name the copy a send of this keep under msgID
 		// stored, so a read of it that fails says so, and a copy still inside its hour is this
 		// keep's own rather than a repeat.
-		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
+		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, msgID, item, ack.Sequence)
 		if err != nil {
 			err = fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err)
 			if ack.Resent && !mayHaveStored(err) {
@@ -643,17 +644,21 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	return keptCopyHourEnd(stored.Time).UnixMilli()
 }
 
-// heldKeptRoleCopy judges the copy the stream holds at seq on role's kept lane, which a keep's
-// publish was answered a duplicate of, and returns it when it is still on the lane and inside its
-// hour: its sequence is past the lane cursor's Kept, and its hour has not ended by the listener's
-// clock (cfg.now) against its store time (keptCopyEnded), the walk's own test of a copy it may
-// still forward (judgeKeptRoleCopy). A copy a walk has claimed is judged by the same two tests.
-// Every other copy has ended and reports false: one past its hour, one the cursor has moved past,
-// one the stream no longer holds at seq (the read answers another sequence, or none), and one whose
-// role no read can tell (readRoleFrame), which the walk ends. A copy is read field by field, as the
-// walk reads it (roleFrame.envelope), so a copy the walk forwards is held here too, an expects_reply
-// word this build does not know among it. A read that did not answer is its error.
-func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (keptRoleCopy, bool, error) {
+// heldKeptRoleCopy judges the record the stream holds at seq on role's kept lane, which a keep of
+// want under msgID was answered a duplicate of. It first proves that the record is a kept user
+// copy of the same logical message: the acknowledged subject and sequence, the exact msgID, an
+// envelope with a topic and an event id under want's dedupe key, and the role the record names.
+// A metadata record, such as a withdrawal fact, has no topic. Another sender's copy under the
+// same key keeps its own topic, event id and sender, which the answer redacts. A malformed
+// record, a contradictory identity or a failed read is unsettled (errLateFrameUnsettled) and
+// selects no next link, so a contradiction is never taken for an ended copy.
+//
+// Only two transitions select the next `:after:` link: a record the stream authoritatively no
+// longer holds at seq, and a valid copy whose hour ended or that the lane cursor has passed. A
+// valid copy still on the lane inside its hour is returned held. The copy is read field by field,
+// as the walk reads it (roleFrame.envelope), so an expects_reply word this build does not know is
+// still held here.
+func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, msgID string, want contracts.Envelope, seq uint64) (keptRoleCopy, bool, error) {
 	stored, err := cfg.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return keptRoleCopy{}, false, nil
@@ -664,14 +669,19 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if stored.Sequence != seq {
 		return keptRoleCopy{}, false, nil
 	}
+	frame, err := readRoleFrame(stored.Data)
+	if err != nil {
+		return keptRoleCopy{}, false, fmt.Errorf("%w: role %s's kept record at %d cannot be read: %v", errLateFrameUnsettled, role, seq, err)
+	}
+	item := frame.envelope()
+	// readRoleFrame reports a marked copy's role by its claim key, and a lane copy's by its topic.
+	sameRole := frame.role == role || frame.role == store.RoleClaimKeyOf(role)
+	if stored.Subject != bus.KeptRoleSubject(role) || stored.MsgID != msgID || item.Topic == "" || item.EventID == "" || item.DedupeKey != want.DedupeKey || !sameRole {
+		return keptRoleCopy{}, false, fmt.Errorf("%w: role %s's kept record at %d is not this message's kept copy", errLateFrameUnsettled, role, seq)
+	}
 	if keptCopyEnded(cfg.now(), stored.Time) {
 		return keptRoleCopy{}, false, nil
 	}
-	frame, err := readRoleFrame(stored.Data)
-	if err != nil {
-		return keptRoleCopy{}, false, nil
-	}
-	item := frame.envelope()
 	cursor, err := cfg.client.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
 		return keptRoleCopy{}, false, err
@@ -1553,28 +1563,35 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 	}
 }
 
-// forwardPastLateFrame settles the forward of a kept copy, forward under msgID to the holder's
-// agent subject subject, that the stream answered a duplicate of the frame it holds there at seq,
-// as the publish route settles its own (sendToRole, standing). The frame is read back with the
-// time the stream stored it (readStoredFrame): a frame no withdrawal can have marked
-// (frameStoredLate) is the copy's delivery, as every duplicate is. For a late frame the stream
-// decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn): a copy
-// that stands, stored now or before, is on that lane, which this walk or the next hands the
-// holder, so this copy is the holder's with no second forward. A mark for the same role sends
-// the frame again under its own event id and the id derived by withdrawnForwardMsgID. A mark
-// for another role returns errLateFrameKeyConflict so the walk can end this copy. Other errors
-// leave it for a later walk.
+// forwardPastLateFrame classifies the actual stored record a kept forward's duplicate names, as
+// main classifies it, and validates the actual stored winner of every withdrawn hop after it.
+// Prompt withdrawals use the shared canonical recovery operation; a kept copy already stamped
+// KeptAt skips lookup. The walk's existing late-frame arbitration remains here, including its
+// original writes. Every further withdrawn hop extends the actual stored message id, keeping the
+// complete chain.
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
-	for {
-		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+	for hop := 0; ; hop++ {
+		original, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
 			return err
 		}
-		withdrawn, err := roleFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
+		// The first record may be an ordinary duplicate of another role, which a prompt
+		// classification settles (a valid fact for it is the 409 key conflict); each later one is
+		// this walk's own replacement forward and must be its canonical winner.
+		if hop > 0 {
+			if err := validateRoleWinner(original, forward, subject, msgID, role); err != nil {
+				return err
+			}
+		}
+		if !frameStoredLate(original.frame, original.stored.Time) {
+			_, _, err := settleRoleStoredCopy(ctx, cfg, original, role, strings.TrimPrefix(subject, contracts.AgentTopicPrefix))
+			return err
+		}
+		withdrawn, err := lateFrameWithdrawn(ctx, cfg, original.frame, seq, original.stored.Time, role)
 		if err != nil || !withdrawn {
 			return err
 		}
-		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
+		forward, msgID = original.frame, withdrawnForwardMsgID(cmp.Or(original.stored.MsgID, msgID), seq)
 		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound())
 		if err != nil || !ack.Duplicate {
 			return err

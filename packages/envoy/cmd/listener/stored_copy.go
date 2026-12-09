@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -151,13 +150,15 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
-func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope, judge func(contracts.Envelope, uint64, time.Time) error) (duplicate bool, err error) {
+// A non-nil judge validates the actual stored record before acceptance and may replace it with
+// the validated canonical recovery winner. A failed judgment leaves the HTTP operation unsettled.
+func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope, judge func(roleStoredFrame) (roleStoredFrame, error)) (duplicate bool, err error) {
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, storedAt, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, stored, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -165,9 +166,11 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 		return false, err
 	}
 	if judge != nil {
-		if err := judge(held, ack.Sequence, storedAt); err != nil {
+		judged, err := judge(roleStoredFrame{frame: held, stored: stored})
+		if err != nil {
 			return false, err
 		}
+		held = judged.frame
 	}
 	return record.answerStored(item, held, sender), nil
 }
@@ -218,20 +221,20 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     remember an id whose copy has aged out: the next message on subject, or none, is no copy
 //     of this message, whatever dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
-func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
+func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
-	return held, stored.Time, nil
+	return held, stored, nil
 }
 
 func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
@@ -244,6 +247,9 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	}
 	if stored.Sequence != seq {
 		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+	}
+	if !strings.ContainsAny(subject, "*>") && stored.Subject != subject {
+		return bus.StoredMessage{}, fmt.Errorf("sequence %d was stored on %s, not %s", seq, stored.Subject, subject)
 	}
 	return stored, nil
 }

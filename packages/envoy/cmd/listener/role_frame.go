@@ -37,6 +37,7 @@ var errRoleFrameUnreadable = errors.New("the message's role cannot be read")
 type roleFrame struct {
 	data                 []byte
 	topic, mark, eventID json.RawMessage
+	issuedAt, keptAt     json.RawMessage
 	role                 string
 }
 
@@ -54,13 +55,10 @@ type roleFrame struct {
 // refuse a message with a value nested deeper than 10,000, which JSON.parse reads. Each would hand
 // a role message to a session that does not hold the role. A null field is an absent one.
 //
-// The read keeps the topic, the role mark and the event id alone, and leaves every other field to
-// envelope: the session relay makes this read of every frame it judges, before it reads a claim
-// (sessionRelays.takeOverFrame), so it makes no allocation for each key a frame holds, and reads
-// the others only for a role message it copies. Its error names a field and the JSON type it
-// holds, or a key quoted and cut to shownChars characters, and never a whole value or key, which
-// can be as long as the message: the kept lane's walk logs it (judgeKeptRoleCopy). The answer is
-// errRoleFrameUnreadable for a message no read can tell a role message or not.
+// The first read keeps only exact-key scalars: topic, role, event id and the two eligibility
+// timestamps. It allocates nothing per unrelated key, including deeply nested unknown fields.
+// The relay decodes the full envelope only for a present withdrawal fact or an actual copy.
+// Errors name a field and its JSON type, or a bounded key, never a complete value or long key.
 func readRoleFrame(data []byte) (roleFrame, error) {
 	frame := roleFrame{data: bytes.TrimPrefix(data, utf8BOM)}
 	err := eachTopLevelField(frame.data, func(key, value []byte) {
@@ -71,6 +69,10 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 			frame.mark = value
 		case keyNames(key, "event_id"):
 			frame.eventID = value
+		case keyNames(key, "issued_at"):
+			frame.issuedAt = value
+		case keyNames(key, "kept_at"):
+			frame.keptAt = value
 		}
 	})
 	if err != nil {
@@ -92,6 +94,17 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 		return roleFrame{}, fmt.Errorf("%w: %w", errRoleFrameUnreadable, err)
 	}
 	return frame, nil
+}
+
+// eligibility reads timestamps exactly as envelope does, including whole JSON numbers and
+// malformed fields left unset. Unknown fields never create a map on the own-holder hot path.
+func (f roleFrame) eligibility() contracts.Envelope {
+	var item contracts.Envelope
+	item.IssuedAt, _ = wholeNumber(f.issuedAt)
+	if kept, ok := wholeNumber(f.keptAt); ok {
+		item.KeptAt = &kept
+	}
+	return item
 }
 
 // eachTopLevelField reads data, past JSON whitespace, as a JSON object, and calls visit with each
@@ -419,11 +432,10 @@ func jsonType(raw json.RawMessage) string {
 	return "no JSON value"
 }
 
-// envelope is the frame's envelope read field by field, each by its exact key, from every
-// top-level field the message holds, which readRoleFrame left to this read: the session relay
-// reads them only for a role message it copies. A field whose value the envelope's type for it
-// does not take is left unset, rather than refusing the whole message as a decode into the
-// envelope would, and an integer field written as a JSON number with a zero fraction, such as
+// envelope is the frame's envelope read field by field, each by its exact key. The relay needs
+// this full read for a present withdrawal fact or a copied message, not an ordinary own-holder
+// frame. A field whose type cannot hold its value is left unset rather than refusing the frame.
+// An integer field written as a JSON number with a zero fraction, such as
 // 1795191371979.0, is read as that integer, while one written as a JSON string is left unset, as
 // encoding/json leaves it (wholeNumber). Nothing here applies the wire rules or the envelope's own
 // (decodeStoredEnvelope), so a message is copied and forwarded whatever they would say of it: an

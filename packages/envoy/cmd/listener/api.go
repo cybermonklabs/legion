@@ -1218,15 +1218,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		judge := func(held contracts.Envelope, seq uint64, at time.Time) error {
-			if frameRole(held, "") == "" {
-				return nil
-			}
-			role := item.Role
+		judge := func(held roleStoredFrame) (roleStoredFrame, error) {
+			role := storedFrameRole(held.frame, "")
 			if role == "" {
-				role = frameRole(held, "")
+				return held, nil
 			}
-			return settleRoleStoredCopy(ctx, *d.delivery, held, seq, at, role, item.Topic, targetSession)
+			if item.Role != "" {
+				role = item.Role
+			}
+			held.stored.Time = d.delivery.takeoverFaults.frameStoredAt(held.stored.Subject, held.stored.Sequence, held.stored.Time)
+			winner, _, err := settleRoleStoredCopy(ctx, *d.delivery, held, role, targetSession)
+			return winner, err
 		}
 		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item, judge)
 		if err != nil {

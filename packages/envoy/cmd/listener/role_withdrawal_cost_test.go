@@ -2,17 +2,12 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -20,282 +15,183 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// indexRequestCost watches the wire across the request's listener connections. The connection
-// inbox prefix identifies API/data requests without counting the observer or fixture writes.
-// A marker on every participating connection and the observer's handler barrier end a reading.
-type indexRequestCost struct {
-	mu          sync.Mutex
-	requests    map[string]int
-	data        map[string]int
-	trace       []string
-	observer    *nats.Conn
-	connections []*nats.Conn
-	prefix      string
-}
-
-func watchIndexRequestCost(t *testing.T, rig *crashRig, prefix string, connections ...*nats.Conn) *indexRequestCost {
-	t.Helper()
-	cost := &indexRequestCost{requests: map[string]int{}, data: map[string]int{}, observer: rig.lane, prefix: prefix + ".", connections: connections}
-	sub, err := rig.lane.Subscribe(">", func(msg *nats.Msg) {
-		if !strings.HasPrefix(msg.Reply, cost.prefix) && !(msg.Reply == "" && strings.HasPrefix(msg.Subject, "notifications.")) {
-			return
-		}
-		cost.mu.Lock()
-		defer cost.mu.Unlock()
-		kind := msg.Subject
-		if strings.HasPrefix(kind, "$JS.API.") {
-			var request struct {
-				Filter string `json:"subjects_filter"`
-				Next   string `json:"next_by_subj"`
-				Last   string `json:"last_by_subj"`
-			}
-			_ = json.Unmarshal(msg.Data, &request)
-			if filter := request.Filter + request.Next + request.Last; filter != "" {
-				kind += " filter=" + filter
-			}
-			cost.requests[kind]++
-		} else {
-			cost.data[kind]++
-		}
-		cost.trace = append(cost.trace, kind)
-	})
-	if err != nil {
-		t.Fatal(err)
+// Measured at f6e969538d9747d457ad3cf40e39593b7e7e07c6, for both paths at lengths
+// 0/60/600 and ages 0/59/61 minutes, through the same client-wire observer
+// (role_withdrawal_observer_test.go over internal/testnats/proxy.go, both overlaid byte for byte
+// on that checkout, with no product file replaced). KeptAt has the same vector. The legacy-late
+// vector adds one exact kept-copy GET and one kept publication, on both paths. These constants
+// are merge-base measurements, not a first head sample or a disabled head implementation.
+func indexCostBaseRequests(role string) map[string]int {
+	return map[string]int{
+		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.ses_crash_sender":           1,
+		"$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles." + role:                            1,
+		"$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.ses_crash_sender":             1,
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS filter=notifications.agent.ses_index_cost": 1,
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := rig.lane.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	return cost
-}
-
-func (c *indexRequestCost) counts(t *testing.T) (map[string]int, map[string]int) {
-	t.Helper()
-	for _, conn := range c.connections {
-		marker := "cost.marker." + id.New()
-		sub, err := c.observer.SubscribeSync(marker)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := c.observer.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Publish(marker, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := sub.NextMsgWithContext(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		_ = sub.Unsubscribe()
-	}
-	barrier := make(chan struct{})
-	if err := c.observer.Barrier(func() { close(barrier) }); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "every measured connection's request handlers", barrier)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	t.Logf("all-connection API requests: %v; data publishes: %v; causal trace: %v", c.requests, c.data, c.trace)
-	return maps.Clone(c.requests), maps.Clone(c.data)
 }
 
 func TestPromptRoleDuplicateWithdrawalLookupHasConstantCost(t *testing.T) {
-	t.Run("present cross-role, recovery and stored eligibility", func(t *testing.T) {
-		for _, length := range []int{0, 60, 600} {
-			t.Run(fmt.Sprintf("lane length %d", length), func(t *testing.T) {
-				for _, state := range []string{"cross-role", "recovery", "KeptAt", "legacy late"} {
-					t.Run(state, func(t *testing.T) {
-						rig := newCrashRig(t)
-						const role, holder = "index-special-cost", "ses_index_special_cost"
-						rig.gone(holder)
-						rig.claim(rig.away, holder, role)
-						item, original := indexOriginal(t, rig.harness.client, holder, role)
-						for i := range length {
-							copy := newEnvelope("agent", contracts.RoleTopicPrefix+role, fmt.Sprintf("fixture %d", i))
-							if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), copy, bus.KeptMsgID(copy.DedupeKey, role)); err != nil {
-								t.Fatal(err)
-							}
-						}
-						at := original.Time
-						if state == "KeptAt" {
-							kept := contracts.NowMillis()
-							item.KeptAt = &kept
-						} else if state == "legacy late" {
-							item.IssuedAt -= lateFrameAge.Milliseconds()
-						}
-						if state == "KeptAt" || state == "legacy late" {
-							item.DedupeKey += "-eligibility"
-							ack, err := rig.harness.client.PublishStoredAck(testwait.Context(t), original.Subject, item, bus.ForwardMsgID(item.DedupeKey, original.Subject))
-							if err != nil {
-								t.Fatal(err)
-							}
-							original, err = readStoredAt(testwait.Context(t), rig.harness.client, original.Subject, ack.Sequence)
-							if err != nil {
-								t.Fatal(err)
-							}
-							at = original.Time
-						}
-						if state != "KeptAt" && state != "legacy late" {
-							indexFixture(t, rig.harness.client, rig.cfg().takeoverFaults, original, nil)
-						}
-						prefix := "_INBOX.indexspecial" + id.New()
-						client, err := bus.Connect([]string{rig.url}, heldClient(t, bus.WithInboxPrefix(prefix))...)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer client.Close()
-						cfg := rig.cfg()
-						cfg.client = client
-						cfg.keepPublish = client.PublishStoredAck
-						cfg.forwardRole = startRoleForward(client, cfg.clk())
-						watch := watchIndexRequestCost(t, rig, prefix, client.Connection())
-						requestedRole := role
-						if state == "cross-role" {
-							requestedRole = "another-role"
-						}
-						withdrawn, err := roleFrameWithdrawn(testwait.Context(t), cfg, item, original.Sequence, at, requestedRole)
-						if state == "cross-role" {
-							if !errors.Is(err, errLateFrameKeyConflict) {
-								t.Fatalf("present cross-role fact lost the original 409 conflict: %v", err)
-							}
-						} else if err != nil {
-							t.Fatal(err)
-						}
-						if state == "recovery" {
-							if !withdrawn {
-								t.Fatal("matching prompt fact was ignored")
-							}
-							if err := forwardPastLateFrame(testwait.Context(t), cfg, role, original.Subject, item, bus.ForwardMsgID(item.DedupeKey, original.Subject), original.Sequence); err != nil {
-								t.Fatal(err)
-							}
-						}
-						requests, publishes := watch.counts(t)
-						indexRequests, lanePublishes := 0, publishes[bus.KeptRoleSubject(role)]
-						for kind, count := range requests {
-							if strings.Contains(kind, withdrawalIndexPrefix) {
-								indexRequests += count
-							}
-						}
-						switch state {
-						case "cross-role":
-							if indexRequests != 2 || len(publishes) != 0 {
-								t.Fatalf("present cross-role lookup: requests=%v publishes=%v, want INFO+GET and no recovery", requests, publishes)
-							}
-						case "recovery":
-							// One classification here, then one in the real forward-past path.
-							if indexRequests != 4 || publishes[original.Subject] != 1 || lanePublishes != 0 {
-								t.Fatalf("recovery causal chain grew with lane length: requests=%v publishes=%v", requests, publishes)
-							}
-						case "KeptAt":
-							if indexRequests != 0 || len(publishes) != 0 {
-								t.Fatalf("KeptAt forward acquired a prompt lookup or write: %v %v", requests, publishes)
-							}
-						case "legacy late":
-							if indexRequests != 0 {
-								t.Fatalf("legacy late arbitration acquired a prompt lookup: %v", requests)
-							}
-						}
-					})
-				}
-			})
-		}
-	})
+	t.Parallel()
 	for _, entry := range []string{"confirmed", "cold"} {
 		t.Run(entry, func(t *testing.T) {
-			var unrelatedBaseline map[string]int
 			for _, length := range []int{0, 60, 600} {
 				t.Run(fmt.Sprintf("lane length %d", length), func(t *testing.T) {
-					rig := newCrashRig(t)
-					const holder, role = "ses_index_cost", "index-cost"
-					rig.gone(holder)
-					rig.claim(rig.away, holder, role)
-					body := keyedRoleMessage(t, role, crashSender, "the measured prompt frame")
-					first := requireAnswered(t, "first publish", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), holder)
-					// Keep lane population out of the production write measurement. Its copies
-					// cannot drain while these rows hold the guard.
-					rig.idle(rig.cfg(), role)
-					release, held := rig.cfg().roleKeepDrains.hold(testwait.Context(t), role)
-					if !held {
-						t.Fatal("hold cost fixture's lane")
+					for _, age := range []time.Duration{0, 59 * time.Minute, 61 * time.Minute} {
+						t.Run(fmt.Sprintf("ordinary age %dm", int(age/time.Minute)), func(t *testing.T) { runIndexCost(t, entry, "ordinary", length, age) })
 					}
-					defer release()
-					for i := range length {
-						item := newEnvelope("agent", contracts.RoleTopicPrefix+role, fmt.Sprintf("fixture copy %d", i))
-						if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
-							t.Fatal(err)
-						}
-					}
-					prefix := "_INBOX.indexcost" + id.New()
-					client, err := bus.Connect([]string{rig.url}, heldClient(t, bus.WithInboxPrefix(prefix))...)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer client.Close()
-					harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
-					cfg := harness.config
-					cfg.now = rig.clock.Now
-					cfg = wireTestRoleForwarder(t, cfg)
-					deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg, confirmed: newConfirmedRecord(t)}
-					mux := http.NewServeMux()
-					registerV1Routes(mux, deps, "cost-machine", cfg.logger)
-					if entry == "confirmed" {
-						requireAnswered(t, "prime confirmed entry", rig.send(mux, http.MethodPost, "/v1/messages/publish", body), holder)
-					}
-					for _, phase := range []time.Duration{0, 59 * time.Minute, 2 * time.Minute} {
-						rig.clock.advance(phase)
-						t.Logf("entry=%s lane_length=%d phase_advance=%s", entry, length, phase)
-						if entry == "cold" {
-							deps.confirmed = newConfirmedRecord(t)
-						}
-						watch := watchIndexRequestCost(t, rig, prefix, client.Connection())
-						response := requireAnswered(t, "measured repeat", rig.send(mux, http.MethodPost, "/v1/messages/publish", body), holder)
-						requests, publishes := watch.counts(t)
-						if response.EventID != first.EventID {
-							t.Fatal("prompt duplicate changed the original event identity")
-						}
-						frameReads, indexRequests := 0, 0
-						unrelated := map[string]int{}
-						for kind, n := range requests {
-							switch {
-							case strings.Contains(kind, withdrawalIndexPrefix):
-								if strings.ContainsAny(kind, "*>") {
-									t.Fatalf("prompt duplicate scanned the index subtree: %s", kind)
-								}
-								indexRequests += n
-							case strings.Contains(kind, "filter="+contracts.LegacyAgentSubject(holder)):
-								frameReads += n
-							case strings.Contains(kind, bus.KeptRoleSubject(role)):
-								t.Fatalf("prompt duplicate scanned the kept lane: %v", requests)
-							default:
-								unrelated[kind] = n
-							}
-						}
-						wantPublishes := 0
-						if entry == "cold" {
-							wantPublishes = 1
-						}
-						if frameReads != 1 || indexRequests > 2 || publishes[contracts.LegacyAgentSubject(holder)] != wantPublishes {
-							t.Fatalf("constant-cost duplicate: frame reads=%d index requests=%d data=%v; want 1, <=2, %d ordinary attempts", frameReads, indexRequests, publishes, wantPublishes)
-						}
-						for subject, n := range publishes {
-							if subject != contracts.LegacyAgentSubject(holder) && n != 0 {
-								t.Fatalf("duplicate added a data publish: %s=%d", subject, n)
-							}
-						}
-						if unrelatedBaseline == nil {
-							unrelatedBaseline = unrelated
-						} else if !reflect.DeepEqual(unrelatedBaseline, unrelated) {
-							t.Fatalf("unrelated bookkeeping grew with lane length or phase: base=%v got=%v", unrelatedBaseline, unrelated)
-						}
-						if got := len(rig.stored(contracts.LegacyAgentSubject(holder))); got != 1 {
-							t.Fatalf("ordinary duplicate stored %d frames, want 1", got)
-						}
+					for _, state := range []string{"cross-role", "recovery", "KeptAt", "legacy late"} {
+						t.Run(state, func(t *testing.T) { runIndexCost(t, entry, state, length, 0) })
 					}
 				})
 			}
 		})
 	}
+}
+
+func runIndexCost(t *testing.T, entry, state string, length int, age time.Duration) {
+	t.Helper()
+	rig := newCrashRig(t)
+	const holder, role = "ses_index_cost", "index-cost"
+	rig.gone(holder)
+	rig.claim(rig.away, holder, role)
+	body := keyedRoleMessage(t, role, crashSender, "the measured prompt frame")
+	var request listenerwireCostRequest
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatal(err)
+	}
+	var original bus.StoredMessage
+	if state == "KeptAt" || state == "legacy late" {
+		item := contracts.MessageEnvelope(contracts.Message{SourceSession: crashSender, Text: "the measured prompt frame"}, contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+request.IdempotencyKey)
+		if state == "KeptAt" {
+			at := contracts.NowMillis()
+			item.KeptAt = &at
+		} else {
+			item.IssuedAt -= lateFrameAge.Milliseconds()
+		}
+		forward := roleForward{item: item, sessionID: holder}
+		subject := contracts.LegacyAgentSubject(holder)
+		ack, err := rig.cfg().client.PublishStoredAck(testwait.Context(t), subject, forward.forwarded(), forward.msgID(subject))
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err = readStoredAt(testwait.Context(t), rig.cfg().client, subject, ack.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		requireAnswered(t, "first publish", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), holder)
+		var err error
+		original, err = rig.cfg().client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(holder))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.idle(rig.cfg(), role)
+	release, held := rig.cfg().roleKeepDrains.hold(testwait.Context(t), role)
+	if !held {
+		t.Fatal("hold cost fixture lane")
+	}
+	defer release()
+	for i := range length {
+		item := newEnvelope("agent", contracts.RoleTopicPrefix+role, fmt.Sprintf("fixture copy %d", i))
+		if err := rig.cfg().client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefix := "_INBOX.indexcost" + id.New()
+	proxy, watch := watchIndexRequestCost(t, rig.url)
+	client, err := bus.Connect([]string{proxy.URL()}, heldClient(t, bus.WithInboxPrefix(prefix))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
+	cfg := harness.config
+	cfg.now = rig.clock.Now
+	cfg.takeoverFaults = rig.cfg().takeoverFaults
+	cfg = wireTestRoleForwarder(t, cfg)
+	releaseMeasured, held := cfg.roleKeepDrains.hold(testwait.Context(t), role)
+	if !held {
+		t.Fatal("hold measured listener's late-copy handover")
+	}
+	defer releaseMeasured()
+	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg, confirmed: newConfirmedRecord(t)}
+	mux := http.NewServeMux()
+	registerV1Routes(mux, deps, "cost-machine", cfg.logger)
+	if entry == "confirmed" || state == "KeptAt" || state == "legacy late" {
+		requireAnswered(t, "prime stored original", rig.send(mux, http.MethodPost, "/v1/messages/publish", body), holder)
+	}
+	if entry == "cold" {
+		deps.confirmed = newConfirmedRecord(t)
+	}
+	requestedRole := role
+	if state == "cross-role" || state == "recovery" {
+		indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
+	}
+	if state == "cross-role" {
+		requestedRole = "index-cost-other"
+		rig.claim(rig.away, holder, requestedRole)
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(body), &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["topic"] = contracts.RoleTopicPrefix + requestedRole
+		body = string(mustJSON(t, fields))
+	}
+	rig.clock.advance(age)
+	watch.start(t, client.Connection())
+	response := rig.send(mux, http.MethodPost, "/v1/messages/publish", body)
+	requests, data := watch.counts(t)
+	if state == "cross-role" {
+		if response.Code != http.StatusConflict {
+			t.Fatalf("present cross-role fact answered %d %s", response.Code, response.Body.String())
+		}
+	} else if response.Code != http.StatusOK {
+		t.Fatalf("measured HTTP operation: %d %s", response.Code, response.Body.String())
+	}
+	wantRequests := indexCostBaseRequests(requestedRole)
+	wantData := map[string]int{}
+	if entry == "cold" {
+		wantData[original.Subject] = 1
+	}
+	indexSubject, _ := withdrawalIndexSubject(role, original.Sequence)
+	info := "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS filter="
+	get := "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS filter="
+	switch state {
+	case "ordinary":
+		wantRequests[info+indexSubject] = 1
+	case "cross-role":
+		wantRequests[info+indexSubject] = 1
+		wantRequests[get+indexSubject] = 1
+	case "recovery":
+		wantRequests[info+indexSubject] = 1
+		wantRequests[get+indexSubject] = 1
+		wantRequests[get+original.Subject]++ // Actual replacement receipt, not the pending frame.
+		wantRequests["$JS.API.STREAM.MSG.GET.KV_envoy_roles filter=$KV.envoy_roles."+role] = 1
+		wantRequests["$JS.API.STREAM.MSG.GET.KV_envoy_sessions filter=$KV.envoy_sessions."+holder] = 1
+		wantData[original.Subject]++
+		last, err := rig.cfg().client.LastStoredMessage(testwait.Context(t), original.Subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacementSubject, _ := withdrawalIndexSubject(role, last.Sequence)
+		wantRequests[info+replacementSubject] = 1
+	case "legacy late":
+		wantRequests[get+bus.KeptRoleSubject(role)] = 1
+		wantData[bus.KeptRoleSubject(role)] = 1
+	}
+	if !reflect.DeepEqual(requests, wantRequests) || !reflect.DeepEqual(data, wantData) {
+		t.Fatalf("whole-request budget differs from measured merge-base plus the explicit recovery chain: entry=%s state=%s length=%d age=%s\nrequests=%#v\nwant=%#v\ndata=%#v\nwant=%#v", entry, state, length, age, requests, wantRequests, data, wantData)
+	}
+	wantCopies := 1
+	if state == "recovery" {
+		wantCopies = 2
+	}
+	if got := len(rig.stored(original.Subject)); got != wantCopies {
+		t.Fatalf("HTTP operation stored %d copies on the holder, want %d including withdrawn originals", got, wantCopies)
+	}
+}
+
+type listenerwireCostRequest struct {
+	IdempotencyKey string `json:"idempotency_key"`
 }

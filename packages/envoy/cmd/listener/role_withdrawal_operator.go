@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -43,6 +45,7 @@ type withdrawalAudit struct {
 	Stream   string                `json:"stream"`
 	StreamID string                `json:"stream_id"`
 	Cut      uint64                `json:"cut"`
+	Config   nats.StreamConfig     `json:"stream_config"`
 	Evidence []withdrawalEvidence  `json:"evidence"`
 	Missing  withdrawalWriteSet    `json:"missing"`
 	Written  []withdrawalSelection `json:"written"`
@@ -112,16 +115,7 @@ func withdrawalIndexCommand(args []string, stdout, stderr io.Writer) error {
 	if args[0] == "audit" {
 		audit, err = auditWithdrawalIndex(context.Background(), client)
 	} else {
-		publish := func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
-			// The read before this write is not a lock. Refuse a fact another writer placed
-			// since it, even one written under a different id, rather than overwriting it.
-			ack, err := client.JS().Publish(subject, data, nats.MsgId(msgID), nats.ExpectLastSequencePerSubject(0), nats.Context(ctx))
-			if err != nil {
-				return bus.StoredAck{}, err
-			}
-			return bus.StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
-		}
-		audit, err = bootstrapWithdrawalIndex(context.Background(), client, set, publish)
+		audit, err = bootstrapWithdrawalIndex(context.Background(), client, set, client.PublishRetainedIfAbsent)
 	}
 	if writeErr := json.NewEncoder(stdout).Encode(audit); writeErr != nil {
 		return errors.Join(err, writeErr)
@@ -152,19 +146,17 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 	if err != nil {
 		return audit, err
 	}
-	audit.StreamID, audit.Cut = info.Created.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"), info.State.LastSeq
+	audit.StreamID, audit.Cut = info.Created.UTC().Format(time.RFC3339Nano), info.State.LastSeq
+	audit.Config = info.Config
 	seen := map[withdrawalSelection]bool{}
 	var failures []error
 	for next := uint64(1); next <= audit.Cut; {
-		mark, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(">"), next)
+		mark, err := nextStoredThrough(ctx, client, bus.KeptRoleSubject(">"), next, audit.Cut)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			break
 		}
 		if err != nil {
 			failures = append(failures, err)
-			break
-		}
-		if mark.Sequence > audit.Cut {
 			break
 		}
 		next = mark.Sequence + 1
@@ -176,7 +168,8 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 			continue
 		}
 		item := raw.envelope()
-		if !strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
+		_, _, minted := takenFrameOf(mark.MsgID, role)
+		if !minted || !strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
 			continue
 		}
 		entry, err := legacyWithdrawalEvidence(ctx, client, mark, role, audit.Cut)
@@ -197,7 +190,7 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 	// A complete audit classifies retained index records too. An orphan, malformed subject or
 	// contradictory fact is not hidden merely because no legacy mark selected it.
 	for next := uint64(1); next <= audit.Cut; {
-		stored, err := client.NextStoredMessage(ctx, withdrawalIndexPrefix+">", next)
+		stored, err := nextStoredThrough(ctx, client, withdrawalIndexPrefix+">", next, audit.Cut)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			break
 		}
@@ -205,17 +198,21 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 			failures = append(failures, err)
 			break
 		}
-		if stored.Sequence > audit.Cut {
-			break
-		}
 		next = stored.Sequence + 1
-		var fact withdrawalFact
-		err = json.Unmarshal(stored.Data, &fact)
+		fact, err := decodeWithdrawalRecord(stored)
 		entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: fact.Role, FrameSequence: fact.FrameSequence}, IndexSequence: stored.Sequence, State: "indexed"}
 		if err == nil {
 			var original bus.StoredMessage
-			original, err = readStoredAt(ctx, client, ">", fact.FrameSequence)
-			if err == nil {
+			original, err = client.NextStoredMessage(ctx, ">", fact.FrameSequence)
+			switch {
+			case errors.Is(err, nats.ErrMsgNotFound) || (err == nil && original.Sequence > fact.FrameSequence):
+				err = nil
+				entry.State, entry.Reason = "obsolete", "validated past original sequence is authoritatively absent from the notification stream"
+			case err != nil:
+				entry.State = "unknown"
+			case !strings.HasPrefix(original.Subject, contracts.AgentTopicPrefix):
+				err = errors.New("the withdrawal fact's original is not an agent frame")
+			default:
 				var frame roleFrame
 				frame, err = readRoleFrame(original.Data)
 				if err == nil {
@@ -224,7 +221,10 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 			}
 		}
 		if err != nil {
-			entry.State, entry.Reason = "conflict", err.Error()
+			if entry.State != "unknown" {
+				entry.State = "conflict"
+			}
+			entry.Reason = err.Error()
 			failures = append(failures, err)
 		}
 		if !seen[entry.withdrawalSelection] || err != nil {
@@ -238,16 +238,7 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 		failures = append(failures, errors.New("notification stream was replaced during the audit"))
 	}
 	slices.SortFunc(audit.Missing.Frames, func(a, b withdrawalSelection) int {
-		if a.Role != b.Role {
-			return strings.Compare(a.Role, b.Role)
-		}
-		if a.FrameSequence < b.FrameSequence {
-			return -1
-		}
-		if a.FrameSequence > b.FrameSequence {
-			return 1
-		}
-		return 0
+		return cmp.Or(strings.Compare(a.Role, b.Role), cmp.Compare(a.FrameSequence, b.FrameSequence))
 	})
 	audit.Missing.Count = len(audit.Missing.Frames)
 	audit.Complete = len(failures) == 0
@@ -285,6 +276,10 @@ func legacyWithdrawalEvidence(ctx context.Context, client *bus.Client, mark bus.
 	forwarded := frame.envelope()
 	if !strings.HasPrefix(original.Subject, contracts.AgentTopicPrefix) || frame.role != role || forwarded.EventID != item.EventID || strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix) != key {
 		return fail(fmt.Errorf("legacy mark %d contradicts its stored original at %d", mark.Sequence, seq))
+	}
+	if forwarded.KeptAt != nil || frameStoredLate(forwarded, original.Time) {
+		entry.State, entry.Reason = "out_of_scope", "the original is a kept forward or a legacy late frame, not a prompt withdrawal"
+		return entry, nil
 	}
 	fact, err := withdrawalFactOf(forwarded, role, seq, original.Time)
 	if err != nil {

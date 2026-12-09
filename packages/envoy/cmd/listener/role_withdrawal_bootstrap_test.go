@@ -66,6 +66,9 @@ func indexWriteSetFile(t *testing.T, frames ...withdrawalSelection) string {
 }
 
 func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
+	t.Parallel()
+	runWithdrawalAuditRepairs(t)
+	runProductionWithdrawalWrites(t)
 	t.Run("empty audit writes nothing", func(t *testing.T) {
 		client := setupPublishTestClient(t)
 		before, err := client.JS().StreamInfo(bus.Stream)
@@ -82,6 +85,9 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		}
 		if !audit.Complete || len(audit.Missing.Frames) != 0 || after.State.LastSeq != before.State.LastSeq || after.State.Consumers != before.State.Consumers {
 			t.Fatalf("empty audit wrote state or was incomplete: before=%+v after=%+v audit=%+v", before.State, after.State, audit)
+		}
+		if !reflect.DeepEqual(audit.Config, before.Config) {
+			t.Fatalf("the operator did not expose the actual stream configuration: got=%+v actual=%+v", audit.Config, before.Config)
 		}
 	})
 	for _, name := range []string{"bootstrap writes only the supplied set", "new missing fact is outside the supplied set", "lost acknowledgement or restart stays within the supplied set"} {

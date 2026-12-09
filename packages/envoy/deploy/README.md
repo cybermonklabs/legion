@@ -27,12 +27,20 @@ Keep the readers deployed while indexed frames can remain within the stream's du
 `envoy-listener withdrawal-index audit` connects with the normal NATS settings and credentials but does not start an HTTP server, acquire a listener lease, reconcile the stream, open buckets, create consumers or register sessions.
 Its connection name begins `envoy-withdrawal-index audit`, not `envoy-listener`.
 It reads retained legacy marks and index facts through a recorded stream sequence cut and prints one JSON audit.
+The `stream_config` object is the real stream configuration returned by the server, including
+`max_age`, `duplicate_window`, `discard`, storage type and storage bounds.
+The command still validates normal listener configuration: supply `ENVOY_MACHINE_ID` and
+`NATS_URLS`, and optionally `ENVOY_INSTANCE_ID`, with the existing listener NATS credential source.
+Do not inherit an unrelated `ENVOY_LISTEN_FD` or invalid optional listener settings.
 `complete: true` means every selected read succeeded and the stream identity remained the same.
 `evidence` distinguishes missing facts, indexed withdrawals, obsolete marks whose validated past original sequence is absent, and conflicting or unreadable state.
 A timeout is unknown, not obsolete.
 `missing` contains the exact proposed metadata write set as `frames` and `count`.
 Audit writes nothing, even when the set is nonempty.
 
+Extract `.missing` from the complete audit for review and for the approved input file.
+The augmented audit object itself is not a bootstrap write set; that decoder accepts only
+the existing `frames` and `count` fields.
 After reviewing the complete audit, supply only the approved pairs:
 
 ```json
@@ -54,7 +62,9 @@ The exact subject is `notifications.envoy.kept.withdrawn.<role>.<original-stream
 The role uses its validated kept-lane claim key, including an explicit project where the claim key requires one.
 Facts retain the original role, key, event identity and server store time.
 An ordinary duplicate adds one filtered stream-info lookup when absent, or that lookup and one full stored-message read when present; no scan, publish or process-local absence cache settles it.
-Kept forwards and the existing late-frame arbitration do not use the prompt lookup.
+Only stored frames already carrying `KeptAt` skip the prompt lookup; an initial kept-lane record has no such stamp.
+The existing late-frame arbitration remains on its own path.
+Valid facts start bounded canonical replacement recovery; no HTTP success, original acknowledgement or takeover progress depends on a fact alone.
 Malformed or contradictory facts stay unsettled: HTTP answers `503 maybe_stored`, and consumers retain their retry/negative-ack ownership.
 An index-winning acknowledgement is not replacement delivery.
 The index is already retained by `notifications.envoy.kept.>` and remains excluded from ordinary subscriptions, the one-hour role-copy walk and the legacy-subject purge.

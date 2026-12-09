@@ -91,6 +91,7 @@ type crashRig struct {
 type crashRigSettings struct {
 	keptScanMax int
 	routeClock  clock.Clock
+	edge        *edgeGrant
 }
 
 // crashRigOption is one setting of the listener a crash rig builds, applied to its configuration
@@ -147,6 +148,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
+	cfg.edge = settings.edge
 	cfg.keptScanMax = settings.keptScanMax
 	// Set before the forward is wrapped, since it builds the forward again on the held clock, and
 	// before the forwarder, the relays and the role lane below copy the configuration.

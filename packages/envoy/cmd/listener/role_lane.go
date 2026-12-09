@@ -155,7 +155,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		go func() {
 			ack, err := wait()
 			err = lateForwardFailure(f.cfg, forward, err)
-			if err == nil {
+			if err == nil && ack.Duplicate {
 				readCtx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
 				err = acknowledgedRoleForward(readCtx, f.cfg, forward, ack)
 				cancel()

@@ -29,10 +29,17 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if frame.data == nil {
 		t.Fatal("roleFramesOfEveryShape holds no frame with an expects_reply word this build does not know")
 	}
+	read, err := readRoleFrame(frame.data)
+	if err != nil {
+		t.Fatalf("read the %s frame: %v", frame.shape, err)
+	}
+	// The keep stores the copy under its own message id, which its duplicate read proves.
+	want := read.envelope()
+	msgID := bus.KeptMsgID(want.DedupeKey, role)
 	// The test's reads, and the code's reads it hands this context, are bounded by the shared
 	// wait alone.
 	ctx := testwait.Context(t)
-	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.Context(ctx))
+	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.MsgId(msgID), natsgo.Context(ctx))
 	if err != nil {
 		t.Fatalf("store the copy on role %s's kept lane: %v", role, err)
 	}
@@ -46,7 +53,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)
 	}
-	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, ack.Sequence)
+	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, msgID, want, ack.Sequence)
 	if err != nil {
 		t.Fatalf("judge the copy a duplicate keep met: %v", err)
 	}

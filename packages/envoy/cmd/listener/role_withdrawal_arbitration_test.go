@@ -16,6 +16,8 @@ import (
 )
 
 func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
+	t.Parallel()
+	runForeignWithdrawalReceipt(t)
 	for _, first := range []string{"mark first", "copy first", "lost acknowledgement then restart", "another listener retries"} {
 		t.Run(first, func(t *testing.T) {
 			rig := newCrashRig(t)
@@ -89,7 +91,7 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 					t.Fatalf("restart changed the winning outcome: %+v", again)
 				}
 			}
-			outcome := takenRoleFrameOutcome(testwait.Context(t), cfg, role, item, original.Sequence, original.Time, loser)
+			outcome := takenRoleFrameOutcome(testwait.Context(t), cfg, role, roleStoredFrame{frame: item, stored: original}, loser)
 			if first == "copy first" && outcome != nil {
 				t.Fatalf("copied frame became withdrawal: %v", outcome)
 			}
@@ -130,7 +132,8 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 		_, original := indexOriginal(t, client, "ses_index_pressure", "index-pressure")
 		ack := indexFixture(t, client, nil, original, nil)
 		bustest.FillStream(t, client)
-		stored, err := readStoredAt(testwait.Context(t), client, withdrawalIndexPrefix+"index-pressure."+formatIndexSequence(original.Sequence), ack.Sequence)
+		subject, _ := withdrawalIndexSubject("index-pressure", original.Sequence)
+		stored, err := readStoredAt(testwait.Context(t), client, subject, ack.Sequence)
 		if err != nil {
 			t.Fatalf("pressure discarded the retained fact: %v", err)
 		}
@@ -139,9 +142,4 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 			t.Fatalf("pressure changed the fact: %+v %v", fact, err)
 		}
 	})
-}
-
-func formatIndexSequence(seq uint64) string {
-	data, _ := json.Marshal(seq)
-	return string(data)
 }
