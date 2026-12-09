@@ -568,9 +568,7 @@ func unlockMigrations(conn *pgxpool.Conn) {
 // pool's, which ConnectionsPerProcess counts; pgxpool's Hijack would free its place in the pool for
 // another while it was still open, so no caller here hijacks one while its process serves
 // (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool holds that for the search index
-// build's two). The one hijack is the search index build's own connection once its context has
-// ended, which is the process stopping, so its build runs on (buildOutlivingContext). The close
-// runs on a context a cancelled ctx does not cancel, bounded like each lock
+// build's two). The close runs on a context a cancelled ctx does not cancel, bounded like each lock
 // wait of this runner: by its lock discipline's Timeout (locking), pgmigrate.LockTimeout where the
 // store sets none, as in every deployment. The bound runs on the wall clock, not on the store's
 // clock: it guards a transport that has failed, which no test waits out, and on a fake clock that a
