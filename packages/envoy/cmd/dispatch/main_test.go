@@ -1885,12 +1885,12 @@ var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds and
-// makes Open's template and the selected Built templates under storetest.MainEagerBuilt before
-// running the tests. Only TestMain makes a server of a copy a test starts: without it, the copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and
+// makes Open's template and the boot test's filled template under storetest.MainEager, before
+// running the tests, so no test pays for them. Only TestMain makes a server of a copy a test
+// starts: without it, such a copy runs the tests, each of which starts copies that run them again.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1904,7 +1904,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEagerBuilt(m, eagerDispatchBuiltTemplates()...)
+		code := storetest.MainEager(m, issueSessionsBootTemplate)
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

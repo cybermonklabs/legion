@@ -11,8 +11,9 @@ import (
 )
 
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
-// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped builds for
+// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build shared by
 // TestAProcessStartedWhileNATSIsDownServesAndConnectsLater and
+// TestNativeReceiptServerEmissionAndReaderSmoke, then the stamped build for
 // TestMergeGroupCancelInTwoDispatchProcesses, so the builds can run beside the serial tests but
 // not beside each other. Each test takes its binary from cmdtest's memo, waits there for a build
 // still in flight, or builds it itself if it asks first. It also starts the shared App-key fixture
@@ -45,7 +46,8 @@ func startDispatchEarlyBuilds() func() {
 		}
 	}
 	var stamped []cmdtest.Command
-	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") {
+	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") ||
+		selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke") {
 		stamped = append(stamped, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit))
 	}
 	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") {
@@ -76,14 +78,6 @@ func startDispatchEarlyBuilds() func() {
 		<-done
 		waitKeys()
 	}
-}
-
-// eagerDispatchBuiltTemplates names the templates to prepare before their selected tests run.
-func eagerDispatchBuiltTemplates() []storetest.Built {
-	if selectedTopLevel("TestDispatchBootFillsIssueSessionsBeforeItStartsAReader") {
-		return []storetest.Built{issueSessionsBootTemplate}
-	}
-	return nil
 }
 
 // selectedTopLevel selects early builds and fixtures by matching the whole run and skip regexps
