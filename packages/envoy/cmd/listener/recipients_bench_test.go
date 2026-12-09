@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -73,6 +74,10 @@ func benchmarkRecipientCounts(b *testing.B, remembered, machines int) {
 				topic, countText(recipients), countText(connected), broadFollowers, broadFollowers)
 		}
 	}
+	// The fill leaves garbage in proportion to the records it wrote; collecting it before the loop
+	// keeps the loop from paying for it, so the case of 200,000 records times its counts and not
+	// its fill.
+	runtime.GC()
 	b.ReportAllocs()
 	for b.Loop() {
 		for _, topic := range broadTopics {

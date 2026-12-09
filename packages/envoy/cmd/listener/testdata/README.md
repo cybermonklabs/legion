@@ -26,12 +26,12 @@ Two runs of that command at the baseline wrote byte-identical files, and so did 
 go test -run '^$' -bench '^BenchmarkRecipientCountsOnBroadTopics$' -benchmem -count=5 ./cmd/listener/
 ```
 
-It ran in a Kubernetes Job of 4 CPUs (request equal to limit) under gVisor, `Intel(R) Xeon(R) CPU @ 2.20GHz`.
+It ran in a Kubernetes Job of 4 CPUs (request equal to limit) under gVisor, `AMD EPYC 7B12`, with the benchmark file as this tree holds it, which collects the fill's garbage before it times the counts.
 Each line is one sub-benchmark's five `ns/op` readings and their median; every run made 230,8xx B/op in 3,154 allocations.
 
 | Sub-benchmark | ns/op, five runs | Median |
 | --- | --- | --- |
-| `remembered=20000/machines=1` | 603326, 704161, 674111, 597205, 565289 | 603326 |
-| `remembered=20000/machines=50` | 627453, 656737, 639008, 643178, 659882 | 643178 |
-| `remembered=200000/machines=1` | 529424, 1058924, 959567, 813314, 714297 | 813314 |
-| `remembered=200000/machines=50` | 765880, 886993, 723184, 945615, 801014 | 801014 |
+| `remembered=20000/machines=1` | 407925, 411342, 423306, 430764, 411405 | 411405 |
+| `remembered=20000/machines=50` | 435158, 479906, 458036, 448701, 433282 | 448701 |
+| `remembered=200000/machines=1` | 616590, 613157, 649400, 455876, 423349 | 613157 |
+| `remembered=200000/machines=50` | 537339, 641652, 630326, 648861, 704175 | 641652 |
