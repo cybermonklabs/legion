@@ -1,0 +1,433 @@
+package embedqueue
+
+import (
+	"context"
+	_ "embed"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// These are main's statements at 605c67fb, captured before replacing the window recount.
+// They must not be updated to follow the new implementation. The coverage read and its settings
+// are unchanged by the part ledger; requireMainsAnswer still compares all three report oracles.
+//
+//go:embed testdata/main_window_recount_statement.sql
+var mainWindowRecountStatement string
+
+//go:embed testdata/main_fold_statement.sql
+var mainFoldStatement string
+
+func quietCounts(database *store.Store) CountsDeps {
+	return CountsDeps{Store: database, Logger: slog.New(&logtest.Recorder{})}
+}
+
+// requireWindowLedger compares each part's ledger with an independent count of its current rows.
+// Zero-sum ledger classes need no matching row. It is used only with no untriggered write pending.
+func requireWindowLedger(t *testing.T, database *store.Store) {
+	t.Helper()
+	var differences int
+	err := database.Pool.QueryRow(context.Background(), `
+		with actual as (
+			select kind, search_coverage_part(kind, id) as part,
+			       case when embedding is not null and embedded_hash = content_hash then coalesce(model, '') else '' end as model,
+			       coalesce(embedding is not null and embedded_hash = content_hash, false) as matched,
+			       dead, count(*) as items
+			from embeddings where kind = any($1::text[]) and text_snapshot ~ '[^[:space:]]'
+			group by 1, 2, 3, 4, 5),
+		ledger as (
+			select kind, part, model, matched, dead, sum(items)::bigint as items
+			from search_coverage_window_parts group by 1, 2, 3, 4, 5)
+		select count(*) from actual full join ledger using (kind, part, model, matched, dead)
+		where coalesce(actual.items, 0) <> coalesce(ledger.items, 0)`, windowCoverageKinds).Scan(&differences)
+	if err != nil || differences != 0 {
+		t.Fatalf("window ledger differs from %d exact part classes (%v), want none", differences, err)
+	}
+}
+
+func insertPartRows(t *testing.T, q querier, kind string, ids ...string) {
+	t.Helper()
+	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select $1, id, 'A window in a fixed range', 'range-text' from unnest($2::text[]) id`, kind, ids)
+}
+
+func TestWindowLedgerKeepsEveryClassAndPartMove(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	check := func() {
+		t.Helper()
+		requireWindowLedger(t, database)
+		var differences int
+		err := database.Pool.QueryRow(ctx, `
+			with ledger as (select kind, model, matched, dead, sum(items) as items
+			                from search_coverage_window_parts group by 1, 2, 3, 4),
+			deltas as (select kind, model, matched, dead, sum(items) as items
+			           from search_coverage_deltas where kind = any($1::text[]) group by 1, 2, 3, 4)
+			select count(*) from ledger full join deltas using (kind, model, matched, dead)
+			where coalesce(ledger.items, 0) <> coalesce(deltas.items, 0)`, windowCoverageKinds).Scan(&differences)
+		if err != nil || differences != 0 {
+			t.Fatalf("ledger and deltas differ in %d window classes (%v)", differences, err)
+		}
+	}
+	seedWindowStates(t, database.Pool)
+	check()
+	insertPartRows(t, database.Pool, "document_block", "", "01", "7f#one", "ff", "日本語#one")
+	check()
+	embedRowAs(t, database.Pool, "document_block", "01", configuredIdentity)
+	check()
+	updateRow(t, database.Pool, "document_block", "01", `id = 'ff#move', dead = true`)
+	check()
+	updateRow(t, database.Pool, "document_block", "ff#move", `kind = 'ask_part', id = 'ask/80#move', model = $3`, foreignIdentity)
+	check()
+	updateRow(t, database.Pool, "ask_part", "ask/80#move", `embedded_hash = 'stale', text_snapshot = E' \t'`)
+	check()
+	updateRow(t, database.Pool, "ask_part", "ask/80#move", `text_snapshot = 'Text again', embedded_hash = content_hash, model = null`)
+	check()
+	mustExec(t, database.Pool, `delete from embeddings where id in ('', 'ff', 'ask/80#move')`)
+	check()
+	var before, after int
+	mustScan := func(into *int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(*) from search_coverage_window_parts`).Scan(into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustScan(&before)
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now()`)
+	mustScan(&after)
+	if after != before {
+		t.Fatalf("claims inserted %d ledger rows, want none", after-before)
+	}
+	mustExec(t, database.Pool, `truncate embeddings`)
+	check()
+	mustScan(&after)
+	if after != 0 {
+		t.Fatalf("truncate left %d ledger rows", after)
+	}
+}
+
+func TestWindowPartBoundsMatchEveryCollatedRange(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	collations := []string{"default", "C"}
+	rows, err := database.Pool.Query(ctx, `select collname::text from pg_collation
+		where collname in ('en_US', 'en_US.utf8', 'en-US-x-icu') order by collname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collations, err = pgx.AppendRows(collations, rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range windowCoverageKinds {
+		prefix := map[string]string{"document_block": "", "comment_block": "comment/", "message_block": "message/", "ask_part": "ask/"}[kind]
+		var bounds []string
+		if err := database.Pool.QueryRow(ctx, `select search_coverage_part_bounds($1)`, kind).Scan(&bounds); err != nil {
+			t.Fatal(err)
+		}
+		want := make([]string, 255)
+		for i := range want {
+			want[i] = fmt.Sprintf("%s%02x", prefix, i+1)
+		}
+		if !slices.Equal(bounds, want) {
+			t.Fatalf("%s bounds differ from the fixed hex ranges", kind)
+		}
+		ids := append(slices.Clone(want), "", "!", " ", "0", "日本語", "é", "Z", "document_block/oracle#current", "comment/oracle#current")
+		for i := range 256 {
+			ids = append(ids, fmt.Sprintf("%s%02x000000-0000-4000-8000-000000000000#b1", prefix, i))
+		}
+		for _, collation := range collations {
+			collate := pgx.Identifier{collation}.Sanitize()
+			var wrong int
+			query := `with bounds as (select search_coverage_part_bounds($1) as b),
+				ids as (select id from unnest($2::text[]) id)
+				select count(*) from ids, bounds
+				where search_coverage_part($1, id collate ` + collate + `) is distinct from (
+					select count(*)::smallint from unnest(b) bound where id collate ` + collate + ` >= bound collate ` + collate + `)`
+			if err := database.Pool.QueryRow(ctx, query, kind, ids).Scan(&wrong); err != nil || wrong != 0 {
+				t.Fatalf("%s under %s: %d ids bucketed outside their range (%v)", kind, collation, wrong, err)
+			}
+			query = `select count(*) from generate_series(1, 254) n
+				where (search_coverage_part_bounds($1))[n] collate ` + collate + ` >= (search_coverage_part_bounds($1))[n+1] collate ` + collate
+			if err := database.Pool.QueryRow(ctx, query, kind).Scan(&wrong); err != nil || wrong != 0 {
+				t.Fatalf("%s under %s: %d bounds are not sorted (%v)", kind, collation, wrong, err)
+			}
+		}
+	}
+}
+
+func TestWindowRepairFollowsDisabledTriggersAtBothEdgesAndBounds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedWindowStates(t, database.Pool)
+	fillCounts(t, database)
+	withTableTriggersOff(t, database, "embeddings", func(q querier) {
+		for _, kind := range windowCoverageKinds {
+			var bounds []string
+			if err := q.QueryRow(ctx, `select search_coverage_part_bounds($1)`, kind).Scan(&bounds); err != nil {
+				t.Fatal(err)
+			}
+			insertPartRows(t, q, kind, "", bounds[0], bounds[126], bounds[254], "日本語#edge")
+			updateRow(t, q, kind, kind+"/oracle#current", `dead = true, embedded_hash = 'a restored older hash'`)
+			mustExec(t, q, `delete from embeddings where kind = $1 and id = $2`, kind, kind+"/oracle#foreign")
+		}
+	})
+	if err := quietCounts(database).recount(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireWindowLedger(t, database)
+	requireMainsAnswer(t, database, "after repairing boundaries and class moves without triggers")
+}
+
+func TestWindowRepairSnapshotsKeepCrossPartWritesAndOldBuildFolds(t *testing.T) {
+	t.Parallel()
+	for _, commitAt := range []string{"before both", "between parts", "after both"} {
+		t.Run(commitAt, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			insertPartRows(t, database.Pool, "document_block", "40000000#delete", "c0000000#embed")
+			fillCounts(t, database)
+			writer, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback(ctx)
+			// One statement moves classes in two different parts in the same transaction.
+			mustExec(t, writer, `update embeddings set dead = true where kind = 'document_block'`)
+			committed, folded := false, 0
+			counts := quietCounts(database)
+			counts.partRepaired = func(kind string, part int) {
+				if kind != "document_block" {
+					return
+				}
+				at := map[string]int{"before both": 0, "between parts": 128, "after both": 255}[commitAt]
+				if !committed && part == at {
+					if err := writer.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					committed = true
+				}
+				if part%16 == 0 {
+					runOldCountsStatement(t, database, mainFoldStatement)
+					folded++
+				}
+			}
+			if err := counts.recount(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !committed || folded == 0 {
+				t.Fatal("the ordered write or old-build folds never ran")
+			}
+			requireWindowLedger(t, database)
+			requireMainsAnswer(t, database, "after a cross-part writer committed "+commitAt)
+		})
+	}
+}
+
+func runOldCountsStatement(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	mustExec(t, tx, countsLock)
+	mustExec(t, tx, mainRouteCoverageSettings)
+	mustExec(t, tx, statement, args...)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowRepairWorksBesideAnOldBuildRecountAndAnotherPass(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedEveryCoverageState(t, database)
+	fillCounts(t, database)
+	withTableTriggersOff(t, database, "embeddings", func(q querier) {
+		insertPartRows(t, q, "document_block", "01000000#restored", "ff000000#restored")
+	})
+	counts := quietCounts(database)
+	oldRuns := 0
+	counts.partRepaired = func(kind string, part int) {
+		if kind == "document_block" && (part == 0 || part == 128 || part == 255) {
+			runOldCountsStatement(t, database, mainWindowRecountStatement, windowCoverageKinds)
+			runOldCountsStatement(t, database, mainFoldStatement)
+			oldRuns++
+		}
+	}
+	ended := make(chan error, 2)
+	var start sync.WaitGroup
+	start.Add(2)
+	for _, pass := range []CountsDeps{counts, quietCounts(database)} {
+		go func() {
+			start.Done()
+			start.Wait()
+			ended <- pass.recount(ctx)
+		}()
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "both recount passes", ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if oldRuns != 3 {
+		t.Fatalf("old recount ran %d times, want three", oldRuns)
+	}
+	requireWindowLedger(t, database)
+	requireMainsAnswer(t, database, "after two passes and old-build recounts")
+	// Old code remains valid after reconciliation as well as during repair.
+	runOldCountsStatement(t, database, mainWindowRecountStatement, windowCoverageKinds)
+	runOldCountsStatement(t, database, mainFoldStatement)
+	requireMainsAnswer(t, database, "after the old build recounts after reconciliation")
+}
+
+func TestAnIncompleteWindowPassNeverReconcilesOrMarksFilled(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	insertPartRows(t, database.Pool, "document_block", "00000000#one", "ff000000#two")
+	// A permanent per-part failure after several parts have committed. Two attempts both fail.
+	mustExec(t, database.Pool, `alter table search_coverage_window_parts add constraint refuse_repair
+		check (kind <> 'document_block' or part <> 255) not valid`)
+	counts := quietCounts(database)
+	if err := counts.fill(ctx); err == nil {
+		t.Fatal("fill succeeded despite a part that cannot be repaired")
+	}
+	var filled bool
+	var baseRows int
+	if err := database.Pool.QueryRow(ctx, `select exists(select 1 from search_coverage_filled),
+		(select count(*) from search_coverage_counts where kind = any($1::text[]))`, windowCoverageKinds).Scan(&filled, &baseRows); err != nil {
+		t.Fatal(err)
+	}
+	if filled || baseRows != 0 {
+		t.Fatalf("partial pass left filled=%t and %d window base rows, want neither", filled, baseRows)
+	}
+	mustExec(t, database.Pool, `alter table search_coverage_window_parts drop constraint refuse_repair`)
+	if err := counts.fill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireMainsAnswer(t, database, "after a fresh complete pass following failure")
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	counts.partRepaired = func(string, int) { cancel() }
+	if err := counts.recount(cancelled); err == nil {
+		t.Fatal("cancelled partial recount succeeded")
+	}
+	requireMainsAnswer(t, database, "after cancellation leaves completed counts intact")
+}
+
+func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
+	t.Parallel()
+	database := openSmallCoverageCorpus(t)
+	ctx := context.Background()
+	for _, state := range scaleStates {
+		if state.changeEmbedder {
+			var dropped int64
+			for _, kind := range coverageKinds {
+				if err := (coverStep{&dropped, dropForeignVectors, []any{kind, state.identity, coverageStatementRows}}).run(ctx, Deps{Store: database}, kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if dropped == 0 {
+				t.Fatal("embedder-change plan state dropped no vectors")
+			}
+		}
+		for _, prepare := range state.prepare {
+			mustExec(t, database.Pool, prepare)
+		}
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			for _, part := range []int{0, 1, 127, 254, 255} {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustExec(t, tx, windowPartSettings)
+				plan := explaintest.ExplainBuffered(t, ctx, tx, explaintest.Statement{
+					SQL: statementForWindowPart(part), Args: []any{"document_block", part},
+				}, mode, "json")
+				_ = tx.Rollback(ctx)
+				found := false
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation != "embeddings" {
+						continue
+					}
+					found = true
+					cond := node.IndexCond
+					if node.Type != "Index Scan" || node.Index != "embeddings_pkey" || !strings.Contains(cond, "kind =") ||
+						(part != 0 && !strings.Contains(cond, "id >=")) || (part != 255 && !strings.Contains(cond, "id <")) {
+						t.Fatalf("%s, %s, part %d: repair lost its primary-key range:\n%s", state.name, mode, part, plan)
+					}
+				}
+				if !found {
+					t.Fatalf("%s, %s, part %d: plan reads no embeddings", state.name, mode, part)
+				}
+			}
+		}
+	}
+}
+
+func TestCountsTransactionsBoundTheWholeWorkAndClientStalls(t *testing.T) {
+	// Not parallel: these real-time bounds must not race other tests' load.
+	database := storetest.Open(t)
+	// Match the serving pool: the server's whole-transaction timer is armed at startup, not
+	// through SET LOCAL inside countsTransaction.
+	database = &store.Store{Pool: storetest.Traced(t, database.Pool, nil, map[string]string{"transaction_timeout": "4s"})}
+	ctx := context.Background()
+	for _, stall := range []bool{false, true} {
+		started := time.Now()
+		var pid uint32
+		err := countsTransaction(ctx, clock.Real(), started.Add(time.Minute), database, countsLock, func(work context.Context, tx pgx.Tx) error {
+			pid = tx.Conn().PgConn().PID()
+			var statement, transaction string
+			if err := tx.QueryRow(work, `select current_setting('statement_timeout'), current_setting('transaction_timeout')`).Scan(&statement, &transaction); err != nil {
+				return err
+			}
+			statementBound, statementErr := time.ParseDuration(statement)
+			if transaction != "4s" || statementErr != nil || statementBound <= 0 || statementBound >= countsWorkTimeout {
+				return fmt.Errorf("counts timeouts: statement=%s, transaction=%s; want statement below 3.5s and startup transaction 4s", statement, transaction)
+			}
+			if stall {
+				// Ignore the Go work context: only the server timer ends an idle client.
+				time.Sleep(4*time.Second + 100*time.Millisecond)
+				_, err := tx.Exec(context.Background(), `select 1`)
+				return err
+			}
+			for range 3 {
+				if _, err := tx.Exec(work, `select pg_sleep(1.5)`); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			t.Fatalf("stall=%t: transaction succeeded past its whole-work budget", stall)
+		}
+		var stillOpen bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where pid = $1 and xact_start is not null)`, pid).Scan(&stillOpen); err != nil {
+			t.Fatal(err)
+		}
+		if stillOpen || time.Since(started) >= 5*time.Second {
+			t.Fatalf("stall=%t: transaction still open=%t after %v", stall, stillOpen, time.Since(started))
+		}
+	}
+}

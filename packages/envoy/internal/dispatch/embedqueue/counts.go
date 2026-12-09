@@ -27,11 +27,9 @@ import (
 // a write that fired no trigger is followed; the fill, which is the recount over counts that hold
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
-// The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (countsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a session
-// lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
-// run at once, in this process or in another one during a roll, and a fold never adds to a base
-// row that a recount is replacing.
+// Base replacements and folds share countsLock. Window repairs use a different transaction lock
+// and replace one fixed primary-key range's insert-only ledger at a time. Only a complete pass
+// reconciles that ledger into the base, under countsLock; no scan of embeddings holds countsLock.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound
@@ -40,7 +38,7 @@ import (
 const (
 	coverageFoldInterval   = 10 * time.Second
 	coverageFoldJitter     = time.Second
-	coverageFoldTimeout    = coverageFoldInterval
+	coverageFoldTimeout    = countsWorkTimeout
 	coverageBackoffCeiling = 10 * time.Minute
 )
 
@@ -49,31 +47,26 @@ const (
 // lengthen it, so cmd/dispatch refuses DISPATCH_TEST_COVERAGE_FILL_BACKOFF above it.
 const CoverageFirstBackoff = 10 * time.Second
 
-// coverageFillTimeout and coverageRecountTimeout are the fill's timeout and the recount's bound.
-// Each is sized as the larger of two times. The first is four times the fill's, or the recount's,
-// own longest time in the coverage-scale Job, rounded up to the next 10 s. The second is four
-// times the longer of two production runs of main's coverage statement, a first run and a second
-// run right after it, through a production read-only login; where that login's 30 s statement
-// bound cut a run, the bound is at least 120 s.
-//
-// The scale run at 4c73bcc9 (2026-11-24), at scale 3.6 of scripts/coverage-scale.sh's corpus,
-// held 3,582,232 items, 2.2 times production's 1,622,093 on 2026-11-24. Its longest fill was the
-// server's own at its first start, 39,039 ms; the scale test's fill took 19,212 ms. Four times
-// 39,039 ms, rounded up, is 160 s. Its longest whole recount took 18,167 ms, in the state where no
-// page of embeddings is all-visible ("all"), and the server's recount at its second start
-// 8,472 ms. Four times 18,167 ms, rounded up, is 80 s. A raise of the recount's bound lengthens
-// the span coverageDeltaBound is sized over, one recount bound and one fold period.
-//
-// coverageRecountTimeout is T, the one deadline of a whole recount (CountsDeps.recount); the
-// recounts' spacing follows from it (recountGap).
-const coverageRecountTimeout = 80 * time.Second
+// coverageRecountTimeout bounds a complete pass, not a transaction. The pass repairs all 256
+// ranges of each window kind before reconciling them. Its five-minute budget leaves six minutes
+// between starts (recountSchedule), so a completed pass follows an untriggered write within
+// eleven minutes. Scale measurements must check the pass as well as its individual transactions.
+const coverageRecountTimeout = 5 * time.Minute
+
+// countsWorkTimeout leaves half a second for rollback before the server pool's four-second
+// startup transaction_timeout. These wall-clock bounds also apply when a test drives the
+// pass's schedule with a fake clock. No transaction changes transaction_timeout locally.
+const (
+	countsWorkTimeout    = 3500 * time.Millisecond
+	countsRollbackMargin = 500 * time.Millisecond
+)
 
 var (
 	// coverageFillTimeout bounds the whole fill (CountsDeps.fill); a fill that reaches it fails. It
 	// is a var for one writer, ShortenCoverageFillTimeoutForTest, which cmd/dispatch calls under a
 	// test's hook in a server process of its own, before the counts loop starts. No test of this
 	// package writes it.
-	coverageFillTimeout = 160 * time.Second
+	coverageFillTimeout = coverageRecountTimeout
 	// coverageFirstBackoff is the first bound of the wait after a failed fill or recount
 	// (backoffBound), CoverageFirstBackoff unless a test shortened it. It is a var for one writer,
 	// ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's hook in a server
@@ -130,43 +123,22 @@ func recountStatement(counted string) string {
 	where search_coverage_counts.items is distinct from excluded.items`
 }
 
-// windowClasses is the window kinds' classes, read from their rows as the window arm of main's
-// coverage statement read them, through a BitmapOr of the two window indexes under planCoverage's
-// settings (windowItems, planCoverage), and grouped by the kind's position for the reason that arm
-// grouped by it: no index's order is of use to it. A class is matched where the row holds a vector
-// of its current text, and then carries the row's model (the empty string for none); otherwise its
-// model is the empty string.
-var windowClasses = `
-	select (` + windowKindArray + `)[windows.position], windows.model, windows.matched, windows.dead, count(*)
-	from (select array_position(` + windowKindArray + `, kind) as position,
-	             coalesce(embedding is not null and embedded_hash = content_hash, false) as matched,
-	             case when embedding is not null and embedded_hash = content_hash then coalesce(model, '') else '' end as model,
-	             dead
-	      from embeddings
-	      where (` + windowEmbedded + `) or (` + windowUnembedded + `)) windows
-	group by windows.position, windows.model, windows.matched, windows.dead`
-
 // issueClasses is the issue's classes, read from the issues' state rows, which the triggers and
 // the recount's refresh keep (refreshIssueStates); an issue with nothing to embed holds no class.
 const issueClasses = `select '` + issueKind + `'::text, model, matched, dead, count(*)
 	from search_coverage_issues where has_text group by model, matched, dead`
 
-// countsGroup is one group the recount counts in a transaction and a statement of its own: its
-// kinds, and that statement (recountStatement over the select of its classes). planned is the
-// window group's, which runs under planCoverage's settings.
+// countsGroup is one non-window group's kinds and absolute recount statement.
 type countsGroup struct {
 	kinds     []string
 	statement string
-	planned   bool
 }
 
-// countsGroups is every group the recount counts, in the order it counts them: the issue, whose
-// state rows the recount refreshes first (refreshIssueStates), the window kinds, and each
-// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table.
+// countsGroups counts the issue, after refreshing its state rows, and each not-indexed kind
+// whose count is kept. Window kinds are repaired separately, one key range at a time.
 var countsGroups = func() []countsGroup {
 	groups := []countsGroup{
 		{kinds: []string{issueKind}, statement: recountStatement(issueClasses)},
-		{kinds: windowCoverageKinds, statement: recountStatement(windowClasses), planned: true},
 	}
 	for _, kind := range notIndexedKinds {
 		if !kind.kept {
@@ -218,7 +190,7 @@ const goneIssueKeys = `
 // else.
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
 
-// markFilled records that a fill has ended, in the transaction of the fill's last group.
+// markFilled records that a fill ended, in the final window reconciliation's transaction.
 const markFilled = `insert into search_coverage_filled (done_at) values (now()) on conflict (id) do nothing`
 
 // countsFilled reads whether a fill has ended since the migration that made the counts.
@@ -231,35 +203,41 @@ var errFillTimedOut = errors.New("the search coverage counts fill ran past its t
 // errFillMadeToFail is what a fill answers while coverageFillFailures is above 0.
 var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
 
-// countsTransaction runs fn in a transaction of its own whose statements each run under the time
-// left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
-// fill's, the fold's), after taking countsLock when locked. The deadline comes as a value, not
-// from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits when fn
-// answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
-// mid-statement still hands its connection back to the pool.
-//
-// The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
-func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
+// countsTransaction bounds the whole transaction, not just each statement. Work has at most
+// 3.5 wall-clock seconds from before Begin; rollback has the remaining half-second margin.
+// The server pool's startup transaction_timeout is the backstop for client stalls.
+// The pass deadline is supplied separately because a fake clock keeps its deadline to itself.
+// Lock acquisition is a separate statement before fn, so fn's snapshot sees the previous
+// holder's commit. Every setting is local and every advisory lock is transaction-scoped.
+func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, lock string, fn func(context.Context, pgx.Tx) error) error {
+	started := time.Now()
+	work := min(countsWorkTimeout, deadline.Sub(c.Now()))
+	if work <= 0 {
+		return context.DeadlineExceeded
+	}
+	ctx, cancel := context.WithTimeout(ctx, work)
+	defer cancel()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
+		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(countsWorkTimeout+countsRollbackMargin))
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
-	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+	remaining := work - time.Since(started) - time.Millisecond
+	if remaining < time.Millisecond {
+		return context.DeadlineExceeded
+	}
+	setup := store.StatementTimeoutSetting(remaining) + "; set local lock_timeout = '1s'"
+	if lock != "" {
+		setup += "; " + lock
 	}
 	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+		return fmt.Errorf("bound the counts transaction and take its lock: %w", err)
 	}
-	if err := fn(tx); err != nil {
+	if err := fn(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -271,7 +249,7 @@ func (d CountsDeps) fold(ctx context.Context) error {
 	deadline := c.Now().Add(coverageFoldTimeout)
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
-	return countsTransaction(ctx, c, deadline, d.Store, true, func(tx pgx.Tx) error {
+	return countsTransaction(ctx, c, deadline, d.Store, countsLock, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, foldDeltas); err != nil {
 			return fmt.Errorf("fold the coverage counts: %w", err)
 		}
@@ -313,7 +291,7 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 	for _, find := range []string{staleIssueKeys, goneIssueKeys} {
 		after := ""
 		for {
-			if err := countsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
+			if err := countsTransaction(ctx, c, deadline, database, "", func(ctx context.Context, tx pgx.Tx) error {
 				rows, err := tx.Query(ctx, find, after, coverageStatementRows)
 				if err != nil {
 					return err
@@ -324,7 +302,7 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 				return fmt.Errorf("find the issues' coverage states to refresh: %w", err)
 			}
 			for batch := range slices.Chunk(keys, coverageRefreshBatch) {
-				if err := countsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
+				if err := countsTransaction(ctx, c, deadline, database, "", func(ctx context.Context, tx pgx.Tx) error {
 					_, err := tx.Exec(ctx, refreshIssues, batch)
 					return err
 				}); err != nil {
@@ -340,37 +318,147 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 	return nil
 }
 
-// recountGroups counts every group (countsGroups), each in a transaction of its own under the
-// counts lock, after refreshing the issues' state rows, each statement bound by what is left on c
-// until deadline (countsTransaction); with fill, the last group's transaction records that the
-// fill ended (markFilled).
-func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, fill bool) error {
-	if err := refreshIssueStates(ctx, c, deadline, database); err != nil {
+// recountGroups first refreshes issues and recounts non-window groups. A window pass commits
+// every part before its final reconciliation; a failed or cancelled pass never reconciles or
+// marks a fill complete. A later pass repairs all parts again.
+func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, fill bool) error {
+	if err := refreshIssueStates(ctx, c, deadline, d.Store); err != nil {
 		return err
 	}
-	for position, group := range countsGroups {
-		last := fill && position == len(countsGroups)-1
-		if err := countsTransaction(ctx, c, deadline, database, true, func(tx pgx.Tx) error {
-			if group.planned {
-				if err := planCoverage(ctx, tx); err != nil {
-					return err
-				}
-			}
-			if _, err := tx.Exec(ctx, group.statement, group.kinds); err != nil {
-				return err
-			}
-			if last {
-				if _, err := tx.Exec(ctx, markFilled); err != nil {
-					return fmt.Errorf("record the fill: %w", err)
-				}
-			}
-			return nil
+	for _, group := range countsGroups {
+		if err := countsTransaction(ctx, c, deadline, d.Store, countsLock, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, group.statement, group.kinds)
+			return err
 		}); err != nil {
 			return fmt.Errorf("recount %s: %w", strings.Join(group.kinds, ", "), err)
 		}
 	}
+	if err := d.repairWindowParts(ctx, c, deadline); err != nil {
+		return err
+	}
+	// TRUNCATE empties the ledger, deltas and base together. Take its table lock first, so its
+	// commit cannot fall between the reconciliation's snapshot and its base-row writes.
+	return countsTransaction(ctx, c, deadline, d.Store, "lock table embeddings in access share mode; "+countsLock, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, reconcileWindowParts, windowCoverageKinds); err != nil {
+			return fmt.Errorf("reconcile the window coverage counts: %w", err)
+		}
+		if fill {
+			if _, err := tx.Exec(ctx, markFilled); err != nil {
+				return fmt.Errorf("record the fill: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+const windowPartsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-window-parts'))`
+
+// repairWindowPart replaces the ledger of one fixed primary-key range at one snapshot.
+// Trigger rows visible there are replaced by the exact count. An open writer's rows and its
+// ledger inserts are both invisible; its inserts survive and apply when it commits.
+// Separate edge statements leave every finite bound in Index Cond, including generic plans.
+func windowPartStatement(part int) string {
+	rangeSQL := `id >= (search_coverage_part_bounds($1::text))[$2::int]
+		        and id < (search_coverage_part_bounds($1::text))[$2::int + 1]`
+	if part == 0 {
+		rangeSQL = `id < (search_coverage_part_bounds($1::text))[1]`
+	} else if part == 255 {
+		rangeSQL = `id >= (search_coverage_part_bounds($1::text))[255]`
+	}
+	return `
+	with counted (model, matched, dead, items) as materialized (
+		select case when embedding is not null and embedded_hash = content_hash then coalesce(model, '') else '' end,
+		       coalesce(embedding is not null and embedded_hash = content_hash, false), dead, count(*)
+		from embeddings
+		where kind = $1::text and ` + rangeSQL + ` and text_snapshot ~ '[^[:space:]]'
+		group by 1, 2, 3),
+	moved as (
+		delete from search_coverage_window_parts where kind = $1::text and part = $2::smallint
+		returning model, matched, dead, items),
+	kept as (
+		insert into search_coverage_window_parts (kind, part, model, matched, dead, items)
+		select $1::text, $2::smallint, model, matched, dead, items from counted)
+	select model, matched, dead, coalesce(c.items, 0) - coalesce(m.items, 0) as drift
+	from counted c full join (
+		select model, matched, dead, sum(items)::bigint as items from moved group by 1, 2, 3
+	) m using (model, matched, dead)
+	where coalesce(c.items, 0) <> coalesce(m.items, 0)`
+}
+
+var windowPartStatements = [3]string{windowPartStatement(0), windowPartStatement(1), windowPartStatement(255)}
+
+func statementForWindowPart(part int) string {
+	if part == 0 {
+		return windowPartStatements[0]
+	}
+	if part == 255 {
+		return windowPartStatements[2]
+	}
+	return windowPartStatements[1]
+}
+
+// Reconciliation reads the small ledger, never embeddings. Resetting the base to the ledger
+// sum and removing the deltas at the same snapshot preserves base + visible deltas = ledger.
+// A fold cannot overlap it, and a triggered writer adds the same effect to ledger and deltas.
+// Old builds can still fold or run their absolute recount under countsLock.
+var reconcileWindowParts = recountStatement(`
+	select kind, model, matched, dead, sum(items)::bigint
+	from search_coverage_window_parts group by kind, model, matched, dead`)
+
+type windowPartDrift struct {
+	model         string
+	matched, dead bool
+	items         int64
+}
+
+func (d CountsDeps) repairWindowParts(ctx context.Context, c clock.Clock, deadline time.Time) error {
+	var drift []windowPartDrift
+	for _, kind := range windowCoverageKinds {
+		for part := range 256 {
+			repair := func() error {
+				drift = drift[:0]
+				return countsTransaction(ctx, c, deadline, d.Store, windowPartsLock, func(ctx context.Context, tx pgx.Tx) error {
+					// No other index bounds both kind and id. Keep this range scan independent of
+					// statistics or of the share of rows whose vectors are current.
+					if _, err := tx.Exec(ctx, windowPartSettings); err != nil {
+						return err
+					}
+					rows, err := tx.Query(ctx, statementForWindowPart(part), kind, part)
+					if err != nil {
+						return err
+					}
+					defer rows.Close()
+					for rows.Next() {
+						var row windowPartDrift
+						if err := rows.Scan(&row.model, &row.matched, &row.dead, &row.items); err != nil {
+							return err
+						}
+						drift = append(drift, row)
+					}
+					return rows.Err()
+				})
+			}
+			if err := repair(); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				if retryErr := repair(); retryErr != nil {
+					return fmt.Errorf("repair window coverage %s part %d: %w", kind, part, retryErr)
+				}
+			}
+			for _, row := range drift {
+				d.log().Warn("dispatch embedqueue: window coverage ledger repaired",
+					"kind", kind, "part", part, "model", row.model, "matched", row.matched, "dead", row.dead, "drift_items", row.items)
+			}
+			if d.partRepaired != nil {
+				d.partRepaired(kind, part)
+			}
+		}
+	}
 	return nil
 }
+
+const windowPartSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off; set local max_parallel_workers_per_gather = 0; set local jit = off`
 
 // recount counts every class of the coverage counts from its rows again, group by group
 // (recountGroups), beside live writes: a write that commits while it runs keeps its delta row for
@@ -384,7 +472,7 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
 	d.log().Info("dispatch embedqueue: coverage counts recount started", "timeout", bound)
-	if err := recountGroups(ctx, c, deadline, d.Store, false); err != nil {
+	if err := d.recountGroups(ctx, c, deadline, false); err != nil {
 		return err
 	}
 	d.log().Info("dispatch embedqueue: coverage counts recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
@@ -413,7 +501,7 @@ func (d CountsDeps) fill(ctx context.Context) error {
 	if coverageFillFailures.Load() > 0 && coverageFillFailures.Add(-1) >= 0 {
 		return errFillMadeToFail
 	}
-	if err := recountGroups(fillCtx, c, deadline, d.Store, true); err != nil {
+	if err := d.recountGroups(fillCtx, c, deadline, true); err != nil {
 		var pgErr *pgconn.PgError
 		if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || errors.As(err, &pgErr) && pgErr.Code == "57014") {
 			return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
@@ -433,11 +521,10 @@ type CountsDeps struct {
 	// Clock is the time the counts loop reads and waits on: its schedule and its one wait
 	// (CountsDeps.wait), the bounds of the fill, the recount and the fold, and the lengths they
 	// log. clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the
-	// test moves it. No deployment sets it. The statement_timeout of each counts transaction is
-	// what is left on it until the bound (countsTransaction), a server timer no fake reaches, and
-	// a counts transaction's rollback (coverageRollbackTimeout) stays on the wall clock.
+	// test moves it. No deployment sets it. Each transaction also has wall-clock work and
+	// server transaction budgets (countsTransaction), independent of this schedule clock.
 	Clock clock.Clock
-	// Logger is where the counts loop and its fill, recount and fold log (CountsDeps.log):
+	// Logger is where the counts loop and its fill, recount and fold log:
 	// slog.Default() when nil. No deployment sets it, and cmd/dispatch leaves it nil. A test of
 	// this package sets a recorder of its own, so it reads the loop's lines without the process's
 	// default logger and runs beside the package's other tests.
@@ -455,10 +542,12 @@ type CountsDeps struct {
 	foldRandom, recountRandom, backoffRandom func() float64
 	// waiting, when set, is told the moment the loop's one wait is for (CountsDeps.wait), once
 	// that wait's timer is armed on the clock and before the loop waits on it, on the loop's
-	// goroutine. A test of this package reads through it which armed timer is the loop's own:
-	// a fold's bound can stand at the same moment (coverageFoldTimeout is coverageFoldInterval).
+	// goroutine. A test reads through it which armed timer is the loop's own.
 	// Nil in production.
 	waiting func(until time.Time)
+	// partRepaired runs between committed part transactions, on the recount's goroutine.
+	// Tests use it to order writes and folds across repair snapshots. Nil in production.
+	partRepaired func(kind string, part int)
 }
 
 // clock is the time the counts loop and its bounds run on: Clock, or clock.Real() when it is nil.

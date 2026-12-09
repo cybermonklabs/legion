@@ -2585,3 +2585,23 @@ func TestCensusOnAMigratedDatabaseHasNothingPending(t *testing.T) {
 		t.Errorf("report:\n%s", out)
 	}
 }
+
+// The ledger migration scans no existing row, even when embeddings is over the census limit.
+// Its SHARE lock waits for old trigger bodies and its function replacements remain additive.
+func TestCensusAdmitsTheWindowPartLedgerAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	const version = 20261209031040
+	store := openMigratedTestStore(t, version-1)
+	report, err := census(context.Background(), store.Pool.Config().ConnString(),
+		migrationsThrough(t, version), pgmigrate.CensusOptions{TableLimit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Pending) != 1 || report.Pending[0].Migration.Version != version {
+		t.Fatalf("want the window ledger migration alone; report:\n%s", reportText(report))
+	}
+	entry := report.Pending[0]
+	if entry.TableSizeExemption != "set and lock table and create table and create function" || report.Refused() {
+		t.Fatalf("window ledger not exempt: %+v; report:\n%s", entry, reportText(report))
+	}
+}

@@ -3,7 +3,6 @@ package embedqueue
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // mainCoverageQuery is the search coverage statement byte for byte as the Go of commit
@@ -468,205 +466,8 @@ func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	requireIssuesCurrent("after the inputs changed and one recount", mains, heads, trusted-stale)
 }
 
-// coverageCostProfiles are the costs the plan tests read the recount's window statement's plan
-// under, each set local after planCoverage's settings: none, as the recount runs it, and three that
-// push the planner's prices to extremes. The first of them made the planner read the window arm of
-// main's coverage statement by a full scan of embeddings_pkey while the arm grouped by kind
-// (mainRouteCoverageStatement's history). A plan that is the same under all four is the
-// same because of which paths the statement leaves the planner, not because of what the planner
-// prices them at.
-var coverageCostProfiles = []struct{ name, settings string }{
-	{"planCoverage's settings alone", ""},
-	{"random reads nearly free, tuples and operators dear",
-		"set local random_page_cost = 0.001; set local cpu_tuple_cost = 10; set local cpu_operator_cost = 10"},
-	{"random reads dear, sequential reads nearly free, index tuples dear",
-		"set local random_page_cost = 10000; set local seq_page_cost = 0.001; set local cpu_index_tuple_cost = 100"},
-	{"every page nearly free, index tuples free, tuples and operators dear, the whole table cached",
-		"set local random_page_cost = 0.001; set local seq_page_cost = 0.001; set local cpu_tuple_cost = 100; " +
-			"set local cpu_index_tuple_cost = 0.00001; set local cpu_operator_cost = 100; set local effective_cache_size = '1TB'"},
-}
-
-// The two window indexes the recount's window statement reads the window rows through
-// (migrations 20261124011835 and 20261124011836).
+// The report's two window indexes (migrations 20261124011835 and 20261124011836).
 const (
 	windowEmbeddedIndex   = "embeddings_window_embedded_since"
 	windowUnembeddedIndex = "embeddings_window_unembedded_since"
 )
-
-// The recount's window statement (windowClasses, as recountGroups sends it for the window group),
-// under planCoverage's settings, reads the window kinds by one Bitmap Heap Scan of embeddings over a
-// BitmapOr of the two window indexes, whatever the planner estimates: its WHERE ORs the two
-// indexes' predicates, each word for word, so the planner proves that the two indexes together hold
-// every row it selects, and that bitmap is the one path to those rows the settings leave enabled
-// (planCoverage). The blank test's regex is then in that scan's recheck alone, which an exact
-// bitmap never runs, and in no filter, which runs on every row read.
-//
-// The plan is read on a seeded table of a few dozen rows (seedEveryCoverageState), as seeded and
-// again once embeddings is analyzed, under each of coverageCostProfiles. On such a table an
-// earlier version of main's coverage statement, which left the window path to the planner's
-// estimates, read the arm through embeddings_window_owner, with the regex in the filter, since
-// there three bitmap index scans cost more than a filter over so few rows: so a plan the planner
-// picks by its estimates fails here. This fails the day the kinds, the regexes or either half's
-// predicate stop matching the migrations' indexes, or another path to the window rows opens
-// (TestNoOtherIndexCanReadTheWindowKinds names it): either leaves the counts right and the
-// recount testing every window's text again.
-func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedEveryCoverageState(t, database)
-	for _, statistics := range []struct{ name, statement string }{
-		{"as seeded", ""},
-		{"analyzed", "analyze embeddings"},
-	} {
-		if statistics.statement != "" {
-			mustExec(t, database.Pool, statistics.statement)
-		}
-		for _, profile := range coverageCostProfiles {
-			stage := statistics.name + ", " + profile.name
-			plan := explainPlannedUnder(t, database, profile.settings)
-			if explaintest.SeqScansRelation(t, plan, "embeddings") {
-				t.Errorf("%s: the recount's window statement's plan reads embeddings by a Seq Scan:\n%s", stage, plan)
-			}
-			var windows int
-			for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
-				if scan.OrOf(windowEmbeddedIndex, windowUnembeddedIndex) {
-					windows++
-				}
-			}
-			var textFilters []string
-			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Relation == "embeddings" && (strings.Contains(node.Filter, "text_snapshot") || strings.Contains(node.Filter, "~")) {
-					textFilters = append(textFilters, node.Type+" (Filter: "+node.Filter+")")
-				}
-			}
-			if windows != 1 {
-				t.Errorf("%s: the recount's window statement's plan holds %d Bitmap Heap Scans of embeddings over a BitmapOr of %s and %s, want one:\n%s",
-					stage, windows, windowEmbeddedIndex, windowUnembeddedIndex, plan)
-			}
-			if len(textFilters) > 0 {
-				t.Errorf("%s: the recount's window statement tests windows' text in a filter of embeddings: %s\n%s", stage, strings.Join(textFilters, "; "), plan)
-			}
-		}
-	}
-}
-
-// With both window indexes gone, the recount's window statement under planCoverage's settings
-// reads the window rows by a Seq Scan of embeddings, the path enable_seqscan = off disables, and by
-// no index scan or bitmap scan of embeddings at all. So no other index of embeddings can read the
-// window rows, and the bitmap over the two window indexes is the one path the settings leave
-// enabled (planCoverage) by construction, not by the planner's estimate. That is what keeps the
-// recount's cost the data's in every state of the table. A new index that could read the window
-// rows - a partial one whose predicate the statement's conditions prove, or one keyed on a column
-// the statement tests by a condition a btree reads, such as embedding is null - would give the
-// planner a choice again, to be made by estimates that are wrong for this table in some state it
-// spends time in, and this test fails first.
-//
-// The indexes are dropped in a transaction that is rolled back, on the seeded table of
-// TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes, analyzed, and the plan is read under
-// each of coverageCostProfiles.
-func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedEveryCoverageState(t, database)
-	mustExec(t, database.Pool, `analyze embeddings`)
-	for _, profile := range coverageCostProfiles {
-		plan := func() json.RawMessage {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("%s: begin the transaction that drops the window indexes: %v", profile.name, err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			for _, window := range []string{windowEmbeddedIndex, windowUnembeddedIndex} {
-				mustExec(t, tx, `drop index `+window)
-			}
-			return explainPlannedIn(t, tx, profile.settings)
-		}()
-		var windowsSeqScanned bool
-		var otherReads []string
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation != "embeddings" {
-				continue
-			}
-			switch node.Type {
-			case "Seq Scan":
-				if strings.Contains(node.Filter, "text_snapshot") {
-					windowsSeqScanned = true
-				}
-			case "Bitmap Heap Scan":
-				// Read below, with the Bitmap Index Scans its bitmap is built from.
-			default:
-				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
-			}
-		}
-		for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
-			otherReads = append(otherReads, scan.Scan.Type+" (Recheck Cond: "+scan.Scan.RecheckCond+")")
-			for _, index := range scan.BitmapIndexScans {
-				otherReads = append(otherReads, index.Type+" on "+index.Index+" (Index Cond: "+index.IndexCond+")")
-			}
-		}
-		if !windowsSeqScanned {
-			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads the window rows by no Seq Scan of embeddings:\n%s", profile.name, plan)
-		}
-		if len(otherReads) > 0 {
-			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads embeddings by %s; that read is a path to the window rows the planner may choose by its estimates:\n%s",
-				profile.name, strings.Join(otherReads, "; "), plan)
-		}
-	}
-}
-
-// recountWindowGroup is the group the recount counts the window kinds in (countsGroups' planned
-// group): its kinds and its statement (recountStatement over windowClasses).
-func recountWindowGroup(t *testing.T) countsGroup {
-	t.Helper()
-	for _, group := range countsGroups {
-		if group.planned {
-			return group
-		}
-	}
-	t.Fatal("countsGroups holds no group the recount runs under planCoverage's settings")
-	return countsGroup{}
-}
-
-// explainPlanned explains the recount's window statement, as recountGroups sends it, under
-// planCoverage's settings in a transaction that is rolled back, and answers the plan's one "Plan"
-// node.
-func explainPlanned(t *testing.T, database *store.Store) json.RawMessage {
-	t.Helper()
-	return explainPlannedUnder(t, database, "")
-}
-
-// explainPlannedUnder is explainPlanned with profile, set local statements (empty for none), run
-// after planCoverage's settings in the same transaction.
-func explainPlannedUnder(t *testing.T, database *store.Store, profile string) json.RawMessage {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the recount's window statement's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	return explainPlannedIn(t, tx, profile)
-}
-
-// explainPlannedIn explains the recount's window statement (recountStatement over windowClasses,
-// with the window kinds as its $1, as recountGroups sends it) in tx once planCoverage has set its
-// settings there, as the recount sets them, and then profile has run (empty for none), and answers
-// the plan's one "Plan" node. EXPLAIN without ANALYZE runs nothing, so the statement writes no row.
-// The settings stay set in tx.
-func explainPlannedIn(t *testing.T, tx pgx.Tx, profile string) json.RawMessage {
-	t.Helper()
-	ctx := context.Background()
-	if err := planCoverage(ctx, tx); err != nil {
-		t.Fatalf("plan the recount's window statement as the recount does: %v", err)
-	}
-	if profile != "" {
-		mustExec(t, tx, profile)
-	}
-	group := recountWindowGroup(t)
-	var raw []byte
-	if err := tx.QueryRow(ctx, `explain (format json) `+group.statement, group.kinds).Scan(&raw); err != nil {
-		t.Fatalf("explain the recount's window statement: %v", err)
-	}
-	return explaintest.OnePlan(t, raw)
-}

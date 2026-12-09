@@ -96,48 +96,20 @@ var windowCoverageKinds = []string{"document_block", "comment_block", "message_b
 // windowItems is the test a row of embeddings meets to be an item of a window kind the report
 // counts: a row of a window kind (windowCoverageKinds), since a window exists only while the
 // write that made it says so, whose text has something to embed (somethingToEmbed).
-// windowEmbedded and windowUnembedded split those rows in two halves, each the other's negation
-// over them (content_hash is NOT NULL): embedded at the row's current text, and not.
-//
-// The kind is tested by a regex that matches the window kinds alone, anchored at both ends, and
-// not by kind in (...), so that the two window indexes are the only indexes of embeddings that
-// can read a window row (planCoverage). The planner reads kind in (...) as kind = any(...), and
-// since both halves begin with it, it takes it out of their OR as a condition of its own: one
-// that a btree on kind reads (embeddings_pkey, embeddings_kind_project, embeddings_window_owner),
-// and one that proves the predicate of each partial index on a list of kinds holding the window
-// kinds (embeddings_kind_project's five, embeddings_window_owner's four). Each of those indexes
-// was then a way to read the arm, with the blank test's regex as a filter over every window's
-// text, and the planner chose among them by its estimates. A btree reads a regex only through
-// the fixed prefix every match begins with, and these kinds share no first character, so the
-// pattern has none; and the planner proves an index's predicate from a regex only where that
-// predicate holds the same regex. A kind list whose kinds shared a prefix, or a single kind, could
-// give a btree on kind a range to read again.
-//
-// Each half is, word for word, the predicate of the index that half is read through (migrations
-// 20261124011835_embeddings_window_unembedded_since and
-// 20261124011836_embeddings_window_embedded_since, which replaced the earlier two window indexes
-// with the same predicates): the planner proves a predicate by comparing parsed expressions, so
-// the kind's regex there is this one too. The recount's window statement (windowClasses) ORs the
-// two as its WHERE, so the planner proves that the two indexes together hold every row it
-// selects, reads it through a BitmapOr of both, and leaves those conditions to them: the bitmap
-// heap scan over that BitmapOr visits each heap page holding window rows once and keeps the
-// regexes to its recheck, which an exact bitmap never runs, so the statement tests no window's
-// text (planCoverage says why that is the plan in every state of the table). The report's probes
-// of the oldest lacking window (coverageRead) each name one half, so each reads the first entry of
-// that half's index. The columns are named bare, as an index predicate names them. A change to the
-// kinds, either regex or either half is a change to those indexes too, and owes a migration that
-// builds them again with it; without one the answers stay right and both statements read
-// embeddings by a scan that tests every window's text again, the one path to the window rows left.
+// windowEmbedded and windowUnembedded split those rows into current-text and other rows.
+// Each half is word for word the predicate of the partial index the report probes (migrations
+// 20261124011835 and 20261124011836). Keep the anchored kind regex: unlike a kind list it gives
+// no other btree an access condition and proves no other partial index's predicate. The report
+// reads the oldest lacking row from each half by its equality keys and pending_since order.
+// The bounded recount instead reads primary-key ranges (windowPartStatement); it does not use
+// these predicates to choose a full-table access path.
+// A change to either predicate needs matching replacement indexes, or the report must scan and
+// filter text instead of probing the first entry of each half.
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
 	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
 	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
 )
-
-// windowKindArray is windowCoverageKinds as a text[] literal, for the recount's window statement
-// (windowClasses), which groups its rows by a kind's position in it and names each kind from its
-// position.
-var windowKindArray = "'{" + strings.Join(windowCoverageKinds, ",") + "}'::text[]"
 
 // issueSourceFrom is every issue (issues i) beside what its source (issueSource) is computed from
 // and compared with, for the step that records sources (recordIssueSources) and for the recount's
@@ -797,11 +769,9 @@ var notIndexedPositions = func() map[string]int {
 
 // coverageDeltaBound is how many delta rows (search_coverage_deltas) the report reads at most
 // before it refuses with ErrCoverageFoldBehind, and the number the route's message names
-// (100,000). Delta rows build up only while no fold runs - during
-// a recount, which holds the counts lock for at most its statement bound (coverageRecountTimeout),
-// or while the fold fails - so the bound must be at least four times twice the most rows
-// production's counted tables changed in any span of one recount bound and one fold period, read
-// from pg_stat_user_tables over a weekday hour of the agents' peak load.
+// (100,000). The loop runs no fold while its own recount runs, even though another process may
+// fold between its part transactions. Keep enough room for writes during one whole pass
+// (coverageRecountTimeout) and one fold period, as well as retries after a failed fold.
 const coverageDeltaBound = 100000
 
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
@@ -938,93 +908,16 @@ func coverageFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("search coverage: %w", err)
 }
 
-// coverageSettings are the settings planCoverage runs before the report's statement (coverageRead)
-// and before the recount's window statement (windowClasses): sequential scans, sorts, parallel
-// workers and JIT off, and work_mem raised so that the bitmap stays exact (planCoverage says why).
-// They are set local, in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, as beginMeaningScan's settings go (api/search.go).
+// coverageSettings are the report's settings: its probes must read their partial indexes rather
+// than scan and filter embeddings. Keep them local to the report's transaction. work_mem is a
+// ceiling, not an allocation; it also bounds the small aggregate over base and delta classes.
 const coverageSettings = `set local enable_seqscan = off; set local enable_sort = off; set local max_parallel_workers_per_gather = 0; set local jit = off; set local work_mem = '128MB'`
 
-// planCoverage runs coverageSettings in tx, Coverage's transaction or the recount's window group's,
-// which then runs its statement. Every setting is set local, so none outlives tx and the connection
-// goes back to the pool with none of them. Coverage calls it once it has bounded the statement,
-// so the settings run under coverageStatementTimeout too. It is a function of its own so that a
-// test or a measurement of a statement sets tx as Coverage does. It reads nothing first: no
-// estimate of the planner's decides how the rows are read, so there is no statistic to read, and
-// the coverage read must hold its bound whatever the statistics read and whatever share of the
-// windows is embedded.
-//
-// Under these settings each probe of the report (coverageRead) has one path that is not off: it
-// orders by the key after the equality keys of the one index whose predicate its WHERE holds word
-// for word, so that index hands its entries over in that order and the first answers. Every other
-// path sorts, or scans the table, and both are off.
-//
-// Under these settings the recount's window statement (windowClasses), which reads the window rows
-// as the window arm of main's coverage statement read them, has exactly one access path. The
-// planner reads a table's rows by a sequential scan, or through an index that reads one of the
-// statement's conditions, whose predicate those conditions prove, whose order the statement can
-// use, or that holds every column the statement reads (an index-only scan). The kind test is a
-// regex that no btree reads and that proves no other index's predicate (windowItems), as its
-// blank test is; it groups by the kind's position, an expression no index is ordered by
-// (windowClasses); it reads columns no index holds; the HNSW index embeddings_cosine, on
-// embedding, answers an order by distance alone and has no bitmap scan; and it selects embedded
-// rows and dead ones, so its conditions do not prove embeddings_pending's predicate
-// (embedded_hash is distinct from content_hash and not dead). That leaves a sequential scan, which
-// would run the blank test over every window's text and which enable_seqscan = off disables, and
-// one bitmap heap scan over a BitmapOr of the two window indexes, each of whose predicates one side
-// of its OR proves (the BitmapOr reads embeddings_window_unembedded_since twice, once for each test
-// of that half's own OR). With both window indexes dropped, the window rows are read by the
-// disabled sequential scan and by nothing else (TestNoOtherIndexCanReadTheWindowKinds); with them,
-// the bitmap is the plan on a table of a few dozen rows and under costs pushed to extremes
-// (TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes).
-//
-// So the window statement's cost is the data's: every entry of both window indexes, and each heap
-// page holding window rows once, in the table's order, with the regexes left to the recheck, which
-// an exact bitmap never runs. That holds whatever the visibility map holds, since the scan reads the rows'
-// columns from each such page whether it is all-visible or not; whatever the statistics read,
-// since no estimate chooses the path; and whatever share of the windows is embedded, since the one
-// bitmap holds both halves. work_mem is raised to 128MB so that the bitmap stays exact: an exact
-// bitmap takes about 64 to 96 bytes a heap page, so 128MB holds about eight times production's
-// 171,000 pages of embeddings, and a page a bitmap held only lossily would be rechecked against
-// the indexes' predicates, the regex over its windows' text among them. A bitmap takes only what
-// its pages need, so the setting is a ceiling, not an allocation.
-//
-// The planner's other choices by estimate are off too. enable_sort = off leaves the window
-// statement's grouping, and the report's, to a HashAggregate, where the planner would otherwise
-// weigh a Sort and a GroupAggregate against it by its estimate of the rows.
-// max_parallel_workers_per_gather = 0, since the planner chooses a parallel plan by its estimated
-// cost, and the parallel bitmap plan was the slower on a pod's test Postgres. jit = off, since
-// Postgres compiles a statement whose estimated cost passes a threshold, and every measurement of
-// the window statement ran with JIT off (a pod's test server and the builds Job), as production's
-// database runs without JIT (testdb.WithoutJIT says why). Index and index-only scans stay on: they
-// are the report's probes.
-//
-// Each version of main's coverage statement before the window statement left the planner a
-// choice of paths, and scale testing found each choice wrong in a state a production table
-// spends time in. The planner cannot
-// estimate either half of the window rows: both predicates compare embedded_hash with
-// content_hash, two columns of one row, which it prices at its default equality selectivity, half
-// a percent (at production's size, 4,868 rows estimated against 974,072 read for the embedded
-// half, and 977,422 against 9,840 for the other). A version that left the planner free read the
-// windows, with a third or more of embeddings' pages not all-visible after an ANALYZE, by a
-// sequential scan that ran the blank test over every window's text, reaching 10 s at 3.2 times
-// production's size (dispatch://INFRA-4241/artifact/tester-scale-job-b3756b91-log); and the
-// version after it, left free, read the windows that way even freshly vacuumed (4.0 to 5.9 s at
-// 0.3 x production's size on a pod's test Postgres, against 1.6 to 2.1 s by the bitmap). A later
-// version read each half by an index-only scan of its own index while the statistics recorded at
-// least 0.3 of embeddings' pages all-visible (pg_class.relallvisible over relpages); but only a
-// VACUUM or an ANALYZE changes that record, and autoanalyze waits for a tenth of the rows to
-// change, so the statistics can record 0.453 of the pages all-visible while none is, and that plan
-// then fetched every window row from the heap one at a time: 3,536 ms at production's size and
-// 7,668 ms at twice it, 10 s at 2.54 times
-// (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log). A version after that had the
-// bitmap from the planner's underestimate of the embedded half; after an embedder change drops
-// every window's vector (dropForeignVectors) that half is empty, and the planner read the arm
-// through embeddings_kind_project by kind, with the regex as the heap scan's filter over every
-// window's text: 4,590 ms at production's size and 8,455 ms at twice it, 10 s at 2.33 times
-// production's size. The coverage read must hold its bound up to at least 4 times production's
-// size. The times at production's size and twice it come from scale runs in a builds Job
-// (8 CPUs, 16 GiB).
+// planCoverage sets the report's plan settings. Each oldest-row probe orders by the index key
+// after its equality keys and stops at one row. Disabling sequential scans and sorts leaves the
+// matching partial index as that probe's path, independent of visibility-map estimates or the
+// share of windows whose vectors are current. Index and index-only scans stay enabled.
+// Tests and measurements call this same helper before coverageRead.
 func planCoverage(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, coverageSettings); err != nil {
 		return coverageFailed(ctx, fmt.Errorf("plan the statement: %w", err))

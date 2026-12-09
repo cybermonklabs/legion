@@ -3184,7 +3184,8 @@ A failure is logged at ERROR and the process serves on, and a record that is gon
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
-Each fill, fold and recount takes one advisory lock inside its own transaction, so two processes' runs take turns rather than lease the work.
+Folds and base replacements take the counts advisory lock inside their short transactions.
+Window repairs take a separate transaction lock, one fixed primary-key range at a time, so they do not hold up a fold for the full scan.
 
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
 It writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log (Search, below).
@@ -5445,6 +5446,13 @@ its census answers `0`.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes keep the counts as well;
 rolled back past it, the triggers stay and write delta rows that no process folds, a few for each write statement, until a release with the counts loop runs again.
 
+Migration `20261209031040_search_coverage_window_parts` adds an insert-only window-class ledger keyed by kind and one of 256 fixed id ranges.
+It replaces the embeddings counting function with the same delta and issue-refresh behavior plus ledger inserts, and the truncate function with the same behavior plus ledger deletion.
+No trigger, table, column or existing function signature is removed, so the previous build's writes, folds and absolute recounts still work during a roll.
+A `SHARE` lock on `embeddings` waits for writers that ran the old body before the replacement commits; a 500 ms lock timeout makes a busy attempt retry.
+The migration reads and rewrites no existing row, and its census answers `0`.
+The new recount repairs every range before reconciling the ledger into the base; the report still reads base plus visible deltas and its answers are unchanged.
+
 Migrations `20261124011835_embeddings_window_unembedded_since` and `20261124011836_embeddings_window_embedded_since` create `embeddings_window_unembedded_since` on `embeddings (kind, dead, pending_since)` and `embeddings_window_embedded_since` on `embeddings (kind, dead, model, pending_since)`, and `20261124011837_drop_embeddings_window_embedded` and `20261124011838_drop_embeddings_window_unembedded` drop `20261118011208`'s `embeddings_window_embedded` and `20261118011258`'s `embeddings_window_unembedded` behind them.
 The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
 it is the earliest `pending_since` of a window item neither current nor dead, which the route reads for each window kind as the first entry of `kind = k and not dead` in the unembedded half, and in the embedded half of `kind = k and not dead and model is null` and of `kind = k and not dead and model = m` for each model other than the identity's that the kind's counts name, one probe each, whatever the corpus holds.
@@ -6744,7 +6752,7 @@ It reads at most 100,001 delta rows: with more than 100,000 not yet folded it an
 The counts loop (`embedqueue.RunCounts`) keeps the base.
 The server starts it at every start, with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
 Where no fill has ended since the migration (`search_coverage_filled` holds no row), its first run is the fill:
-the recount over counts that hold nothing yet, which records that it ended in the transaction of its last group's count, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
+the recount over counts that hold nothing yet, which records that it ended in the final reconciliation's transaction, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
 Until a fill ends, the route answers `503 SEARCH_COVERAGE_NOT_FILLED` ("the search coverage counts are not filled yet; try again later").
 A fill that fails, or that runs past its own timeout (`coverageFillTimeout`), is logged at ERROR (`dispatch embedqueue: coverage counts fill failed; it runs again later`) and runs again after a capped exponential backoff with full jitter:
 each wait is a random time between 0 and its bound, the first bound 10 s, each later one twice the one before, none past 10 minutes.
@@ -6752,28 +6760,31 @@ A start whose counts were filled already recounts at once instead.
 Then the fold runs every 10 s, plus a jitter of up to 1 s:
 one statement deletes every delta row its snapshot sees and adds their sums to the base, so a delta row of a write that has not committed at that snapshot stays for the next fold.
 The recount counts every class from its rows again, so a write that fired no trigger, one made with its table's triggers disabled or under `session_replication_role = replica`, is in the counts after the next recount, within 11 minutes of the write.
-It counts group by group, the issue (after it refreshes each issue's state row whose inputs changed), the window kinds, and each not-indexed kind a count keeps, each in one statement that counts the group's rows, replaces the group's base and deletes the group's delta rows it saw, all at one snapshot;
-so a write that commits while it runs keeps its delta row for the next fold, and the recount loses and doubles nothing.
-The whole recount runs under one deadline, `coverageRecountTimeout`, and starts at most 11 minutes less one recount after the one before.
-The fold and the recount take turns on one advisory lock, which each takes inside its own transaction.
+It first refreshes stale issue state rows and recounts the issue and each not-indexed kind a count keeps, each in its own transaction under the counts advisory lock.
+Window kinds use `search_coverage_window_parts`, an insert-only ledger of each class's effects in each of 256 fixed id ranges per kind.
+The embeddings triggers write the ledger and the original delta rows in the writer's transaction, taking no row lock on a shared counter.
+Each repair counts one range through `embeddings_pkey` and replaces only that range's visible ledger rows, at one snapshot and under a separate advisory lock.
+An open writer's row changes and ledger inserts are both invisible to that snapshot: its inserts survive the repair and apply when it commits.
+Thus every repaired range follows triggered writes regardless of when they commit, and a pass that repairs every range also follows writes made with triggers disabled.
+A failed range is retried once; a second failure ends the pass without reconciliation or a completed-fill marker.
+After all 1,024 range transactions commit, one short reconciliation takes the counts lock, replaces the window base with the ledger sums and deletes the visible window deltas at the same snapshot.
+A fold cannot overlap that base replacement, while writers still insert ledger and delta rows together; base plus visible deltas therefore remains exact.
+The reconciliation first takes `ACCESS SHARE` on `embeddings`, so a truncate cannot clear the ledger between its snapshot and its base writes.
+No repair holds the counts lock across a scan of `embeddings`.
+Every counts transaction has a 3.5-second whole-work deadline, including lock acquisition and commit, leaving half a second for rollback before the server pool's four-second startup `transaction_timeout`.
+The counts code does not change `transaction_timeout` inside a transaction.
+The whole recount has a five-minute deadline (`coverageRecountTimeout`), not a five-minute transaction, and starts six minutes after the preceding start.
 A failed fold is logged at ERROR and runs again at the next period;
 a failed recount is logged at ERROR and runs again after the fill's backoff.
 The log names the fill's start and its end with its length (`coverage counts fill started`, `coverage counts filled`, `elapsed_ms`), and each recount's (`coverage counts recount started`, `coverage counts recounted`).
 
-The recount's window statement (`embedqueue`'s `windowClasses`), the one statement of the counts that reads every window row, tests no window's text:
-it reads the window rows through the two window indexes, whose predicates hold the test that leaves out a text with nothing to embed, so Postgres runs that test at each write of a row rather than at each read.
-Both predicates test the kind by a regex that matches the window kinds alone (`kind ~ '^(document_block|comment_block|message_block|ask_part)$'`), not by `kind in (...)`:
-a list of kinds is a condition that other indexes of `embeddings` read (`embeddings_pkey`, `embeddings_kind_project`, `embeddings_window_owner`), and no btree index reads that regex.
-The statement's condition is the two predicates joined by OR, which no single window index answers, so Postgres reads the pair by one bitmap heap scan over a BitmapOr of both indexes:
-it reads each heap page that holds a window once, whatever the visibility map holds, and runs the blank test on no window.
-It groups its rows by the kind's position in the list of window kinds rather than by `kind`, so no index's order is of use to it either.
-The recount's transaction for the window kinds, and the report's, set `enable_seqscan = off`, `enable_sort = off`, `max_parallel_workers_per_gather = 0`, `jit = off` and `work_mem = '128MB'` before the statement (`embedqueue`'s `planCoverage`), and read no statistics to decide anything:
-with sequential scans off, that bitmap is the only way left to read the window rows, so the plan does not rest on the planner's estimates, which are wrong for this table (both predicates compare `embedded_hash` with `content_hash`, which the planner cannot estimate);
-its cost is every entry of both indexes and each heap page that holds a window once, whatever the visibility map holds, whatever the statistics record and whatever share of the windows is embedded, as after an embedder change drops every vector;
-the larger `work_mem` keeps the bitmap exact, so no page is checked against the predicates' regex again;
-and the other three settings take the planner's remaining choices by estimate, a sort, parallel workers and JIT, away from it.
-Index scans stay on: they are the report's probes, each of which reads the first entry of the one index whose predicate and keys its condition names.
-`packages/envoy/scripts/coverage-scale.sh` times the fill and the recount at production's size and a larger scale, the recount in six states of `embeddings`: freshly vacuumed, a third of its pages written since and analyzed, every page written since and analyzed, every page written since while the statistics still record about half of them all-visible, and after an embedder change has dropped every vector, first with those statistics and then analyzed.
+The primary-key ranges use `search_coverage_part_bounds` and the same collation-aware comparisons as the trigger's `search_coverage_part`.
+The first range has no lower bound and the last no upper bound, so non-UUID ids belong to exactly one range too.
+The repair's custom and generic plans keep the finite id bounds in the primary-key index condition; visibility-map changes and an embedder change do not turn it into a full-window scan.
+The report's oldest-row probes still use `embeddings_window_unembedded_since` and `embeddings_window_embedded_since`, under `planCoverage`'s local settings.
+`packages/envoy/scripts/coverage-scale.sh` times the fill and recount at the requested scales in six states of `embeddings`.
+With `DISPATCH_COVERAGE_LIVE_WRITERS=1`, its Go test runs two multi-part writers and a folding worker beside every recount, reports per-transaction upper bounds and the longest part and fold, and checks exact answers after they stop.
+The scale run must establish the per-part and whole-pass timings; the transaction budgets alone do not prove that a pass completes at production scale.
 The refresh of an issue's state row judges its vector against the inputs the pass last recorded for it in `embedding_issue_sources` (the id and row version of the latest version of its primary document, its row's `content_hash` and its title):
 where they are still the issue's own, its text is the one its row's `content_hash` is the hash of, and only an issue whose inputs changed since they were recorded, or that has none recorded, has its text built and hashed, as the pass builds it (an issue whose title is empty, or starts with white space or with anything but printable ASCII, also builds its text, to test whether it has anything to embed).
 So an issue edited since the record step last ran costs its refresh time, not a wrong count (`embedqueue`'s `issueSource` names the one theoretical exception).

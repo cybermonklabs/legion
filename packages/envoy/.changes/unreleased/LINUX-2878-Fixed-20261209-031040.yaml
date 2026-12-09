@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The coverage recount repairs window counts one fixed primary-key range per transaction, using
+  an insert-only class ledger kept by the existing counting triggers. It reconciles the ledger
+  into the counts only after every range succeeds, so concurrent writers and folds remain exact
+  and the next complete pass still repairs writes made with triggers disabled. No embeddings
+  scan holds the counts advisory lock. Every counts transaction has a 3.5-second whole-work
+  deadline, leaving rollback margin before the server pool's four-second startup transaction
+  timeout. The counts code does not change that setting inside a transaction. The
+  additive migration leaves the previous build's writes, folds and recounts valid during a roll.
+time: 2026-12-09T03:10:40Z
+custom:
+    Issue: LINUX-2878

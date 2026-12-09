@@ -44,7 +44,6 @@ go_test(
         "active_test.go",
         "call_bound_test.go",
         "coverage_counts_test.go",
-        "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
@@ -52,7 +51,6 @@ go_test(
         "coverage_rows_test.go",
         "coverage_scale_test.go",
         "coverage_sources_test.go",
-        "coverage_stale_statistics_test.go",
         "coverage_test.go",
         "coverage_visibility_test.go",
         "limits_test.go",
@@ -60,6 +58,8 @@ go_test(
         "pace_claim_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "window_parts_test.go",
+        "window_scale_test.go",
     ],
     args = [
         "-test.skip",
@@ -74,8 +74,10 @@ go_test(
     embed = [":embedqueue"],
     embedsrcs = [
         "testdata/main_coverage_query.sql",
+        "testdata/main_fold_statement.sql",
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
+        "testdata/main_window_recount_statement.sql",
     ],
     deps = [
         "//packages/envoy/internal/clock",
