@@ -444,14 +444,16 @@ printf '%s\\n' "$peer_problem"
   /* peer_prompt_draw_s comes from the environment, and peer_start puts it into `$(( ))`, where bash
    * evaluates a value as an expression: a subscript runs its command substitution, a value that is
    * no number makes the assignment fail and leaves the deadline of an earlier wait, and a number
-   * with a leading 0 reads as octal, so 08 fails the same way and 010 waits 8 s. A value of digits
-   * is whole seconds in base 10; any other value gives the 10 s bound. The pane never draws the
-   * prompt, so the start ends at the bound it took, no sooner, and the verdict names that bound. */
+   * with a leading 0 reads as octal, so 08 fails the same way and 010 waits 8 s, and 20 digits wrap
+   * past the largest number. A value of digits from 1 to 999999 is whole seconds in base 10; any
+   * other value gives the 10 s bound. The pane never draws the prompt, so the start ends at the
+   * bound it took, no sooner, and the verdict names that bound. */
   for (const { draw, seconds } of [
     { draw: "a[$(echo ran >injected)]", seconds: 10 },
     { draw: "10s", seconds: 10 },
     { draw: "08", seconds: 8 },
     { draw: "010", seconds: 10 },
+    { draw: "99999999999999999999", seconds: 10 },
   ]) {
     test(
       `a peer_prompt_draw_s of ${JSON.stringify(draw)} runs nothing and the start ends at the ${seconds} s bound`,
@@ -533,6 +535,69 @@ printf '%s\\n' "$peer_problem"
       rowGuard("short")
     );
   }
+});
+
+/* `whole_seconds VALUE DEFAULT` of outside-agent-lib.sh reads the legs' four seconds inputs
+ * (peer_prompt_draw_s, OUTSIDE_CODEX_LIST_SECONDS, OUTSIDE_CODEX_START_SECONDS and
+ * OUTSIDE_GITHUB_EVENT_SECONDS): a value of digits from 1 to 999999 is whole seconds in base 10,
+ * and any other value is DEFAULT. The public leg has no stand-in of its own, so this row is the
+ * test of OUTSIDE_GITHUB_EVENT_SECONDS's reading, with that input's default of 900. A value is
+ * printed, never evaluated, so one that holds a command runs nothing. */
+describe.skipIf(skipWithout("bash", "tr"))("the legs' whole-seconds reader", () => {
+  test(
+    "whole_seconds reads 1 to 999999 in base 10 and any other value as the default, running nothing",
+    async () => {
+      const cases: readonly (readonly [string, string])[] = [
+        ["1", "1"],
+        ["30", "30"],
+        ["999999", "999999"],
+        ["08", "8"],
+        ["010", "10"],
+        ["0", "900"],
+        ["000", "900"],
+        ["1000000", "900"],
+        ["99999999999999999999", "900"],
+        ["", "900"],
+        [" 5", "900"],
+        ["5 ", "900"],
+        ["-1", "900"],
+        ["+5", "900"],
+        ["10s", "900"],
+        ["0x10", "900"],
+        ["1e3", "900"],
+        ["a[$(echo ran >injected)]", "900"],
+      ];
+      const work = scratch("whole-seconds");
+      const values = join(work, "values");
+      writeFileSync(values, `${cases.map(([value]) => value).join("\n")}\n`);
+      const run = await runBounded({
+        argv: [
+          "bash",
+          "-c",
+          `. "$here/outside-agent-lib.sh"
+while IFS= read -r value; do whole_seconds "$value" 900; done <"$values"
+`,
+        ],
+        bound: "short",
+        cwd: work,
+        env: { ...noInput(), PATH: textToolPath(scratch), here: acceptance, values },
+        from: import.meta.url,
+      });
+      expect({
+        code: run.code,
+        lines: run.stdout.split("\n").slice(0, -1),
+        stderr: run.stderr,
+        ran: existsSync(join(work, "injected")),
+      }).toEqual({
+        code: 0,
+        lines: cases.map(([, seconds]) => seconds),
+        stderr: "",
+        ran: false,
+      });
+    },
+    // The row's bash child, a bounded child under the short bound.
+    rowGuard("short")
+  );
 });
 
 /* The shapes a leg starts its background children in, and the shared `reap` and `stop_child` that

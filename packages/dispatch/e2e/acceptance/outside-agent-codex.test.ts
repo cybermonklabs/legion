@@ -143,7 +143,10 @@ interface CodexScenario {
   /** The integrity npm records for @openai/codex is not the pinned one. */
   readonly codexIntegrity?: "other";
   /** OUTSIDE_CODEX_START_SECONDS (default 30): how long each start may hold before its turn. */
-  readonly startSeconds?: number;
+  readonly startSeconds?: number | string;
+  /** OUTSIDE_CODEX_LIST_SECONDS as given (default 3): how long the leg waits for the edge to list
+   *  the session once Codex recorded it. */
+  readonly listSeconds?: string;
   /** The first-run menus draw each move late, 2.5 s after the keys, as a slow machine's Codex can:
    *  a key sent before the last move is drawn is one move more. A move comes sooner than that
    *  once the leg has looked at the pane three times since, seeing the old one each time. */
@@ -663,7 +666,7 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
       OUTSIDE_PEER_SESSION: "example-peer",
       OUTSIDE_DEVICE_LOGIN_HOME: loginHome,
       OUTSIDE_LEGION_CHECKOUT: repo.dir,
-      OUTSIDE_CODEX_LIST_SECONDS: "3",
+      OUTSIDE_CODEX_LIST_SECONDS: scenario.listSeconds ?? "3",
       OUTSIDE_CODEX_START_SECONDS: String(scenario.startSeconds ?? 30),
       OUTSIDE_CODEX_TSV: rows,
       // An input the leg no longer takes: the pass row reads that its provenance helper got none.
@@ -1215,6 +1218,30 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
     },
     // The run, a bounded child under the Codex run's bound.
     rowGuard("codexRun")
+  );
+
+  test(
+    "OUTSIDE_CODEX_LIST_SECONDS and OUTSIDE_CODEX_START_SECONDS read 08 as 8 s, and a list wait of 20 digits as its 30 s default",
+    async () => {
+      // A leading 0 reads as octal inside `$(( ))`, so 08 fails there, and 20 digits wrap past the
+      // largest number. A start of 20 digits would wait out three 90 s windows, past the run's
+      // bound, so no row runs it; the reader's own row in outside-agent-acceptance.test.ts does.
+      const [list08, listLong, start08] = await Promise.all([
+        codexStandInRun({ registers: false, listSeconds: "08" }),
+        codexStandInRun({ registers: false, listSeconds: "99999999999999999999" }),
+        codexStandInRun({ unexpectedScreen: true, startSeconds: "08" }),
+      ]);
+      expect(rowOf(list08, "C1").row?.got).toContain("'s session list 8 s after Codex recorded it");
+      expect(rowOf(listLong, "C1").row?.got).toContain(
+        "'s session list 30 s after Codex recorded it"
+      );
+      expect(rowOf(start08, "C1").row?.got).toContain("Codex's turn did not begin within 8 s");
+      for (const run of [list08, listLong, start08]) {
+        expect(run.stderr).not.toContain("value too great for base");
+      }
+    },
+    // The three runs at once, each a bounded child under the Codex run's bound.
+    rowGuard({ atOnce: ["codexRun", "codexRun", "codexRun"] })
   );
 
   test(
