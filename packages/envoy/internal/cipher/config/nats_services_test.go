@@ -304,7 +304,7 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 	}
 }
 
-// The topology service's entry, the provisioning Job that applies internal/topology's table, is of
+// The topology service's entry, the provisioning Job that applies topology's public table, is of
 // a kind of its own, topology, read as a jsread entry is: no machine id and the whole grant
 // (natsgrant.Topology). It is named topology/<account>, as a server's connection listing reports
 // it, and is asked for with the CONNECT user service (natscred.ServiceUser), as an entry of every

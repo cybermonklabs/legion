@@ -4211,7 +4211,7 @@ the one output format. The listener's first filter, for a listener named `exampl
 
 ## `envoy-infra topology`
 
-`envoy-infra topology apply` makes the stores in `internal/topology.Declared()` and compares
+`envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
 `envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
@@ -5760,7 +5760,7 @@ refused at the broker's start, naming both. A broker older than this release ref
 either entry, as an entry of an unknown kind.
 
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
-checks the stores of `internal/topology`'s table (`envoy-infra topology apply` and `check`,
+checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
 `envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
 table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It

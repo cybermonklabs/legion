@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Difference is one way the hub differs from the table: a stream or a consumer the hub lacks
@@ -68,7 +70,7 @@ func (o Owed) String() string {
 // its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
 // also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
 // under a fresh name, and not as a difference. In the fixed mode (FixedNames) nothing is owed.
-func Check(ctx context.Context, js nats.JetStreamContext, stores []Store, names ConsumerNames) ([]Difference, []Owed, error) {
+func Check(ctx context.Context, js nats.JetStreamContext, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
 	var owed []Owed
 	lacks := func(stream, consumer string) {

@@ -18,8 +18,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = "ENVOY_NOTIFICATIONS"

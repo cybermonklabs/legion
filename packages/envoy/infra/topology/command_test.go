@@ -25,9 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // TestMain owns calloutd's cached build and removes it when the tests end.
@@ -96,9 +97,9 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	if prepare {
 		updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
 		require.NoError(t, err)
-		_, err = topology.Apply(testwait.Context(t), js, updater, topology.Declared(), topology.FixedNames)
+		_, err = reconcile.Apply(testwait.Context(t), js, updater, topology.Declared(), reconcile.FixedNames)
 		require.NoError(t, err)
-		h.settle(t, topology.FixedNames)
+		h.settle(t, reconcile.FixedNames)
 	}
 	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
 		"-keys", keysDir, "-nats", url, "-services", "topology/-/*="+listedAccount,
@@ -108,11 +109,11 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 }
 
 // settle waits for each declared stream's copies and, in fixed mode, the durable's copies.
-func (h *commandHub) settle(t *testing.T, mode topology.ConsumerNames) {
+func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
-		if mode == topology.FixedNames {
+		if mode == reconcile.FixedNames {
 			for _, consumer := range store.Consumers {
 				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
 			}
@@ -214,7 +215,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
-	h.settle(t, topology.FixedNames)
+	h.settle(t, reconcile.FixedNames)
 	require.Len(t, watch.take(t), 5, "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
@@ -232,7 +233,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	require.Equal(t, madeLines(), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
-	h.settle(t, topology.FixedNames)
+	h.settle(t, reconcile.FixedNames)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", &stdout, &stderr), stderr.String())
@@ -409,7 +410,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
-						h.settle(t, topology.FixedNames)
+						h.settle(t, reconcile.FixedNames)
 						require.Len(t, watch.take(t), 5)
 					} else {
 						require.Empty(t, stdout.String())
@@ -431,7 +432,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		require.Equal(t, 0, run(testwait.Context(t), args, "fixed", &stdout, &stderr), stderr.String())
 		if word == "apply" {
 			require.Equal(t, madeLines(), lines(stdout.String()))
-			h.settle(t, topology.FixedNames)
+			h.settle(t, reconcile.FixedNames)
 		} else {
 			require.Empty(t, stdout.String())
 		}
@@ -528,7 +529,7 @@ func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
 	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks"}, lines(stdout.String()))
-	h.settle(t, topology.FreshNames)
+	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
 	require.Len(t, writes, 4)
 	for _, subject := range writes {

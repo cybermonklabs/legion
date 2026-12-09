@@ -7,6 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Change is one change Apply made to the hub: a stream or a consumer it made (Field ""), or a field
@@ -81,7 +83,7 @@ type ConsumerUpdater interface {
 // it just made the consumer's stream or the hub held it already: Dispatch makes its durable under
 // a fresh name. In fixed mode (FixedNames), js creates a declared consumer that the read found
 // missing.
-func Apply(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stores []Store, names ConsumerNames) ([]Change, error) {
+func Apply(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stores []topology.Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
@@ -97,7 +99,7 @@ func Apply(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdate
 
 // applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
 // the differences it refused, and the error that ended it.
-func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, store Store, names ConsumerNames) ([]Change, []error, error) {
+func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
 	declared := store.Config()
 	info, err := js.StreamInfo(name, nats.Context(ctx))
@@ -141,7 +143,7 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, updater ConsumerU
 
 // applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
 // streamReplicas copies, in the consumer-name mode names.
-func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stream string, streamReplicas int, consumer Consumer, names ConsumerNames) ([]Change, []error, error) {
+func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater ConsumerUpdater, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	info, err := js.ConsumerInfo(stream, durable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {

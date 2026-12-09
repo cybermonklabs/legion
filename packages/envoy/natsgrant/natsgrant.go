@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Permissions are one NATS user's publish and subscribe allow lists, and the deny lists nats-server
@@ -872,8 +872,8 @@ func Host(machineID string) Permissions {
 // 2.15.1 and 2.10.29), so its publishes would become chosen self-keyed records and the bucket's
 // sentinel. Of this package's grants, only the held operator's and Topology() create
 // ENVOY_MEASURE, and only Topology() updates it: the operator makes it (envoy-infra streams
-// update), and the topology service makes and updates it as its row of internal/topology's table
-// declares it (topology.Apply). It subscribes only its own inbox
+// update), and the topology service makes and updates it as its row of topology's table
+// declares it (internal/topology.Apply). It subscribes only its own inbox
 // prefixes, never _INBOX.>, where the listener's and Dispatch's push consumer deliveries and
 // request replies arrive, so no subscription of its own receives another client's replies or
 // deliveries; of the messages other clients store, it reads only the lease keys and the records of
@@ -1064,8 +1064,8 @@ func OSSVFindConsumers() Permissions {
 const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the grant of the topology service, a BROKER_NATS_SERVICES entry of kind topology:
-// the provisioning Job that makes and updates the stores internal/topology declares, and checks
-// them (topology.Apply and topology.Check, which envoy-infra topology apply and check run). Its
+// the provisioning Job that makes and updates the stores topology declares, and checks
+// them (internal/topology.Apply and Check, which envoy-infra topology apply and check run). Its
 // lists are built from that table (topology.Declared), so a store reaches the grant only through a
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
 // create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>

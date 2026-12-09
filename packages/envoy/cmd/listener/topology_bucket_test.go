@@ -10,7 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The topology makes the listener state bucket with the listener's age and settings, so the
@@ -30,7 +31,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open update-only JetStream: %v", err)
 	}
-	if _, err := topology.Apply(ctx, js, updater, topology.Declared(), topology.FixedNames); err != nil {
+	if _, err := reconcile.Apply(ctx, js, updater, topology.Declared(), reconcile.FixedNames); err != nil {
 		t.Fatalf("apply the topology: %v", err)
 	}
 	stream := "KV_" + bus.ListenerStateBucket

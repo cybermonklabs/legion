@@ -185,7 +185,7 @@ rules type every NATS component takes, whatever its cloud, and `nkey` is named a
 `aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
-stores of `internal/topology`'s table, is no kind of `users`. On a hub with `authCallout` it is a
+stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
 service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user
 for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
 `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates

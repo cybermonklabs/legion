@@ -954,7 +954,7 @@ type Config struct {
 	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
-	// topology, the provisioning Job that applies internal/topology's table, whose grant creates
+	// topology, the provisioning Job that applies topology's public table, whose grant creates
 	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any
 	// stream of the account, so the deployment runs that account only in that Job, under an

@@ -24,7 +24,7 @@ type NATSServiceKind string
 // The kinds of entry. Dispatch, a listener, the webhook listener, a Legion daemon, the measurement
 // job, the JetStream reader (natsgrant.JSRead), the leader step-down service (natsgrant.StepDown),
 // the OSS Verify find-index runner (natsgrant.OSSVFind), the Job that makes that runner's
-// durable (natsgrant.OSSVFindConsumers), the provisioning Job that applies internal/topology's
+// durable (natsgrant.OSSVFindConsumers), the provisioning Job that applies topology's public
 // table (natsgrant.Topology), an edge listener, the deployment's one operator identity
 // (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
 // (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
@@ -60,7 +60,7 @@ const (
 	NATSOperator          NATSServiceKind = "operator"
 	NATSProbe             NATSServiceKind = "probe"
 	NATSEdgeListener      NATSServiceKind = "edge-listener"
-	// NATSTopology is the topology service, the provisioning Job that applies internal/topology's
+	// NATSTopology is the topology service, the provisioning Job that applies topology's public
 	// table: its grant creates and updates only the declared streams and their declared consumers
 	// (natsgrant.Topology). A stream create or update carries a configuration of the caller's
 	// choosing, whose source or republish can read any stream of the account, so the deployment

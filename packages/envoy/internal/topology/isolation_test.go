@@ -31,9 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // TestMain gives cmdtest ownership of the calloutd binary and its cleanup.
@@ -116,7 +117,7 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 
 // applied applies as the admin and waits for the declared copies through authorized clients.
 // hub.applied's routing probe connects anonymously, which a callout hub intentionally refuses.
-func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []topology.Change {
+func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
 	t.Helper()
 	changes, err := h.apply(t, stores)
 	require.NoError(t, err)
@@ -231,9 +232,9 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	js := isolationJetStream(t, conn)
 	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	changes, err := topology.Apply(testwait.Context(t), js, updater, topology.Declared(), topology.FixedNames)
+	changes, err := reconcile.Apply(testwait.Context(t), js, updater, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
-	require.Equal(t, []topology.Change{
+	require.Equal(t, []reconcile.Change{
 		{Stream: topology.CIRevisionsStream},
 		{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable},
 		{Stream: "KV_" + topology.ListenerStateBucket},
@@ -241,7 +242,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 	}, changes)
 	h.settle(t, topology.Declared())
-	differences, owed, err := topology.Check(testwait.Context(t), js, topology.Declared(), topology.FixedNames)
+	differences, owed, err := reconcile.Check(testwait.Context(t), js, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
 	require.Empty(t, differences)
 	require.Empty(t, owed)
@@ -257,7 +258,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := topology.Apply(ctx, limitedJS, limitedUpdater, topology.Declared(), topology.FixedNames)
+		_, err := reconcile.Apply(ctx, limitedJS, limitedUpdater, topology.Declared(), reconcile.FixedNames)
 		returned <- err
 	}()
 	create := revisionsRequests(t, 1)[0].subject

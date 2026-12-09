@@ -16,9 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/topology"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
@@ -102,9 +103,9 @@ func CommandWithEnv(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err := core.CheckConsumerNames(core.EnvConsumerNames, value); err != nil {
 		return usage(err.Error())
 	}
-	names := topology.FixedNames
+	names := reconcile.FixedNames
 	if value == "fresh" {
-		names = topology.FreshNames
+		names = reconcile.FreshNames
 	}
 
 	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
@@ -133,7 +134,7 @@ func CommandWithEnv(ctx context.Context, args []string, stdout, stderr io.Writer
 			printErrors(stderr, program, err)
 			return 1
 		}
-		changes, err := topology.Apply(work, js, updater, topology.Declared(), names)
+		changes, err := reconcile.Apply(work, js, updater, topology.Declared(), names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -143,7 +144,7 @@ func CommandWithEnv(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 		return 0
 	}
-	differences, owed, err := topology.Check(work, js, topology.Declared(), names)
+	differences, owed, err := reconcile.Check(work, js, topology.Declared(), names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
 	}
