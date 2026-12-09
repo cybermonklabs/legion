@@ -727,14 +727,16 @@ export async function checkLayout(
   const failures: LayoutFailure[] = [];
   const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
   const widthsAt2560 = new Map<LayoutState | undefined, WidthReading>();
-  let loaded = false;
+  // Set before each navigation is attempted, so a load whose ready wait fails still drains.
+  let documentNeedsDrain = false;
   const load = async (width: number, bodyOnly: boolean, body?: number) => {
     await page.mouse.move(0, 0);
     await nextBodyInput(page, body);
     await page.setViewportSize({ height: HEIGHT, width });
-    if (loaded) await drainLayoutRequests(inFlight);
+    // One drain covers reads the left document started before and after this resize.
+    if (documentNeedsDrain) await drainLayoutRequests(inFlight);
+    documentNeedsDrain = true;
     await loadSettled(page, route, bodyOnly ? bodyAddress : address, requests);
-    loaded = true;
     await waitForLayoutFonts(page);
   };
   const unmodified = async (place: ReadingPlace, state?: LayoutState) => {
@@ -887,10 +889,11 @@ export async function checkLayout(
         type: "read-error",
       });
     } finally {
-      await drainLayoutRequests(inFlight);
       state?.after?.(page);
     }
   }
+  // The last document is left when the row ends; its reads finish before the HAR is kept.
+  if (documentNeedsDrain) await drainLayoutRequests(inFlight);
   expect(
     failures.map(({ message }) => message),
     "layout breaches and readings that did not complete"
