@@ -93,14 +93,14 @@ function placeInPages(pages: Pages, key: string, placement: Placement, address: 
   };
   const firstChanged = Math.min(from, to);
   const lastChanged = Math.max(from, to);
-  let offset = 0;
+  let end = 0;
   return {
     input,
     rows: pages.map((entry) => {
-      const start = offset;
-      offset += entry.page.items?.length ?? 0;
-      if (offset <= firstChanged || start > lastChanged) return entry;
-      const items = rows.slice(start, offset);
+      const start = end;
+      end += entry.page.items?.length ?? 0;
+      if (end <= firstChanged || start > lastChanged) return entry;
+      const items = rows.slice(start, end);
       return items.every((row, index) => row === entry.page.items?.[index])
         ? entry
         : { ...entry, page: { ...entry.page, items } };
@@ -130,6 +130,8 @@ export function useListMoves(
   const projects = useMemo(() => [...new Set(rows.map((row) => issueProject(row.key)))], [rows]);
   const adapter = useMemo<RankMoveAdapter<Pages>>(
     () => ({
+      // The observed pages in chain order: by place (`issuesListQueryKey`), since every answer's
+      // offset is 0.
       read: () =>
         client
           .getQueriesData<ListIssuesV2Page>({
@@ -137,7 +139,7 @@ export function useListMoves(
             type: "active",
           })
           .flatMap(([key, page]) => (page === undefined ? [] : [{ key, page }]))
-          .sort((left, right) => left.page.offset - right.page.offset),
+          .sort((left, right) => Number(left.key[2]) - Number(right.key[2])),
       cancel: () => {
         for (const queryKey of changed.current) {
           void client.cancelQueries({ queryKey, exact: true });

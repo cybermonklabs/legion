@@ -3,12 +3,13 @@ import { focusManager, QueryClient, QueryObserver } from "@tanstack/react-query"
 import { act } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderAddress } from "../../__tests__/render-address";
-import { api } from "../../api/client";
+import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import { copyAddress } from "../../lib/page-address";
 import { listAddressGrammar, useListAddress } from "./list-address";
 import { defaultListAddress, issuesListQueryKey, type ListAddress } from "./list-declaration";
+import { compareListIssues, listPosition } from "./list-order";
 import { issueListPageQuery } from "./list-pages";
 import { issuesListRefreshTargets } from "./list-refresh";
 import { readListCapture } from "./list-test-capture";
@@ -35,8 +36,8 @@ for (const filter of FILTERS) {
     expect(listAddressGrammar.read(listAddressGrammar.write(copyAddress(), address))).toEqual(
       address
     );
-    expect(issuesListQueryKey(address, 100)).not.toEqual(
-      issuesListQueryKey({ ...defaultListAddress, label: ["ready"], group: "project" }, 100)
+    expect(issuesListQueryKey(address, 1)).not.toEqual(
+      issuesListQueryKey({ ...defaultListAddress, label: ["ready"], group: "project" }, 1)
     );
   });
 
@@ -66,25 +67,37 @@ for (const filter of FILTERS) {
 
   test(`${name}: each typed page request sends the hierarchy beside the other filters`, async () => {
     const capture = await readListCapture();
-    const read = spyOn(api, "listIssuesV2").mockResolvedValue(capture.orders[0]!.answer);
+    const address = {
+      ...defaultListAddress,
+      ...filter,
+      nolabel: ["L"],
+      sort: "-updated" as const,
+    };
+    // The captured rows in this address's order, as the list checks a page's order.
+    const rows = [...(capture.orders[0]!.answer.items ?? [])].sort((left, right) =>
+      compareListIssues(left, right, address)
+    );
+    const answer: ListIssuesV2Page = { ...capture.orders[0]!.answer, items: rows };
+    // The second page's answer starts with the first page's last row, and holds no other.
+    const read = spyOn(api, "listIssuesV2").mockImplementation(async (sent) =>
+      (sent as ListIssuesV2Query).after === undefined
+        ? answer
+        : { ...answer, items: rows.slice(-1), limit: 101 }
+    );
     const client = new QueryClient();
     try {
-      const address = {
-        ...defaultListAddress,
-        ...filter,
-        nolabel: ["L"],
-        sort: "-updated" as const,
-      };
-      for (const offset of [0, 100]) {
-        await client.fetchQuery(issueListPageQuery(address, offset));
-        const sent = read.mock.calls.at(-1)![0];
+      for (const place of [0, 1]) {
+        await client.fetchQuery(issueListPageQuery(address, place));
+        const sent = read.mock.calls.at(-1)![0] as ListIssuesV2Query;
         expect(sent).toMatchObject({
           ...filter,
           without_label: ["L"],
           sort: "-updated",
-          limit: 100,
-          offset,
+          limit: place === 0 ? 100 : 101,
         });
+        expect(sent).not.toHaveProperty("offset");
+        if (place === 0) expect(sent).not.toHaveProperty("after");
+        else expect(sent.after).toBe(listPosition(rows.at(-2)!, address));
         for (const alternative of ["roots", "parent", "ancestor"]) {
           if (alternative !== name) expect(sent).not.toHaveProperty(alternative);
         }
@@ -116,16 +129,18 @@ async function hierarchyRig(
   if (comment.type !== "comment.created") throw new Error("E31 must be a comment");
   const address: ListAddress = { ...defaultListAddress, ...filter, sort };
   const client = new QueryClient();
-  const pages = fixture.pages.slice(0, 2).map((page) => ({
+  const pages = fixture.pages.slice(0, 2).map((page, place) => ({
     ...page,
     items: (page.items ?? []).map((row, index) => ({
       ...row,
-      key: loaded && page.offset === 100 && index === 10 ? EVENT_KEY : row.key,
+      key: loaded && place === 1 && index === 10 ? EVENT_KEY : row.key,
       parent: filter.roots ? null : P,
       ancestors: filter.roots ? [] : [P],
     })),
   }));
-  for (const page of pages) client.setQueryData(issuesListQueryKey(address, page.offset), page);
+  for (const [place, page] of pages.entries()) {
+    client.setQueryData(issuesListQueryKey(address, place), page);
+  }
   const event: DispatchEvent = {
     ...comment,
     issue_key: EVENT_KEY,
@@ -164,7 +179,7 @@ for (const [name, filter, belongs, outside] of HIERARCHY_CASES) {
     try {
       expect(
         r.selected({ ...r.event, issue_list: { ...r.event.issue_list!, ...belongs } })
-      ).toEqual([0, 100]);
+      ).toEqual([0, 1]);
       expect(
         r.selected({ ...r.event, issue_list: { ...r.event.issue_list!, ...outside } })
       ).toEqual([]);
@@ -176,14 +191,14 @@ for (const [name, filter, belongs, outside] of HIERARCHY_CASES) {
   test(`${name}: unknown membership marks possible pages without reusing a loaded row's old hierarchy`, async () => {
     const r = await hierarchyRig(filter, true, "rank");
     try {
-      expect(r.selected(r.event)).toEqual([100]);
+      expect(r.selected(r.event)).toEqual([1]);
       const narrowed = { ...r.address, label: ["required"] };
-      for (const page of r.pages) {
-        r.client.setQueryData(issuesListQueryKey(narrowed, page.offset), { ...page, items: [] });
+      for (const [place, page] of r.pages.entries()) {
+        r.client.setQueryData(issuesListQueryKey(narrowed, place), { ...page, items: [] });
       }
-      expect(r.selected(r.event)).toEqual([100]);
+      expect(r.selected(r.event)).toEqual([1]);
       const unloaded = { ...r.event, issue_key: X };
-      expect(r.selected(unloaded)).toEqual([0, 100]);
+      expect(r.selected(unloaded)).toEqual([0, 1]);
     } finally {
       r.client.clear();
     }
@@ -202,14 +217,14 @@ for (const [name, filter, belongs, outside] of HIERARCHY_CASES) {
         payload: { ...update.payload, changed: ["parent"], rank: "000" },
         issue_list: { ...r.event.issue_list!, ...outside },
       };
-      expect(r.selected(event)).toEqual([100]);
+      expect(r.selected(event)).toEqual([1]);
       expect(
         r.selected({
           ...event,
           issue_key: X,
           issue_list: { ...r.event.issue_list!, ...belongs },
         })
-      ).toEqual([0, 100]);
+      ).toEqual([0, 1]);
     } finally {
       r.client.clear();
     }
@@ -220,7 +235,7 @@ test("Whole subtree: moving an unloaded ancestor marks its loaded descendants ev
   const r = await hierarchyRig({ ancestor: P }, false, "rank");
   try {
     const second = r.pages[1]!;
-    r.client.setQueryData(issuesListQueryKey(r.address, 100), {
+    r.client.setQueryData(issuesListQueryKey(r.address, 1), {
       ...second,
       items: second.items.map((row) => ({ ...row, ancestors: [EVENT_KEY, P] })),
     });
@@ -234,13 +249,13 @@ test("Whole subtree: moving an unloaded ancestor marks its loaded descendants ev
       payload: { ...update.payload, changed: ["parent"], parent: X, ancestors: [X] },
       issue_list: { ...r.event.issue_list!, parent: X, ancestors: [X] },
     };
-    expect(r.selected(event)).toEqual([100]);
+    expect(r.selected(event)).toEqual([1]);
     expect(r.selected({ ...event, payload: { ...event.payload, changed: ["title"] } })).toEqual([]);
-    r.client.setQueryData(issuesListQueryKey(r.address, 100), {
+    r.client.setQueryData(issuesListQueryKey(r.address, 1), {
       ...second,
       items: second.items.map((row) => ({ ...row, ancestors: undefined })),
     });
-    expect(r.selected(event)).toEqual([100]);
+    expect(r.selected(event)).toEqual([1]);
   } finally {
     r.client.clear();
   }
@@ -266,7 +281,7 @@ test("Whole subtree: a moved branch entering the root marks descendants even whe
         },
         issue_list: { ...r.event.issue_list!, parent: P, ancestors: [P] },
       })
-    ).toEqual([0, 100]);
+    ).toEqual([0, 1]);
   } finally {
     r.client.clear();
   }
@@ -287,11 +302,11 @@ test("hierarchy refresh stays timer-free and coalesces hidden events into one re
   focusManager.setFocused(true);
   trackQueryFetches(r.client);
   const fetched: number[] = [];
-  const subscriptions = r.pages.map((page) =>
+  const subscriptions = r.pages.map((page, place) =>
     new QueryObserver(r.client, {
-      queryKey: issuesListQueryKey(r.address, page.offset),
+      queryKey: issuesListQueryKey(r.address, place),
       queryFn: async () => {
-        fetched.push(page.offset);
+        fetched.push(place);
         return page;
       },
       staleTime: Infinity,
@@ -317,7 +332,7 @@ test("hierarchy refresh stays timer-free and coalesces hidden events into one re
     expect(fetched).toEqual([]);
     focusManager.setFocused(true);
     await tick(1_100);
-    expect(fetched.sort((a, b) => a - b)).toEqual([0, 100]);
+    expect(fetched.sort((a, b) => a - b)).toEqual([0, 1]);
   } finally {
     for (const unsubscribe of subscriptions) unsubscribe();
     r.client.clear();

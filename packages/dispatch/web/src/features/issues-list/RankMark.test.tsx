@@ -10,6 +10,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import fixture from "./fixtures/list-rank.json";
 import { defaultListAddress, type ListAddress } from "./list-declaration";
 import { readListCapture } from "./list-test-capture";
+import { inListOrder } from "./list-test-order";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -24,9 +25,16 @@ async function draw(
   address: ListAddress = defaultListAddress
 ) {
   const capture = await readListCapture();
-  const keys = fixture.page_keys[0]!;
+  // The made-up page in this address's own order, as the server would send it; the rank facts
+  // are keyed by issue key and do not change.
+  const items = inListOrder(
+    fixture.page_keys[0]!.map((key) => capture.reference.find((row) => row.key === key)!),
+    address
+  );
+  // The keys of the page the server sends, in its order.
+  const keys = items.map((row) => row.key);
   const page: ListIssuesV2Page = {
-    items: keys.map((key) => capture.reference.find((row) => row.key === key)!),
+    items,
     limit: 100,
     offset: 0,
     total: keys.length,
@@ -71,7 +79,7 @@ async function draw(
     if (found === null) throw new Error(`no row for ${key}`);
     return found;
   };
-  return { client, list, ranks, row, view };
+  return { client, keys, list, ranks, row, view };
 }
 
 for (const address of [
@@ -116,7 +124,7 @@ for (const address of [
       [...r.view.container.querySelectorAll("[data-issue-key]")].map((row) =>
         row.getAttribute("data-issue-key")
       )
-    ).toEqual(fixture.page_keys[0]!);
+    ).toEqual(r.keys);
     expect(r.ranks).toHaveBeenCalledTimes(1);
   });
 }

@@ -71,10 +71,11 @@ describe("the Issues list's declaration inventory", () => {
       expect(listAddressGrammar.read(listAddressGrammar.write(copyAddress(), address))).toEqual(
         address
       );
-      const page = listPageParameters(address, 100);
+      const page = listPageParameters(address, 1, "r1,2026-09-10T00:00:00.123456Z,CORE-1");
       if (member.parameter !== undefined) expect(page).toContainEqual(member.parameter);
-      expect(page).toContainEqual(["limit", "100"]);
-      expect(page).toContainEqual(["offset", "100"]);
+      expect(page).toContainEqual(["limit", "101"]);
+      expect(page).toContainEqual(["after", "r1,2026-09-10T00:00:00.123456Z,CORE-1"]);
+      expect(page.some(([key]) => key === "offset")).toBe(false);
       const control = [
         controlSet.view,
         ...controlSet.filters,
@@ -94,7 +95,19 @@ test("the bare address asks for all issues in board order, with only one 100-row
   expect(listPageParameters(defaultListAddress, 0)).toEqual([
     ["sort", "rank"],
     ["limit", "100"],
-    ["offset", "0"],
+  ]);
+});
+
+test("a later page reads one row more than a page, after a position, and never an offset", () => {
+  expect(listPageParameters(defaultListAddress, 2, "r9,2026-09-10T00:00:00Z,CORE-9")).toEqual([
+    ["sort", "rank"],
+    ["limit", "101"],
+    ["after", "r9,2026-09-10T00:00:00Z,CORE-9"],
+  ]);
+  // With fewer than two rows held before it, a later page reads from the start.
+  expect(listPageParameters(defaultListAddress, 1)).toEqual([
+    ["sort", "rank"],
+    ["limit", "101"],
   ]);
 });
 
@@ -117,14 +130,17 @@ test("combined filters are all sent, in canonical parameter and value order", ()
     ["sort", "-updated"],
     ["limit", "100"],
   ];
-  expect(listPageParameters(address, 200)).toEqual([...expected, ["offset", "200"]]);
-  expect(issuesListQueryKey(address, 200)).toEqual(["issues-list", expected, 200]);
+  expect(listPageParameters(address, 2, "0,P")).toEqual([
+    ...expected.map(([key, value]): ListParameter => [key, key === "limit" ? "101" : value]),
+    ["after", "0,P"],
+  ]);
+  expect(issuesListQueryKey(address, 2)).toEqual(["issues-list", expected, 2]);
   const reverse = copyAddress();
   for (const [key, value] of [...listAddressGrammar.write(copyAddress(), address)].reverse()) {
     reverse.append(key, value);
   }
-  expect(issuesListQueryKey(listAddressGrammar.read(reverse), 200)).toEqual(
-    issuesListQueryKey(address, 200)
+  expect(issuesListQueryKey(listAddressGrammar.read(reverse), 2)).toEqual(
+    issuesListQueryKey(address, 2)
   );
 });
 
@@ -136,7 +152,6 @@ test("mine and triage fix their controls rather than OR-ing a conflicting filter
     ["assignee", "me"],
     ["sort", "rank"],
     ["limit", "100"],
-    ["offset", "0"],
   ]);
   const triage = listAddressGrammar.read(copyAddress("view=triage&status=done&status=todo"));
   expect(triage.status).toEqual(["triage"]);

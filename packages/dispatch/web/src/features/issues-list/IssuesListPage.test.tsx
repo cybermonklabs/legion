@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { endWindowScroll } from "../../__tests__/scroll-box";
-import { ApiError, api, type ListIssuesV2Page } from "../../api/client";
+import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { sessionClaim } from "../issue-page/issue-fixtures";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuesListPage } from "./IssuesListPage";
@@ -72,21 +72,25 @@ function issues(count: number, from = 0): ListIssue[] {
   return Array.from({ length: count }, (_, index) => issue(from + index + 1));
 }
 
-/** One page of the listing, of the list of `total` rows, at `offset`. */
-function page(items: ListIssue[], offset: number, total: number): ListIssuesV2Page {
-  return { items, limit: 100, offset, total, visible_projects: ["CORE"] };
+/** One answer of the listing, of the list of `total` rows. Every answer of a position read has
+ *  offset 0; a later page's first row is the last row of the page before it. */
+function page(items: ListIssue[], total: number, limit = 100): ListIssuesV2Page {
+  return { items, limit, offset: 0, total, visible_projects: ["CORE"] };
 }
 
 /** Draws `/issues` with each read of the list answered by `answer`, the box laid out 600 px tall
  *  and each of its lines `LINE_PX`, as a window would lay them (happy-dom lays nothing out).
- *  Answers the offsets the page read, in order, and the registry's read, which it must not make. */
-function drawList(answer: (offset: number) => Promise<ListIssuesV2Page>) {
+ *  Answers the places in the chain the page read, in order - 0 for a read with no position,
+ *  else the page after the one whose next-to-last row `CORE-<n>` the position names, n + 1 a
+ *  multiple of 100 - and the registry's read, which it must not make. */
+function drawList(answer: (place: number) => Promise<ListIssuesV2Page>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const offsets: number[] = [];
-  const list = spyOn(api, "listIssuesV2").mockImplementation(async (query) => {
-    const offset = query.offset ?? 0;
-    offsets.push(offset);
-    return answer(offset);
+  const places: number[] = [];
+  const list = spyOn(api, "listIssuesV2").mockImplementation(async (sent) => {
+    const { after } = sent as ListIssuesV2Query;
+    const place = after === undefined ? 0 : (Number(after.split("-").at(-1)) + 1) / 100;
+    places.push(place);
+    return answer(place);
   });
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   // Rank reads are schema-valid setup here, not evidence of server rank behavior.
@@ -141,7 +145,7 @@ function drawList(answer: (offset: number) => Promise<ListIssuesV2Page>) {
       else Reflect.deleteProperty(HTMLElement.prototype, name);
     }
   });
-  return { agents, client, offsets };
+  return { agents, client, places };
 }
 
 /** The rows the list draws now, by key. */
@@ -166,13 +170,13 @@ test("the list shows its loading state while its first page is out, then its row
   expect(screen.getByRole("heading", { level: 1, name: "Issues" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
   expect(drawnKeys()).toEqual([]);
-  await act(async () => answer.resolve(page(issues(3), 0, 3)));
+  await act(async () => answer.resolve(page(issues(3), 3)));
   await waitFor(() => expect(drawnKeys()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.queryByRole("status", { name: "Loading issues" })).not.toBeInTheDocument();
 });
 
 test("a view with no rows says so and draws no row", async () => {
-  drawList(async () => page([], 0, 0));
+  drawList(async () => page([], 0));
   expect(await screen.findByText("No issues in this view.")).toBeInTheDocument();
   expect(screen.getByRole("table", { name: "Issues table" })).toBeInTheDocument();
   expect(drawnKeys()).toEqual([]);
@@ -181,9 +185,9 @@ test("a view with no rows says so and draws no row", async () => {
 
 test("a first page that fails shows the error with its retry, and the retry shows the rows", async () => {
   let failing = true;
-  const { offsets } = drawList(async (offset) => {
+  const { places } = drawList(async () => {
     if (failing) throw new ApiError(500, { error: "the list read failed" });
-    return page(issues(2), offset, 2);
+    return page(issues(2), 2);
   });
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("Could not load issues.");
@@ -194,7 +198,7 @@ test("a first page that fails shows the error with its retry, and the retry show
     .click(within(alert).getByRole("button", { name: "Retry loading issues" }));
   await waitFor(() => expect(drawnKeys()).toEqual(["CORE-1", "CORE-2"]));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(offsets).toEqual([0, 0]);
+  expect(places).toEqual([0, 0]);
 });
 
 test("a row shows its status, key, title, labels, project, priority, holder and age, and no other column", async () => {
@@ -208,7 +212,7 @@ test("a row shows its status, key, title, labels, project, priority, holder and 
     resolved_priority: 1,
     status: "in_progress",
   });
-  const { agents, client } = drawList(async () => page([claimed, issue(2)], 0, 2));
+  const { agents, client } = drawList(async () => page([claimed, issue(2)], 2));
   const table = await screen.findByRole("table", { name: "Issues table" });
   await waitFor(() => expect(drawnKeys()).toEqual(["CORE-1", "CORE-2"]));
   const columns = [...table.querySelectorAll("thead th[data-column]")].map((header) =>
@@ -271,7 +275,7 @@ test("a row shows its status, key, title, labels, project, priority, holder and 
 });
 
 test("only the first row's title text carries the list's Element Timing", async () => {
-  drawList(async () => page(issues(3), 0, 3));
+  drawList(async () => page(issues(3), 3));
   await waitFor(() => expect(drawnKeys()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   const timed = [...document.querySelectorAll("[elementtiming]")];
   expect(timed.map((element) => element.getAttribute("elementtiming"))).toEqual([
@@ -283,8 +287,9 @@ test("only the first row's title text carries the list's Element Timing", async 
 });
 
 test("nearing the end of the rows held reads the next page once, and nothing once the last page is in", async () => {
-  const { offsets } = drawList(async (offset) =>
-    offset === 0 ? page(issues(100), 0, 150) : page(issues(50, 100), 100, 150)
+  // The second page starts with the first page's last row, CORE-100, and reads 101 rows.
+  const { places } = drawList(async (place) =>
+    place === 0 ? page(issues(100), 150) : page(issues(51, 99), 150, 101)
   );
   const table = await screen.findByRole("table", { name: "Issues table" });
   await waitFor(() => expect(drawnKeys()[0]).toBe("CORE-1"));
@@ -292,23 +297,23 @@ test("nearing the end of the rows held reads the next page once, and nothing onc
   // Rows 40 to 49 in view: 50 held rows below them, more than 20.
   scrollBoxTo(box, 40 * LINE_PX);
   await endWindowScroll();
-  expect(offsets).toEqual([0]);
+  expect(places).toEqual([0]);
   // Rows 80 to 89 in view: within 20 of the last row held.
   scrollBoxTo(box, 80 * LINE_PX);
   await endWindowScroll();
-  await waitFor(() => expect(offsets).toEqual([0, 100]));
+  await waitFor(() => expect(places).toEqual([0, 1]));
   await waitFor(() => expect(table).toHaveAttribute("aria-rowcount", String(1 + 150)));
   // The last of the 150 rows in view, with no page after it.
   scrollBoxTo(box, 140 * LINE_PX);
   await endWindowScroll();
-  expect(offsets).toEqual([0, 100]);
+  expect(places).toEqual([0, 1]);
 });
 
 test("nearing the end of a list whose first page holds its every row reads nothing more", async () => {
-  const { offsets } = drawList(async () => page(issues(100), 0, 100));
+  const { places } = drawList(async () => page(issues(100), 100));
   const table = await screen.findByRole("table", { name: "Issues table" });
   await waitFor(() => expect(table).toHaveAttribute("aria-rowcount", String(1 + 100)));
   scrollBoxTo(screen.getByTestId("issues-table-scroll"), 86 * LINE_PX);
   await endWindowScroll();
-  expect(offsets).toEqual([0]);
+  expect(places).toEqual([0]);
 });

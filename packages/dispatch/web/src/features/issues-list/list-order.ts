@@ -81,7 +81,8 @@ export function compareListGroups(
 }
 
 /** The server groups first, then applies the selected total order. This is for event placement
- *  only: the page never sorts the rows the server answered. */
+ *  and for the check of a refreshed chain of pages (`list-pages.ts`): the page never sorts the
+ *  rows the server answered. */
 export function compareListIssues(
   left: ListPosition,
   right: ListPosition,
@@ -110,6 +111,43 @@ export function compareListIssues(
     compareTimestamps(left.created_at, right.created_at) ||
     compareListBytes(left.key, right.key)
   );
+}
+
+/** A row's complete position in the list's order, as `GET /api/v2/issues` reads its `after`:
+ *  the group's value, then the sort's fields, the key last, joined by commas with no escaping,
+ *  in the server's field order (`issueListOrdering.sql`). A descending sort names the same
+ *  fields. The project is the key's (`issueProject`, the one rule `compareListGroups` reads it
+ *  by), a priority is `0` to `3` or `none`, and each time is the answer's own text, never
+ *  passed through a `Date`, which would drop its microseconds. */
+export function listPosition(row: ListPosition, address: Pick<ListAddress, "group" | "sort">) {
+  const priority = row.resolved_priority === null ? "none" : String(row.resolved_priority);
+  const fields: string[] = [];
+  switch (address.group) {
+    case "project":
+      fields.push(issueProject(row.key));
+      break;
+    case "status":
+      fields.push(row.status);
+      break;
+    case "priority":
+      fields.push(priority);
+      break;
+  }
+  switch (address.sort) {
+    case "rank":
+      fields.push(row.rank, row.created_at, row.key);
+      break;
+    case "priority":
+      fields.push(priority, row.rank, row.created_at, row.key);
+      break;
+    case "-updated":
+      fields.push(row.updated_at, row.key);
+      break;
+    case "-created":
+      fields.push(row.created_at, row.key);
+      break;
+  }
+  return fields.join(",");
 }
 
 // strings.TrimSpace's Unicode White_Space set. JS trim differs at U+0085 and U+FEFF.

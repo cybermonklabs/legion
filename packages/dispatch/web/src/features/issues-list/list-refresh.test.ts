@@ -1,80 +1,109 @@
-import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { refreshQueries } from "../../api/query-refresh";
+import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
-import { issuesListQueryKey } from "./list-declaration";
+import {
+  defaultListAddress,
+  ISSUE_LIST_PAGE_SIZE,
+  issuesListQueryKey,
+  type ListAddress,
+} from "./list-declaration";
+import { compareListIssues, type ListIssue, type ListPosition, listPosition } from "./list-order";
+import { type ListPage, type ListWave, useIssueListPages, watchListWaves } from "./list-pages";
 import { issuesListRefreshTargets } from "./list-refresh";
 import { type ListRefreshCapture, readListCapture } from "./list-test-capture";
 
+afterEach(() => {
+  jest.restoreAllMocks();
+  focusManager.setFocused(undefined);
+});
+
+/** Each case's selected pages, by place in the chain: the capture's own `expectedOffsets` over
+ *  its 100-row pages, page 0 first. */
 const CASES = {
-  E1: [100],
-  E2: [100],
-  E3: [0, 100, 200],
-  E4: [100, 200],
+  E1: [1],
+  E2: [1],
+  E3: [0, 1, 2],
+  E4: [1, 2],
   E5: [],
   E6: [],
   E7: [],
   E8: [0],
-  E9: [100, 200],
-  E10: [0, 100, 200],
-  E11: [0, 100, 200],
-  "E12-rank": [100],
-  "E12-priority": [0, 100],
-  "E13-claimed": [100],
-  "E13-released": [100],
+  E9: [1, 2],
+  E10: [0, 1, 2],
+  E11: [0, 1, 2],
+  "E12-rank": [1],
+  "E12-priority": [0, 1],
+  "E13-claimed": [1],
+  "E13-released": [1],
   E14: [],
   E15: [],
-  E16: [0, 100, 200],
-  E17: [0, 100, 200],
+  E16: [0, 1, 2],
+  E17: [0, 1, 2],
   E18: [],
-  E19: [0, 100, 200],
-  E20: [0, 100, 200],
+  E19: [0, 1, 2],
+  E20: [0, 1, 2],
   E21: [],
-  E22: [0, 100, 200],
+  E22: [0, 1, 2],
   E23: [0],
   E24: [],
-  E25: [0, 100],
-  E29: [0, 100, 200],
+  E25: [0, 1],
+  E29: [0, 1, 2],
   E30: [],
-  E31: [0, 100],
+  E31: [0, 1],
   E32: [],
-  "E33-bob": [0, 100, 200],
+  "E33-bob": [0, 1, 2],
   "E33-carol": [],
-  "E34-0": [0, 100, 200],
+  "E34-0": [0, 1, 2],
   "E34-null": [],
-  "E35-pinned": [0, 100, 200],
+  "E35-pinned": [0, 1, 2],
   "E35-unpinned": [],
-  "E36-0": [0, 100, 200],
+  "E36-0": [0, 1, 2],
   "E36-2": [],
-  E37: [100, 200],
-  E38: [0, 100],
-  "E39-matching": [0, 100, 200],
+  E37: [1, 2],
+  E38: [0, 1],
+  "E39-matching": [0, 1, 2],
   "E39-nonmatching": [],
-  "E40-L": [0, 100, 200],
+  "E40-L": [0, 1, 2],
   "E40-Z": [],
-  E41: [0, 100, 200],
-  "E12-filter": [100],
-  "E12-group": [0, 100],
-  "E17-message": [0, 100, 200],
-  "E17-ask": [0, 100, 200],
-  "updated-claim": [0, 100, 200],
-  "filter-assignee-enter": [100, 200],
-  "filter-assignee-exit": [100, 200],
-  "filter-label-exit": [100, 200],
-  "priority-payload-entry": [100],
-  "priority-payload-exit": [100],
+  E41: [0, 1, 2],
+  "E12-filter": [1],
+  "E12-group": [0, 1],
+  "E17-message": [0, 1, 2],
+  "E17-ask": [0, 1, 2],
+  "updated-claim": [0, 1, 2],
+  "filter-assignee-enter": [1, 2],
+  "filter-assignee-exit": [1, 2],
+  "filter-label-exit": [1, 2],
+  "priority-payload-entry": [1],
+  "priority-payload-exit": [1],
   "priority-null-excluded": [],
   "priority-payload-nonmatching-label": [],
-  "priority-payload-bounded-group": [100],
-  "priority-null-bounded-group": [200],
+  "priority-payload-bounded-group": [1],
+  "priority-null-bounded-group": [2],
   "retained-no-envelope": [],
 } as const;
 
+/** The captured page at `place` as the list holds it under position paging: its own rows, the
+ *  row it overlaps (the last row of the page before it), and offset 0. */
+function heldPage(pages: readonly ListIssuesV2Page[], place: number): ListPage {
+  return {
+    ...pages[place]!,
+    offset: 0,
+    overlap: place === 0 ? null : (pages[place - 1]!.items?.at(-1) ?? null),
+  };
+}
+
 function cachedCase(fixture: ListRefreshCapture) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  for (const page of fixture.pages)
-    client.setQueryData(issuesListQueryKey(fixture.address, page.offset), page);
+  for (const place of fixture.pages.keys()) {
+    client.setQueryData(issuesListQueryKey(fixture.address, place), heldPage(fixture.pages, place));
+  }
   client.setQueryData(
     ["user-state"],
     Object.fromEntries(
@@ -84,15 +113,16 @@ function cachedCase(fixture: ListRefreshCapture) {
   return client;
 }
 
-for (const [id, expectedOffsets] of Object.entries(CASES)) {
-  test(`${id}: only the affected captured offset pages are selected`, async () => {
+for (const [id, expectedPlaces] of Object.entries(CASES)) {
+  test(`${id}: only the affected captured pages are selected, by place`, async () => {
     const capture = await readListCapture();
     const fixture = capture.refresh.find((row) => row.id === id);
     expect(fixture, `missing real refresh capture ${id}`).toBeDefined();
     if (fixture === undefined) throw new Error(`missing real refresh capture ${id}`);
-    expect(fixture.expectedOffsets, `${id}: capture must implement the declared state row`).toEqual(
-      expectedOffsets
-    );
+    expect(
+      fixture.expectedOffsets.map((offset) => offset / ISSUE_LIST_PAGE_SIZE),
+      `${id}: capture must implement the declared state row`
+    ).toEqual([...expectedPlaces]);
     const client = cachedCase(fixture);
     try {
       // E25 derives the older-server reading from a real issue update, never from an invented
@@ -114,7 +144,7 @@ for (const [id, expectedOffsets] of Object.entries(CASES)) {
         )
         .map((query) => query.queryKey[2])
         .sort((a, b) => Number(a) - Number(b));
-      expect<readonly unknown[]>(selected, fixture.command).toEqual(expectedOffsets);
+      expect<readonly unknown[]>(selected, fixture.command).toEqual(expectedPlaces);
       expect(targets.every((target) => target.queryKey[0] !== "issues")).toBe(true);
       if (fixture.retained) {
         expect(event).toEqual(capture.retained.event);
@@ -279,7 +309,7 @@ for (const [id, expectedOffsets] of Object.entries(CASES)) {
       if (id === "E38") {
         expect(fixture.address.priority).toEqual([]);
         if (event.type === "issue.updated") expect(event.payload.resolved_priority).toBe(0);
-        expect(selected).toEqual([0, 100]);
+        expect(selected).toEqual([0, 1]);
         expect(fixture.pages[1]?.items?.some((row) => row.key === event.issue_key)).toBe(true);
         expect(fixture.after[0]?.items?.some((row) => row.key === event.issue_key)).toBe(true);
         expect(fixture.pages[2]?.items?.map((row) => row.key)).toEqual(
@@ -298,8 +328,8 @@ for (const [id, expectedOffsets] of Object.entries(CASES)) {
       }
       // Replacing only the selected pages must reconstruct BOTH loaded pages in v14 step 6,
       // including their boundaries. A first-page-only implementation fails this comparison.
-      const reconstructed = fixture.pages.map((page) =>
-        selected.includes(page.offset)
+      const reconstructed = fixture.pages.map((page, place) =>
+        selected.includes(place)
           ? fixture.after.find((after) => after.offset === page.offset)!
           : page
       );
@@ -370,7 +400,7 @@ test("E19 under a project filter: a pin outside the filtered project reads no pa
     }
   };
   expect(selected(other!)).toEqual([]);
-  expect(selected(pinnedProject)).toEqual([0, 100, 200]);
+  expect(selected(pinnedProject)).toEqual([0, 1, 2]);
 });
 
 test("inactive cached views are marked stale, not fetched; a project access change reaches every cached page", async () => {
@@ -379,11 +409,11 @@ test("inactive cached views are marked stale, not fetched; a project access chan
   const client = cachedCase(fixture);
   let reads = 0;
   try {
-    for (const page of fixture.pages)
-      client.setQueryDefaults(issuesListQueryKey(fixture.address, page.offset), {
+    for (const place of fixture.pages.keys())
+      client.setQueryDefaults(issuesListQueryKey(fixture.address, place), {
         queryFn: async () => {
           reads += 1;
-          return page;
+          return heldPage(fixture.pages, place);
         },
       });
     refreshQueries(client, issuesListRefreshTargets(fixture.event, fixture.login));
@@ -405,15 +435,12 @@ test("an issue event's routing keeps its original page boundaries as selected re
   const client = cachedCase(fixture);
   try {
     const target = issuesListRefreshTargets(fixture.event, fixture.login)[0]!;
-    for (const page of fixture.pages) {
+    for (const place of fixture.pages.keys()) {
       const query = client
         .getQueryCache()
-        .find({ queryKey: issuesListQueryKey(fixture.address, page.offset), exact: true })!;
+        .find({ queryKey: issuesListQueryKey(fixture.address, place), exact: true })!;
       expect(target.when?.(query.state.data, query, client)).toBe(true);
-      client.setQueryData(
-        query.queryKey,
-        fixture.after.find((after) => after.offset === page.offset)
-      );
+      client.setQueryData(query.queryKey, heldPage(fixture.after, place));
     }
   } finally {
     client.clear();
@@ -434,9 +461,9 @@ test("E22/E26: an in-flight page uses the visibility of its arriving answer", as
       exact: true,
     })!;
     expect(target.when?.(first.state.data, first, client)).toBe(false);
-    const answer = access.pages.find((page) => page.offset === 100)!;
+    const answer = heldPage(access.pages, 1);
     expect(answer.items?.some((row) => row.key === title.event.issue_key)).toBe(true);
-    const key = issuesListQueryKey(access.address, 100);
+    const key = issuesListQueryKey(access.address, 1);
     client.setQueryData(key, answer);
     const arrived = client.getQueryCache().find({ queryKey: key, exact: true })!;
     expect(target.when?.(answer, arrived, client)).toBe(true);
@@ -469,4 +496,561 @@ test("E39–E41 share one real unlink response without editing captured events",
     );
   }
   for (const fixture of comments) expect(fixture.event).toEqual(comments[0]!.event);
+});
+
+// The refresh's properties (plan v61, "The properties of the refresh, and their test"): the list's
+// own pages (`useIssueListPages`), the app's event targets (`eventRefreshTargets`) and the shared
+// scheduler (`refreshQueries`), driven against an in-memory server of the list's order.
+
+const PAGE = ISSUE_LIST_PAGE_SIZE;
+/** The pages the model's list holds. */
+const HELD_PAGES = 3;
+/** P4's bound: once the last event has come and every held answer is delivered, the list's waves
+ *  end within this many - the wave already out, one for each held page a failed wave finds stale,
+ *  the wave that shows, and one for the checks that waited on answers out when the event came. */
+const P4_WAVES = HELD_PAGES + 3;
+/** The seeds of the model's pseudo-random sequences, each the same draws on every run. */
+const MODEL_SEEDS = [11, 23, 37, 41, 59, 67] as const;
+const MODEL_STEPS = 8;
+const MODEL_ADDRESS: ListAddress = { ...defaultListAddress, status: ["todo"] };
+const MODEL_LOGIN = "bob";
+
+type ModelChange = "enter" | "enterByStatus" | "exit" | "moveInside" | "moveAcross" | "retitle";
+const MODEL_CHANGES: readonly ModelChange[] = [
+  "enter",
+  "enterByStatus",
+  "exit",
+  "moveInside",
+  "moveAcross",
+  "retitle",
+];
+
+/** mulberry32: a seeded generator of draws in [0, 1). */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = state;
+    mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A rank of one width, so that the text order of two ranks is their numeric order. */
+function rankText(value: number): string {
+  return String(value).padStart(12, "0");
+}
+
+/** One issue of the model's project `M`, created in the order of its number. */
+function modelRow(number: number, rank: number, status: ListIssue["status"]): ListIssue {
+  const created = `2026-09-10T00:00:00.${String(number).padStart(6, "0")}Z`;
+  return {
+    key: `M-${number}`,
+    advances: [],
+    advances_revision: 0,
+    title: `Model issue ${number}`,
+    status,
+    priority: null,
+    resolved_priority: null,
+    priority_from: null,
+    rank: rankText(rank),
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    due_date: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    last_seq: 1,
+    open_asks: 0,
+    progress: { tasks: null, children: null },
+    primary_artifact_id: "spec",
+    created_by: { kind: "user", id: "alice" },
+    created_at: created,
+    updated_at: created,
+    closed_at: null,
+  };
+}
+
+/** The model: a server of `HELD_PAGES` pages of todo issues and 40 in the backlog, the list's own
+ *  pages over it, every wave the list runs (`watchListWaves`), and reads the test holds. */
+async function modelRig() {
+  const capture = await readListCapture();
+  const template = capture.refresh.find((row) => row.id === "E1")!.event;
+  if (template.type !== "issue.updated") throw new Error("E1 must be a captured issue update");
+  jest.useFakeTimers();
+  focusManager.setFocused(true);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+  });
+  trackQueryFetches(client);
+  const held = HELD_PAGES * PAGE;
+  const rows = new Map<string, ListIssue>();
+  for (let number = 1; number <= held + 40; number += 1) {
+    rows.set(`M-${number}`, modelRow(number, number * 1_000, number <= held ? "todo" : "backlog"));
+  }
+  let numbers = held + 40;
+  let clock = 0;
+  let events = 0;
+  const members = () =>
+    [...rows.values()]
+      .filter((row) => row.status === "todo")
+      .sort((left, right) => compareListIssues(left, right, MODEL_ADDRESS));
+  /** `GET /api/v2/issues` over the model: the rows after `after`, at most `limit`, offset 0. */
+  const answer = (query: ListIssuesV2Query): ListIssuesV2Page => {
+    const ordered = members();
+    let from = 0;
+    if (query.after !== undefined) {
+      const [rank, created, key] = query.after.split(",") as [string, string, string];
+      const position: ListPosition = {
+        key,
+        rank,
+        created_at: created,
+        updated_at: created,
+        status: "todo",
+        resolved_priority: null,
+      };
+      from = ordered.findIndex((row) => compareListIssues(row, position, MODEL_ADDRESS) > 0);
+      if (from === -1) from = ordered.length;
+    }
+    const limit = query.limit ?? PAGE;
+    return {
+      items: ordered.slice(from, from + limit),
+      limit,
+      offset: 0,
+      total: ordered.length,
+      visible_projects: ["M"],
+    };
+  };
+  // A held read composes its answer when it is sent, or, `late`, when the test delivers it.
+  const holds: (() => void)[] = [];
+  let holding = 0;
+  let late = false;
+  spyOn(api, "listIssuesV2").mockImplementation(async (sent) => {
+    const query = sent as ListIssuesV2Query;
+    if (holding === 0) return answer(query);
+    holding -= 1;
+    const delivered = Promise.withResolvers<ListIssuesV2Page>();
+    const early = late ? undefined : answer(query);
+    holds.push(() => delivered.resolve(early ?? answer(query)));
+    return delivered.promise;
+  });
+  const waves: ListWave[] = [];
+  const unwatch = watchListWaves(client, (wave) => waves.push(wave));
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const hook = renderHook(() => useIssueListPages(MODEL_ADDRESS), { wrapper });
+
+  /** P2: the list shown holds no key twice, and each row sorts after the row before it. */
+  const expectShownInOrder = () => {
+    const shown = hook.result.current.items;
+    expect(new Set(shown.map((row) => row.key)).size, "P2: a key shown twice").toBe(shown.length);
+    const inverted = shown.findIndex(
+      (row, at) => at > 0 && compareListIssues(shown[at - 1]!, row, MODEL_ADDRESS) >= 0
+    );
+    expect(inverted, "P2: a row shown before one it sorts after").toBe(-1);
+  };
+  /** Moves the clock on a second at a time until no wave has run and no read is out for two
+   *  seconds, checking P2 after each. */
+  const settle = async () => {
+    let calm = 0;
+    for (let turn = 0; turn < 40 && calm < 2; turn += 1) {
+      const before = waves.length;
+      await tick(1_100);
+      expectShownInOrder();
+      calm = waves.length === before && client.isFetching() === 0 ? calm + 1 : 0;
+    }
+    expect(calm, "the list's waves end").toBe(2);
+  };
+  /** P1: the held pages equal a fresh read of the same pages: their rows and overlap rows. */
+  const expectFresh = () => {
+    let before: ListIssue[] = [];
+    for (let place = 0; place < HELD_PAGES; place += 1) {
+      const next = before.at(-2);
+      const fresh = answer({
+        limit: place === 0 ? PAGE : PAGE + 1,
+        ...(place > 0 && next !== undefined ? { after: listPosition(next, MODEL_ADDRESS) } : {}),
+      });
+      const items = fresh.items ?? [];
+      const own = place === 0 ? items : items.slice(1);
+      const page = client.getQueryData<ListPage>(issuesListQueryKey(MODEL_ADDRESS, place));
+      expect(page?.items, `P1: page ${place}'s rows`).toEqual(own);
+      expect(page?.overlap ?? null, `P1: page ${place}'s overlap row`).toEqual(
+        place === 0 ? null : (items[0] ?? null)
+      );
+      before = [...before, ...own];
+    }
+  };
+  /** The pages the refresh table selects for `event` now: what an event can change (R3). */
+  const marks = (event: DispatchEvent): ReadonlySet<number> => {
+    const places = new Set<number>();
+    for (const target of issuesListRefreshTargets(event, MODEL_LOGIN)) {
+      for (const query of client.getQueryCache().findAll({ queryKey: target.queryKey })) {
+        if (target.when === undefined || target.when(query.state.data, query, client)) {
+          places.add(query.queryKey[2] as number);
+        }
+      }
+    }
+    return places;
+  };
+  const deliver = (event: DispatchEvent) => {
+    act(() => refreshQueries(client, eventRefreshTargets(event, MODEL_LOGIN)));
+  };
+  /** Delivers `event` with no read held and the server quiet, and checks P3 on its reads: each
+   *  wave shows what it read, no page is read twice, and only pages the event can change are
+   *  read. Answers the pages read. */
+  const immediately = async (event: DispatchEvent): Promise<number[]> => {
+    const marked = marks(event);
+    const since = waves.length;
+    deliver(event);
+    await settle();
+    const window = waves.slice(since);
+    expect(
+      window.map(({ ended }) => ended),
+      "a wave over a quiet server shows what it read"
+    ).toEqual(window.map(() => "shown"));
+    const reads = window.flatMap((wave) => wave.read);
+    expect(new Set(reads).size, "P3: a page read twice for one event").toBe(reads.length);
+    expect(
+      reads.filter((place) => !marked.has(place)),
+      "P3: a read of a page the event cannot change"
+    ).toEqual([]);
+    return reads;
+  };
+  const stamp = () => {
+    clock += 1;
+    return `2026-09-11T00:00:00.${String(clock).padStart(6, "0")}Z`;
+  };
+  /** The server's write of `row`, and the event Dispatch sends for it. */
+  const write = (
+    type: "issue.created" | "issue.updated",
+    row: ListIssue,
+    changed?: readonly string[]
+  ): DispatchEvent => {
+    rows.set(row.key, row);
+    events += 1;
+    return {
+      ...template,
+      id: events,
+      seq: events,
+      type,
+      issue_key: row.key,
+      project: "M",
+      notify: true,
+      created_at: row.updated_at,
+      payload: {
+        ...template.payload,
+        key: row.key,
+        number: Number(row.key.slice(2)),
+        project: "M",
+        title: row.title,
+        status: row.status,
+        rank: row.rank,
+        labels: row.labels ?? [],
+        assignee: row.assignee,
+        priority: row.priority,
+        resolved_priority: row.resolved_priority,
+        priority_from: row.priority_from,
+        parent: row.parent,
+        ancestors: [],
+        claim: row.claim,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        closed_at: row.closed_at,
+        changed: changed === undefined ? undefined : [...changed],
+      },
+      issue_list: {
+        status: row.status,
+        labels: row.labels ?? [],
+        assignee: row.assignee,
+        resolved_priority: row.resolved_priority,
+        parent: row.parent,
+        ancestors: [],
+      },
+    } as DispatchEvent;
+  };
+  const changed = (row: ListIssue, fields: Partial<ListIssue>): ListIssue => ({
+    ...row,
+    ...fields,
+    updated_at: stamp(),
+    last_seq: row.last_seq + 1,
+  });
+  /** The rank that places a row at `index` of `others`, the list without that row. */
+  const rankAt = (others: readonly ListIssue[], index: number) => {
+    const before = index > 0 ? Number(others[index - 1]!.rank) : 0;
+    const after = index < others.length ? Number(others[index]!.rank) : before + 2_000;
+    return rankText(Math.floor((before + after) / 2));
+  };
+  const nextNumber = () => {
+    numbers += 1;
+    return numbers;
+  };
+  const pick = (draw: () => number, count: number) => Math.floor(draw() * count);
+  /** One write of `kind` the seeded draws choose, and its event. */
+  const change = (kind: ModelChange, draw: () => number): DispatchEvent => {
+    const list = members();
+    const reach = Math.min(list.length, held);
+    switch (kind) {
+      case "enter": {
+        const row = modelRow(nextNumber(), 0, "todo");
+        return write("issue.created", { ...row, rank: rankAt(list, pick(draw, list.length + 1)) });
+      }
+      case "enterByStatus": {
+        const waiting = [...rows.values()].filter((row) => row.status === "backlog");
+        if (waiting.length === 0) return change("enter", draw);
+        const row = waiting[pick(draw, waiting.length)]!;
+        return write("issue.updated", changed(row, { status: "todo" }), ["status"]);
+      }
+      case "exit": {
+        const row = list[pick(draw, reach)]!;
+        return write("issue.updated", changed(row, { status: "done" }), ["status"]);
+      }
+      case "moveInside":
+      case "moveAcross": {
+        const from = pick(draw, reach);
+        const page = Math.floor(from / PAGE);
+        const others = list.filter((_row, at) => at !== from);
+        const target =
+          kind === "moveInside" ? page : (page + 1 + pick(draw, HELD_PAGES - 1)) % HELD_PAGES;
+        const low = target * PAGE;
+        const to = low + pick(draw, Math.max(1, Math.min(others.length, low + PAGE) - low));
+        return write("issue.updated", changed(list[from]!, { rank: rankAt(others, to) }), ["rank"]);
+      }
+      case "retitle": {
+        const row = list[pick(draw, reach)]!;
+        return write("issue.updated", changed(row, { title: `${row.title}'` }), ["title"]);
+      }
+    }
+  };
+  const hold = (count: number, composedLate: boolean) => {
+    holding = count;
+    late = composedLate;
+  };
+  /** Delivers every held answer, oldest first, checking P2 after each. */
+  const releaseAll = async () => {
+    holding = 0;
+    while (holds.length > 0) {
+      holds.shift()!();
+      await tick(0);
+      expectShownInOrder();
+    }
+  };
+  const finish = () => {
+    unwatch();
+    act(cleanup);
+    client.clear();
+    realClock();
+  };
+  try {
+    await tick(0);
+    for (let place = 1; place < HELD_PAGES; place += 1) {
+      await settle();
+      act(() => hook.result.current.loadNext());
+    }
+    await settle();
+    expect(hook.result.current.pages).toHaveLength(HELD_PAGES);
+    expectFresh();
+  } catch (error) {
+    finish();
+    throw error;
+  }
+  return {
+    change,
+    changed,
+    deliver,
+    expectFresh,
+    expectShownInOrder,
+    finish,
+    hold,
+    holdsOut: () => holds.length,
+    hook,
+    immediately,
+    members,
+    nextNumber,
+    rankAt,
+    releaseAll,
+    settle,
+    waves,
+    write,
+  };
+}
+
+for (const seed of MODEL_SEEDS) {
+  test(`P1-P4 hold over seed ${seed}'s entries, exits, moves and new titles, answered before and after their events`, async () => {
+    const rig = await modelRig();
+    try {
+      const draw = seeded(seed);
+      const kind = () => MODEL_CHANGES[Math.floor(draw() * MODEL_CHANGES.length)]!;
+      for (let step = 0; step < MODEL_STEPS; step += 1) {
+        if (draw() < 0.5) {
+          // One write with nothing held: P3 on its reads.
+          await rig.immediately(rig.change(kind(), draw));
+        } else {
+          // A write whose reads the test holds, then a second write while they are out, its
+          // event delivered before or after the held answers, each composed before the second
+          // write or after it.
+          const first = rig.change(kind(), draw);
+          rig.hold(1 + Math.floor(draw() * 2), draw() < 0.5);
+          rig.deliver(first);
+          await tick(0);
+          rig.expectShownInOrder();
+          const second = rig.change(kind(), draw);
+          let since: number;
+          if (draw() < 0.5) {
+            since = rig.waves.length;
+            rig.deliver(second);
+            await tick(0);
+            rig.expectShownInOrder();
+            await rig.releaseAll();
+          } else {
+            await rig.releaseAll();
+            since = rig.waves.length;
+            rig.deliver(second);
+          }
+          await rig.settle();
+          expect(
+            rig.waves.length - since,
+            `P4: waves after seed ${seed}'s last event of step ${step}`
+          ).toBeLessThanOrEqual(P4_WAVES);
+        }
+        rig.expectFresh();
+      }
+    } finally {
+      rig.finish();
+    }
+  });
+}
+
+test("an issue entering before the first row of three held pages reads each of them once", async () => {
+  const rig = await modelRig();
+  try {
+    const row = { ...modelRow(rig.nextNumber(), 0, "todo"), rank: rig.rankAt(rig.members(), 0) };
+    const reads = await rig.immediately(rig.write("issue.created", row));
+    expect([...reads].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+    rig.expectFresh();
+    expect(rig.hook.result.current.items[0]?.key).toBe(row.key);
+  } finally {
+    rig.finish();
+  }
+});
+
+test("c moving before b across the pages [a,b] [c,d] reads those two pages once each", async () => {
+  const rig = await modelRig();
+  try {
+    const list = rig.members();
+    const [a, b, c, d] = [list[PAGE - 2]!, list[PAGE - 1]!, list[PAGE]!, list[PAGE + 1]!];
+    const others = list.filter((row) => row.key !== c.key);
+    const reads = await rig.immediately(
+      rig.write("issue.updated", rig.changed(c, { rank: rig.rankAt(others, PAGE - 1) }), ["rank"])
+    );
+    expect([...reads].sort((x, y) => x - y)).toEqual([0, 1]);
+    rig.expectFresh();
+    const shown = rig.hook.result.current.items.map((row) => row.key);
+    expect(shown.slice(PAGE - 2, PAGE + 2)).toEqual([a.key, c.key, b.key, d.key]);
+    expect(rig.hook.result.current.pages[1]?.overlap?.key).toBe(c.key);
+  } finally {
+    rig.finish();
+  }
+});
+
+/** The two moves of page 0's boundary rows while a read of page 1 is out: the row each moves,
+ *  and the place among the other rows it moves to. */
+const BOUNDARY_MOVES = [
+  ["the last row of page 0 moves inside page 0", PAGE - 1, 10],
+  ["the next-to-last row of page 0 moves past its last row", PAGE - 2, PAGE - 1],
+] as const;
+
+for (const [name, moved, to] of BOUNDARY_MOVES) {
+  for (const answered of ["before", "after"] as const) {
+    for (const composed of ["before", "after"] as const) {
+      test(`a held read of page 1 while ${name}: answered ${answered} the move's event, composed ${composed} the move`, async () => {
+        const rig = await modelRig();
+        try {
+          const list = rig.members();
+          // A new title on page 1 reads page 1 alone, and the test holds that read.
+          const retitled = list[PAGE + 50]!;
+          rig.hold(1, composed === "after");
+          rig.deliver(
+            rig.write("issue.updated", rig.changed(retitled, { title: "page 1's new title" }), [
+              "title",
+            ])
+          );
+          await tick(0);
+          expect(rig.holdsOut(), "page 1's read is out").toBe(1);
+          const row = list[moved]!;
+          const others = list.filter((other) => other.key !== row.key);
+          const move = rig.write(
+            "issue.updated",
+            rig.changed(row, { rank: rig.rankAt(others, to) }),
+            ["rank"]
+          );
+          let since: number;
+          if (answered === "before") {
+            await rig.releaseAll();
+            since = rig.waves.length;
+            rig.deliver(move);
+          } else {
+            since = rig.waves.length;
+            rig.deliver(move);
+            await tick(0);
+            rig.expectShownInOrder();
+            await rig.releaseAll();
+          }
+          await rig.settle();
+          expect(rig.waves.length - since, "P4").toBeLessThanOrEqual(P4_WAVES);
+          if (composed === "after") {
+            // The answer read after the move starts past page 0's new boundary: the wave that
+            // read it shows nothing, and the next reads page 0 again.
+            expect(rig.waves.some(({ ended }) => ended === "moved")).toBe(true);
+          }
+          rig.expectFresh();
+        } finally {
+          rig.finish();
+        }
+      });
+    }
+  }
+}
+
+test("E1: with no read out, a new title of a held page's last row reads only that page", async () => {
+  const rig = await modelRig();
+  try {
+    const last = rig.members()[2 * PAGE - 1]!;
+    const reads = await rig.immediately(
+      rig.write("issue.updated", rig.changed(last, { title: "E1: a new title" }), ["title"])
+    );
+    expect(reads).toEqual([1]);
+    rig.expectFresh();
+    // The page after it was kept, its overlap row the retitled row.
+    expect(rig.hook.result.current.pages[2]?.overlap?.title).toBe("E1: a new title");
+  } finally {
+    rig.finish();
+  }
+});
+
+test("E2: with no read out, a move inside its own page of a held page's last row reads only that page", async () => {
+  const rig = await modelRig();
+  try {
+    const list = rig.members();
+    const last = list[2 * PAGE - 1]!;
+    const others = list.filter((row) => row.key !== last.key);
+    const reads = await rig.immediately(
+      rig.write("issue.updated", rig.changed(last, { rank: rig.rankAt(others, PAGE + 50) }), [
+        "rank",
+      ])
+    );
+    expect(reads).toEqual([1]);
+    rig.expectFresh();
+    // The page after it was kept, its overlap row page 1's new last row.
+    expect(rig.hook.result.current.pages[2]?.overlap?.key).toBe(list[2 * PAGE - 2]!.key);
+  } finally {
+    rig.finish();
+  }
 });

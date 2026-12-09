@@ -9,7 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { issue } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api, type ListIssuesV2Page } from "../../api/client";
+import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { projectIssuesQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Issue } from "../../api/types";
@@ -21,8 +21,8 @@ import rankFixture from "./fixtures/list-rank.json";
 import { IssuesListPage } from "./IssuesListPage";
 import { defaultListAddress, issuesListQueryKey, type ListAddress } from "./list-declaration";
 import { ListMoveRows, type ListMoves, useListMoves } from "./list-moves";
-import type { ListIssue } from "./list-order";
-import { issueListPageQuery } from "./list-pages";
+import { compareListIssues, type ListIssue, listPosition } from "./list-order";
+import { issueListPageQuery, type ListPage } from "./list-pages";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -46,8 +46,29 @@ function rows(count = 200): ListIssue[] {
   }));
 }
 
-function page(items: ListIssue[], offset: number, total = 300): ListIssuesV2Page {
-  return { items, offset, limit: 100, total, visible_projects: ["A", "B"] };
+function page(items: ListIssue[], total = 300): ListIssuesV2Page {
+  return { items, offset: 0, limit: 100, total, visible_projects: ["A", "B"] };
+}
+
+/** A page as the list holds it: its own rows after `overlap`, the last row of the page before. */
+function heldPage(items: ListIssue[], overlap: ListIssue | null, total = 300): ListPage {
+  return { ...page(items, total), overlap };
+}
+
+/** The rows as Dispatch holds them once a move is written: a row that no longer sorts after the
+ *  row before it takes a rank just after that row's, as the server ranks a moved issue between
+ *  its new neighbours. */
+function ranked(rows: readonly ListIssue[], address: ListAddress): ListIssue[] {
+  const held: ListIssue[] = [];
+  for (const row of rows) {
+    const before = held.at(-1);
+    held.push(
+      before !== undefined && compareListIssues(before, row, address) >= 0
+        ? { ...row, rank: `${before.rank}m` }
+        : row
+    );
+  }
+  return held;
 }
 
 /** A headless instance of the real list controls, page queries and project rank writers. Keys
@@ -56,15 +77,24 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
   const address = { ...defaultListAddress, ...overrides };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let server = source;
-  const original = [page(source.slice(0, 100), 0), page(source.slice(100), 100)];
-  for (const answer of original) {
-    client.setQueryData(issuesListQueryKey(address, answer.offset), answer);
+  const original = [
+    heldPage(source.slice(0, 100), null),
+    heldPage(source.slice(100), source[99] ?? null),
+  ];
+  for (const [place, answer] of original.entries()) {
+    client.setQueryData(issuesListQueryKey(address, place), answer);
   }
-  const untouched = page(rows(1), 200);
-  client.setQueryData(issuesListQueryKey(address, 200), untouched);
-  const reads = spyOn(api, "listIssuesV2").mockImplementation(async (query) => {
-    const offset = query.offset ?? 0;
-    return page(server.slice(offset, offset + 100), offset);
+  const untouched = heldPage(rows(1), null);
+  client.setQueryData(issuesListQueryKey(address, 2), untouched);
+  // Each read by position: the server's rows after `after`. The place it reads is the page
+  // after the one whose next-to-last row stands at `after`.
+  const places: number[] = [];
+  const reads = spyOn(api, "listIssuesV2").mockImplementation(async (sent) => {
+    const { after, limit = 100 } = sent as ListIssuesV2Query;
+    const from =
+      after === undefined ? 0 : server.findIndex((row) => listPosition(row, address) === after) + 1;
+    places.push(after === undefined ? 0 : (from + 1) / 100);
+    return { ...page(server.slice(from, from + limit)), limit };
   });
   const gates: ReturnType<typeof Promise.withResolvers<Issue>>[] = [];
   const patch = answerIssuePatches().mockImplementation(() => {
@@ -77,8 +107,8 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
     useKeymapScope("issues");
     const root = useRef<HTMLDivElement>(null);
     const queries = useQueries({
-      queries: [0, 100].map((offset) => ({
-        ...issueListPageQuery(address, offset),
+      queries: [0, 1].map((place) => ({
+        ...issueListPageQuery(address, place),
         staleTime: Infinity,
       })),
     });
@@ -119,9 +149,9 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
     patch.mockRestore();
   });
   const held = () =>
-    [0, 100].flatMap(
-      (offset) =>
-        client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(address, offset))?.items ?? []
+    [0, 1].flatMap(
+      (place) =>
+        client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(address, place))?.items ?? []
     );
   const press = async (index: number, direction = "J") => {
     const key = source[index]!.key;
@@ -142,7 +172,7 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
     const mutation = client
       .getMutationCache()
       .findAll({ mutationKey: ["board-move"], status: "pending" })[0]!;
-    if (refusal === undefined) server = held();
+    if (refusal === undefined) server = ranked(held(), address);
     await act(async () => {
       if (refusal === undefined) gates[index]!.resolve({ ...issue, key: source[0]!.key });
       else gates[index]!.reject(refusal);
@@ -158,6 +188,7 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
     held,
     original,
     patch,
+    places,
     press,
     reads,
     source,
@@ -183,7 +214,7 @@ function drawPage(initialEntry = "/issues") {
     });
   }
   const source = rows(10);
-  const read = spyOn(api, "listIssuesV2").mockResolvedValue(page(source, 0, 10));
+  const read = spyOn(api, "listIssuesV2").mockResolvedValue(page(source, 10));
   const ranks = spyOn(api, "readDeliveryRank").mockResolvedValue(rankFixture.unread);
   const gate = Promise.withResolvers<Issue>();
   const patch = answerIssuePatches().mockImplementation(() => gate.promise);
@@ -271,7 +302,7 @@ test("M5: row 99 crosses into page one's query and both changed pages read again
   const r = rig();
   await r.press(99);
   expect(
-    r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 100))?.items?.[0]?.key
+    r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 1))?.items?.[0]?.key
   ).toBe(r.source[99]!.key);
   expect(
     r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 0))?.items?.[99]?.key
@@ -285,7 +316,7 @@ test("M5: row 99 crosses into page one's query and both changed pages read again
   );
   expect(r.reads).not.toHaveBeenCalled();
   await r.answer();
-  expect(r.reads.mock.calls.map(([query]) => query.offset).sort()).toEqual([0, 100]);
+  expect([...r.places].sort()).toEqual([0, 1]);
 });
 
 test("M6: dropping a1 between b1 and b2 sends the cross-project pair", async () => {
@@ -313,12 +344,12 @@ test("M7: an accepted answer reads only changed pages and shows the server's row
   const r = rig();
   await r.press(5);
   await r.answer();
-  expect(r.reads.mock.calls.map(([query]) => query.offset)).toEqual([0]);
+  expect(r.places).toEqual([0]);
   expect(r.held()[6]?.key).toBe(r.source[5]!.key);
-  expect(r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 100))).toBe(
+  expect(r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 1))).toBe(
     r.original[1]
   );
-  expect(r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 200))).toBe(
+  expect(r.client.getQueryData<ListIssuesV2Page>(issuesListQueryKey(r.address, 2))).toBe(
     r.untouched
   );
 });
@@ -332,7 +363,7 @@ test("M8: RANK_INPUT rolls back, says staleBoardMessage and reads changed pages 
   );
   expect(r.held()).toEqual(r.source);
   expect(screen.getByRole("alert")).toHaveTextContent(staleBoardMessage);
-  expect(r.reads.mock.calls.map(([query]) => query.offset).sort()).toEqual([0, 100]);
+  expect([...r.places].sort()).toEqual([0, 1]);
 });
 
 test("M9: another API refusal or stopped send rolls back and says the exact shared message", async () => {
@@ -380,7 +411,7 @@ test("M11: an event-marked page reads after the answer, never over the placed ro
   expect(r.reads).not.toHaveBeenCalled();
   expect(r.held()[6]?.key).toBe(r.source[5]!.key);
   await r.answer();
-  expect(r.reads.mock.calls.map(([query]) => query.offset)).toEqual([0]);
+  expect(r.places).toEqual([0]);
 });
 
 test("M12: priority sort has no move by key or drag and draws no drag handle", async () => {

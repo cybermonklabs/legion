@@ -156,7 +156,8 @@ export function listHierarchy(
 }
 
 /** The identity of one list, in canonical server-parameter order. View presets occupy their
- *  filter's slot, not an extra OR value. The page bound is part of that identity; offset is not. */
+ *  filter's slot, not an extra OR value. The page bound is part of that identity; a page's place
+ *  and the position it reads from are not. */
 export function listParameters(address: ListAddress): ListParameter[] {
   const effective = { ...address, ...fixedListFilters(address.view) };
   const parameters: ListParameter[] = [];
@@ -190,13 +191,27 @@ export function listParameterValues(parameters: readonly ListParameter[], name: 
   return parameters.flatMap(([key, value]) => (key === name ? [value] : []));
 }
 
-/** GET /api/v2/issues reads one bounded page; the same ordered pairs identify its query. */
-export function listPageParameters(address: ListAddress, offset: number): ListParameter[] {
-  return [...listParameters(address), ["offset", String(offset)]];
+/** GET /api/v2/issues reads one bounded page; the same ordered pairs identify its query. The
+ *  first page (place 0) reads from the start. Each later page reads one row more than a page
+ *  holds, from `after`, the position of the next-to-last row held before it, so its first row
+ *  overlaps the last row held before it (`list-pages.ts`); with fewer than two rows held before
+ *  it, it reads from the start. No page sends an offset. */
+export function listPageParameters(
+  address: ListAddress,
+  place: number,
+  after?: string
+): ListParameter[] {
+  const limit = String(place === 0 ? ISSUE_LIST_PAGE_SIZE : ISSUE_LIST_PAGE_SIZE + 1);
+  const parameters = listParameters(address).map(
+    ([key, value]): ListParameter => (key === "limit" ? [key, limit] : [key, value])
+  );
+  return after === undefined ? parameters : [...parameters, ["after", after]];
 }
 
-export function issuesListQueryKey(address: ListAddress, offset: number) {
-  return ["issues-list", listParameters(address), offset] as const;
+/** One page of one list, by its place in the list's chain of pages: 0 for the first page, 1 for
+ *  the page read after it, and so on. Never the answer's offset, which is 0 for every page. */
+export function issuesListQueryKey(address: ListAddress, place: number) {
+  return ["issues-list", listParameters(address), place] as const;
 }
 
 export function issuesListRankQueryKey(issues: readonly string[]) {

@@ -22,9 +22,34 @@ import {
   listProjectFilter,
 } from "./list-order";
 
+// How many page reads the list has sent, the count at which each page it shows was read
+// (`list-pages.ts`), and the count when the last event came, so that a refresh tells a page read
+// after its event came from one read before it.
+let sentReads = 0;
+let eventMark = 0;
+const readAt = new WeakMap<object, number>();
+
+/** Counts a page read the list sends now, and answers its count (`markListPageRead`). */
+export function countListRead(): number {
+  sentReads += 1;
+  return sentReads;
+}
+
+/** Records that the list shows `page` from the read `count` counted. */
+export function markListPageRead(page: object, count: number): void {
+  readAt.set(page, count);
+}
+
+/** The count of page reads sent when the last event came: a read counted above it was sent
+ *  after every event so far, so it holds what each of them changed. */
+export function listEventMark(): number {
+  return eventMark;
+}
+
 interface PageKey {
   readonly identity: string;
-  readonly offset: number;
+  /** The page's place in the list's chain of pages (`issuesListQueryKey`). */
+  readonly place: number;
   readonly address: ListAddress;
 }
 
@@ -56,11 +81,11 @@ function pageKey(key: QueryKey): PageKey | undefined {
   address.group =
     controlSet.group.options.find(({ value }) => value === values.group?.[0])?.value ??
     defaultListAddress.group;
-  return { address, identity: hashKey([key[1]]), offset: key[2] };
+  return { address, identity: hashKey([key[1]]), place: key[2] };
 }
 
 interface HeldPage {
-  readonly offset: number;
+  readonly place: number;
   readonly answer: ListIssuesV2Page;
 }
 
@@ -78,8 +103,9 @@ function isPage(data: unknown): data is ListIssuesV2Page {
   );
 }
 
-/** One snapshot per event and canonical list. Every predicate in the scheduler's flush sees the
- *  same boundaries, even if a read answers before another page's deferred predicate runs. */
+/** One snapshot per event and canonical list, in chain order. Every predicate in the scheduler's
+ *  flush sees the same boundaries, even if a read answers before another page's deferred
+ *  predicate runs. */
 function heldPages(
   client: QueryClient | undefined,
   query: Query,
@@ -91,9 +117,9 @@ function heldPages(
   for (const held of queries) {
     const key = pageKey(held.queryKey);
     const answer = held === query ? data : held.state.data;
-    if (key?.identity === identity && isPage(answer)) pages.push({ answer, offset: key.offset });
+    if (key?.identity === identity && isPage(answer)) pages.push({ answer, place: key.place });
   }
-  return pages.sort((a, b) => a.offset - b.offset);
+  return pages.sort((a, b) => a.place - b.place);
 }
 
 function cachedPins(client: QueryClient | undefined): ReadonlySet<string> {
@@ -133,9 +159,20 @@ function positioned(row: Partial<ListPosition>, address: ListAddress): row is Li
   }
 }
 
+/** The place of the page the row at `index` of the held rows stands in, counting each page's own
+ *  rows, or the last page's for an index past them. */
+function pageAt(pages: readonly HeldPage[], index: number): number {
+  let end = 0;
+  for (const page of pages) {
+    end += page.answer.items?.length ?? 0;
+    if (index < end) return page.place;
+  }
+  return pages[pages.length - 1]!.place;
+}
+
 /** The insertion's page after the old copy leaves. If the secondary sort is unknown, use the
  *  earliest position its known group/priority prefix permits, not the start of every list.
- *  An insertion there can shift every later offset. A full-list append changes continuation
+ *  An insertion there can shift every later page. A full-list append changes continuation
  *  on the last loaded page even when the new issue starts an unobserved page. */
 function arrivalPage(
   pages: readonly HeldPage[],
@@ -144,6 +181,7 @@ function arrivalPage(
   oldIndex: number | undefined
 ): number | undefined {
   const complete = positioned(row, address);
+  let start = 0;
   for (const page of pages) {
     for (const [index, current] of (page.answer.items ?? []).entries()) {
       if (current.key === row.key) continue;
@@ -154,16 +192,15 @@ function arrivalPage(
             ? compareListPriorities(row.resolved_priority, current.resolved_priority)
             : 0);
       if (order <= 0) {
-        const before = page.offset + index;
-        const shifted = before - Number(oldIndex !== undefined && oldIndex < before);
-        return Math.floor(shifted / page.answer.limit) * page.answer.limit;
+        const before = start + index;
+        return pageAt(pages, before - Number(oldIndex !== undefined && oldIndex < before));
       }
     }
+    start += page.answer.items?.length ?? 0;
   }
   const last = pages[pages.length - 1];
   if (last === undefined) return undefined;
-  const end = last.offset + (last.answer.items?.length ?? 0);
-  return end >= last.answer.total ? last.offset : undefined;
+  return start >= last.answer.total ? last.place : undefined;
 }
 
 const DISPLAY_FIELDS: Readonly<Record<string, true>> = {
@@ -178,7 +215,8 @@ const DISPLAY_FIELDS: Readonly<Record<string, true>> = {
   created_at: true,
 };
 
-function affectedOffsets(
+/** The places of the held pages `event` can change (the refresh table of R3). */
+function affectedPlaces(
   event: DispatchEvent,
   key: PageKey,
   pages: readonly HeldPage[],
@@ -186,16 +224,16 @@ function affectedOffsets(
   login: string | undefined,
   visibleProjects?: ListIssuesV2Page["visible_projects"]
 ): ReadonlySet<number> {
-  const offsets = new Set<number>();
+  const places = new Set<number>();
   const first = pages[0];
-  if (first === undefined) return offsets;
+  if (first === undefined) return places;
   const project =
     event.project ?? (event.issue_key === null ? undefined : issueProject(event.issue_key));
   const visible = visibleProjects === undefined ? first.answer.visible_projects : visibleProjects;
-  if (visible !== null && project !== undefined && !visible.includes(project)) return offsets;
+  if (visible !== null && project !== undefined && !visible.includes(project)) return places;
   const tail = (from: number, to = Number.POSITIVE_INFINITY) => {
     for (const page of pages) {
-      if (page.offset >= from && page.offset <= to) offsets.add(page.offset);
+      if (page.place >= from && page.place <= to) places.add(page.place);
     }
   };
   const address = key.address;
@@ -212,20 +250,22 @@ function affectedOffsets(
     ) {
       tail(0);
     }
-    return offsets;
+    return places;
   }
-  if (event.issue_key === null) return offsets;
+  if (event.issue_key === null) return places;
   let old: ListIssue | undefined;
-  let oldOffset: number | undefined;
+  let oldPlace: number | undefined;
   let oldIndex: number | undefined;
+  let start = 0;
   for (const page of pages) {
     const index = (page.answer.items ?? []).findIndex((row) => row.key === event.issue_key);
     if (index >= 0) {
       old = page.answer.items![index];
-      oldOffset = page.offset;
-      oldIndex = page.offset + index;
+      oldPlace = page.place;
+      oldIndex = start + index;
       break;
     }
+    start += page.answer.items?.length ?? 0;
   }
   const write =
     event.type === "issue.created" ||
@@ -258,12 +298,12 @@ function affectedOffsets(
           (row) => row.ancestors === undefined || row.ancestors.includes(event.issue_key!)
         )
       ) {
-        tail(page.offset);
+        tail(page.place);
         break;
       }
     }
   }
-  if (hierarchy === undefined && oldOffset !== undefined) tail(oldOffset);
+  if (hierarchy === undefined && oldPlace !== undefined) tail(oldPlace);
   const priorityMoved =
     unknownPriority || (write && (moves("resolved_priority") || moves("priority")));
   const ordered =
@@ -287,10 +327,10 @@ function affectedOffsets(
     ? changed === undefined || changed.some((field) => DISPLAY_FIELDS[field] === true)
     : event.type === "issue.claimed" || event.type === "issue.released";
   if (old === undefined && !ordered && !membershipMoved && event.type !== "issue.created")
-    return offsets;
+    return places;
   if (old !== undefined && !ordered && !membershipMoved) {
-    if (displayed) offsets.add(oldOffset!);
-    return offsets;
+    if (displayed) places.add(oldPlace!);
+    return places;
   }
   const updated = next.updated_at;
   next.updated_at =
@@ -300,8 +340,8 @@ function affectedOffsets(
   if (next.status === undefined || next.labels === undefined || next.assignee === undefined) {
     // An unloaded retained event has no membership snapshot. It may enter any loaded page;
     // a loaded row supplies those fields without another request.
-    tail(oldOffset ?? 0);
-    return offsets;
+    tail(oldPlace ?? 0);
+    return places;
   }
   const matches = listIssuePredicate(address, {
     pinnedKeys: address.view === "pinned" ? cachedPins(client) : NO_PINS,
@@ -310,7 +350,7 @@ function affectedOffsets(
   });
   // Five explicit possibilities, not a fabricated known-null value. Their union reaches only
   // pages the issue could enter or leave; known status, labels, assignee and visibility still
-  // rule out nonmembers before any offset is selected.
+  // rule out nonmembers before any page is selected.
   for (const resolvedPriority of priority === undefined ? POSSIBLE_PRIORITIES : [priority]) {
     const candidate = {
       ...next,
@@ -320,73 +360,83 @@ function affectedOffsets(
       resolved_priority: resolvedPriority,
     };
     if (!matches(candidate)) {
-      if (oldOffset !== undefined) tail(oldOffset);
+      if (oldPlace !== undefined) tail(oldPlace);
       continue;
     }
     const arrival = arrivalPage(pages, candidate, address, oldIndex);
-    if (oldOffset === undefined) {
+    if (oldPlace === undefined) {
       if (arrival !== undefined) tail(arrival);
     } else if (arrival === undefined) {
-      tail(oldOffset);
+      tail(oldPlace);
     } else if (!positioned(candidate, address)) {
-      tail(Math.min(oldOffset, arrival));
+      tail(Math.min(oldPlace, arrival));
     } else if (displayed || compareListIssues(old!, candidate, address) !== 0) {
-      tail(Math.min(oldOffset, arrival), Math.max(oldOffset, arrival));
+      tail(Math.min(oldPlace, arrival), Math.max(oldPlace, arrival));
     }
   }
-  return offsets;
+  return places;
 }
 
 /** Feature-only targets: the shared scheduler owns timing, visibility, in-flight debt and stale
- *  inactive queries. No event listener, membership request or second timer lives in this feature. */
+ *  inactive queries, and the list's waves own the order of its reads (`list-pages.ts`). No event
+ *  listener, membership request or second timer lives in this feature. */
 export function issuesListRefreshTargets(
   event: DispatchEvent,
   signedInLogin?: string
 ): RefreshTarget[] {
+  eventMark = sentReads;
   if (event.type === "project.updated") return [];
   if (event.type === "project.access_changed") return [{ queryKey: ["issues-list"] }];
   if (event.type === "project.created") {
     return [
-      { queryKey: ["issues-list"], when: (_data, query) => pageKey(query.queryKey)?.offset === 0 },
+      { queryKey: ["issues-list"], when: (_data, query) => pageKey(query.queryKey)?.place === 0 },
     ];
   }
   if (event.issue_key === null && event.type !== "user_state.updated") return [];
-  const snapshots = new Map<string, { pages: HeldPage[]; offsets: ReadonlySet<number> }>();
+  const mark = eventMark;
+  const snapshots = new Map<
+    string,
+    { pages: HeldPage[]; places: ReadonlySet<number>; flushing: boolean }
+  >();
   return [
     {
       queryKey: ["issues-list"],
       when: (data, query, client) => {
         const key = pageKey(query.queryKey);
         if (key === undefined) return false;
+        // A page the list showed from a read sent after the event came holds its change already:
+        // Dispatch sends an event once its write has committed.
+        if (isPage(data) && (readAt.get(data) ?? 0) > mark) return false;
         let snapshot = snapshots.get(key.identity);
         if (snapshot === undefined) {
           const pages = heldPages(client, query, key.identity, data);
-          snapshot = { pages, offsets: affectedOffsets(event, key, pages, client, signedInLogin) };
+          const places = affectedPlaces(event, key, pages, client, signedInLogin);
+          const made = { pages, places, flushing: true };
+          // The scheduler judges every page that holds an answer in the flush that asks.
+          queueMicrotask(() => {
+            made.flushing = false;
+          });
+          snapshot = made;
           snapshots.set(key.identity, snapshot);
         }
-        // A continuation's first answer may still have been out when other pages were judged.
-        // A visibility refresh can also land after an earlier page rejected this event against
-        // the old access set. Its answer's visibility must decide its deferred check.
-        if (isPage(data)) {
-          const visibilityChanged =
-            hashKey([data.visible_projects]) !==
-            hashKey([snapshot.pages[0]?.answer.visible_projects]);
-          if (!snapshot.pages.some((page) => page.offset === key.offset) || visibilityChanged) {
-            const pages = [
-              ...snapshot.pages.filter((page) => page.offset !== key.offset),
-              { answer: data, offset: key.offset },
-            ].sort((a, b) => a.offset - b.offset);
-            return affectedOffsets(
-              event,
-              key,
-              pages,
-              client,
-              signedInLogin,
-              data.visible_projects
-            ).has(key.offset);
-          }
+        if (!isPage(data)) return snapshot.places.has(key.place);
+        // A fetch that was out when the event came is judged on the answer that lands, against
+        // the pages held then: its wave may have shown other pages with it, its continuation's
+        // first answer may not have been held, and a visibility refresh may have landed after an
+        // earlier page rejected this event against the old access set. Its answer's visibility
+        // decides its check.
+        const judged = snapshot.pages.find((page) => page.place === key.place);
+        if (
+          snapshot.flushing &&
+          judged?.answer === data &&
+          hashKey([data.visible_projects]) === hashKey([snapshot.pages[0]?.answer.visible_projects])
+        ) {
+          return snapshot.places.has(key.place);
         }
-        return snapshot.offsets.has(key.offset);
+        const pages = heldPages(client, query, key.identity, data);
+        return affectedPlaces(event, key, pages, client, signedInLogin, data.visible_projects).has(
+          key.place
+        );
       },
     },
   ];

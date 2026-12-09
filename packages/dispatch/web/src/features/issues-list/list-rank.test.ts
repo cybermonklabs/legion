@@ -9,7 +9,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { api, type ListIssuesV2Page } from "../../api/client";
+import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -19,9 +19,11 @@ import {
 import type { DispatchEvent } from "../../api/types";
 import fixture from "./fixtures/list-rank.json";
 import { issuesListQueryKey, issuesListRankQueryKey, type ListAddress } from "./list-declaration";
+import { type ListIssue, listPosition } from "./list-order";
 import { useIssueListPages } from "./list-pages";
 import { type DeliveryRankAnswer, issueListRankQuery, useIssueListRanks } from "./list-rank";
 import { readListCapture } from "./list-test-capture";
+import { inListOrder } from "./list-test-order";
 
 const clients: QueryClient[] = [];
 afterEach(() => {
@@ -30,25 +32,50 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+/** `GET /api/v2/issues` over the fixture's own `pages`, as the server pages them: with no
+ *  `after`, the first page's rows; with `after` the position of the next-to-last row held before
+ *  page p, the last row held before it - its overlap - then page p's rows. A position that
+ *  starts no page is refused by name, so a rig that drifts fails where it drifts. */
+function answerFor(
+  pages: readonly ListIssuesV2Page[],
+  query: ListIssuesV2Query,
+  address: ListAddress
+): ListIssuesV2Page {
+  if (query.after === undefined) return { ...pages[0]!, offset: 0 };
+  let before: ListIssue[] = [];
+  for (const [place, page] of pages.entries()) {
+    const next = before.at(-2);
+    if (place > 0 && next !== undefined && listPosition(next, address) === query.after) {
+      return { ...page, items: [before.at(-1)!, ...(page.items ?? [])], limit: 101, offset: 0 };
+    }
+    before = [...before, ...(page.items ?? [])];
+  }
+  throw new Error(`no page of the fixture starts after ${query.after}`);
+}
+
 async function rig(addressChange: Partial<ListAddress> = {}) {
   const capture = await readListCapture();
   const address = { ...capture.refresh.find((row) => row.id === "E1")!.address, ...addressChange };
-  const pages: ListIssuesV2Page[] = fixture.page_keys.map((keys, at) => ({
-    items: keys.map((key) => {
+  const pages: ListIssuesV2Page[] = [];
+  for (const keys of fixture.page_keys) {
+    const items = keys.map((key) => {
       const issue = capture.reference.find((row) => row.key === key);
       if (issue === undefined) throw new Error(`capture has no ${key}`);
       return issue;
-    }),
-    limit: 100,
-    offset: at * 100,
-    total: 101,
-    visible_projects: ["ALPHA", "BRAVO"],
-  }));
+    });
+    pages.push({
+      items: inListOrder(items, address, pages.flatMap((page) => page.items ?? []).length),
+      limit: 100,
+      offset: 0,
+      total: 101,
+      visible_projects: ["ALPHA", "BRAVO"],
+    });
+  }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   trackQueryFetches(client);
-  const list = spyOn(api, "listIssuesV2").mockImplementation(
-    async (query) => pages[(query.offset ?? 0) / 100]!
+  const list = spyOn(api, "listIssuesV2").mockImplementation(async (query) =>
+    answerFor(pages, query as ListIssuesV2Query, address)
   );
   const requests: { path: string; init: RequestInit | undefined; issues: string[] }[] = [];
   let answer: unknown;
@@ -105,7 +132,10 @@ test("R8 read: one request per loaded page, unchanged keys reuse it, changed key
   });
   expect(r.requests).toHaveLength(2);
 
-  r.pages[0] = { ...r.pages[0]!, items: [...r.pages[0]!.items!].reverse() };
+  r.pages[0] = {
+    ...r.pages[0]!,
+    items: inListOrder([...r.pages[0]!.items!].reverse(), r.address),
+  };
   await act(async () => {
     await r.client.refetchQueries({ queryKey: issuesListQueryKey(r.address, 0), exact: true });
   });
@@ -147,10 +177,15 @@ for (const completion of ["rank first", "page first", "hidden tab"] as const) {
           expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.isSuccess).toBe(true)
         );
         expect(r.requests.map(({ issues }) => issues)).toEqual(fixture.page_keys);
-        const changed = { ...r.pages[0]!, items: [...r.pages[0]!.items!].reverse() };
+        const changed = {
+          ...r.pages[0]!,
+          items: inListOrder([...r.pages[0]!.items!].reverse(), r.address),
+        };
         const finalKeys = changed.items.map((issue) => issue.key);
         r.list.mockImplementation(async (query) =>
-          query.offset === 0 ? pageAnswer.promise : r.pages[1]!
+          (query as ListIssuesV2Query).after === undefined
+            ? pageAnswer.promise
+            : answerFor([changed, r.pages[1]!], query as ListIssuesV2Query, r.address)
         );
         r.answer(rankAnswer.promise);
         await tick(MIN_REFETCH_INTERVAL_MS);
@@ -165,7 +200,11 @@ for (const completion of ["rank first", "page first", "hidden tab"] as const) {
           act(() => focusManager.setFocused(true));
         }
         await tick(0);
-        expect(r.list.mock.calls.slice(2).map(([query]) => query.offset)).toEqual([0]);
+        expect(
+          r.list.mock.calls
+            .slice(2)
+            .map(([query]) => ((query as ListIssuesV2Query).after === undefined ? 0 : 1))
+        ).toEqual([0]);
 
         // Release endpoints by the chosen order, never by waiting for an old-key rank read.
         if (completion !== "page first") {
@@ -441,7 +480,10 @@ test("R8 coordinated refresh: an unanswered rank read settles after the page has
       await tick(0);
       expect(r.hook.result.current.ranks.get("BRAVO-61")?.read.data).toBeUndefined();
       const before = r.requests.length;
-      const changed = { ...r.pages[0]!, items: [...r.pages[0]!.items!].reverse() };
+      const changed = {
+        ...r.pages[0]!,
+        items: inListOrder([...r.pages[0]!.items!].reverse(), r.address),
+      };
       const finalKeys = changed.items.map((issue) => issue.key);
       r.answer(fixture.answers[0]);
       r.list.mockImplementation(async () => pageAnswer.promise);
