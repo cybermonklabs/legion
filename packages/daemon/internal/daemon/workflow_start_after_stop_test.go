@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -409,14 +408,29 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// slot and writes the member's start as the one row every start of a phase worker is: it
 		// carries the phase's task and waits for the member's own slot, and so waits for the cap
 		// (admit's startMidPhaseMembers through workflow.StartOrOwe).
-		engine := startedAgainEngine(cfg)
-		handlers := []intake.Handler{engine, admit.New(record.NewStore(), engine, cfg.AdmissionCap, cfg.Project, quietLogger())}
-		applyFact(t, pool, "dispatch", "todo-again:"+root, intake.DispatchIssue{Key: root, ResolvedRepo: startedAgainRepo,
-			Seq: 6, Type: "issue.updated", Status: "todo", Title: root, Rank: root, HandedOver: true}, handlers...)
+		//
+		// Deliver through the live daemon's intake so its admission alone re-admits the root.
+		// The root is already recorded on this repository, so preparation needs no Dispatch
+		// issue read: the event carries its status, sequence (6 > seeded LastDispatchSeq 5),
+		// labels and resolved repository, with no actor so the decoded fact matches applyFact's.
+		event, err := json.Marshal(map[string]any{
+			"id": 6, "issue_key": root, "seq": 6, "type": "issue.updated", "notify": true,
+			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,
+				"parent": nil, "labels": []string{"legion"}, "resolved_repo": startedAgainRepo},
+		})
+		if err != nil {
+			t.Fatalf("encode the re-admission event: %v", err)
+		}
+		js := workflowJetStream(t, cfg.NatsURLs[0])
+		publishDaemonGrantEnvelope(t, js, "notifications.dispatch.issue."+root+".issue.updated",
+			"dispatch", "todo-again:"+root, string(event))
 		// The row the promotion wrote, spelled as startRowsOf spells a start row: the
 		// implementer's, in the phase the member stands in, waiting for the member's own
 		// admission slot.
 		const owed = "implementer implementing needsSlot=true"
+		testwait.Eventually(t, "the live daemon to promote "+root+" and owe "+member+"'s start", func() bool {
+			return slices.Contains(slotHolders(t, pool), root) && slices.Contains(startRowsOf(t, pool, member), owed)
+		})
 		if rows := startRowsOf(t, pool, member); !slices.Contains(rows, owed) {
 			t.Fatalf("after the re-admission %s owes the start rows %v, want %q among them: the promotion writes the member's start as the row that carries its task",
 				member, rows, owed)
