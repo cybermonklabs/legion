@@ -21,6 +21,7 @@ import { node } from "./decisions-filter/decisions-fixtures";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStages } from "./document-stage";
 import { FocusedNodeProvider } from "./focused-node";
+import { frameAt } from "./frame-width-fixture";
 import { IssueMarginCards } from "./IssueMargin";
 import { IssueTree } from "./IssueTree";
 import { DETAILS_ATTRIBUTE, MarginSlotProvider, useFillMarginSlot } from "./margin-slot";
@@ -121,7 +122,9 @@ function ThreadsPage(): ReactNode {
   );
 }
 
-/** Threads with the record `id` open, signed in as the reader the fixtures were read for. */
+/** Threads with the record `id` open, signed in as the reader the fixtures were read for, in a
+ *  1440 px frame: Threads draws its list beside the record from the frame's width
+ *  (`ThreadsView.tsx`'s `useFrameQuery`), not the window's. */
 function renderRecord(id: string) {
   answerThreads();
   const spies = [
@@ -135,7 +138,8 @@ function renderRecord(id: string) {
           <ThreadsPage />
         </NoTooltips>
       </AppProviders>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: frameAt(1440).wrapper }
   );
   return {
     done(): void {

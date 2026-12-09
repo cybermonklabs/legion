@@ -5,6 +5,9 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
 - A row binds `page`, `browser` or `context`, and a file it writes goes under `testInfo.outputPath()`.
   A claim that needs no browser goes in `e2e/__tests__/` or a Go test (`e2e/no-browser-rows.ts`).
 
+- When merging, keep a row's HAR, `.scene.json` and optional `.sockets.json` companions together from one completed recording run.
+  Individual files matching a parent are not enough.
+
 - A row takes under 2 s, or carries `// SLOW(>=2s): <why>` directly above it;
   `bun e2e/tools/check-slow-rows.ts <report.json>` checks a run's report for both.
 
