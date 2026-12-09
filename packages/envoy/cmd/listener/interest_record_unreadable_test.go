@@ -49,7 +49,7 @@ func TestAnUnreadableInterestRecordIsNotAnsweredAsTheBusNotAnswering(t *testing.
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestAnUnreadableInterestRecordIsNotAnsweredAsTheBusNotAnswering(t *testing.
 		path    string
 		handler http.HandlerFunc
 	}{
-		{"/v1/sessions", sessionsHandler(registry, sessions, nil)},
+		{"/v1/sessions", sessionsHandler(routesTimeouts{state}, registry, sessions, nil)},
 		{"/v1/registry/" + unreadable, sessionEntryHandler(state)},
 		{"/v1/interests/" + unreadable, adminInterestsHandler(state.clk(), registry, sessions, nil, nil, logging.New("test"))},
 	} {

@@ -964,14 +964,15 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 }
 
 // A socket's data write is bound by relaySocketWriteWait, the deployed 10 s, past the moment the
-// write began, exactly: a rig with no withWriteWait, whose sockets' writeDeadline reads the
-// deadline each data write sets, forwards one frame to a client that reads it. Nothing waits ten
-// seconds. Control: newRelaySockets setting another write wait; the deadline is that wait past its
+// write began, exactly: the rig takes the untouched constructor's write wait, and its
+// writeDeadline reads the deadline each data write sets while forwarding a frame to a reader.
+// Nothing waits ten seconds. Control: newRelaySockets setting another write wait; the deadline is that wait past its
 // origin, and the row names it.
 func TestARelaySocketsDataWriteTakesTheDeployedWriteWait(t *testing.T) {
 	t.Parallel()
 	deadlines := &dataWriteDeadlines{}
-	rig := newRelaySocketRig(t, withWriteDeadlines(deadlines))
+	deployed := newRelaySockets(nil, nil, nil)
+	rig := newRelaySocketRig(t, withWriteWait(deployed.writeWait), withWriteDeadlines(deadlines))
 	const session = "ses_edge_write_wait"
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)

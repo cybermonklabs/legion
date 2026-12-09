@@ -300,7 +300,7 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	const holder = "ses_role_read_holder"
 	harness := newListenerDeliveryHarness(t)
 	counter := &legacyKinds{}
-	counting, err := store.Open(testwait.Context(t), harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter))
+	counting, err := store.Open(testwait.Context(t), harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	const name = "Lead-Reviewer"
 	harness := newListenerDeliveryHarness(t)
 	counter := &legacyKinds{}
-	counting, err := store.Open(testwait.Context(t), harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter))
+	counting, err := store.Open(testwait.Context(t), harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
@@ -459,7 +459,7 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	}
 
 	counter := &legacyKinds{}
-	counting, err := store.Open(testwait.Context(t), rig.harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter))
+	counting, err := store.Open(testwait.Context(t), rig.harness.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithLegacySubjectCounter(counter), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}

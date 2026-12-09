@@ -1479,7 +1479,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
@@ -1591,7 +1591,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	rowsWritten := time.Now().Add(-3 * time.Minute)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return rowsWritten }), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return rowsWritten }), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
@@ -1848,7 +1848,7 @@ func TestSessionsHandler_JoinsRegistries(t *testing.T) {
 		},
 		[]string{"ses_a", "ses_b"},
 	)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1894,7 +1894,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
@@ -1931,7 +1931,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
 	})
 
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -2019,7 +2019,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 	if err := sessions.Put("ses_omp", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register self-subscribed session: %v", err)
 	}
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 
@@ -2045,7 +2045,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 
 func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	handler := sessionsHandler(nil, nil, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), nil, nil, nil)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
@@ -2059,7 +2059,7 @@ func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 func TestSessionsHandler_EmptyList(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -2088,7 +2088,7 @@ func TestSessionsHandler_OnlyLiveSessions(t *testing.T) {
 		// ses_dead intentionally not in the sessions registry — it's dead
 		[]string{"ses_live"},
 	)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -2122,7 +2122,7 @@ func TestSessionsHandler_NoInterestsData(t *testing.T) {
 		nil, // no interests
 		[]string{"ses_orphan"},
 	)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -2568,7 +2568,7 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 			t.Fatalf("rebuild %d: lose the durable consumer: %v", rebuild, err)
 		}
-		if err := rebuildListenerDependencies(context.Background(), client, nil, durableProbe, consumer, handler, nil); err != nil {
+		if err := rebuildListenerDependencies(testwait.Context(t), newRelayBounds(), client, nil, durableProbe, consumer, handler, nil); err != nil {
 			t.Fatalf("rebuild %d: %v", rebuild, err)
 		}
 		if got := client.Conn.NumSubscriptions(); got != subscriptions {
@@ -2989,7 +2989,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 		t.Fatalf("connect the replacement: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -4483,7 +4483,7 @@ func TestTopicPrefix(t *testing.T) {
 func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -4501,7 +4501,7 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 	// A stale KV handle must remain observable through checkSelfHealth so
 	// /healthz reports the unavailable dependency while NATS reconnects.
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -4784,7 +4784,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 	}
 	t.Cleanup(registryClient.Close)
 	registryConn := registryClient.Conn
-	registry, err := store.Open(t.Context(), registryConn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), registryConn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -4804,7 +4804,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 	)
 
 	writer := connectPublisher(t, client.Conn.ConnectedUrl()).Conn
-	other, err := store.Open(t.Context(), writer, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	other, err := store.Open(t.Context(), writer, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry as another listener: %v", err)
 	}
@@ -5078,7 +5078,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 func TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -5237,7 +5237,7 @@ const listenerTestAccounts = 1024
 func openInterestRegistryAlone(t *testing.T, client *bus.Client) (*store.Registry, *natsgo.Conn) {
 	t.Helper()
 	conn := connectPublisher(t, client.Conn.ConnectedUrl()).Conn
-	registry, err := store.Open(t.Context(), conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -5329,7 +5329,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	// The watcher's default probe interval, given so the row finds the probe's wait by its delay.
 	const probeEvery = 2 * time.Second
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -5371,7 +5371,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 		client.Connected,
 		func() error {
 			rebuilds.Add(1)
-			return rebuildListenerDependencies(context.Background(), client, caches, nil, "", nil, nil)
+			return rebuildListenerDependencies(testwait.Context(t), newRelayBounds(), client, caches, nil, "", nil, nil)
 		},
 	)
 	if rebuilds.Load() == 0 {
@@ -5379,7 +5379,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	}
 
 	writer := connectPublisher(t, client.Conn.ConnectedUrl()).Conn
-	other, err := store.Open(t.Context(), writer, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	other, err := store.Open(t.Context(), writer, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open a second registry: %v", err)
 	}

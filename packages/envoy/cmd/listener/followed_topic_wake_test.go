@@ -105,7 +105,7 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	t.Helper()
 	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
-	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }), store.WithRequestWait(untilGiveUp(t)))
+	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the reaping listener's registry: %v", err)
 	}

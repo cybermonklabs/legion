@@ -36,6 +36,7 @@ func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(time.Unix(0, 0))
+	keys.FetchTimeout = untilGiveUp(t)
 	keys.Now = fake.Now
 	verifier := oidc.DiscoveredVerifier(oidc.NewWithKeys(issuer.URL(), listenerTestAudience, keys))
 	token := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
@@ -89,10 +90,10 @@ func rawSessionsStatus(t *testing.T, addr, bearer string, halfClose bool) int {
 	return status
 }
 
-// An issuer that accepts the connection and never answers holds a discovery attempt for its own
-// 10 s bound, as long as the 10 s the listener's server gives a route to write its answer. A token
-// of that issuer sent through that real server (newHTTPServer) must still be answered 503 with
-// Retry-After: 1, never with a closed connection: by the request that starts the attempt, and by
+// An issuer that accepts the connection and never answers holds a discovery attempt to its own
+// bound, deployed at 10 s, as long as the listener's deployed write timeout. The fixture holds
+// those bounds separately from the driven identity budget. A token of that issuer must still be
+// answered 503 with Retry-After: 1: by the request that starts the attempt, and by
 // one that joins an attempt already under way, on both identity branches. The request waits for
 // discovery only until identityBudget after its check began (identityCheck): the budget it arms on
 // the auth's fake clock as it arrives is what ends the wait, where the test moves the fake, and no
@@ -109,7 +110,7 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				issuer, accepted := silentIssuer(t)
-				verifier := oidc.NewLazyVerifier(issuer, listenerTestAudience)
+				verifier := oidc.NewLazyVerifier(issuer, listenerTestAudience, oidc.WithDiscoveryBounds(heldToTheGiveUp(t)))
 				fake := clocktest.New(time.Unix(0, 0))
 				auth := listenerAPIAuth{token: "example-shared-token", logger: logging.NewWithWriter("silent-issuer", &bytes.Buffer{}), clock: fake}
 				if branch == "a projected token" {
@@ -137,8 +138,8 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 
 // An issuer whose discovery document answers at once and names a key set that accepts the
 // connection and never answers: discovery succeeds, so the request waits for no discovery, and the
-// key-set read is what would hold it, for oidc.DefaultKeysFetchTimeout, as long as the write
-// deadline. The listener waits for the key set only within identityBudget (oidc.WithKeysDeadline),
+// key-set read is what would hold it, deployed at oidc.DefaultKeysFetchTimeout, as long as the
+// deployed write deadline. The listener waits for the key set only within identityBudget (oidc.WithKeysDeadline),
 // so the token is answered 503 with Retry-After: 1 at that budget on the auth's fake clock, never
 // with a closed connection.
 func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
@@ -152,7 +153,7 @@ func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
 	}))
 	t.Cleanup(discovery.Close)
 	issuer = discovery.URL
-	verifier := oidc.NewLazyVerifier(issuer, listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer, listenerTestAudience, oidc.WithDiscoveryBounds(heldToTheGiveUp(t)))
 	fake := clocktest.New(time.Unix(0, 0))
 	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("silent-key-set", &bytes.Buffer{}), clock: fake})
 
@@ -168,7 +169,8 @@ func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
 // the key read it started carries on in the background: every later request joins that one read
 // rather than starting its own, and the set it reads is kept, so once a request is admitted the
 // next one is answered with no read of its own and no time passing. The issuer holds each answer
-// until the test lets it go at its latency on the auth's fake clock, where every budget runs too.
+// until the test lets it go at its latency on the auth's fake clock. Detached network bounds
+// use a separate held clock, so advancing identity budgets cannot end the shared key read.
 func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing.T) {
 	t.Parallel()
 	const discoveryLatency, keysLatency = 3 * time.Second, 7 * time.Second
@@ -176,10 +178,10 @@ func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing
 	key := issuer.PublishKey(t, "slow-issuer-key")
 	releaseDiscovery := issuer.HoldDiscovery(t)
 	releaseKeys := issuer.HoldKeys(t)
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithDiscoveryBounds(heldToTheGiveUp(t)))
 	fake := clocktest.New(time.Unix(0, 0))
 	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("slow-issuer", &bytes.Buffer{}), clock: fake})
-	write := server.server.WriteTimeout
+	write := server.deployedWriteTimeout
 	if identityBudget >= write {
 		t.Fatalf("identityBudget (%s) is not under the write deadline newHTTPServer gives a route (%s): a slow issuer's 503 would be cut off with no answer", identityBudget, write)
 	}
@@ -229,7 +231,12 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	keyA := issuer.PublishKey(t, "rotation-key-a")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL())
+	if err != nil {
+		t.Fatalf("oidc.NewKeys: %v", err)
+	}
+	keys.FetchTimeout = untilGiveUp(t)
+	verifier := oidc.DiscoveredVerifier(oidc.NewWithKeys(issuer.URL(), listenerTestAudience, keys))
 	fake := clocktest.New(time.Unix(0, 0))
 	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("rotation", &bytes.Buffer{}), clock: fake})
 	claims := issuer.Claims(listenerTestSubject, listenerTestAudience)
@@ -307,8 +314,8 @@ type serverAnswer struct {
 // throughTheServer is the listener's real server (newHTTPServer) over apiAuth, with a route behind
 // it that answers 204, on a loopback port of its own.
 type throughTheServer struct {
-	server *http.Server
-	url    string
+	url                  string
+	deployedWriteTimeout time.Duration
 }
 
 // serveThroughTheServer serves apiAuth with auth on the listener's real server until the test
@@ -317,13 +324,20 @@ func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer
 	t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	server := newHTTPServer(apiAuth(auth, next), 10*time.Second)
+	writeTimeout := server.WriteTimeout
+	// The structural budget checks use the deployed value above. Live transport deadlines
+	// wait to the shared give-up so scheduling cannot cut off a fake-clock-driven answer.
+	server.ReadHeaderTimeout = untilGiveUp(t)
+	server.ReadTimeout = untilGiveUp(t)
+	server.WriteTimeout = untilGiveUp(t)
+	server.IdleTimeout = untilGiveUp(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
-	return &throughTheServer{server: server, url: "http://" + ln.Addr().String() + "/v1/sessions"}
+	return &throughTheServer{url: "http://" + ln.Addr().String() + "/v1/sessions", deployedWriteTimeout: writeTimeout}
 }
 
 // send sends GET /v1/sessions with bearer on a goroutine of its own, on the test's context

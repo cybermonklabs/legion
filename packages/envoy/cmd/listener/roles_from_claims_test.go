@@ -77,7 +77,7 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	sessionsHandler(registry, state.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(routesTimeouts{state}, registry, state.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}
@@ -216,7 +216,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(registry, sessions, nil)},
+		{"/v1/sessions", sessionsHandler(routesTimeouts{state}, registry, sessions, nil)},
 		{"/v1/registry/" + sender, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()
@@ -401,7 +401,7 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(registry, sessions, nil)},
+		{"/v1/sessions", sessionsHandler(routesTimeouts{state}, registry, sessions, nil)},
 		{"/v1/registry/" + holder, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()
@@ -523,7 +523,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	t.Cleanup(rewatchConn.Close)
 	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)),
 		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After),
 			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
@@ -646,7 +646,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		entry := sessionEntryRoute(t, state, holder)
 		entryAnswered := requireRolesOrUnanswered(t, "GET /v1/registry/"+holder, entry, want, kept, entryRoles)
 		list := httptest.NewRecorder()
-		sessionsHandler(registry, sessions, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+		sessionsHandler(routesTimeouts{state}, registry, sessions, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 		listAnswered := requireRolesOrUnanswered(t, "GET /v1/sessions", list, want, kept, listedRoles)
 		return entryAnswered && listAnswered
 	}

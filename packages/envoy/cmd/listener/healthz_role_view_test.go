@@ -25,7 +25,7 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}

@@ -2026,7 +2026,7 @@ func includes(r *http.Request, value string) bool {
 // the refilling 503 (writeListRefilling), never a list that could be missing a live agent.
 // repositories is the edge listener's repository reader, nil on every other listener: at the edge
 // a row shows only the topics of the token's projects (edgeShownTopics).
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
+func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2059,7 +2059,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		// leader did not answer is this route's bus-unavailable 503 inside that bound, never a
 		// session silently dropped from the list.
 		scope := edgeScopeOf(r, repositories)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
+		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
@@ -4415,7 +4415,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
+	v1.Handle("/v1/sessions", sessionsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))

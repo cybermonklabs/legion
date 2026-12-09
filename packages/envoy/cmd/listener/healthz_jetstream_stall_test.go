@@ -203,7 +203,7 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			const consumer = "listener-healthz-jetstream-stall"
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			ctx := testwait.Context(t)
-			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the interest registry: %v", err)
 			}

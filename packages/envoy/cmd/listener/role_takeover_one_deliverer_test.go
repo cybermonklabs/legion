@@ -743,7 +743,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	}
 	b.Cleanup(client.Close)
 	quiet := slog.New(slog.DiscardHandler)
-	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
+	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithTimerClock(heldToTheGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open the interest registry: %v", err)
 	}

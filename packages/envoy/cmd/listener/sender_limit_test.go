@@ -103,7 +103,7 @@ func requireOneSenderAccepted(t *testing.T, deps *listenerDeps, messages int) {
 func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}

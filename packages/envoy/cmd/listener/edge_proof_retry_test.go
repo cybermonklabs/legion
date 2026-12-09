@@ -146,7 +146,7 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
 	ctx := testwait.Context(t)
-	if err := tokens.open(ctx, client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+	if err := tokens.open(ctx, client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	busFault := func(w http.ResponseWriter) { writeBusUnavailable(w, errors.New("nats: timeout")) }
@@ -163,6 +163,7 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 	if edge {
 		auth = edgeLBAuth(tokens, logger)
 	}
+	auth.clock = heldToTheGiveUp(t)
 	return &edgeLBRig{handler: v1API(auth, gate), caller: caller, ctx: ctx}
 }
 
@@ -313,7 +314,7 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	}
 	// The first request's route answers 503 now. Its release is made against its own record's
 	// revision, which the key is no longer at, so the bucket refuses it.
-	_ = spend.release(ctx)
+	_ = spend.release(ctx, heldToTheGiveUp(t))
 	if !present(ctx) {
 		t.Fatal("the proof reads unspent after the first request's release: the release deleted a record its request did not write")
 	}
@@ -334,7 +335,7 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
 	ctx := testwait.Context(t)
-	if err := tokens.open(ctx, client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+	if err := tokens.open(ctx, client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatal(err)
 	}
 	entered := make(chan struct{})
@@ -358,7 +359,9 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	routes.Handle("GET /v1/registry/{session}", noContent)
 	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
 	gate.open(routes)
-	rig := &edgeLBRig{handler: v1API(edgeLBAuth(tokens, logging.NewWithWriter("test-machine", io.Discard)), gate), caller: caller, ctx: ctx}
+	auth := edgeLBAuth(tokens, logging.NewWithWriter("test-machine", io.Discard))
+	auth.clock = heldToTheGiveUp(t)
+	rig := &edgeLBRig{handler: v1API(auth, gate), caller: caller, ctx: ctx}
 
 	a := presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
 	b := presentEdgeLB(t, caller, http.MethodGet, "/v1/registry/ses_collaborator", edgeLBToken, "")

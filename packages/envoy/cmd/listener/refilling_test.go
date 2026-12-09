@@ -232,7 +232,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	}
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}
+	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t))}
 	if options.stallRelay {
 		// The role claims watcher reads its bucket's stream every 2 s too; under the stalled relay
 		// it runs no such read (TestTheListsMakeNoNATSReadWhileNATSStalls).
@@ -753,7 +753,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {
-				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil)
+				return rebuildListenerDependencies(testwait.Context(t), newRelayBounds(), rig.client, rig.caches, nil, "", nil, nil)
 			},
 		)
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")

@@ -44,7 +44,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	logs := &lockedBuffer{}
-	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)),
+	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)),
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -122,7 +122,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions, nil), "/v1/sessions")
+	recorder := get(sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}

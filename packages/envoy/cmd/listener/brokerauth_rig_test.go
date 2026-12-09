@@ -70,7 +70,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t, options...)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
@@ -112,7 +112,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 

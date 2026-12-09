@@ -67,7 +67,7 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	clock := &listenerClock{now: time.Now()}
 	stores := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}

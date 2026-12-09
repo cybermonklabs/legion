@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -63,19 +64,19 @@ type discovery[T any] struct {
 	loggedAt   time.Time
 }
 
-// discoveryTimings is when a discovery reads its issuer's document again after a failed read:
-// spacing is the least time between two failed attempts (discoveryRetrySpacing), and retryFirst
-// the background loop's first wait after a failed one (discoveryRetryFirst). A LazyOption changes
-// them, whichever kind of discovery it is given to.
+// discoveryTimings holds the retry spacing, the background loop's first wait, and the clock
+// of detached attempt bounds. LazyOption changes them before a discovery is used.
 type discoveryTimings struct {
 	spacing    time.Duration
 	retryFirst time.Duration
+	// bounds owns detached discovery attempts and, for a LazyVerifier, its key-fetch bounds.
+	bounds clock.Timeouts
 }
 
 // newDiscovery is a discovery of issuer through read with this package's own timings, which
 // options change before any caller can use it.
 func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), options ...LazyOption) *discovery[T] {
-	d := &discovery[T]{issuer: issuer, read: read, discoveryTimings: discoveryTimings{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst}, now: time.Now}
+	d := &discovery[T]{issuer: issuer, read: read, discoveryTimings: discoveryTimings{spacing: discoveryRetrySpacing, retryFirst: discoveryRetryFirst, bounds: clock.Real()}, now: time.Now}
 	for _, option := range options {
 		option(&d.discoveryTimings)
 	}
@@ -104,7 +105,7 @@ func (d *discovery[T]) discover(ctx context.Context) (T, error) {
 		if value, err, settled := d.settled(); settled {
 			return value, err
 		}
-		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryAttemptTimeout)
+		attemptCtx, cancel := d.bounds.WithTimeout(context.WithoutCancel(ctx), discoveryAttemptTimeout)
 		defer cancel()
 		value, err := d.read(attemptCtx)
 		d.mu.Lock()
@@ -186,17 +187,35 @@ type LazyVerifier struct {
 }
 
 // NewLazyVerifier returns a verifier for tokens issuer issues to audience, and reads nothing: the
-// discovery document is read by Discover, by Run, or by the first Verify. options change when it
-// reads the document again after a failed read; with none it keeps this package's own timings.
+// discovery document is read by Discover, by Run, or by the first Verify. options change retry
+// timings or the clock of detached discovery/key-fetch bounds; defaults keep production timings.
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
-	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
-		return New(ctx, issuer, audience)
-	}, options...)}
+	d := newDiscovery[*Verifier](issuer, nil, options...)
+	d.read = func(ctx context.Context) (*Verifier, error) {
+		keys, err := NewKeys(ctx, issuer)
+		if err != nil {
+			return nil, err
+		}
+		keys.FetchClock = d.bounds
+		return NewWithKeys(issuer, audience, keys), nil
+	}
+	return &LazyVerifier{discovery: d}
 }
 
-// LazyOption is one change to when a discovery reads its issuer's discovery document again after
-// a failed read: a LazyVerifier's (NewLazyVerifier) or a code flow's (NewCodeFlowOn).
+// LazyOption configures a discovery's retry timings or detached attempt clock: a LazyVerifier's
+// (NewLazyVerifier) or a code flow's (NewCodeFlowOn).
 type LazyOption func(*discoveryTimings)
+
+// WithDiscoveryBounds runs detached discovery attempts and a LazyVerifier's key fetches on c.
+// Caller cancellation still ends only that caller's wait; the shared attempt remains detached.
+// Nil keeps the real clock and all production durations remain unchanged.
+func WithDiscoveryBounds(c clock.Timeouts) LazyOption {
+	return func(d *discoveryTimings) {
+		if c != nil {
+			d.bounds = c
+		}
+	}
+}
 
 // WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in
 // place of discoveryRetrySpacing (5 s). With spacing of zero or less, the option changes nothing

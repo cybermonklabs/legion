@@ -85,7 +85,7 @@ func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 		return recorder
 	}
-	list := sessionsHandler(registry, sessions, nil)
+	list := sessionsHandler(routesTimeouts{state}, registry, sessions, nil)
 	entry := sessionEntryHandler(state)
 	for _, route := range []struct {
 		path    string

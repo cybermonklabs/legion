@@ -31,6 +31,7 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *lis
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.Now,
+		HTTP:      listenerBrokerHTTP(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)

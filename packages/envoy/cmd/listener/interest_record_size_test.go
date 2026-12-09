@@ -64,7 +64,7 @@ func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.OpenOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, append([]store.OpenOption{store.WithRequestWait(untilGiveUp(t))}, options...)...)
+	registry, err := store.Open(ctx, client.Conn, append([]store.OpenOption{store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}

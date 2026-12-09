@@ -259,11 +259,10 @@ type relaySockets struct {
 	// buffered is the bytes every socket of the replica holds for its client, which budget
 	// bounds (relaySocket.enqueue).
 	buffered atomic.Int64
-	// clock is what a socket's timers run on and what it reads the time by: its check's ticker,
-	// its token's expiry, its close's grace, the receipt window and the verdict's test of whether
-	// the token's expiry has passed. It is clock.Real, which only a test replaces, with the
-	// clocktest fake its verifier also reads. The connection's own deadlines stay on the real
-	// clock, since no clock of this module reaches them.
+	// clock is what a socket's timers and request bounds run on: its check's ticker and broker
+	// ask, its NATS flushes, its token's expiry, its close's grace, the receipt window and the
+	// verdict's expiry test. It is clock.Real, which only a test replaces with the fake its
+	// verifier also reads. The connection's native deadlines stay on the real clock.
 	clock clock.Clock
 	// pongFloor is the least the reader waits for a frame or a pong (pongWait):
 	// relaySocketPongFloor, which only a test raises, so a row that moves the clock from one check
@@ -649,7 +648,7 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		socket.endNATS("bound a subscription's pending frames", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := socket.flush(conn); err != nil {
 		_ = sub.Unsubscribe()
 		socket.endNATS("flush a subscribe", err)
 		return
@@ -679,7 +678,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 		return
 	}
 	_ = sub.Unsubscribe()
-	if err := socket.sockets.client.Connection().FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := socket.flush(socket.sockets.client.Connection()); err != nil {
 		socket.endNATS("flush an unsubscribe", err)
 	}
 }
@@ -699,9 +698,21 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 		socket.endNATS("publish a receipt", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := socket.flush(conn); err != nil {
 		socket.endNATS("flush a receipt", err)
 	}
+}
+
+// flush confirms one socket operation on the socket clock, retaining FlushTimeout's timeout
+// error while allowing a test to hold or drive the cancellation.
+func (socket *relaySocket) flush(conn *nats.Conn) error {
+	ctx, cancel := clock.WithShownTimeout(socket.sockets.clock, context.Background(), relaySocketFlushWait)
+	defer cancel()
+	err := conn.FlushWithContext(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 // relayReceiptBody reports whether data is one of the replies the owning relay reads (onReply),
@@ -1098,7 +1109,7 @@ func (socket *relaySocket) subscribed() bool {
 //     check apiAuth makes of the broker's answer;
 //   - the broker could not be asked: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
 func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
+	ctx, cancel := clock.WithShownTimeout(socket.sockets.clock, context.Background(), relaySocketCheckWait)
 	defer cancel()
 	verifier := socket.sockets.brokers.verifier.Load()
 	caller, until, err := verifier.LiveUntil(ctx, socket.check)

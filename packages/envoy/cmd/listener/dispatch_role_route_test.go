@@ -139,7 +139,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), cold.client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), cold.client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	issuer := newClusterIssuer(t)
@@ -239,6 +239,7 @@ func roleRouteDispatchMux(
 	input := dispatchapi.DepsInput{
 		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
 		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
+		Clock: heldToTheGiveUpOn(t, clocktest.Held()),
 	}
 	configure(&input)
 	deps, err := dispatchapi.NewDeps(input)

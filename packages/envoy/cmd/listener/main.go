@@ -466,8 +466,10 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 // consumer rather than the gap in which the subscription is being replaced. rebound, when not nil,
 // is called once the server reports the durable bound to this listener again: the task holds its
 // machine's durable binding once more (sessionRelays.setOwned).
+// The caller supplies the clock of the rebind's read bounds and elapsed deadline.
 func rebuildListenerDependencies(
 	ctx context.Context,
+	clk clock.Clock,
 	client *bus.Client,
 	caches []listenerCache,
 	durableProbe func() error,
@@ -489,7 +491,7 @@ func rebuildListenerDependencies(
 	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
-	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
+	if boundErr := awaitDurableBound(ctx, clk, client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
 	if rebound != nil {
@@ -2351,6 +2353,7 @@ func main() {
 			func() error {
 				return rebuildListenerDependencies(
 					monitorCtx,
+					clock.Real(),
 					client,
 					caches,
 					probeDurable,

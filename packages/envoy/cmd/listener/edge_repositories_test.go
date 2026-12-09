@@ -1324,6 +1324,7 @@ func TestAnEdgeRefreshReadsEachProjectOnItsOwn(t *testing.T) {
 	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"SLOW", "PRIV"},
 		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
 	reader.client = &http.Client{Transport: transport}
+	reader.clock = heldToTheGiveUp(t)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1505,7 +1506,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -1678,12 +1679,12 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const failed, again = "edge listener could not list the interests a repository may have left", "edge listener lists the interests again"
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
@@ -1774,17 +1775,16 @@ func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			rig := newEdgeRig(t)
 			rig.tick(t)
-			// The request uses a real context deadline on the fake clock's timeline. Seed the
-			// fake an hour ahead so that deadline cannot expire on the wall clock during the test.
-			start := time.Now().Add(time.Hour)
+			// Show the caller's deadline on the fake timeline without arming a wall-clock timer.
+			// Start at the give-up so a library reading that metadata cannot end the row sooner.
+			start := time.Now().Add(untilGiveUp(t))
 			fake := clocktest.New(start)
 			rig.deps.clock = fake
 			useHungEdgeRepositoryRead(rig)
 			const sessionID = "ses_edge_repository_deadline"
 			request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe",
 				rig.personToken(sessionID, "PRIV"), consumerRegistration(sessionID, "epoch-1", "notifications.github.acme.pub.>"))
-			ctx, cancel := context.WithDeadline(t.Context(), start.Add(row.requestEnds))
-			defer cancel()
+			ctx := drainDeadline{Context: testwait.Context(t), at: start.Add(row.requestEnds)}
 			answer := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() {
@@ -1805,6 +1805,7 @@ func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) 
 func useHungEdgeRepositoryRead(rig *edgeRig) {
 	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects,
 		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
+	reader.clock = rig.deps.clk()
 	reader.client = &http.Client{Transport: edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
 		<-request.Context().Done()
 		return nil, request.Context().Err()

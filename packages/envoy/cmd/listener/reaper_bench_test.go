@@ -53,7 +53,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
 	still := clocktest.New(time.Now())
-	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithClock(still.Now))
+	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithClock(still.Now), store.WithTimerClock(heldToTheGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open registry: %v", err)
 	}
@@ -143,7 +143,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	}
 	// Complete a scan so the benchmark does not measure a pass over only a fraction of the rows.
 	if stopped != 0 {
-		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithClock(still.Now))
+		observer, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)), store.WithClock(still.Now), store.WithTimerClock(heldToTheGiveUp(b)))
 		if err != nil {
 			b.Fatalf("open a registry over the seeded rows: %v", err)
 		}

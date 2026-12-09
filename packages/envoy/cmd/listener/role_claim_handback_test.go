@@ -47,7 +47,7 @@ func newRoleClaimHandBackRig(t *testing.T, sessionID, role string) *roleClaimHan
 	// Claim stamps and the live-renewal verdict read the same fixed store clock.
 	fixed := clocktest.New(time.Now())
 	stores := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(fixed.Now))
+	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(fixed.Now), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}

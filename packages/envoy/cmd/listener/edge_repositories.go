@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -103,6 +104,8 @@ type edgeRepositories struct {
 	account   ciphertoken.Account
 	projects  []string
 	client    *http.Client
+	// clock bounds broker reads; it is independent of the cache-age clock below.
+	clock clock.Clock
 	// now is the clock answers are dated and aged by; time.Now outside a test.
 	now func() time.Time
 	// withheld is envoy_edge_github_withheld_total{reason}.
@@ -138,6 +141,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 		account:   account,
 		projects:  projects,
 		client:    &http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)},
+		clock:     clock.Real(),
 		now:       time.Now,
 		withheld:  withheld,
 		logger:    logger,
@@ -167,7 +171,7 @@ func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the listener's own account: %w", errRepositoriesUnknown, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, sendRequestBound(edgeRepositoryReadTimeout))
+	ctx, cancel := clock.WithShownTimeout(e.clock, ctx, sendRequestBound(edgeRepositoryReadTimeout))
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, e.brokerURL+edgeRepositoriesPath+"?project="+url.QueryEscape(project), nil)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -332,6 +333,88 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch answered %v, and the watcher its own create then built was still running at the test's deadline, with nobody holding it", got.err)
 				}
 			})
+		})
+	}
+}
+
+// An explicit request wait owns creation, not the healthy watch's lifetime. Both watch APIs
+// keep delivering after that budget passes, and still end when their real caller cancels.
+// Cancellation while a create is held must instead refuse installation.
+func TestAWatchsCreateBudgetEndsAtInstallationAndKeepsCallerCancellation(t *testing.T) {
+	t.Parallel()
+	for _, filtered := range []bool{false, true} {
+		name := "WatchKeys"
+		if filtered {
+			name = "WatchFilteredKeys"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, ending := range []string{"installed", "caller canceled", "create expired"} {
+				t.Run(ending, func(t *testing.T) {
+					t.Parallel()
+					// The explicit option is needed even under -timeout 0, where answered leaves
+					// it unset. No successful setup request gets a short wall-clock wait.
+					wait := time.Duration(1 << 60)
+					if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+						wait = time.Until(giveUp)
+					}
+					fake := clocktest.New(time.Unix(0, 0))
+					lifetime, end := context.WithCancel(context.Background())
+					t.Cleanup(end)
+					call := func(_ context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
+						if filtered {
+							return kv.WatchFilteredKeys(lifetime, []string{"allowed.a", "allowed.b"})
+						}
+						return kv.WatchKeys(lifetime, "allowed.a")
+					}
+					client, held, answered := startHeldWatchWith(t, watchRefusalCreate("unrelated"), call, WithClock(fake), WithRequestWait(wait))
+					createEnd := fake.Now().Add(client.RequestWait())
+					fake.AwaitArmedAt(t, "the held watch's create budget", createEnd)
+					if ending == "caller canceled" {
+						end()
+					} else if ending == "create expired" {
+						fake.Set(createEnd)
+					}
+					held.release()
+					got := testwait.Receive(t, "the held watch's construction to answer", answered)
+					if ending != "installed" {
+						want := context.Canceled
+						if ending == "create expired" {
+							want = context.DeadlineExceeded
+						}
+						if !errors.Is(got.err, want) || got.watcher != nil {
+							t.Fatalf("the create that ended returned %v, %v; want no watcher and %v", got.watcher, got.err, want)
+						}
+						if built := testwait.Receive(t, "the abandoned create to return", held.built); built.err == nil && !watcherEnds(t, built.watcher) {
+							t.Fatal("the abandoned create left its late watcher running")
+						}
+						return
+					}
+					if got.err != nil {
+						t.Fatalf("install the watch: %v", got.err)
+					}
+					t.Cleanup(func() { stopWatch(got.watcher) })
+					fake.Set(createEnd)
+					js := client.JS()
+					legacy, err := js.KeyValue(watchRefusalBucket)
+					if err != nil {
+						t.Fatalf("open the bucket for a post-budget write: %v", err)
+					}
+					if _, err := legacy.Put("allowed.a", []byte("after creation")); err != nil {
+						t.Fatalf("write after the create budget passed: %v", err)
+					}
+					for {
+						entry := testwait.Receive(t, "the installed watch to deliver a post-budget write", got.watcher.Updates())
+						if entry != nil && string(entry.Value()) == "after creation" {
+							break
+						}
+					}
+					end()
+					if !watcherEnds(t, got.watcher) {
+						t.Fatal("the installed watch ignored its caller's cancellation")
+					}
+				})
+			}
 		})
 	}
 }

@@ -119,7 +119,7 @@ type relaySocketRigConfig struct {
 	closeGrace time.Duration
 	// closes, when set, is where every close frame the sockets write goes (withCloseWrites).
 	closes *closeWrites
-	// writeWait bounds one data frame's write and one ping's, relaySocketWriteWait by default.
+	// writeWait overrides the shared-give-up data-frame and ping write wait.
 	writeWait time.Duration
 	// writeDeadlines, when set, records the deadline of every data frame's write the sockets make
 	// (withWriteDeadlines).
@@ -179,9 +179,8 @@ func withCloseWrites(closes *closeWrites) relaySocketRigOption {
 }
 
 // withWriteWait sets how long one data frame's write and one ping's may take
-// (relaySockets.writeWait, relaySocketWriteWait by default): a row that holds its client's reads
-// raises it so it decides nothing by that deadline, or shortens it so a write blocked on a client
-// that reads nothing fails soon, which no verdict reads.
+// (relaySockets.writeWait, the shared give-up by default): a native-deadline row gives the write
+// its chosen bound, so a write blocked on a client that reads nothing fails at that bound.
 func withWriteWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.writeWait = wait }
 }
@@ -269,6 +268,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.Now,
+		HTTP:      listenerBrokerHTTP(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -283,6 +283,10 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	})
 	logger := logging.NewWithWriter("edge-b", logs)
 	sockets := newRelaySockets(client, tokens, logger)
+	// Successful handshakes and writes share the row's give-up. An explicit writeWait keeps
+	// the native-deadline rows' chosen bound.
+	sockets.upgrader.HandshakeTimeout = untilGiveUp(t)
+	sockets.writeWait = untilGiveUp(t)
 	sockets.relaySocketCheckEvery = config.checkEvery
 	if config.maxSockets > 0 {
 		sockets.maxSockets = config.maxSockets
@@ -337,13 +341,13 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 func connectAcross(t *testing.T, url string, link *clocktest.Fake) (*bus.Client, error) {
 	t.Helper()
 	if link == nil {
-		return bus.Connect([]string{url})
+		return bus.Connect([]string{url}, heldClient(t)...)
 	}
 	var client *bus.Client
 	connected := make(chan error, 1)
 	go func() {
 		var err error
-		client, err = bus.Connect([]string{url})
+		client, err = bus.Connect([]string{url}, heldClient(t)...)
 		connected <- err
 	}()
 	var err error

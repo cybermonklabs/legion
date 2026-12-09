@@ -44,13 +44,18 @@ type googleStandIn struct {
 	identities *googleIdentities
 }
 
-// newGoogleStandIn is a Google stand-in and the identities a listener builds for it, whose verifier
-// reads the stand-in's discovery document on its first token, as the listener's reads Google's.
+// newGoogleStandIn is a Google stand-in with discovery completed on the shared context.
+// Admission rows do not test first-request discovery; their key reads wait to the shared give-up.
 func newGoogleStandIn(t *testing.T, accounts ...string) googleStandIn {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience)
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL())
+	if err != nil {
+		t.Fatalf("oidc.NewKeys: %v", err)
+	}
+	keys.FetchTimeout = untilGiveUp(t)
+	verifier := oidc.DiscoveredVerifier(oidc.NewWithKeys(issuer.URL(), listenerGoogleAudience, keys))
 	return googleStandIn{issuer: issuer, key: key, identities: &googleIdentities{audience: listenerGoogleAudience, verifier: verifier, accounts: accounts}}
 }
 
@@ -66,9 +71,8 @@ func (g googleStandIn) token(t *testing.T, account string, verified any, audienc
 	return g.issuer.Mint(t, g.key, claims)
 }
 
-// clusterIssuer is the cluster's issuer of projected service-account tokens and the verifier a
-// listener builds for it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE, which reads the issuer's
-// discovery document on its first token.
+// clusterIssuer is the cluster's projected-token issuer and an already-discovered verifier.
+// Its admission rows keep key reads on the shared give-up, not a private network timeout.
 type clusterIssuer struct {
 	issuer   *oidctest.Issuer
 	key      *oidctest.Key
@@ -79,7 +83,12 @@ func newClusterIssuer(t *testing.T) clusterIssuer {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "listener-test-key")
-	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)}
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL())
+	if err != nil {
+		t.Fatalf("oidc.NewKeys: %v", err)
+	}
+	keys.FetchTimeout = untilGiveUp(t)
+	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(issuer.URL(), listenerTestAudience, keys))}
 }
 
 func (c clusterIssuer) token(t *testing.T, subject string) string {

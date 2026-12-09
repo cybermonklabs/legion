@@ -62,7 +62,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	logs := &lockedBuffer{}
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1),
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithTimerClock(heldToTheGiveUp(t)),
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -132,7 +132,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions, nil), "/v1/sessions")
+	recorder := get(sessionsHandler(heldToTheGiveUp(t), registry, sessions, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %.300s; want 200 listing every session", recorder.Code, recorder.Body.String())
 	}

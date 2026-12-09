@@ -37,7 +37,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	// listener's cache to list it, failing as round's write when it never does.
 	subscribe := func(round int) {
 		writer := testnats.Connect(t, uri)
-		registry, err := store.Open(t.Context(), writer)
+		registry, err := store.Open(t.Context(), writer, store.WithTimerClock(heldToTheGiveUp(t)))
 		if err != nil {
 			t.Fatalf("restart %d: open the interest registry as another listener: %v", round, err)
 		}

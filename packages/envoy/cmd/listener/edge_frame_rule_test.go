@@ -79,6 +79,8 @@ func newScopeRigSocketReader(t *testing.T, cold bool, configureRelay ...func(*se
 	logger := rig.harness.config.logger
 	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
 	reader.now = clock.now
+	reader.clock = heldToTheGiveUp(t)
+	reader.client.Timeout = untilGiveUp(t)
 	edge := &edgeRig{relayRig: rig, projects: projects, met: met, repositories: stand, reader: reader, clock: clock, ticks: make(chan time.Time)}
 	rig.deps.repositories = reader
 	rig.relays.repositories = reader
@@ -101,9 +103,15 @@ func newScopeRigSocketReader(t *testing.T, cold bool, configureRelay ...func(*se
 	if cold {
 		socketReader = newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(metrics.New()), logger)
 		socketReader.now = clock.now
+		socketReader.clock = heldToTheGiveUp(t)
+		socketReader.client.Timeout = untilGiveUp(t)
 	}
 	tokens := listenerBrokerTokens(t, edge.broker)
 	sockets := newRelaySockets(rig.harness.client, tokens, logger)
+	sockets.clock = heldToTheGiveUp(t)
+	sockets.pongFloor = relaySocketPastTheBinary
+	sockets.upgrader.HandshakeTimeout = untilGiveUp(t)
+	sockets.writeWait = untilGiveUp(t)
 	sockets.repositories = socketReader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader}, "test-machine", logger)

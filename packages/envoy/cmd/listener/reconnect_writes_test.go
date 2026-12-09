@@ -471,7 +471,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	holdRouteBounds(rig.deps)
 	holdRigDeliveryBounds(t, rig)
 	ctx := testwait.Context(t)
-	observer, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.WithPromptReconnect())
+	observer, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, heldClient(t, bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}

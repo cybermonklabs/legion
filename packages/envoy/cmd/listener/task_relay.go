@@ -469,7 +469,7 @@ func (r *taskRelay) publish(key, holder, epoch string, record taskRecord) error 
 	header.Set(legiontasks.HeaderEpoch, epoch)
 	header.Set(legiontasks.HeaderRevision, strconv.FormatUint(record.revision, 10))
 	header.Set(legiontasks.HeaderOp, record.op)
-	ctx, cancel := context.WithTimeout(r.ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(r.relays.cfg.clk(), r.ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	return r.relays.publishTaskFrame(ctx, holder, header, record.value)
 }

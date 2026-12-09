@@ -235,6 +235,8 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 	logger := rig.harness.config.logger
 	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
 	reader.now = clock.now
+	reader.clock = heldToTheGiveUp(t)
+	reader.client.Timeout = untilGiveUp(t)
 	agents, err := legionagents.Open(testwait.Context(t), rig.harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)

@@ -68,7 +68,7 @@ func newGateRig(t *testing.T) *gateRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1); err != nil {
+	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t)), withBrokerHTTP(listenerBrokerHTTP(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	return &gateRig{

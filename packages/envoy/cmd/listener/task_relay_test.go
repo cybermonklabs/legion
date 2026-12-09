@@ -1336,7 +1336,7 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 // holdTaskRigBounds holds the bounds a task rig's routes and relays arm, so none of them ends by
 // itself on a loaded runner: the /v1 routes' own budget (holdRouteBounds), and the delivery
 // configuration that the routes and the relays read, with its role forwarder and the claim read of
-// the task relay among its bounds (holdRigDeliveryBounds). config is the copy of the rig's harness
+// the task relay and its publish budget among its bounds (holdRigDeliveryBounds). config is the copy of the rig's harness
 // configuration that the session relays start under; it is made again from the held one, keeping
 // its machine and edge. clk is the clocktest.Fake a row moves, which the relays' configuration
 // takes in place of the held clock. A row moves it less than a claim-read bound, or only after
