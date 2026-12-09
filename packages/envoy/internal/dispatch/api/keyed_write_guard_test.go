@@ -62,6 +62,19 @@ var keyedWriteGuardStops = map[string]string{
 	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
 	// every write.
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
+	// A held transaction of the shared pool (store.Pool.BeginHolding, which api's beginHolding and
+	// store.Pool.BeginHoldingAndLock call). Before its BEGIN it waits for the hold's session-level
+	// advisory locks on the connection it takes from the pool (holdRun.begin,
+	// waitForSessionLockUntil), reads owner_lock's hash order for a step of several owners
+	// (ownerHoldOrder) and, where it fails, gives every lock back (duty.FreeSessionLock of
+	// pg_advisory_unlock_all): lock bookkeeping, which writes no row. It then begins on that
+	// connection and hands back the transaction wrapped as store.Pool.begin wraps its own
+	// (trackedTx), with the commit step ctx carries, which marks the request's key before COMMIT;
+	// with nothing to hold or check it is store.Pool.begin. The check a step runs
+	// (store.HoldStep.Then) is its caller's own function, which the walk follows from the call that
+	// hands it to Then; and a raw pool or connection outside BeginHolding, api's beginHolding
+	// included, is still refused.
+	"store.Pool.BeginHolding": "opens a transaction of the shared pool that takes ctx's commit step, after lock waits that write no row",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
@@ -198,9 +211,10 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// routes, the held begin and a check a handler hands a hold step, the bare reads those handlers do
+// make, the statement a caller names for a function that takes its SQL as a parameter, the work a
+// handler hands a Go method or starts with a go statement, and a select of a SQL function that
+// writes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -223,6 +237,11 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		"api.server.writeComment", "api.server.deliverResolvedCommentMention",
 		"api.server.recordCommentDeliveryResolution", "api.server.createStoredMessage",
 		"api.server.recordPendingMessageDelivery", "architecture.Importer.touch",
+		// The walk goes into api's held begin, where it still refuses a raw pool or connection,
+		// and stops at store.Pool.BeginHolding (keyedWriteGuardStops); a hold step's check
+		// (store.HoldStep.Then) it follows from the call that hands it to Then: a live document
+		// write's flush of the other rooms and its writer slot.
+		"api.server.beginHolding", "docs.LiveWriteReservation.flushAndReserve",
 	} {
 		if !guard.reaches(function) {
 			t.Errorf("the guard does not follow a keyed handler to %s", function)

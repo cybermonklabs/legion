@@ -523,7 +523,6 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// The block index of a comment, a message and an ask, over the item's own tables (refs'
 	// itemTables): its block state, blocks, block texts and block links, none of them projected.
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueRecordIndexed: update i.tables.state":  {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.clearItemWindowsOwed: update tables.state":               {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueStateLock: insert into i.tables.state": {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: update tables.blocks":          {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.blocks":     {},
@@ -531,6 +530,12 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: delete from tables.refs":    {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: insert into tables.refs":    {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.markItemBlocksOwed: update tables.state":                 {},
+	// The clear of the marker that listed an owner as owed its windows, in the one statement that
+	// writes them (refs.windowsStatement, which writeWindows sends and queueWindows queues), over
+	// the row the caller's blockState names: an item's state row (clearItemWindowsOwed:
+	// comment_block_state, message_block_state or ask_block_state) or a document's
+	// (documentWindowWriteState: document_block_versions), none of them projected.
+	"packages/envoy/internal/dispatch/refs/blocks.go#refs.windowsStatement: update state.table": {},
 	// The tombstone of a deleted comment or message (refs.TombstoneItem): each block's stored
 	// excerpt and each text a revision recorded, over the item's own blocks and block texts
 	// tables, none of them projected.
