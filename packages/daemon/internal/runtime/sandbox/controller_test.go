@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -605,10 +606,13 @@ func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T
 // After the daemon accepts a generation's ready, ConfirmLaunch adds `"confirmed": {"generation":
 // <g>}` to that generation's record and keeps every other field of it, and a confirmation of the
 // same generation again changes nothing. A confirmation of an earlier generation, a late ready,
-// writes nothing and answers ErrLaunchRecordMovedOn. The write is conditional: where a later
-// generation's launch writes its record between the read and the update, the update the API
-// server refuses (409) reads again, finds the later generation and confirms nothing, so the newer
-// record stays unconfirmed. A confirmation over a Sandbox that is gone writes nothing either.
+// writes nothing and answers ErrLaunchRecordMovedOn. The write is a merge patch that carries the
+// read's resourceVersion, which the rig's API server checks as a real one does
+// (fenceSandboxMergePatches): the patch of a Sandbox nothing wrote since the read is applied, and
+// where a later generation's launch writes its record between the read and the patch, the API
+// server refuses the patch (409), the confirmation reads again, finds the later generation and
+// confirms nothing, so the newer record stays unconfirmed. A confirmation over a Sandbox that is
+// gone writes nothing either.
 func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T) {
 	t.Parallel()
 	laterOf := func(loc runtime.Locator) runtime.Locator {
@@ -625,6 +629,10 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		loc := laterOf(earlier)
 		rewriteRecord(t, g, earlier, func(record map[string]any) { record["generation"] = loc.Sandbox.Generation })
 		before, _ := recordOf(t, g, loc)
+		// The fake's tracker keeps whatever version an object carries: the Sandbox is given one, so
+		// the fence compares the version the confirmation's read returns with the stored one.
+		setResourceVersion(g, loc.Sandbox.Name, "rv-read")
+		g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
 
 		if err := g.r.ConfirmLaunch(g.ctx, earlier); !errors.Is(err, runtime.ErrLaunchRecordMovedOn) {
 			t.Fatalf("the late ready of generation %d confirms: %v, want ErrLaunchRecordMovedOn", earlier.Sandbox.Generation, err)
@@ -649,24 +657,32 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 			t.Errorf("the confirmed record names the profile %+v, want rebuilt", entry)
 		}
 	})
-	t.Run("a later launch's record written between the read and the update", func(t *testing.T) {
+	t.Run("a later launch's record written between the read and the patch", func(t *testing.T) {
 		t.Parallel()
 		g := newRig(t, nil)
 		loc := g.spawn(withProfile(controllerSpec(t), "legacy"))
-		var refused atomic.Int32
-		g.dyn.PrependReactor("update", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-			if refused.Add(1) > 1 {
+		name := loc.Sandbox.Name
+		setResourceVersion(g, name, "rv-read")
+		g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
+		// The later launch's write lands after the confirmation's read and before the API server
+		// takes its patch, and leaves the Sandbox a new resourceVersion, as an API server's write
+		// does.
+		var sent atomic.Int32
+		g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			patch := a.(k8stesting.PatchAction)
+			if patch.GetName() != name || !strings.Contains(string(patch.GetPatch()), "confirmed") || sent.Add(1) > 1 {
 				return false, nil, nil
 			}
 			rewriteRecord(t, g, loc, func(record map[string]any) { record["generation"] = loc.Sandbox.Generation + 1 })
-			return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), loc.Sandbox.Name, errors.New("the object has been modified"))
+			setResourceVersion(g, name, "rv-later")
+			return false, nil, nil
 		})
 
 		if err := g.r.ConfirmLaunch(g.ctx, loc); !errors.Is(err, runtime.ErrLaunchRecordMovedOn) {
 			t.Fatalf("the confirmation over a record a later launch wrote meanwhile = %v, want ErrLaunchRecordMovedOn", err)
 		}
-		if refused.Load() != 1 {
-			t.Errorf("the API server was asked %d updates, want the one it refused", refused.Load())
+		if sent.Load() != 1 {
+			t.Errorf("the API server was sent %d confirming patches, want the one it refused", sent.Load())
 		}
 		if held, raw := recordOf(t, g, loc); held.Confirmed != nil || held.Generation != loc.Sandbox.Generation+1 {
 			t.Fatalf("the record is %s, want the later generation's, unconfirmed", raw)
@@ -1020,6 +1036,36 @@ func fenceSandboxDeletes(g *rig) k8stesting.ReactionFunc {
 		current := object.(*unstructured.Unstructured)
 		if (fence.UID != nil && *fence.UID != current.GetUID()) || (fence.ResourceVersion != nil && *fence.ResourceVersion != current.GetResourceVersion()) {
 			return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), deleting.GetName(), errors.New("the object has been modified"))
+		}
+		return false, nil, nil
+	}
+}
+
+// fenceSandboxMergePatches refuses a Sandbox JSON merge patch that carries a
+// metadata.resourceVersion other than the tracker's object's, 409 Conflict, as the API server
+// does: it reads a resourceVersion in a patch as a precondition, where the fake applies the patch,
+// stale version and all. A patch that carries no version, and one of a Sandbox the tracker does
+// not hold, go on to the reactions after it. The uid such a patch carries is not compared: a
+// Sandbox recreated under the name holds another resourceVersion too, which refuses the patch
+// first. The fake gives a write no new version, so a test stamps the version a write leaves
+// (setResourceVersion).
+func fenceSandboxMergePatches(g *rig) k8stesting.ReactionFunc {
+	return func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		patching := action.(k8stesting.PatchAction)
+		var fence struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+		}
+		if patching.GetPatchType() != types.MergePatchType || json.Unmarshal(patching.GetPatch(), &fence) != nil || fence.Metadata.ResourceVersion == "" {
+			return false, nil, nil
+		}
+		object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, patching.GetName())
+		if err != nil {
+			return false, nil, nil
+		}
+		if object.(*unstructured.Unstructured).GetResourceVersion() != fence.Metadata.ResourceVersion {
+			return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), patching.GetName(), errors.New("the object has been modified"))
 		}
 		return false, nil, nil
 	}

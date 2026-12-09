@@ -175,7 +175,7 @@ func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Ro
 
 var _ runtime.LaunchConfirmer = (*Runtime)(nil)
 
-// confirmTries is how many times ConfirmLaunch reads the Sandbox again after an update the API
+// confirmTries is how many times ConfirmLaunch reads the Sandbox again after a patch the API
 // server refused because the Sandbox changed since its read (409): the agent-sandbox controller
 // writes the Sandbox's status as its pod moves, so one refusal says nothing of the record.
 const confirmTries = 5
@@ -183,14 +183,18 @@ const confirmTries = 5
 // ConfirmLaunch is runtime.LaunchConfirmer's: it adds `"confirmed": {"generation": <g>}` to the
 // address record of loc's slot, g being loc's generation, once the daemon has accepted that
 // generation's ready, and only while the stored record still names g. It reads the Sandbox from
-// the API server, not the informer's cache, checks the record's generation, and writes the whole
-// object back by an update that carries the read's uid and resourceVersion: a conditional write
-// the API server refuses where anything changed the Sandbox since that read, so the record a
+// the API server, not the informer's cache, checks the record's generation, and writes the record
+// back by a JSON merge patch of that slot's annotation alone, which carries the read's uid and
+// resourceVersion. The API server reads a resourceVersion in a patch as a precondition and
+// refuses the patch (409) where anything changed the Sandbox since that read, so the record a
 // later generation's launch patched in between (recordAddresses) is never confirmed on an earlier
-// ready. A refusal reads the Sandbox again, up to confirmTries reads, and a record that names
-// another generation by then, or none, or a Sandbox that is gone, writes nothing and answers
-// runtime.ErrLaunchRecordMovedOn. The record's other fields are written back as they were read,
-// a field of a later daemon's included, and the comparison of addresses reads none of this.
+// ready; a Sandbox deleted and recreated under the name holds another resourceVersion and another
+// uid, so it is never written either. The write is a patch because the daemon's Role grants patch
+// on Sandboxes and no update. A refusal reads the Sandbox again, up to confirmTries reads, and a
+// record that names another generation by then, or none, or a Sandbox that is gone, writes nothing
+// and answers runtime.ErrLaunchRecordMovedOn. The record's other fields are written back as they
+// were read, a field of a later daemon's included, the rest of the Sandbox is left as it is, and
+// the comparison of addresses reads none of this.
 func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error {
 	if loc.Sandbox == nil {
 		return fmt.Errorf("confirm the launch of %s: its locator names no Sandbox", loc.Claim)
@@ -210,8 +214,7 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 		if err != nil {
 			return fmt.Errorf("confirm %s generation %d: read sandbox %s: %w", loc.Claim, generation, name, err)
 		}
-		annotations := u.GetAnnotations()
-		raw, ok := annotations[annotation]
+		raw, ok := u.GetAnnotations()[annotation]
 		if !ok {
 			return fmt.Errorf("confirm %s generation %d: sandbox %s holds no record %s: %w", loc.Claim, generation, name, annotation, runtime.ErrLaunchRecordMovedOn)
 		}
@@ -238,9 +241,15 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 		if err != nil {
 			return fmt.Errorf("confirm %s generation %d: encode its record: %w", loc.Claim, generation, err)
 		}
-		annotations[annotation] = string(record)
-		u.SetAnnotations(annotations)
-		_, err = r.sandboxClient().Update(ctx, u, metav1.UpdateOptions{})
+		body, err := json.Marshal(map[string]any{"metadata": map[string]any{
+			"uid":             string(u.GetUID()),
+			"resourceVersion": u.GetResourceVersion(),
+			"annotations":     map[string]string{annotation: string(record)},
+		}})
+		if err != nil {
+			return fmt.Errorf("confirm %s generation %d: encode its patch: %w", loc.Claim, generation, err)
+		}
+		_, err = r.sandboxClient().Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
 		switch {
 		case apierrors.IsConflict(err) && read < confirmTries:
 			continue
