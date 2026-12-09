@@ -64,12 +64,8 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	attribute := func(t *testing.T, kind, id, name string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(t.Context(), database.Pool, kind, id)
-		if err != nil || !held {
-			t.Fatalf("read the %s %s: held %t, %v", kind, id, held, err)
-		}
-		text, _ := node.Attributes[name].(string)
-		return text
+		return stored(t, "the "+name+" of "+kind+" "+id,
+			`select coalesce(attributes->>$3::text, '') from graph_nodes where kind = $1 and id = $2`, kind, id, name)
 	}
 	titleOf := func(t *testing.T, key string) string {
 		t.Helper()

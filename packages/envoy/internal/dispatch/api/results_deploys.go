@@ -24,6 +24,13 @@ var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // deployFingerprintMax is the longest config_fingerprint a deploy takes: a SHA-512 in hexadecimal.
 const deployFingerprintMax = 128
 
+func validDeployGeneration(generation int64) bool { return generation >= 1 }
+
+func validDeployFingerprint(fingerprint string) bool {
+	length := utf8.RuneCountInString(fingerprint)
+	return length >= 1 && length <= deployFingerprintMax
+}
+
 type deployInput struct {
 	Repo       string     `json:"repo" required:"true"`
 	Program    string     `json:"program" required:"true"`
@@ -142,7 +149,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if !deployProgram.MatchString(input.Program) || !resultCommitSHA.MatchString(input.Commit) {
 		return model.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hexadecimal characters")
 	}
-	if input.Generation != nil && *input.Generation < 1 {
+	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
 		return model.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")
 	}
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
@@ -151,9 +158,9 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	warnOfALoneCR(r, "url", input.URL)
 	if input.ConfigFingerprint != nil {
 		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
-		if length := utf8.RuneCountInString(*input.ConfigFingerprint); length < 1 || length > deployFingerprintMax {
-			return model.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
-		}
+	}
+	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
+		return model.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)
 	}
 	now := s.clock().Now().UTC()
 	deployedAt := now
