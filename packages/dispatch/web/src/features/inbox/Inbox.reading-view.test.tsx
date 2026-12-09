@@ -12,6 +12,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -24,6 +26,10 @@ import {
 import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { firstVisibleTarget } from "../../lib/browser-timing-draws";
+import type * as BrowserTimings from "../../lib/browser-timings";
+import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
+import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -2668,3 +2674,133 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     });
   }
 });
+
+// A load below 1280 px that opens a row's reading view hides the list, whose rows' ages are the
+// Inbox's first-screen target (`FIRST_SCREEN_TARGETS.inbox`). So the view's own text holds the
+// target: the owner that the pane's head names from 768 px, and the strip's title at 390 px, where
+// the head stands in the hidden More panel. Chromium reports a text's paint for the box that holds
+// the text: an issue's key, a flex item at every width, of the link or of the strip's line inside
+// it; a document's name, held by its link where the link is a block (a fine pointer), and by the
+// span in the link where `styles.css` makes the link `inline-flex` (a coarse pointer). happy-dom
+// lays nothing out and reports no paint, so each row names the box Chromium would report, and
+// paints it.
+
+/** The rows a load opens in its reading view, and the owner text the view draws for each. */
+const OPENED = {
+  "a Reply thread": { item: "reply:c1", owner: "CORE-1" },
+  "a document's ask": { item: "ask-d", owner: "CORE · Design notes" },
+  "an issue's ask": { item: "ask-a", owner: "CORE-1" },
+} as const;
+
+/** Serves the rows `OPENED` names, and what each one's pane reads. */
+function serveOpenedRows(): () => void {
+  const asks = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    // A question on a project document reaches the reader as its project's default assignee.
+    issueAsk(
+      {
+        document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+        id: "ask-d",
+        issue: undefined,
+        issue_key: null,
+        question: "Does this design need review?",
+      },
+      "alice"
+    ),
+  ];
+  const spies: { mockRestore: () => void }[] = [
+    spyOn(api, "getInbox").mockResolvedValue(asks),
+    mockAskReads(asks),
+    mockIssueReads(),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [replyRow("c1")],
+      total: 1,
+    }),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+/** The element the first-screen watcher samples on a frame: the first visible match of the
+ *  Inbox's target (`firstVisibleTarget`). Each element is read with a box inside the window, so
+ *  `hidden` and `aria-hidden` decide, as in a browser. */
+function watchedTarget(): Element | undefined {
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 100, 20)
+  );
+  try {
+    return firstVisibleTarget(document, FIRST_SCREEN_TARGETS.inbox);
+  } finally {
+    box.mockRestore();
+  }
+}
+
+test.each([
+  { pointer: "fine", row: "an issue's ask", width: 1024 },
+  { pointer: "fine", row: "a document's ask", width: 1024 },
+  { pointer: "coarse", row: "a document's ask", width: 1024 },
+  { pointer: "fine", row: "a Reply thread", width: 1024 },
+  { pointer: "coarse", row: "an issue's ask", width: 390 },
+  { pointer: "coarse", row: "a document's ask", width: 390 },
+  { pointer: "coarse", row: "a Reply thread", width: 390 },
+] as const)(
+  "a load at $width px of $row's reading view times its first screen from the paint of the owner the view draws ($pointer pointer)",
+  async ({ pointer, row, width }) => {
+    // A static import would share the page-lifetime observer across rows.
+    const timings: typeof BrowserTimings = await import(
+      `../../lib/browser-timings.ts?reading-view-${width}-${row}-${pointer}`
+    );
+    const restoreViewport = width === 390 ? phoneViewport() : () => {};
+    const restoreReads = serveOpenedRows();
+    const rum = spyOnRum("navigation");
+    const elementTiming = elementTimingObserver();
+    const originalURL = location.href;
+    const { unmount } = renderInbox(`/?item=${OPENED[row].item}`, { main: true });
+    try {
+      const view = await screen.findByTestId("inbox-reading-view");
+      // The element that holds the owner's text: the pane's head from 768 px, the strip at 390 px.
+      const text = await waitFor(() => {
+        const owner = view.querySelector<HTMLElement>(
+          width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
+        );
+        if (owner === null) throw new Error("the view has drawn no owner");
+        return within(owner).getByText(OPENED[row].owner);
+      });
+      const target = row === "a document's ask" ? text.closest("a") : text;
+      const painted = pointer === "coarse" ? text : target;
+      if (target === null || painted === null) throw new Error("the owner has no link");
+
+      // The held clock starts at 0, so the watcher's bound counts no real time.
+      await onFakeClock(async () => {
+        try {
+          elementTiming.observe("/", timings.observeBrowserTimings);
+          timings.startBrowserVisit("/", "/", "inbox", undefined);
+
+          expect(watchedTarget()).toBe(target);
+          // The entry arrives after its paint.
+          await jump(310);
+          elementTiming.emit([elementPaint(painted, 300)]);
+          expect(rum.mark.mock.calls).toEqual([
+            [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+          ]);
+          await jump(PRESS_LIMIT_MS);
+          expect(rum.mark).toHaveBeenCalledTimes(1);
+        } finally {
+          timings.identifyBrowserUser(undefined);
+        }
+      });
+    } finally {
+      unmount();
+      elementTiming.restore();
+      history.replaceState(null, "", originalURL);
+      rum.mockRestore();
+      restoreReads();
+      restoreViewport();
+    }
+  }
+);
