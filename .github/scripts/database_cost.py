@@ -14,8 +14,8 @@ that document to the run's artifacts.
         [--wal-trial <name>]... [--trial <name>]... [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
-It is the reader of the db-cost task of #7215 (its plan, S4). Its tests are in
-database_cost.test.sh, beside it.
+The reader checks retained native records and current Bazel records.
+Producer/reader controls are transient evidence, not a permanent measuring-tool test suite.
 
 `collect` reads run <id>'s attempt <n> of cybermonklabs/legion through gh and writes into <dir>:
 the run, which `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` gives, cut to
@@ -26,8 +26,7 @@ GitHub sends it, until the pages hold the attempt's total_count), each job's go 
 artifact into go-test-events-<job id>/ (`gh run download <id> -R cybermonklabs/legion -n
 go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the bun test report of each job of
 ci.yaml's pi-legion job into bun-test-reports-<job id>/ (artifact bun-test-reports-<job id>),
-and the log of the job named `changes`, of each job whose workflow runs
-packages/envoy/scripts/database-skips.test.sh, of each job a cache restore step of whose workflow
+and the log of the job named `changes`, of a retained native control job, and of each job a cache restore step of whose workflow
 plan may have run, as the jobs page shows it (ran_restores: any the page does not show skipped; the
 reading restore_rows takes, whose outcome is in that log alone), and of each job a --log names
 besides (its jobs API name or its suite) as
@@ -74,6 +73,16 @@ directory the tree holds, and a job without one is listed as not collected. Its 
     the flag for different source heads. Without it, cohort absence proves nothing;
   * the bun test report of the pi-legion job, and the log of each job whose log the run holds: the
     skip counter's case lines, each job's checkout and its cache restores.
+
+For Bazel, live/<row id>.jsonl is joined to cpu/<row id>.json by id, then to one BEP
+testResult by unit, leg, target, configuration-specific test.xml, run, shard, attempt and window.
+An omitted environment attempt stays null with its reason; only a unique BEP result resolves it.
+The post-converted bazel-*.jsonl files are untimed coverage/result records, not timelines.
+They are never counted beside their live copy.
+Source metadata is exported from the run's exact Git object available through --repo.
+Missing source, selection, expansion, target, BEP provenance, live Time, CPU, spans, counters or
+upload evidence remains a named gap.
+Cache-served test results are not fresh measurements.
 
 The join. A binary is one row of class `test` (or `outside`, a test binary of a copy of the
 tree, whose package is the path after the copy's packages/ or tools/). go test writes a
@@ -322,13 +331,13 @@ the jobs page; a step fed its packages by xargs names its file alone); each scri
 step runs that writes into go-test-events and that SCRIPT_TABLE lacks; each execution of a
 deps-rule package with no span file; each `child` line whose copy left no file; each own
 server lacking one before or one after reading; each test of plans_test.go's seed that ran with
-no seed span; a pi-legion job that ran with no bun report, or with no execution of each package
-that .github/ci-gates/pi-legion.py's mode="test" row names, or, for each row of RIG_BATCHES its
-report shows ran, a batch with no execution of one of them; each batch-scored call of rig.test.ts
-that RIG_BATCHES does not name; and a skip counter job with no log, or whose log's line
-`...: case <name> go real packages <dir>...` (as database-skips.test.sh prints it), for a case
-whose lines show the counter ran go test (its `go_test_exit=`, which database-skips.sh prints
-only then), names a package the case's controls hold no execution of; and each cache restore of a
+no seed span; a pi-legion job with no result report or no kept-helper execution, including each
+batch the source-bound rig inventory requires; and a retained native control case whose log
+establishes a real go test but whose artifact holds no execution.
+Current expected work comes from the pinned source's `bazel/bazel-select.sh units`,
+the run's `bazel-reached` selection and each leg's saved `targets.txt`, never from terminal events.
+The remaining native legs use `go_legs.py` and `.github/go-legs.yaml`.
+Each required cache restore of a
 job the document measures (whose go test events it reads) that is not read, whether or not the run
 holds the job's log or collect asked for it. Each named job the
 document names that the artifacts lack fails as a row the artifacts do not give.
@@ -392,6 +401,7 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import go_cpu_record  # noqa: E402
+import database_cost_bazel  # noqa: E402
 
 REPO = go_cpu_record.REPO
 JOBS_PAGE = 100
@@ -408,14 +418,13 @@ RUN_FIELDS = ("id", "name", "event", "head_sha", "head_branch", "run_attempt", "
               "created_at", "run_started_at", "updated_at")
 NOT_COLLECTED = "not collected"
 REFUSED_DOWNLOAD = "none: GitHub refused the download of "
-SKIP_HARNESS = "database-skips.test.sh"
-SKIP_HARNESS_PATH = "packages/envoy/scripts/database-skips.test.sh"
-# The job of ci.yaml whose log collect reads beside the skip counter's: its checkout step shows the
-# merge commit a pull-request run tested, and so the main tip a cut's run merged its head into.
+# The retained native decoder owns its historical control-harness spelling.
+# Current jobs use the source-bound selector and go_legs contracts instead.
+SKIP_HARNESS_PATH = go_cpu_record.SKIP_HARNESS
+SKIP_HARNESS = posixpath.basename(SKIP_HARNESS_PATH)
+# The checkout log of this job identifies the merge commit a run tested.
 CHANGES_JOB = "changes"
 PI_LEGION_SUITE = "pi-legion"
-PI_LEGION_GATE = ".github/ci-gates/pi-legion.py"
-GATE_CONSTANTS = ".github/scripts/ci_job_reads.py"
 RIG_TEST = "packages/pi-legion/scripts/skill-scenarios/rig.test.ts"
 PLANS_TEST = "packages/envoy/internal/dispatch/legionfacts/plans_test.go"
 API_PACKAGE_DIR = "packages/envoy/internal/dispatch/api"
@@ -442,8 +451,10 @@ SERVICE_PHASES = ("before", "after")
 POSTGRES_WORDS = ("postgres", "pgvector")
 # The checkpoints PostgreSQL requests for a CREATE DATABASE, by the STRATEGY a create span's
 # `strategy` attribute names: a file copy requests two, a copy through the log none. A create span
-# with no such attribute is a file copy: every create of the helpers names strategy file_copy, which
-# each module's internal/textcheck holds them to.
+# of a retained pre-cutover run with no such attribute is a file copy, as every create of the helpers
+# named strategy file_copy then, which each module's internal/textcheck held them to.
+# A create span of a current-source run names its strategy from the SQL its emitter ran: with none,
+# its requests are a gap, never the retained default.
 CREATE_REQUESTS = {"file_copy": 2, "wal_log": 0}
 DEFAULT_STRATEGY = "file_copy"
 
@@ -469,7 +480,6 @@ SCRIPT_TABLE = {
     ".github/scripts/pg-service-readings.py": {"writes": "the job's own service readings under pg-service/, no events"},
     # Harnesses that name go-test-events: each runs its subject under a RUNNER_TEMP of its own, or
     # holds the name as text, and writes nothing into the job's.
-    ".github/scripts/check-ci-filters.test.sh": {"writes": "nothing there: the name is fixture text"},
     ".github/scripts/go-cpu.test.sh": {"writes": "rows under a RUNNER_TEMP of its own"},
     ".github/scripts/go-test-step-expansion.test.sh": {"writes": "nothing there: the name is fixture text"},
     ".github/scripts/go_cpu_record.test.sh": {"writes": "nothing there: it reads artifacts a stand-in gh serves"},
@@ -825,6 +835,30 @@ class Repo:
         self._workflows: dict[str, dict] = {}
         self._texts: dict[str, str | None] = {}
         self._seeds: list[str] | None = None
+        self.bazel = (self.root / "bazel/bazel-select.sh").is_file()
+        self._pinned: dict[str, "Repo"] = {}
+        self.source_head: str | None = None
+        self.source_gap: str | None = None
+
+
+    def pinned(self, head: str | None) -> "Repo":
+        """Current runs read their immutable source, never the measurement checkout's workflows."""
+        if not self.bazel or self.source_head == head:
+            return self
+        if not isinstance(head, str) or not SHA.fullmatch(head):
+            self.source_gap = "not read: no exact run source head"
+            return self
+        if head not in self._pinned:
+            try:
+                holder = database_cost_bazel.source_snapshot(self.root, head)
+                source = Repo(holder.name)
+                source._snapshot = holder
+                source.source_head = head
+            except (OSError, ValueError) as error:
+                self.source_gap = str(error)
+                return self
+            self._pinned[head] = source
+        return self._pinned[head]
 
     def text(self, rel: str) -> str | None:
         if rel not in self._texts:
@@ -1216,21 +1250,28 @@ def unlisted_scripts(repo: Repo) -> list[str]:
 
 
 def pi_legion_packages(repo: Repo) -> list[str]:
-    """The import paths of the packages the mode="test" row of the pi-legion gate names."""
-    text = repo.text(PI_LEGION_GATE) or ""
-    found = re.search(r'(\w+),\s*\[([^\]]*)\],\s*mode="test"', text)
-    if not found:
-        raise Failure(f"{PI_LEGION_GATE} holds no row with mode=\"test\"")
-    constants = dict(re.findall(r'^(\w+) = "([^"]+)"', repo.text(GATE_CONSTANTS) or "", re.M))
-    module_dir = constants.get(found.group(1))
-    if module_dir is None:
-        raise Failure(f"{GATE_CONSTANTS} does not define {found.group(1)}, which {PI_LEGION_GATE} names")
-    out = []
-    for package in re.findall(r'"([^"]+)"', found.group(2)):
-        path = repo.import_path(posixpath.normpath(posixpath.join(module_dir, package)))
-        if path:
-            out.append(path)
-    return out
+    """Read the kept helper's compile command, or the pinned native tree's script declaration."""
+    helper = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh"
+    text = repo.text(helper)
+    if text is not None:
+        found = re.search(r"(?m)^\s*go test -c -o \S+ (.+)$", text)
+        if found:
+            return [path for package in package_args(words(found[1])) or []
+                    if (path := repo.import_path(posixpath.normpath(posixpath.join("packages/daemon", package))))]
+    # A retained metadata-only tree predates the script capture. Its declaration is read
+    # from that tree, without importing a retired router from the current checkout.
+    for path in sorted((repo.root / ".github").glob("*/pi-legion.py")):
+        text = repo.text(path.relative_to(repo.root).as_posix()) or ""
+        found = re.search(r'(\w+),\s*\[([^\]]*)\],\s*mode="test"', text)
+        if not found:
+            continue
+        for constants_file in sorted((repo.root / ".github/scripts").glob("*.py")):
+            constants = dict(re.findall(r'^(\w+) = "([^"]+)"', constants_file.read_text(), re.M))
+            module_dir = constants.get(found[1])
+            if module_dir:
+                return [path for package in re.findall(r'"([^"]+)"', found[2])
+                        if (path := repo.import_path(posixpath.normpath(posixpath.join(module_dir, package))))]
+    raise Failure(f"{helper}: no source-bound kept-helper package declaration")
 
 
 def rig_problems(repo: Repo) -> list[str]:
@@ -1580,6 +1621,9 @@ class Job:
         # collect asked for none or the run holds no collected.json.
         self.log_status: str | None = None
         self.head_sha = raw.get("head_sha")
+        # Whether the run's source is the merged Bazel-era tree (Repo.bazel): its records are read
+        # without the retained decoder's defaults.
+        self.current_source = plan.repo.bazel
         # The template databases and corpus templates its spans name (template_databases).
         self.templates: set[str] = set()
         self.corpora: set[str] = set()
@@ -1653,6 +1697,8 @@ class Execution:
         # Each physical statement, in recorder order, with one shared request attribution.
         self.operations: list[dict] = []
         self.operation_hull: tuple[float, float] | None = None
+        self.bazel: dict | None = None
+        self.timeline_gap: str | None = None
 
     @property
     def ran_binary(self) -> bool:
@@ -1676,10 +1722,12 @@ class Execution:
         return f"{self.file} at {self.start:.3f}"
 
 
-def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[list[Execution], list[str]]:
-    """The executions an event file holds, and what it lacks, without retaining its raw lines."""
+def read_event_file(job: Job, path: Path, rel: str, case: str | None,
+                    live: bool = False) -> tuple[list[Execution], list[str]]:
+    """Read timed executions; an untimed replay never supplies a live measurement window."""
     executions, problems = [], []
     open_ones: dict[str, Execution] = {}
+    seen = set()
     try:
         with path.open("rb") as events:
             for number_, raw in enumerate(events, 1):
@@ -1701,6 +1749,16 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[l
                     continue
                 action, test = event.get("Action"), event.get("Test")
                 moment = parse_time(event.get("Time"))
+                if live:
+                    digest = hashlib.sha256(raw).digest()
+                    if digest in seen:
+                        problems.append(f"{job.name}: not read: duplicate live event in {rel} record {number_}")
+                    seen.add(digest)
+                    if moment is None:
+                        reason = f"not read: missing live Time in {rel} record {number_} ({action} {test or package})"
+                        problems.append(f"{job.name}: {reason}")
+                        if package in open_ones:
+                            open_ones[package].timeline_gap = reason
                 if action == "start" and not test:
                     if moment is None:
                         continue
@@ -1882,6 +1940,9 @@ class Run:
         # What loading and joining each job's artifact found it lacks, by job id (job_evidence).
         self.lacks: dict[int, list[str]] = defaultdict(list)
         self.collected = read_json(self.into / "collected.json") if (self.into / "collected.json").is_file() else None
+        metadata = read_json(self.into / "run.json") if (self.into / "run.json").is_file() else {}
+        repo = repo.pinned(metadata.get("head_sha"))
+        self.repo = repo
         self.meta, self.jobs, self.total_jobs, self.run_id, self.attempt = read_attempt(self.into, repo)
         self.executions: list[Execution] = []
         self.rows: dict[int, list[tuple[str, dict]]] = {}
@@ -1889,6 +1950,12 @@ class Run:
         self.cases: dict[int, dict[str, list[Execution]]] = {}
         self.case_dirs: dict[int, set[str]] = {}
         self.recorder = {"readings": 0, "read_s": 0.0, "span_lines": 0}
+        self.bazel = database_cost_bazel.Evidence(self, sys.modules[__name__]) if repo.bazel else None
+        if self.bazel is not None:
+            self.bazel.gaps.extend([repo.source_gap] if repo.source_gap else [])
+            for job in self.jobs:
+                if job.head_sha != self.meta.get("head_sha"):
+                    self.lacks[job.id].append(f"{job.name}: not read: job source identity differs from run.json")
         for job in self.jobs:
             if selected is None or job.name in selected:
                 self.load_job(job)
@@ -1931,6 +1998,8 @@ class Run:
                     self.recorder["read_s"] += entry["read_s"]
         files = sorted(path for path in job.artifact.glob("*.jsonl") if path.is_file())
         for path in files:
+            if self.bazel is not None and path.name.startswith("bazel-"):
+                continue
             executions, problems = read_event_file(job, path, path.name, None)
             self.executions.extend(executions)
             self.lacks[job.id].extend(problems)
@@ -1950,6 +2019,8 @@ class Run:
             self.executions.extend(found)
         self.cases[job.id] = cases
         self.case_dirs[job.id] = dirs
+        if self.bazel is not None:
+            self.bazel.load_live(job)
 
     # ------------------------------------------------------------------------------- the join
 
@@ -1975,6 +2046,8 @@ class Run:
                 # An outside row is a copy's; one that lists its tests runs none, as a list row.
                 if kind not in ("test", "outside") or any(arg == "-test.list" or arg.startswith("-test.list=")
                                                          for arg in row["args"]):
+                    continue
+                if self.bazel is not None and "target" in row:
                     continue
                 package = self.package_of_cwd(row["cwd"])
                 start, end = row.get("start"), None
@@ -2400,8 +2473,11 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
                 operation["requests"] = operation_gap(operation, "failed outcome has no verified build and pre-checkpoint location")
                 lifetimes.pop(key, None)
         elif operation["kind"] == "create":
-            strategy = str(attrs.get("strategy", DEFAULT_STRATEGY)).lower()
-            operation["requests"] = CREATE_REQUESTS.get(strategy, operation_gap(operation, f"unknown strategy {strategy!r}"))
+            if "strategy" not in attrs and execution.job.current_source:
+                operation["requests"] = operation_gap(operation, "create span of a current-source run records no strategy")
+            else:
+                strategy = str(attrs.get("strategy", DEFAULT_STRATEGY)).lower()
+                operation["requests"] = CREATE_REQUESTS.get(strategy, operation_gap(operation, f"unknown strategy {strategy!r}"))
             if name:
                 lifetimes[key] = True
         elif not name or key not in lifetimes:
@@ -2430,6 +2506,8 @@ def compute_figures(execution: Execution, users: Users, has_server: bool) -> Non
     else:
         span_figures(execution)
     server_figures(execution, has_server)
+    if execution.timeline_gap:
+        figures["elapsed s"] = figures["database wall s"] = execution.timeline_gap
 
 
 def created_count(operations: list[dict]) -> int | str:
@@ -3081,17 +3159,21 @@ def job_evidence(run: Run, job: Job, users: Users, repo: Repo) -> list[str]:
     execution that ran its binary, the span file of a deps-rule package, each copy's span file a
     child line names and each own server's two readings (own_servers); and each test of
     plans_test.go's seed that ran with no seed span. Another job's lacks are never this job's."""
+    repo = job.plan.repo
     lacks = list(run.lacks.get(job.id, ()))
     executions = [ex for ex in run.executions if ex.job is job]
     peers = [execution for execution in executions if execution.ran_binary]
+    if run.bazel is not None:
+        lacks.extend(run.bazel.job_gaps(job, users))
     if job.ran:
         ran_steps = [step for step in job.plan.steps() if step_ran(job.steps, step)]
         if job.suite == PI_LEGION_SUITE and any("bun_test_run" in str(step.get("run") or "") or
                                                 "pi-legion" in str(step.get("name") or "") for step in ran_steps):
             lacks.extend(pi_legion_lacks(run, job, repo))
-        if any(SKIP_HARNESS in str(step.get("run") or "") for step in ran_steps):
-            lacks.extend(skip_counter_lacks(run, job, repo))
-        lacks.extend(step_lacks(run, job, users, repo, ran_steps, executions))
+        if run.bazel is None:
+            if any(SKIP_HARNESS in str(step.get("run") or "") for step in ran_steps):
+                lacks.extend(skip_counter_lacks(run, job, repo))
+            lacks.extend(step_lacks(run, job, users, repo, ran_steps, executions))
     for execution in executions:
         if execution.end is None or not execution.ran_binary:
             continue
@@ -3356,7 +3438,10 @@ class Model:
                           for entry in workload(repo, job, event) or []]
         self.problems.extend(f"{job.name}: its workload {variable}: {value}"
                              for job, (variable, _, value) in self.workloads if value.startswith("not read"))
-        self.problems.extend(unlisted_scripts(repo))
+        if run.bazel is None:
+            self.problems.extend(unlisted_scripts(repo))
+        else:
+            self.problems.extend(run.bazel.gaps)
         self.problems.extend(rig_problems(repo))
 
 
@@ -3740,6 +3825,10 @@ class Document:
                   "page does not show and a local action whose steps the reader cannot read all read `not read`, a "
                   "lack where the restore is required. Each measured job whose workflow job has no restore step is "
                   "listed too.", ""])
+        if run.bazel is not None:
+            self.add(Table("Expected Bazel workload",
+                           ["job", "unit", "leg", "target", "package", "configuration", "run", "shard", "attempt",
+                            "execution provenance"], 9, run.bazel.table()))
         self.lines += [
             "Logical checkpoint requests come from each ordered statement outcome, independent of the helper's "
             "later error. Failed attempts are zero only at an exact source-bound build and ereport start site in "
@@ -3831,7 +3920,8 @@ class Document:
         phases = self.phase_cache
         rows, groups = self.package_rows()
         total_execs = [ex for executions in groups.values() for ex in executions]
-        total = summed(total_execs) if total_execs else {column: 0 for column in COLUMNS}
+        total = summed(total_execs) if total_execs else {
+            column: "not read: no measured package population" if self.run.bazel is not None else 0 for column in COLUMNS}
         total_row = ["total", "", ""] + [shown(total[column], column) for column in COLUMNS]
         for index, column in enumerate(COLUMNS):
             if column in SERVER_COLUMNS or column in ("servers", "other binaries on the server", "other binaries' checkpoint requests", "counter read windows"):
@@ -4040,6 +4130,13 @@ class Document:
         self.add(Table("Each database statement",
                        ["job", "package", "binary", "file", "pid", "line", "statement", "kind", "server",
                         "statement window", "outcome", "requests", "source-established refusal site"], 7, operations))
+        if self.run.bazel is not None:
+            self.add(Table("Bazel binary identities",
+                           ["job", "binary", "unit", "leg", "target", "configuration", "run", "shard", "attempt",
+                            "invocation"], 9,
+                           [[ex.job.name, ex.row["id"]] + [str(ex.bazel[field]) for field in
+                             ("unit", "leg", "target", "configuration", "run", "shard", "attempt", "invocation")]
+                            for ex in self.model.user_executions if ex.bazel and ex.row]))
 
     def service(self) -> None:
         self.section("Each job's own service over its tests", [
@@ -4569,9 +4666,14 @@ def trial_jobs(run: Run, users: Users) -> tuple[set[int], set[int]]:
     jobs that ran with no artifact. measure_cuts reads their job_evidence: missing evidence makes a
     candidate required and refuses the trial, even if every attempt lacks its executions."""
     affected = {ex.job.id for ex in run.executions if ex.package in users.dir_of and ex.case is None}
-    expected = {job.id for job in run.jobs if job.ran
-                for step in job.plan.steps() if step_ran(job.steps, step)
-                for entry in step_expectations(run.repo, job.plan, step) if may_run_listed(users, entry)}
+    expected = ({job.id for job in run.jobs if job.ran and (
+                    run.bazel.source is None or
+                    any(leg.job is job and (leg.go_targets or leg.targets is None) for leg in run.bazel.legs) or
+                    run.bazel.source.native(job, users, sys.modules[__name__])[0])}
+                if run.bazel is not None else
+                {job.id for job in run.jobs if job.ran
+                 for step in job.plan.steps() if step_ran(job.steps, step)
+                 for entry in step_expectations(run.repo, job.plan, step) if may_run_listed(users, entry)})
     return affected, affected | expected | {job.id for job in run.jobs if job.ran and job.artifact is None}
 
 
@@ -4848,6 +4950,8 @@ def measured_cut_times(cuts: list[dict]) -> dict[str, float]:
 
 def build_document(args: argparse.Namespace) -> tuple[Document, Model]:
     repo = Repo(args.repo)
+    run = Run(args.into, repo, None)
+    repo = run.repo
     users = Users(args.users, repo)
     for head, path in getattr(args, "full_users", None) or []:
         if not SHA.fullmatch(head):
@@ -4859,7 +4963,6 @@ def build_document(args: argparse.Namespace) -> tuple[Document, Model]:
         if omitted:
             raise Failure(f"--full-users {head} omits reporting-cohort users: {', '.join(omitted)}")
         users.full_populations[head] = population
-    run = Run(args.into, repo, None)
     model = Model(run, users, repo, SecondAttempt(args.second, repo) if args.second else None)
     document = Document(model, args)
     document.build()
@@ -5209,6 +5312,7 @@ def collect_command(args: argparse.Namespace) -> int:
     if not isinstance(meta, dict):
         raise Failure(f"gh api {base} gave no run")
     (into / "run.json").write_text(json.dumps({field: meta.get(field) for field in RUN_FIELDS}) + "\n", encoding="utf-8")
+    repo = repo.pinned(meta.get("head_sha"))
     jobs, page = [], 1
     while True:
         endpoint = f"{base}/jobs?per_page={JOBS_PAGE}&page={page}"
@@ -5231,6 +5335,15 @@ def collect_command(args: argparse.Namespace) -> int:
             raise Failure(f"gh api {endpoint} gave no jobs, with {len(jobs)} of the attempt's {total} read")
         page += 1
     record: dict = {"run": args.run, "attempt": args.attempt, "jobs": {}}
+    if repo.bazel:
+        source = database_cost_bazel.Source(repo)
+        record["bazel-reached"] = download(args.run, "bazel-reached", into / "bazel-reached")
+        # Names use the same unit and concrete runner model as report.
+        names = {f"bazel-bep-{job.suite}-{call['unit']}-{call['leg']}"
+                 for raw in jobs if raw.get("conclusion") != "skipped"
+                 for job in [Job(raw, JobPlan(repo, str(raw.get("name"))))]
+                 for call in source.calls(job)}
+        record["bazel"] = {name: download(args.run, name, into / name) for name in sorted(names)}
     if not any(str(raw.get("name")) == CHANGES_JOB for raw in jobs):
         record["changes"] = f"none: the attempt has no job named {CHANGES_JOB}"
     logs = set(args.log or [])

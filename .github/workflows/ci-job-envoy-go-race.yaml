@@ -164,7 +164,7 @@ jobs:
       - name: See whether the leg kept go test events
         id: go-test-events
         if: always()
-        run: if compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null; then echo kept=true; else echo kept=false; fi >> "$GITHUB_OUTPUT"
+        run: if compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/live/*.jsonl" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/cpu/*.json" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/database-cost/*.jsonl" >/dev/null; then echo kept=true; else echo kept=false; fi >> "$GITHUB_OUTPUT"
       - name: Upload the go test events
         if: always() && steps.go-test-events.outputs.kept == 'true'
         uses: ./.github/actions/go-test-events-upload
@@ -308,7 +308,7 @@ jobs:
       - name: See whether the leg kept go test events
         id: go-test-events
         if: always()
-        run: if compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null; then echo kept=true; else echo kept=false; fi >> "$GITHUB_OUTPUT"
+        run: if compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/live/*.jsonl" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/cpu/*.json" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/database-cost/*.jsonl" >/dev/null; then echo kept=true; else echo kept=false; fi >> "$GITHUB_OUTPUT"
       - name: Upload the go test events
         if: always() && steps.go-test-events.outputs.kept == 'true'
         uses: ./.github/actions/go-test-events-upload
@@ -437,7 +437,7 @@ jobs:
       - name: See whether the leg kept go test events
         id: go-test-events
         if: always()
-        run: if compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null; then echo kept=true; else echo kept=false; fi >> "$GITHUB_OUTPUT"
+        run: if compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/live/*.jsonl" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/cpu/*.json" >/dev/null || compgen -G "$RUNNER_TEMP/go-test-events/database-cost/*.jsonl" >/dev/null; then echo kept=true; else echo kept=false; fi >> "$GITHUB_OUTPUT"
       - name: Upload the go test events
         if: always() && steps.go-test-events.outputs.kept == 'true'
         uses: ./.github/actions/go-test-events-upload

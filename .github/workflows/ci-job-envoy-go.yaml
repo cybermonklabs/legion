@@ -679,27 +679,57 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/pg-service-readings.py after
       # Count each reached backend-count test's passes on every store in the registry via
-      # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log.
+      # backend-count.sh --report over the canonical post-converted event files per (config, run).
       - name: Count the store-form rows on each backend
         run: |
           set -euo pipefail
-          base="$RUNNER_TEMP/bazel-test/envoy-go-skips-1/testlogs/packages/envoy"
-          events="$RUNNER_TEMP/backend-count-events.jsonl"
-          : > "$events"
-          tests=()
-          if [ -f "$base/cmd/cipher/cipher_backend_count_test/test.log" ]; then
-            go tool test2json -p github.com/sjawhar/envoy/cmd/cipher < "$base/cmd/cipher/cipher_backend_count_test/test.log" >> "$events"
-            tests+=(TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource)
-          fi
-          if [ -f "$base/internal/cipher/api/api_backend_count_test/test.log" ]; then
-            go tool test2json -p github.com/sjawhar/envoy/internal/cipher/api < "$base/internal/cipher/api/api_backend_count_test/test.log" >> "$events"
-            tests+=(TestSettingsNameTheGoogleExchangeAudienceOnEitherStore)
-          fi
-          if [ "${#tests[@]}" -eq 0 ]; then
+          out="$RUNNER_TEMP/bazel-test/envoy-go-skips-1"
+          groups_json=$(.github/scripts/bazel-go-test-events.py groups "$out" skips 1 \
+            //packages/envoy/cmd/cipher:cipher_backend_count_test \
+            //packages/envoy/internal/cipher/api:api_backend_count_test)
+          count=$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])["groups"]))' "$groups_json")
+          if [ "$count" -eq 0 ]; then
             echo "backend-count: neither backend-count target ran on this change"
             exit 0
           fi
-          packages/envoy/scripts/backend-count.sh --report "$events" -- "${tests[@]}"
+          python3 - "$groups_json" "$RUNNER_TEMP/go-test-events" <<'PY'
+          import json, subprocess, sys, tempfile
+          from pathlib import Path
+
+          TESTS_BY_LABEL = {
+              "//packages/envoy/cmd/cipher:cipher_backend_count_test": [
+                  "TestEverySecretFormNamesTheSourceItUses",
+                  "TestNoSecretFormAsksTheBrokerForACredential",
+                  "TestUseCommandOutsideASessionReachesTheMachineSource",
+                  "TestTheChainSkipsAbsenceAndStopsOnABrokenSource",
+              ],
+              "//packages/envoy/internal/cipher/api:api_backend_count_test": [
+                  "TestSettingsNameTheGoogleExchangeAudienceOnEitherStore",
+              ],
+          }
+
+          data = json.loads(sys.argv[1])
+          events_dir = Path(sys.argv[2])
+          with tempfile.TemporaryDirectory() as work:
+              for index, group in enumerate(data["groups"]):
+                  combined = Path(work) / f"backend-count-{index}.jsonl"
+                  tests = []
+                  with combined.open("wb") as sink:
+                      for label, entries in sorted(group["labels"].items()):
+                          tests.extend(TESTS_BY_LABEL[label])
+                          for entry in entries:
+                              event_file = events_dir / entry["event_file"]
+                              if not event_file.is_file():
+                                  raise SystemExit(
+                                      f"::error::backend-count: missing event file {event_file} for {label} "
+                                      f"(config={group['configuration']}, run={group['run']})"
+                                  )
+                              sink.write(event_file.read_bytes())
+                  subprocess.run(
+                      ["packages/envoy/scripts/backend-count.sh", "--report", str(combined), "--", *tests],
+                      check=True,
+                  )
+          PY
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

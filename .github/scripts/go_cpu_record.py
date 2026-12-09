@@ -300,6 +300,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 # No __pycache__ beside the scripts this one loads below: it writes no file but the artifacts it
 # downloads, as its header says.
@@ -1721,11 +1722,101 @@ class Invocation:
     clones: dict[str, CloneSummary]
     # By package, the top-level tests the events ran (Action `run`, a Test with no `/`).
     tests: dict[str, set[str]]
-    # The CPU rows a Bazel invocation's window is taken from (bazel_window); each is matched to it
-    # by id. Empty for an invocation whose events carry their own times.
+    # The CPU rows a Bazel invocation's window is taken from (bazel_window or live stream);
+    # each is matched to it by id. Empty for an invocation whose events carry their own times.
     rows: set[str] = field(default_factory=set)
+    event_path: Path | None = None
 
 
+def _parse_event_stream(path: Path):
+    first, last = None, None
+    packages, ran, no_binary = set(), set(), set()
+    elapsed, clones, tests = {}, {}, defaultdict(set)
+    for event in json_events(path):
+        stamp = event.get("Time")
+        if isinstance(stamp, str):
+            if first is None:
+                first = stamp
+            last = stamp
+        package = event.get("Package")
+        if not isinstance(package, str):
+            continue
+        packages.add(package)
+        if test := event.get("Test"):
+            if event.get("Action") == "run":
+                ran.add(package)
+                if isinstance(test, str) and "/" not in test:
+                    tests[package].add(test)
+        else:
+            output = event.get("Output")
+            if event.get("Action") == "output" and isinstance(output, str) and (
+                match := CLONE_SUMMARY.fullmatch(output)
+            ):
+                count, *seconds = match.groups()
+                clones[package] = CloneSummary(int(count), *map(float, seconds))
+            if "FailedBuild" in event or (
+                isinstance(output, str)
+                and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
+            ):
+                no_binary.add(package)
+            if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
+                elapsed[package] = event["Elapsed"]
+    return first, last, packages, elapsed, (ran | elapsed.keys()) - no_binary, clones, tests
+
+
+def _live_invocation_name(row: dict, multi_config: bool) -> str:
+    target = str(row.get("target") or "")
+    pkg, _, name = target.lstrip("@").removeprefix("//").partition(":")
+    unit = row.get("unit") or "unit"
+    leg = row.get("leg") or "1"
+    base = f"bazel-{unit}-{leg}-{pkg.replace('/', '-')}-{name}"
+    parts = []
+    xml = str(row.get("test_xml") or "")
+    config = Path(xml.split("/testlogs/", 1)[0]).name if "/testlogs/" in xml else ""
+    run_num, shard, shards = row.get("run"), row.get("shard"), row.get("shards")
+    if multi_config or (isinstance(run_num, int) and run_num > 1) or (isinstance(shards, int) and shards > 1):
+        if config:
+            parts.append(config)
+        if isinstance(run_num, int) and run_num > 1:
+            parts.append(f"run_{run_num}")
+        if isinstance(shards, int) and shards > 1 and isinstance(shard, int):
+            parts.append(f"shard_{shard + 1}_of_{shards}")
+    return f"{base}--{'--'.join(parts)}" if parts else base
+
+
+def bazel_live_invocations(artifact: Path) -> list[Invocation]:
+    cpu_dir = artifact / "cpu"
+    if not cpu_dir.is_dir():
+        return []
+    entries = []
+    configs_by_target = defaultdict(set)
+    for file in sorted(cpu_dir.glob("*.json")):
+        try:
+            row = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(row, dict) or "target" not in row or row.get("parent") is not None:
+            continue
+        live_rel = row.get("live")
+        if not isinstance(live_rel, str):
+            continue
+        live_path = artifact / live_rel
+        if not live_path.is_file():
+            continue
+        xml = str(row.get("test_xml") or "")
+        if "/testlogs/" in xml:
+            configs_by_target[row.get("target")].add(Path(xml.split("/testlogs/", 1)[0]).name)
+        entries.append((row, live_path))
+    invocations = []
+    for row, live_path in entries:
+        first, last, packages, elapsed, ran_pkgs, clones, tests = _parse_event_stream(live_path)
+        start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
+        if start_ns is None or end_ns is None:
+            continue
+        stable = _live_invocation_name(row, len(configs_by_target.get(row.get("target"), ())) > 1)
+        invocations.append(Invocation(stable, stable, start_ns, end_ns, packages, elapsed,
+                                      ran_pkgs, clones, tests, {str(row.get("id"))}, live_path))
+    return invocations
 def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
     """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
     it after the target ran, with `go tool test2json` over its test.log. Its test binary's own CPU
@@ -1761,41 +1852,13 @@ def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, in
 
 
 def artifact_invocations(artifact: Path) -> list[Invocation]:
-    invocations = []
+    live_invocations = bazel_live_invocations(artifact)
+    invocations = list(live_invocations)
     writers = Counter()
     for path in sorted(artifact.glob("*.jsonl")):
-        first, last = None, None
-        packages, ran, no_binary = set(), set(), set()
-        elapsed, clones, tests = {}, {}, defaultdict(set)
-        for event in json_events(path):
-            stamp = event.get("Time")
-            if isinstance(stamp, str):
-                if first is None:
-                    first = stamp
-                last = stamp
-            package = event.get("Package")
-            if not isinstance(package, str):
-                continue
-            packages.add(package)
-            if test := event.get("Test"):
-                if event.get("Action") == "run":
-                    ran.add(package)
-                    if isinstance(test, str) and "/" not in test:
-                        tests[package].add(test)
-            else:
-                output = event.get("Output")
-                if event.get("Action") == "output" and isinstance(output, str) and (
-                    match := CLONE_SUMMARY.fullmatch(output)
-                ):
-                    count, *seconds = match.groups()
-                    clones[package] = CloneSummary(int(count), *map(float, seconds))
-                if "FailedBuild" in event or (
-                    isinstance(output, str)
-                    and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
-                ):
-                    no_binary.add(package)
-                if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
-                    elapsed[package] = event["Elapsed"]
+        if live_invocations and path.name.startswith("bazel-"):
+            continue
+        first, last, packages, elapsed, ran_pkgs, clones, tests = _parse_event_stream(path)
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
         rows = set()
         if (start_ns is None or end_ns is None) and path.name.startswith("bazel-") and len(packages) == 1:
@@ -1805,7 +1868,7 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
                 start_ns, end_ns, rows = window
         if start_ns is not None and end_ns is not None:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
-                                          (ran | elapsed.keys()) - no_binary, clones, tests, rows))
+                                          ran_pkgs, clones, tests, rows, path))
     for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
         writer, sep, part = inv.raw_name.rpartition("-")
         if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
@@ -2277,14 +2340,31 @@ def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str],
         }
     invocations, tests = {}, {}
     has_events = False
+    seen_bazel = set()
     for inv in artifact_invocations(artifact):
         has_events = True
+        if inv.name.startswith("bazel-"):
+            seen_bazel.add(inv.name)
         selected = inv.packages if name in GO_JOBS else inv.packages & changed
         if selected:
             invocations[inv.name] = selected
             missing_packages.difference_update(selected)
+            stream = inv.event_path or (artifact / f"{inv.raw_name}.jsonl")
             tests.update(((inv.name, *key), verdict) for key, verdict in
-                         test_executions(artifact / f"{inv.raw_name}.jsonl", head_sha, selected).items())
+                         test_executions(stream, head_sha, selected).items())
+    # Untimed Bazel post-converted files whose job had no live stream still supply coverage/outcomes.
+    if not seen_bazel:
+        for path in sorted(artifact.glob("bazel-*.jsonl")):
+            _, _, packages, _, _, _, _ = _parse_event_stream(path)
+            if not packages:
+                continue
+            has_events = True
+            selected = packages if name in GO_JOBS else packages & changed
+            if selected:
+                invocations[path.stem] = selected
+                missing_packages.difference_update(selected)
+                tests.update(((path.stem, *key), verdict) for key, verdict in
+                             test_executions(path, head_sha, selected).items())
     has_controls = False
     controls = artifact / "controls" / Path(SKIP_HARNESS).name
     if name == SKIP_COUNTER_JOB:
@@ -2294,8 +2374,9 @@ def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str],
                 has_controls = True
                 invocation = f"controls/{Path(SKIP_HARNESS).name}/{case.name}"
                 invocations[invocation] = inv.packages
+                stream = inv.event_path or (case / f"{inv.raw_name}.jsonl")
                 tests.update(((invocation, *key), verdict) for key, verdict in
-                             test_executions(case / f"{inv.raw_name}.jsonl", head_sha).items())
+                             test_executions(stream, head_sha).items())
     return KeptEvents(invocations, tests, has_controls, missing_packages, has_events)
 
 
@@ -2447,24 +2528,40 @@ def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
     return result
 
 
-def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Of each of the labels a BEP file holds: its verdict (its testSummary's overallStatus), and
-    the test.log of the last attempt of each of its shards and runs, by its path under testlogs/,
-    where .github/actions/bazel-test keeps it (the path after the log's URI's /testlogs/)."""
-    statuses, logs = {}, defaultdict(dict)
+def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, dict[str, str]], dict[str, list[tuple[str, str]]]]:
+    """Of each of the labels a BEP file holds: its verdicts by configuration (each testSummary's
+    overallStatus), and the test.log of the last attempt of each of its configurations, runs and
+    shards, as (configuration_dir, path_below_testlogs)."""
+    statuses: dict[str, dict[str, str]] = defaultdict(dict)
+    logs: dict[str, dict[tuple[str, int, int], tuple[int, tuple[str, str]]]] = defaultdict(dict)
     for event in json_events(bep) if bep.is_file() else ():
         ident = event.get("id") or {}
         if (summary := ident.get("testSummary")) and summary.get("label") in labels:
-            statuses[summary["label"]] = str((event.get("testSummary") or {}).get("overallStatus"))
+            config = (summary.get("configuration") or {}).get("id") or ""
+            statuses[summary["label"]][config] = str((event.get("testSummary") or {}).get("overallStatus"))
         elif (test := ident.get("testResult")) and test.get("label") in labels:
+            config = (test.get("configuration") or {}).get("id") or ""
             for output in (event.get("testResult") or {}).get("testActionOutput") or ():
                 uri = str(output.get("uri", ""))
                 if output.get("name") != "test.log" or "/testlogs/" not in uri:
                     continue
-                shard, attempt = (test.get("shard", 0), test.get("run", 0)), test.get("attempt", 0)
-                if attempt >= logs[test["label"]].get(shard, (-1, ""))[0]:
-                    logs[test["label"]][shard] = (attempt, uri.split("/testlogs/", 1)[1])
-    return statuses, {label: [path for _, (_, path) in sorted(shards.items())] for label, shards in logs.items()}
+                uri_path = unquote(urlsplit(uri).path)
+                before, relative = uri_path.split("/testlogs/", 1)
+                config_dir = Path(before).name
+                key = (config, test.get("run", 0), test.get("shard", 0))
+                attempt = test.get("attempt", 0)
+                if attempt >= logs[test["label"]].get(key, (-1, ("", "")))[0]:
+                    logs[test["label"]][key] = (attempt, (config_dir, relative))
+    return statuses, {label: [pair for _, (_, pair) in sorted(entries.items())] for label, entries in logs.items()}
+
+
+def _resolve_copied_log(into: Path, config_dir: str, relative: str) -> Path:
+    """Resolve a copied test.log under the configuration-scoped layout, falling back to legacy flat layout."""
+    scoped = into / "testlogs" / config_dir / relative
+    if scoped.is_file():
+        return scoped
+    legacy = into / "testlogs" / relative
+    return legacy if legacy.is_file() else scoped
 
 
 def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) -> None:
@@ -2483,7 +2580,10 @@ def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) 
         try:
             statuses, logs = bazel_tests(into / "bep.json", wanted) if code == 0 else ({}, {})
             for label in sorted(wanted):
-                status, paths = statuses.get(label), [into / "testlogs" / path for path in logs.get(label, ())]
+                label_statuses = statuses.get(label) or {}
+                status = (BAZEL_PASSED if label_statuses and all(s == BAZEL_PASSED for s in label_statuses.values())
+                          else next((s for s in label_statuses.values() if s != BAZEL_PASSED), None))
+                paths = [_resolve_copied_log(into, config_dir, rel) for config_dir, rel in logs.get(label, ())]
                 if code != 0:
                     why = (f"no artifact {artifact}" if NO_ARTIFACT in err
                            else f"gh run download {run} -R {REPO} -n {artifact} exited {code}: {last_line(err)}")
@@ -2864,7 +2964,13 @@ def kept_command(args: argparse.Namespace) -> int:
 
 def bars_events(artifact: Path, packages: set[str]) -> tuple[set[str], list[tuple[str, str, str, float]]]:
     proved, items = set(), []
+    live_invocations = bazel_live_invocations(artifact)
+    streams: list[tuple[str, Path]] = [(inv.name, inv.event_path) for inv in live_invocations if inv.event_path]
     for path in sorted(artifact.glob("*.jsonl")):
+        if live_invocations and path.name.startswith("bazel-"):
+            continue
+        streams.append((path.stem, path))
+    for label_name, path in streams:
         package_ends, test_ends, running, parents = set(), set(), set(), set()
         for event in json_events(path):
             package = event.get("Package")
@@ -2894,14 +3000,14 @@ def bars_events(artifact: Path, packages: set[str]) -> tuple[set[str], list[tupl
                         test_ends.add(package)
                     elapsed = event.get("Elapsed")
                     if key not in parents and is_number(elapsed) and math.isfinite(elapsed) and elapsed > 1:
-                        items.append((path.stem, package, name, elapsed))
+                        items.append((label_name, package, name, elapsed))
                     parents.discard(key)
             elif action in ("pass", "fail"):
                 elapsed = event.get("Elapsed")
                 if is_number(elapsed) and math.isfinite(elapsed) and elapsed >= 0:
                     package_ends.add(package)
                     if elapsed > 60:
-                        items.append((path.stem, package, "", elapsed))
+                        items.append((label_name, package, "", elapsed))
         proved.update(package_ends & test_ends)
     return proved, items
 

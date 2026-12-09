@@ -513,7 +513,7 @@ def words(text):
 def is_race(stem, job_name):
     if stem.startswith(RACE_STEMS):
         return True
-    return not stem.startswith(RACE_IMPOSSIBLE) and "race" in words(job_name)
+    return not stem.startswith((RACE_IMPOSSIBLE, f"bazel-{RACE_IMPOSSIBLE}-")) and "race" in words(job_name)
 
 
 def artifact_jobs(directory, prefix, jobs, listing):
@@ -565,6 +565,8 @@ def go_tags(checkout, directory, tests):
 def from_go_events(directory, jobs, checkout, listing):
     for name, job, path in artifact_jobs(directory, "go-test-events-", jobs, listing):
         for events in sorted(path.rglob("*.jsonl")):
+            if events.relative_to(path).parts[0] in ("live", "database-cost"):
+                continue
             race = is_race(events.stem, name)
             script_tags = {tag for stem, tags in STEM_TAGS.items() if events.stem.startswith(stem) for tag in tags}
             for import_path, tests in go_packages(events, listing).items():

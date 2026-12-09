@@ -77,16 +77,30 @@ jobs:
           unit: claude-envoy
       - id: packed
         name: Find the pack target's tarballs
-        env:
-          OUTPUTS: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1/testlogs/packages/claude-envoy/pack/test.outputs
         run: |
-          if compgen -G "$OUTPUTS/sjawhar-claude-envoy-*.tgz" > /dev/null; then
-            echo "packed=true" >> "$GITHUB_OUTPUT"
-            echo "directory=$OUTPUTS" >> "$GITHUB_OUTPUT"
-          else
+          set -euo pipefail
+          mapfile -t dirs < <(.github/scripts/bazel-go-test-events.py outputs "$RUNNER_TEMP/bazel-test/claude-envoy-claude-envoy-1" //packages/claude-envoy:pack)
+          if [ "${#dirs[@]}" -eq 0 ]; then
             echo "the pack target did not run in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
             echo "packed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          matched=()
+          for dir in "${dirs[@]}"; do
+            if compgen -G "$dir/sjawhar-claude-envoy-*.tgz" > /dev/null; then
+              matched+=("$dir")
+            fi
+          done
+          if [ "${#matched[@]}" -eq 0 ]; then
+            echo "::error:://packages/claude-envoy:pack ran in ${dirs[*]} and produced no sjawhar-claude-envoy-*.tgz" >&2
+            exit 1
+          fi
+          if [ "${#matched[@]}" -gt 1 ]; then
+            echo "::error:://packages/claude-envoy:pack produced tarballs in ${#matched[@]} directories: ${matched[*]}" >&2
+            exit 1
+          fi
+          echo "packed=true" >> "$GITHUB_OUTPUT"
+          echo "directory=${matched[0]}" >> "$GITHUB_OUTPUT"
       # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
       # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred,
       # which the pack target put into its copy of the package and packed, where that target ran:
