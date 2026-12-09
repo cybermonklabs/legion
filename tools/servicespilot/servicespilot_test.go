@@ -886,8 +886,8 @@ func TestTheKeptFileHoldsExactlyTheWaitingTargets(t *testing.T) {
 	}
 }
 
-// approvedSpec is the content hash of the approved test-isolation spec version that excepts an
-// image-subject test from R10 (bazel/services-inventory.sh's APPROVED).
+// approvedSpec is a well-formed content hash (sha256: and 64 hex digits) that readExceptions
+// accepts as a spec version: fixture data, independent of bazel/services-inventory.sh's APPROVED.
 const approvedSpec = "sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d"
 
 // A target that a line of the exceptions file names keeps Docker in a no-sandbox target of its own
