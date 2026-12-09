@@ -67,6 +67,7 @@ const (
 // the same event id, which A's host shows once.
 func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("a prompt no-record withdrawal reaches the returning holder through the publish route", promptWithdrawalRetryReachesTheReturningHolder)
 	for _, row := range []struct {
 		name string
 		// noHolder withdraws the forward while no session holds the role, where every other row's
@@ -320,7 +321,11 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 // 61 minutes after the frame. A duplicate of a frame the stream stored late - a retry that meets a
 // withdrawn frame (withdrawLateForwardTo) - publishes the frame's takeover copy to the kept lane
 // once and reads at most one message there, the one the copy's duplicate verdict names. The row
-// counts each on the wire and logs the counts with their time.
+// counts each on the wire and logs the counts with their time. The holder's session relay reads
+// each frame's withdrawal before it sends it to a holder its claim names
+// (sessionRelays.takeOverFrame), which is no read of the publish route's: the row counts once the
+// relay has delivered the first publish's frame, and holds the late holder's relay until it has
+// counted.
 func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	t.Parallel()
 	const copies = 60

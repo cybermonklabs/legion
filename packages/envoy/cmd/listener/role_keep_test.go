@@ -40,6 +40,13 @@ type keptPublishAnswer struct {
 	KeptUntil   int64  `json:"kept_until"`
 }
 
+// keepRoleMessage is the keep a test makes of item on role's kept lane: keepRoleMessageAt with its
+// failure line at ERROR (keepFailureAtError), the level of every keep that answers a sender
+// (keepForNextHolder).
+func keepRoleMessage(parent context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) (keptRoleCopy, error) {
+	return keepRoleMessageAt(parent, cfg, role, item, keepFailureAtError)
+}
+
 // readKeptRoleMessage reads the copy the stream holds on role's kept subject, and reports false
 // when it holds none.
 func readKeptRoleMessage(t *testing.T, client *bus.Client, role string) (contracts.Envelope, bool) {
@@ -718,9 +725,9 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 		return nil
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-expired-1")
-	kept, err := keepRoleMessage(cfg, role, item)
+	kept, err := keepRoleMessage(context.Background(), cfg, role, item)
 	if err != nil {
-		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
+		t.Fatalf("keep the role message: %v; the listener log says why:\n%s", err, harness.logs.String())
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	drain := func(now func() time.Time) {
@@ -935,8 +942,8 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 	var fresh []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-budget-%02d", i))
-		if _, err := keepRoleMessage(cfg, role, item); err != nil {
-			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
+		if _, err := keepRoleMessage(context.Background(), cfg, role, item); err != nil {
+			t.Fatalf("keep copy %d: %v; the listener log says why:\n%s", i, err, harness.logs.String())
 		}
 		if !expired(i + 1) {
 			fresh = append(fresh, roleForwardDedupePrefix+item.DedupeKey)
@@ -975,8 +982,8 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	var keys []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-two-drains-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item); err != nil {
-			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
+		if _, err := keepRoleMessage(context.Background(), harness.config, role, item); err != nil {
+			t.Fatalf("keep copy %d: %v; the listener log says why:\n%s", i, err, harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
 	}
@@ -1103,8 +1110,8 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 			})
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, tc.role+"-1")
 			tc.prepare(&item, holder)
-			if _, err := keepRoleMessage(cfg, tc.role, item); err != nil {
-				t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
+			if _, err := keepRoleMessage(context.Background(), cfg, tc.role, item); err != nil {
+				t.Fatalf("keep the role message: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
 			claimRoleWith(t, harness, holder, tc.role, tc.entry)
 			drain := func(what string) {
@@ -1229,8 +1236,8 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
-		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
+	if err := keepRoleLaneMessage(context.Background(), cfg, role, item, roleKeptUnclaimed, "", laneKeepFailure); err != nil {
+		t.Fatalf("keep the role message: %v; the listener log says why:\n%s", err, harness.logs.String())
 	}
 	// No second claim comes, so the keep's own handover is what hands the copy over.
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)

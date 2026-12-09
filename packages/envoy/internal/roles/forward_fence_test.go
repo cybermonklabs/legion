@@ -42,7 +42,8 @@ func TestForwardStoredTooLate(t *testing.T) {
 
 // ResolutionTooOld and ForwardStoredTooLate ask the two halves of one rule, and a forward that is
 // too old to start is not yet too late to have been stored: a path that resolves again at the
-// fence (refreshStaleRoleForward) is doing so inside the window this leaves it.
+// fence (cmd/listener's roleForwarder.publish, which delivers the message again through
+// deliverRoleMessage) is doing so inside the window this leaves it.
 func TestAForwardTooOldToStartIsNotYetTooLateToStore(t *testing.T) {
 	resolved := time.Unix(1_800_000_000, 0)
 	at := resolved.Add(roles.ForwardFenceAge)

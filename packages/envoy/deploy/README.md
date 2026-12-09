@@ -22,6 +22,8 @@ on the session's subject itself (`queueForUnknownSession`). See
 
 Deploy the withdrawal-index readers everywhere that can reach the notification stream before enabling a prompt-withdrawal writer.
 The reader release does not enable that writer.
+A listener build that contains the writer has no separate switch: its role lane stores a prompt-withdrawal fact whenever it withdraws a pinned prompt copy, so deploying that build enables the writer.
+Deploy it only once every listener runs the readers and a complete audit reports no missing and no conflicting fact.
 Keep the readers deployed while indexed frames can remain within the stream's duplicate window, including after a writer rollback.
 
 `envoy-listener withdrawal-index audit` connects with the normal NATS settings and credentials but does not start an HTTP server, acquire a listener lease, reconcile the stream, open buckets, create consumers or register sessions.

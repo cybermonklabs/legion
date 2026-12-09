@@ -998,6 +998,11 @@ type webhookRoute struct {
 // (webhook.BodyBudget), by route path, so a sustained fill of the budget shows as a rate.
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
+// messagesDeliveredMetric is the delivery outcome counter, by delivery_status: the name main
+// registers it under and the name the shutdown's last line reads its series by
+// (metrics.Registry.Text), which answers nothing for a name it does not know.
+const messagesDeliveredMetric = "envoy_messages_delivered_total"
+
 // webhookRoutes lists the webhook routes the configuration enables. main registers the paths
 // before NATS is up, so they answer 503 while it connects, and builds the handlers once NATS and,
 // for the GitHub route, the CI store are open.
@@ -1464,7 +1469,7 @@ func main() {
 		edge = grant
 	}
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	messagesDelivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	messagesDelivered := met.NewCounter(messagesDeliveredMetric, "Total message delivery attempts")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
@@ -1973,7 +1978,7 @@ func main() {
 		client.Conn.Close()
 		os.Exit(1)
 	}
-	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
+	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role messages queued behind their holder, waiting for their forward's outcome, or held for another delivery attempt", func() int64 {
 		return int64(roleForwards.outstanding())
 	})
 
@@ -2062,6 +2067,7 @@ func main() {
 		caches:    caches,
 		known:     known,
 		stopWakes: stopWakeReports,
+		metrics:   met,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2465,6 +2471,9 @@ type listenerParts struct {
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
 	stopWakes func()
+	// metrics is the listener's registry, whose delivery outcome counter the shutdown's last line
+	// carries (shutdownListener).
+	metrics *metrics.Registry
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2484,9 +2493,11 @@ const (
 	stopLaneDrain = 3 * time.Second
 	// stopLaneGrace is the role lane's whole stop, and the invariant is the two waits the drain
 	// makes in order: stopLaneDrain for the lane's own client, then the wait roleLane.drain gives
-	// the handed-over forwards, which is roleForwardTimeout (role_lane.go). Every pod's grace is
-	// rendered from stopBudget, so a change to either wait moves the rendered grace with it.
-	stopLaneGrace = stopLaneDrain + roleForwardTimeout
+	// the messages handed over, roleStopWait (role_lane.go), inside which every held message's end
+	// at the stop - a pinned message's forward once more and its keep included - runs under one
+	// deadline (roleForwarder.keepHeldNow). Every pod's grace is rendered from stopBudget, so a
+	// change to either wait moves the rendered grace with it.
+	stopLaneGrace = stopLaneDrain + roleStopWait
 	// stopClientDrain bounds the main client's drain: 10 s for the deliveries in their handlers,
 	// as before the drain hooks, and the hooks' 3 s on top (bus's drainHookReserve).
 	stopClientDrain = 13 * time.Second
@@ -2579,6 +2590,10 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
 
-	logger.Info("envoy-listener shutdown complete")
+	// The role lane's stop counts its ends under the stop rule (stop_unstored, stop_unknown and
+	// stop_untaken on envoy_messages_delivered_total) once the HTTP server, which serves /metrics,
+	// has stopped, so no scrape reads them: the last line carries the counter's series as /metrics
+	// would serve them.
+	logger.Info("envoy-listener shutdown complete", slog.String("delivered", string(parts.metrics.Text(messagesDeliveredMetric))))
 	os.Exit(1)
 }

@@ -510,14 +510,15 @@ export function createControllerSession(
     }
     // A claim the listener answered 503 wrote nothing - every try met a conflict, or the takeover
     // record a claim writes first did not store - or landed and stands, with only the handover of
-    // the session it replaces not recorded (`claimStandsWithoutHandover`). Either is made again
-    // after a growing wait (claimRoleAgainOnBusy), each wait logged with its attempt and the
-    // listener's answer, and the claim widget shows which of the two it waits on - that the
-    // controller holds no Envoy role yet, or that it holds the role and claims again for the
-    // handover - until the claim lands (taken down below). The bound follows who started the
-    // claim. The daemon-launched controller's own
-    // claim at `session_start` claims again, as the claim boot does, rather than exiting for a
-    // relaunch that would meet the same 503; it is bounded by the daemon's registration deadline
+    // the session it replaces not recorded (`claimStandsWithoutHandover`); and a claim it answered
+    // 409 because the message bus stream refused the claim's write, until an operator changes it,
+    // wrote nothing too. Each is made again after a growing wait (claimRoleAgainOnBusy), each wait
+    // logged with its attempt and the listener's answer, and the claim widget shows which it waits
+    // on - that the controller holds no Envoy role yet, or that it holds the role and claims again
+    // for the handover - until the claim lands (taken down below). The bound follows who started
+    // the claim. The daemon-launched controller's own claim at `session_start` claims again, as the
+    // claim boot does, rather than exiting for a relaunch that would meet the same answer; it is
+    // bounded by the daemon's registration deadline
     // (120 s x 3 by default), after which the daemon retires and relaunches a controller that never
     // reported ready, logging the claim, the reason and the launch it counts (supervise's
     // registrationDeadline). A session change there never reaches this claim: the daemon refuses a
@@ -593,11 +594,11 @@ export function createControllerSession(
         claimWidget.clear();
         claimWidget = undefined;
       }
-      // The listener's 503 thrown here is the bounded role claim giving up after its counted tries,
-      // the one failure a typed claim of the daemon-launched controller is answered on screen for
-      // (`claimOnce`). One to a claim that stands is not a claim that holds nothing: what it says
-      // is that the controller holds the role, and only the handover of the session it replaces is
-      // missing.
+      // The listener's 503 or stream-refused 409 thrown here is the bounded role claim giving up
+      // after its counted tries, the one failure a typed claim of the daemon-launched controller is
+      // answered on screen for (`claimOnce`). A 503 to a claim that stands is not a claim that
+      // holds nothing: what it says is that the controller holds the role, and only the handover of
+      // the session it replaces is missing.
       if (error instanceof Error && listenerAskedToClaimAgain(error)) {
         const gaveUp = claimStandsWithoutHandover(error)
           ? new Error(

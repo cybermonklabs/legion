@@ -56,6 +56,14 @@ func (c *stateClock) advance(d time.Duration) {
 	c.offset += d
 }
 
+// holdAt makes the clock read at, under mu, in place of the wall clock; advance then moves it on
+// from at.
+func (c *stateClock) holdAt(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = at
+}
+
 // streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
 // millisecond that UpdatedAt keeps.
 func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
@@ -82,7 +90,7 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 // and options after them: a row that freezes the server and needs the client's own bounds to end
 // passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
 // bus.WithRequestWait(0) among them. Its two registries wait as its bus client does
-// (client.RequestWait()): to the shared give-up under heldClient's wait, and at their own 10 s
+// (client.RequestWait()): answeredRequests' capped wait under heldClient, and at their own 10 s
 // default where a row's bus.WithRequestWait(0) leaves the client none.
 func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
 	t.Helper()

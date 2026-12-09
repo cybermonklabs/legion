@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -154,11 +155,13 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	}
 }
 
-// Every publish failure but a role with no holder keeps the row's retry: a holder that did not
-// confirm the ask in time can take it on the next attempt, a holder that does not advertise the
-// delivery mode can be replaced by another session on the role, and a forward the listener's own
-// NATS grant denies goes through once an operator changes that grant. No published line is
-// written for any of them.
+// Every publish failure but a role with no holder, a message the stream refuses
+// (TestPodUpdateAskTheStreamRefusesEndsTheRow) and every other answer the listener gives the ask
+// however often it is sent (notify.FinalRefusal, which
+// TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer holds) keeps the row's retry: a
+// holder that did not confirm the ask in time can take it on the next attempt, and a listener that
+// answered 503, 408 or 429 sender_rate_limited can take it once its outage, its clock or the
+// sender's count allows. No published line is written for any of them.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
@@ -166,8 +169,9 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	row := askRow(t, 77, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrRefusedByHolder{Holder: "ses_i"},
-		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
+		notify.ErrRefused{Status: http.StatusServiceUnavailable},
+		notify.ErrRefused{Status: http.StatusRequestTimeout},
+		notify.ErrRefused{Status: http.StatusTooManyRequests, Code: notify.ReasonSenderRateLimited},
 	} {
 		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
 		err := runner.execute(context.Background(), row)
@@ -178,6 +182,27 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
 		t.Fatalf("the failed asks logged %v, want no published line", published)
+	}
+}
+
+// An ask the message bus stream refuses (409 under the listener's streamRefusedPrefix: a sealed
+// stream, an ask past its maxima) is refused however often it is sent, until an operator changes
+// the stream, so the row ends with one ERROR line naming it, its issue, its round, its role, its
+// topic and the stream's refusal, and no published line.
+func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
+	publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: listener returned 409 Conflict: %w",
+		notify.ErrStreamRefused{Message: streamRefusal})}
+	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
+	row := askRow(t, 78, claim.RoleImplementer)
+
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the ask the stream refused = %v, want the row ended", err)
+	}
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "round": askedRound,
+		"role": string(claim.RoleImplementer), "topic": notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))})
+	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
+		t.Fatalf("the refused ask logged %v, want no published line", published)
 	}
 }
 

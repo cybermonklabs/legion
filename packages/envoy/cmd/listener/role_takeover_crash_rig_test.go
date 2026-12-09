@@ -51,7 +51,7 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // so a session the row registered stays live however long the row runs, whatever the row does to
 // the listener's clock; every other listener a row starts over the rig's stream (anotherListener,
 // depsOn) runs its session registry on that same clock. The listener's bus client waits for each
-// request it needs answered until the test's give-up, with its own bounds held (heldClient).
+// request it needs answered for answeredRequests' capped wait, with its own bounds held (heldClient).
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -85,6 +85,10 @@ type crashRig struct {
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
+	// unsent, when set and it returns an error for a forward of the listener's, has that forward
+	// make no publish and its wait answer that error: a forward whose outcome the listener does
+	// not learn and that stored nothing (unsentOf).
+	unsent atomic.Pointer[func(contracts.Envelope) error]
 }
 
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
@@ -154,11 +158,16 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout)
+		if unsent := rig.unsent.Load(); unsent != nil {
+			if err := (*unsent)(item); err != nil {
+				return func() (bus.StoredAck, error) { return bus.StoredAck{}, err }, nil
+			}
+		}
+		wait, err := forward(ctx, subject, item, msgID, timeout, bound)
 		if err != nil {
 			return nil, err
 		}
@@ -247,6 +256,13 @@ func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus
 func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
 	rig.afterStore.Store(&after)
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
+}
+
+// unsentOf sets the answer of every forward of the listener's that makes no publish (unsent), for
+// the rest of the row.
+func (rig *crashRig) unsentOf(unsent func(contracts.Envelope) error) {
+	rig.unsent.Store(&unsent)
+	rig.t.Cleanup(func() { rig.unsent.Store(nil) })
 }
 
 // storedAt is the listener's read of the time the stream stored the message at seq, which the

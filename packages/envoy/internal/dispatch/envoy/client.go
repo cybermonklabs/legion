@@ -792,7 +792,10 @@ func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.I
 }
 
 // Unsubscribe removes topics from a session's persisted interests and
-// returns the topics the listener actually removed.
+// returns the topics the listener actually removed. A 409 stream_refused
+// (listenerwire.CodeStreamRefused: the stream refuses the write however often it is sent) is the
+// listener's refusal, its words alone, as Send reads it (listenerResponseError), never
+// ErrUnavailable: asking again only repeats it until an operator changes the stream.
 func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
 	body, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
 	if err != nil {
@@ -816,6 +819,11 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		var refused listenerwire.APIError
+		if response.StatusCode == http.StatusConflict && json.NewDecoder(response.Body).Decode(&refused) == nil &&
+			refused.Code == listenerwire.CodeStreamRefused && refused.Error != "" {
+			return nil, listenerRefusal(response, refused.Error)
+		}
 		return nil, unavailableStatus(response.StatusCode,
 			fmt.Errorf("%w: POST /v1/interests/unsubscribe returned %d", ErrUnavailable, response.StatusCode))
 	}

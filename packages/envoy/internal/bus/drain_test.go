@@ -192,7 +192,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			forwards <- err
 			return
 		}
-		forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{
+		forward, err := client.StartRequestStoredTo(context.Background(), holderSubject, contracts.Envelope{
 			EventID:       "evt-" + string(message.Data),
 			Source:        "agent",
 			SourceEventID: "source-" + string(message.Data),

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -57,7 +58,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				if tc.late {
 					return
 				}
-				forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), 2*time.Second)
+				forward, err := client.StartRequestStoredTo(context.Background(), holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), 2*time.Second)
 				if err == nil {
 					_, err = forward.Wait()
 				}
@@ -108,10 +109,16 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 			client.subscriptionsMu.Unlock()
 			client.stop()
 			_ = client.endBind(slot, sub, nil, true)
+			subDraining := sub.StatusChanged(nats.SubscriptionDraining)
+			connDraining := client.Conn.StatusChanged(nats.DRAINING_SUBS)
+			defer client.Conn.RemoveStatusListener(connDraining)
 			drained := make(chan error, 1)
 			go func() { drained <- client.Drain(5 * time.Second) }()
-			// Well within this, a drain that takes no subscription has begun draining the connection.
-			time.Sleep(200 * time.Millisecond)
+			if tc.late {
+				testwait.Receive(t, "the connection drain to begin after collection", connDraining)
+			} else {
+				testwait.Receive(t, "the installed subscription drain to begin before forwarding", subDraining)
+			}
 			releaseHandlers()
 			if err := testwait.Receive(t, "Drain to return", drained); err != nil {
 				t.Fatalf("drain: %v", err)

@@ -1483,6 +1483,11 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 // with can lack or carry stale, ask here too: the claimant's own registration when a claim is set
 // and the registration view of a session whose caller names that id in the delete that follows.
 //
+// The role lane's check that the holder a held message is pinned to still has a record asks here
+// too (cmd/listener). A relay can outlive the loss of that record, but the listener cannot rely on
+// that holder receiving the copy. Settlement and the claim and withdrawal checks decide whether
+// the pin can drop; a stale miss must not send another copy before those checks.
+//
 // Every other caller asks Refresh, which costs the server less: a direct get is answered by any
 // copy that is near enough to current, where this read is one more thing for the leader to do.
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {

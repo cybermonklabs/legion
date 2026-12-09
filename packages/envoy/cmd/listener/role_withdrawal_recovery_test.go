@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +23,16 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 			rig.gone(a)
 			rig.gone(b)
 			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
-			rig.claim(rig.away, a, role)
+			production := os.Getenv("WITHDRAWAL_MARK_SOURCE") == "production"
+			if production {
+				// The production setup hands the role back, which the release route does for the
+				// process instance that claimed it.
+				if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
+					t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
+				}
+			} else {
+				rig.claim(rig.away, a, role)
+			}
 			first := indexMarkedSend(t, rig, a, role, key)
 			if first.Code != http.StatusOK {
 				t.Fatalf("initial marked send: %d %s", first.Code, first.Body.String())
@@ -35,13 +45,15 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 			if err := json.Unmarshal(original.Data, &e1); err != nil {
 				t.Fatal(err)
 			}
-			if os.Getenv("WITHDRAWAL_MARK_SOURCE") == "production" {
+			if production {
+				productionPromptWithdrawal(t, rig, a, role, original, e1)
 				subject, _ := withdrawalIndexSubject(role, original.Sequence)
 				stored, found, err := rig.harness.client.ExactStoredMessage(testwait.Context(t), subject)
 				if err != nil || !found {
 					t.Fatalf("production prompt withdrawal did not store its fact: found=%t %v", found, err)
 				}
-				if _, err := decodeWithdrawalFact(stored, e1, role, original.Sequence, original.Time); err != nil {
+				storedAt := rig.cfg().takeoverFaults.frameStoredAt(original.Subject, original.Sequence, original.Time)
+				if _, err := decodeWithdrawalFact(stored, e1, role, original.Sequence, storedAt); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -120,4 +132,46 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// productionPromptWithdrawal has the production writer store e1's withdrawal fact, with no fixture
+// write: the role lane forwards another envelope of the same named event to a, under the message
+// id e1's frame on a's subject took, so the stream answers it as that frame's duplicate. The
+// forward's acknowledgement is lost, so the lane pins the message to a; a hands the role back and
+// its session record is deleted. The lane's next attempt finds a with no record and the role's
+// claim naming no session, withdraws the frame it met by its index fact (publishPromptWithdrawal)
+// and keeps its own envelope for the role's next holder. a then registers again and claims the role
+// back, so the ordered cases go on from the state the fixture mode starts in, with the lane's kept
+// envelope as the kept lane's one copy of the event.
+func productionPromptWithdrawal(t *testing.T, rig *crashRig, a, role string, original bus.StoredMessage, e1 contracts.Envelope) {
+	t.Helper()
+	lane := e1
+	lane.EventID = "evt-" + id.New()
+	lane.Topic = contracts.RoleTopicPrefix + role
+	lane.DedupeKey = frameForwardKey(e1.DedupeKey)
+	forward := roleForward{item: lane, sessionID: a}
+	if got := forward.msgID(original.Subject); got != original.MsgID || forward.forwarded().DedupeKey != e1.DedupeKey {
+		t.Fatalf("production mark setup: the lane's forward of the named event takes message id %q and key %q, not the original frame's %q and %q",
+			got, forward.forwarded().DedupeKey, original.MsgID, e1.DedupeKey)
+	}
+	reached, proceed := make(chan struct{}), make(chan struct{})
+	letProceed := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(letProceed)
+	loseFirstAcknowledgementOf(rig, lane.PayloadSummary, func() {
+		close(reached)
+		<-proceed
+	})
+	if err := rig.lane.Publish(lane.Topic, marshalListenerEnvelope(t, lane)); err != nil {
+		t.Fatalf("production mark setup: publish the named event on the role lane: %v", err)
+	}
+	testwait.Receive(t, "production mark setup: the lane's first forward of the named event", reached)
+	releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
+	deleteSessionRecord(t, rig, a)
+	letProceed()
+	rig.cfg().roleForwards.settled(t)
+	if marks := legacyWithdrawalMarks(t, rig, role, e1.EventID); marks != 0 {
+		t.Fatalf("production mark setup: the prompt withdrawal left %d kept-lane marks, want its index fact alone", marks)
+	}
+	rig.register(rig.away, a, "epoch-2")
+	rig.claim(rig.away, a, role)
 }

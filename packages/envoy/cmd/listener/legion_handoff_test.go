@@ -45,9 +45,9 @@ type handoffRig struct {
 
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
 // test can put a session that is unresponsive but not gone. Its interest and session registries
-// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
-// so do the JetStream requests and the start's hang guard of its bus client (answeredRequests,
-// startGuardAtGiveUp), which keeps its own clock.
+// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), as
+// does its bus client's start's hang guard (startGuardAtGiveUp). Its JetStream requests take
+// answeredRequests' capped wait, and the client keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
@@ -754,10 +754,9 @@ func handoffRegistryOptions(t testing.TB) []legionagents.Option {
 }
 
 // untilGiveUp is the time left to the shared give-up (testwait.GiveUpAt(t)), read on the clock the
-// waits read (testwait.Now) when it is called: the request wait of a client a row needs answered,
-// so a request the server answers late is not ended early, and one it never answers ends no sooner
-// than the give-up and fails by name. Under -timeout 0, where there is no give-up, it is a span no
-// wait reaches (1<<60 ns, about 36 years).
+// waits read (testwait.Now) when it is called. Callers use it for waits a row needs answered;
+// answeredRequests caps it for a bus client's request wait. Under -timeout 0, where there is no
+// give-up, it is a span no wait reaches (1<<60 ns, about 36 years).
 func untilGiveUp(t testing.TB) time.Duration {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -766,16 +765,16 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return end.Sub(testwait.Now())
 }
 
-// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the request wait of a bus client
-// (bus.WithRequestWait's doc names each wait it bounds) whose answers a row needs, the time left
-// to the shared give-up in place of the bus's own waits, which a loaded runner can pass, read once
-// as the client connects. A request the server answers late is
-// not ended early, and one it never answers ends no sooner than the give-up, where the row's own
-// wait fails naming what it waited for. A helper that connects a client puts it before its
-// caller's options, so a caller's own wait still wins: the options apply in order, each over the
-// ones before it.
+// answeredRequests sets a bus client's request wait (bus.WithRequestWait's doc names each wait it
+// bounds) to the time left to the shared give-up, capped at roleKeepWindow/2 (30 minutes), read once
+// as the client connects. forwardWindow reads the client's request wait as a forward's window:
+// a row that brings a message to its hold bound needs the forward once more to end inside the
+// stream's duplicate window (roleHeld.pastDuplicateWindow), which ends roleKeepWindow after that
+// bound. Half of roleKeepWindow leaves room for that forward; rows are expected to receive answers
+// sooner than 30 minutes. Helpers put this option before their caller's options, so the caller's
+// own wait still wins: the options apply in order, each over the ones before it.
 func answeredRequests(t testing.TB) bus.ConnectOption {
-	return bus.WithRequestWait(untilGiveUp(t))
+	return bus.WithRequestWait(min(untilGiveUp(t), roleKeepWindow/2))
 }
 
 // startGuardAtGiveUp is bus.WithStartHangGuard(untilGiveUp(t)): the start's hang guard of a bus
@@ -794,9 +793,10 @@ func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
 }
 
 // answeredSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files:
-// its interest and session registries take the time left to the shared give-up (untilGiveUp), and
-// the bus client they are opened on (setupPublishTestClient) takes it as its JetStream request
-// wait and as its start's hang guard (startGuardAtGiveUp), which the two buckets' opens arm.
+// its interest and session registries take the time left to the shared give-up (untilGiveUp), as
+// does the start's hang guard (startGuardAtGiveUp) of the bus client they are opened on
+// (setupPublishTestClient), which the two buckets' opens arm. Its JetStream requests take
+// answeredRequests' capped wait.
 func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))

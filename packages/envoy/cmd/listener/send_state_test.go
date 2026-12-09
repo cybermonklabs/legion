@@ -50,7 +50,7 @@ type knownSessionRig struct {
 }
 
 // newKnownSessionRig is the rig on the test's account of the shared server, with options on the
-// listener's client, whose JetStream requests wait to the shared give-up (answeredRequests) unless
+// listener's client, whose JetStream requests take answeredRequests' capped wait unless
 // options set a wait of their own.
 func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
@@ -116,8 +116,8 @@ const backgroundReadsHeld = time.Hour
 // for 10 s (kvwatch's streamConfirmMaxAge says when), which a client stalled that long sends and
 // a row then names. The rig waits until every copy can be served, as the listener's start does,
 // before any route reads a store. options are added to the listener connection's own, and its
-// JetStream requests wait to the shared give-up and its own bounds are held (heldClient), unless
-// options set their own.
+// JetStream requests take answeredRequests' capped wait and its own bounds are held (heldClient),
+// unless options set their own.
 func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	return newQuietKnownSessionRigWith(t, options, nil)
@@ -921,8 +921,8 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 // the reconnect row, whose client must reconnect, its own timers (bus.WithClock); a rig built with
 // neither keeps the bus's bounds. requireNoWake publishes its marker over the reporter's client,
 // so the reports and the marker go out on one connection. The reporter's lifetime, and with it
-// every report still in flight, ends with t. The client's JetStream requests wait to the shared
-// give-up (answeredRequests).
+// every report still in flight, ends with t. The client's JetStream requests take
+// answeredRequests' capped wait.
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
 	held := heldToTheGiveUp(t)

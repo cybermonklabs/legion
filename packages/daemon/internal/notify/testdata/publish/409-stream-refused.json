@@ -1,0 +1,33 @@
+{
+  "answer": "409-stream-refused",
+  "listener": "c06b521035b1ffa82e1833a7d34dd1851adacfe4",
+  "base": "c06b521035b1ffa82e1833a7d34dd1851adacfe4",
+  "command": "capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored",
+  "run": "job/infra-8449-capture-c06b52",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19041"
+    },
+    "body": {
+      "message": "owner-step on ACME-9014",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9014: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:124",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9014-architect",
+      "keep": false
+    },
+    "body_sha256": "8aefb538574cbea6585126284e7c5f9c9a94d90316157ef891db76d8667779d6"
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Length": "226",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"code\":\"stream_refused\",\"error\":\"envoy: the message bus stream refused the message, and refuses it however often it is sent: bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream\"}\n"
+  }
+}

@@ -66,6 +66,8 @@ export type EnvoyPublish = (
 export interface PhaseReminderLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
+  /** The architect notice the listener refused for good (`finalRefusal`), once for each run. */
+  readonly error: (message: string, context?: Record<string, unknown>) => void;
 }
 
 export interface PhaseReminderDeps {
@@ -199,14 +201,17 @@ export const OWED_READ_BOUND_MS = 3_000;
 
 /**
  * The listener's "no live session holds that role, and nothing was kept": a 404 whose body names
- * `unclaimed` or `holder_lapsed` (`packages/envoy/cmd/listener/api.go`). Nobody was told, so
- * `reported` stays false and the next delivered reminder publishes the same notice again, under
- * the same idempotency key, until a session holding the role takes it.
+ * `unclaimed` or `holder_lapsed`, a lapsed holder that is only unresponsive (`holder_state`
+ * `unresponsive`) among them (`roleHolderRefusal`, `packages/envoy/cmd/listener/role_holder.go`).
+ * Nobody was told, so `reported` stays false and the next delivered reminder publishes the same
+ * notice again, under the same idempotency key, until a session holding the role takes it.
  *
  * The notice sends no `keep` field, so a listener keeps it for a role no live session holds and
- * answers 202 kept rather than this (`tellArchitect`). This 404 comes when the listener's keep
- * failed, and from a listener of an earlier release for a holder that is not live, which such a
- * listener keeps nothing for.
+ * answers 202 kept rather than this (`tellArchitect`). This 404 comes when the bus refuses the
+ * listener's keep however often it is sent, and from a listener of an earlier release for a holder
+ * that is not live, which such a listener keeps nothing for. A keep that failed on the bus is a 503
+ * with `Retry-After`, a failed publish like any other, and the next delivered reminder publishes
+ * again too.
  *
  * It stays a debug line rather than a warning because an architect that is away is not this
  * worker's doing, and the retry is already in hand.
@@ -223,10 +228,31 @@ function roleUnheld(error: unknown): boolean {
   return body.reason === "unclaimed" || body.reason === "holder_lapsed";
 }
 
+/**
+ * The listener's answer that refuses the notice however often it is sent, with the status and the
+ * code its body names (its `code`, else its `reason`), or undefined for every other failure: R7 of
+ * dispatch://INFRA-8449. It is every 4xx but three: a 408 and the 429 `sender_rate_limited`, which
+ * say "later" rather than "no", and the 404 of a role no live session holds (`roleUnheld`), which
+ * keeps this reminder's own answer and which its one caller, `tellArchitect`, reads first. A 409
+ * `stream_refused` is one: the stream refuses the notice itself however often it is sent. So is a
+ * 400, a 401, a 403, any other 404 or 409, a 413, a 421, a 422, a 429 for anything but this
+ * session's send rate, and a 4xx whose body is not the listener's JSON. The status is read from
+ * the Envoy client's `EnvoyApiError`, never from an error's words.
+ */
+function finalRefusal(
+  error: unknown
+): { readonly status: number; readonly code: string | undefined } | undefined {
+  if (!(error instanceof EnvoyApiError)) return undefined;
+  const { status } = error.details;
+  if (status < 400 || status >= 500 || status === 408) return undefined;
+  if (status === 429 && error.reason === "sender_rate_limited") return undefined;
+  return { status, code: error.code ?? error.reason };
+}
+
 /** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
  * `ms` (`withBound` in `src/daemon-client.ts`, which also bounds the turn-end activity report).
  * The phase reminder's owed check and the stall watch's notice
- * (`pi-legion/src/stall-evidence.ts`) both ask it this way, so the two ask the same question.
+ * (`pi-legion/src/stall-teller.ts`) both ask it this way, so the two ask the same question.
  * Each catches its own failure and logs its own line, because a read that fails means something
  * different to each: the reminder reminds no one, and the notice goes to the tree's architect. */
 export function readOwedWithin(
@@ -422,7 +448,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     return { reminds: true, work: answer.work };
   };
 
-  /** Whether the run has reached the threshold and its architect has not been told yet. */
+  /** Whether the run has reached the threshold and its notice is not settled yet: its architect
+   * has not been told, and the listener has not refused the notice for good (`finalRefusal`). */
   const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
 
   /**
@@ -432,9 +459,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * every reminder the count holds named work. `reportKey` is minted at the first attempt of a
    * run of reminders and kept until the count resets, so a publish that timed out after the
    * listener accepted it is not delivered twice, and a failure leaves `reported` false for the
-   * next reminder to try again. A kept answer from a listener that names no `keptUntil` clears it
-   * early, so the next attempt mints a new one (below). The key also names the run an acceptance
-   * belongs to: one that lands after the run ended acknowledges nothing.
+   * next reminder to try again. A refusal the listener gives the notice however often it is sent
+   * (`finalRefusal`) settles the run's notice as an acceptance does, with one ERROR line, so no
+   * later reminder of the run publishes it again. A kept answer from a listener that names no
+   * `keptUntil` clears it early, so the next attempt mints a new one (below). The key also names
+   * the run an acceptance or a refusal belongs to: one that lands after the run ended settles
+   * nothing.
    */
   const tellArchitect = async (work: string): Promise<void> => {
     // A run whose claim has ended builds no publisher: its first build can run Envoy's token
@@ -529,11 +559,34 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
-      // Any other failure — a 5xx, a 400 or 403, a timeout — leaves `reported` false too, and the
-      // next delivered reminder of this run publishes again under the same key. This departs from
-      // the spec's "logged and dropped" on purpose: the one key makes the retry safe against a
-      // publish the listener did accept, and a listener that is failing is exactly when the
-      // architect most needs telling.
+      // The listener refuses this notice however often it is sent (`finalRefusal`): no later
+      // reminder of the run publishes it again, since a repeat could only meet the same answer
+      // (R7 of dispatch://INFRA-8449). The run's notice is settled, as one the architect took is:
+      // `reported` records that, for this run's key alone, since a run the worker's own turn ended
+      // while the publish was in flight is not this one. One ERROR line names the answer.
+      const refused = finalRefusal(error);
+      if (refused !== undefined) {
+        deps.log.error(
+          "legion: the listener refused the architect notice; it is not published again",
+          {
+            issue: claim.issue,
+            reminders,
+            status: refused.status,
+            code: refused.code,
+            error: messageFor(error),
+          }
+        );
+        if (reportKey === key) {
+          reported = true;
+          writeEntry();
+        }
+        return;
+      }
+      // Any other failure — a 5xx, a 504, a 408, a 429 for this session's send rate, a timeout, a
+      // connection that failed — leaves `reported` false too, and the next delivered reminder of
+      // this run publishes again under the same key. This departs from the spec's "logged and
+      // dropped" on purpose: the one key makes the retry safe against a publish the listener did
+      // accept, and a listener that is failing is exactly when the architect most needs telling.
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,

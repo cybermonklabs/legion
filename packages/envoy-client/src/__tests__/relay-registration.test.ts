@@ -190,6 +190,70 @@ describe("one registration", () => {
     expect([answers, told]).toEqual([[], ["no_grant"]]);
   });
 
+  test("a registration the listener refuses with a 409 stream_refused is told once, and the next heartbeat registers again", async () => {
+    const relay = fakeRelay();
+    const told: string[] = [];
+    const answers: string[] = [];
+    let sends = 0;
+    let sealed = true;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.example",
+      fetch: async () => {
+        sends += 1;
+        return sealed
+          ? Response.json(
+              {
+                code: "stream_refused",
+                error:
+                  "envoy: the message bus stream refused the message, and refuses it however often it is sent: nats: invalid operation on sealed stream",
+              },
+              { status: 409 }
+            )
+          : Response.json({
+              session_id: "ses_a",
+              machine_id: "test-machine",
+              dir: "/work",
+              topics: [AGENT, TEAM],
+              delivery: consumerDelivery("ses_a"),
+            });
+      },
+    });
+    const outage = inboundUnavailable(({ why }) => told.push(why), {
+      restored: () => told.push("restored"),
+    });
+    const heartbeat = () =>
+      registerWithRelay({
+        relay,
+        ownAgentSubject: AGENT,
+        followed: () => [TEAM],
+        outage,
+        send: (topics, delivery) =>
+          client.subscribe({
+            sessionID: "ses_a",
+            directory: "/work",
+            topics,
+            delivery,
+            port: 0,
+            title: "",
+            driving: false,
+            plugin: { name: "test", version: "0.0.0" },
+          }),
+        answered: () => answers.push("registered"),
+        ...quiet,
+      });
+
+    await expect(heartbeat()).rejects.toMatchObject({ code: "stream_refused" });
+    expect(sends).toBe(1);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("stream refused the message");
+    expect(answers).toEqual([]);
+    sealed = false;
+    await heartbeat();
+    expect(sends).toBe(2);
+    expect(answers).toEqual(["registered"]);
+    expect(told).toEqual([expect.stringContaining("stream refused the message"), "restored"]);
+  });
+
   test("a registration accepted after an outage tells the session once that it receives again", async () => {
     const told: string[] = [];
     const outage = inboundUnavailable(({ why }) => told.push(why), {

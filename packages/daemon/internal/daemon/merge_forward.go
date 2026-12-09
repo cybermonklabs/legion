@@ -39,8 +39,9 @@ import (
 // longer defines is no longer delivered, since a wake would resume a claim whose launch then
 // fails. Role-message rows run in no order of the issue's, so a hold still queued behind its
 // landed would otherwise tell the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
-// deliverHeld's, as it is a merge-queue removal's.
+// What follows - a claim that failed or retired, the design gate, the wake, the publish and a
+// final refusal of the message (the stream's or any other), which ends the row with one ERROR
+// line - is deliverHeld's, as it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of
@@ -57,7 +58,9 @@ import (
 // under that lock, and the workflow sends the ask to a launch the row did not reach
 // (workflow.MergeForwardAskEnded). The row is the workflow's, and the executor writes no row of
 // the ask and no launch of the record's ask: it deletes its own row and hands the workflow what
-// it read. The other steps end as they always did: no ready leaves anything to them.
+// it read. The one end that does not take it is a final refusal of the message (the stream's or
+// any other), which finishes the row as any row finishes (deliverHeld says why). The other steps
+// end as they always did: no ready leaves anything to them.
 func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage) error {
 	if r.notices == nil {
 		return errors.New("merge-forward message executor has no Envoy publisher")
@@ -99,9 +102,11 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
-		attributes: attributes,
-		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		attributes:    attributes,
+		claimEnded:    "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
+		streamRefused: "outbox merge-forward message finished undelivered: the message bus stream refused the message",
+		refused:       "outbox merge-forward message finished undelivered: the listener refuses it however often it is sent",
+		delivered:     "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
 		creditUnnamedHolder: ask,
 		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }

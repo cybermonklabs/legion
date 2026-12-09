@@ -699,6 +699,9 @@ func (c *Client) restoreSubscriptions() (pending bool, err error) {
 			pendingSubjects = append(pendingSubjects, subscription.subject)
 			continue
 		}
+		if subscription.roleQueue != nil && !subscription.roleQueue.reserveBind() {
+			continue
+		}
 		subscription.binding = make(chan struct{})
 		// The bind sends the subscription anew, on a connection that may grant it.
 		subscription.refused = false

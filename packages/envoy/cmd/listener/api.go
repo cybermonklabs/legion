@@ -288,6 +288,37 @@ const publishDeniedPrefix = "envoy: the message bus denied the publish under thi
 // room.
 const streamFullPrefix = "envoy: the message bus refused the message because its stream is full"
 
+// streamRefusedPrefix opens the body of the answer writeBusUnavailable gives a request whose
+// publish, forward or store write the stream refuses for the message itself
+// (bus.StreamRefusesMessage: a message or headers past the stream's maxima, a message too large for
+// the store, a sealed stream): a send, a publish, and the KV writes that go through writeStoreError
+// (POST /v1/roles/set, a session's registration, the interest routes, a session's clean stop,
+// DELETE /v1/sessions/<id>), for which it is a sealed bucket, headers past the stream's maximum or
+// the store's refusal: a value past its bucket's largest value is bus.ErrTooLarge
+// (bus.KeyValue.tooLarge), which writeNATSError answers 413. It is neither the bus-unavailable
+// 503, since the bus answered, nor the full stream's, since no room makes the stream take this
+// message: it is refused however often and whenever it is sent, so the answer is a 409 with no
+// Retry-After. No client of ours sends it again at once: envoy-client sends a request
+// again only on a 5xx or a 408 (packages/envoy-client/src/transport.ts) and its tools show the 409
+// to the model, the Legion daemon ends the row it published with one ERROR
+// (notify.ErrStreamRefused, packages/daemon/internal/notify), Dispatch's send client reports it as
+// the listener's refusal, and the Legion stall teller and phase reminder take it as final. The phase
+// reminder ends the notice with one ERROR line; it publishes nothing again for that run of
+// reminders. Two callers send it again after a wait: a session's registration at its next
+// heartbeat, which is the session's liveness, and a Legion session's role claim on the wait it
+// gives a 503, from one second doubling to thirty, since a session that stopped on it would only be
+// launched again into the same refusal (claimRoleAgainOnBusy,
+// packages/pi-shared/src/legion-claim-core.ts). Each can succeed once an operator replaces the
+// sealed bucket's stream. 413 stays bus.ErrTooLarge's: this listener's own payload bound, checked
+// before anything is sent, and
+// a KV value past its bucket's largest value; a sealed or re-configured stream is not the caller's
+// bytes being wrong. A publish to a role with no live holder whose keep the stream refuses that way
+// is not this answer: the keep is that route's own give-up, and a keep a rule refuses is its
+// no-holder 404 (roleSend.noHolder). The answer carries listenerwire.CodeStreamRefused, which is
+// what a caller reads it by; these words are for a person reading the answer, and no caller
+// matches them.
+const streamRefusedPrefix = "envoy: the message bus stream refused the message, and refuses it however often it is sent"
+
 // storedCopyUnreadablePrefix opens the body of the 503 a send, a topic publish or a role send is
 // answered when the stream already knows the message's id and the listener read no stored copy to
 // answer (errStoredCopyUnread names the cases). One string, so it matches in a test and in a
@@ -360,6 +391,14 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // packages/envoy-client/src/transport.ts sends a request again on every 5xx and on a 408, and on
 // no other status. No Retry-After rides it for the same reason.
 //
+// A message the stream refuses for the message itself, no send of which may have stored it
+// (streamRefusesForGood), is answered ahead of both, with the 409 under streamRefusedPrefix: the
+// bus answered, and no retry and no waiting changes its answer, so it carries no Retry-After. A
+// refusal that ended a publish one of whose sends may have stored the message (mayHaveStored,
+// below), or that ended it while an earlier publish under its message id was still in process
+// (earlierAttemptInProcess), is not that answer: the message may be stored, so it is the
+// maybe-stored 503.
+//
 // A message the stream refused because it is full (bus.ErrStreamFull) is answered ahead of the
 // bus-unavailable 503 too, with a 503 and Retry-After of its own under streamFullPrefix: the bus
 // answered, so the body must not say it did not, but the same message is taken once the stream
@@ -406,18 +445,22 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errStoredCopyUnread):
 		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
-	if errors.Is(err, bus.ErrPublishDenied) {
+	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	if !stored && !inProcess && errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
-	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	if streamRefusesForGood(err) {
+		writeJSON(w, http.StatusConflict, listenerwire.APIError{Code: listenerwire.CodeStreamRefused, Error: fmt.Sprintf("%s: %s", streamRefusedPrefix, err)})
+		return http.StatusConflict
+	}
 	prefix := busUnansweredPrefix
 	switch {
 	case full:
 		prefix = streamFullPrefix
 	case inProcess:
 		prefix = earlierAttemptInProcessPrefix
-	case notSent(err):
+	case subjectNotDeployed(err):
 		prefix = notSentPrefix
 	}
 	if !stored && !full && !inProcess {
@@ -449,18 +492,30 @@ func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix st
 // mayHaveStored reports whether a publish that failed with err may still have stored its message:
 // a send of it went out and nothing answered (bus.ErrUnacknowledged), whatever answer ended the
 // publish after it - a full stream, or a refusal of a later send, since the first may have landed.
-// It is the one rule the bus-unavailable answer (writeBusUnavailable), the sender's charge
-// (senderCharge.published), a keep's failure (storeKeptRoleCopy) and a publish past an in-process
-// refusal (publishPastInProcess) read.
+// It is the one rule the bus-unavailable answer (writeBusUnavailable), the stream's final refusal
+// (streamRefusesForGood), the sender's charge (senderCharge.published), a keep's failure
+// (storeKeptRoleCopy) and a publish past an in-process refusal (publishPastInProcess) read.
 func mayHaveStored(err error) bool {
 	return errors.Is(err, bus.ErrUnacknowledged)
 }
 
-// notSent reports whether a send or publish that failed with err sent nothing: the bus refused its
-// message before anything went out (bus.ErrSubjectNotDeployed) and no earlier send of it went out
-// unanswered (mayHaveStored).
-func notSent(err error) bool {
+// subjectNotDeployed reports whether a send or publish that failed with err sent nothing because
+// the bus refused its message before anything went out (bus.ErrSubjectNotDeployed), and no earlier
+// send of it went out unanswered (mayHaveStored).
+func subjectNotDeployed(err error) bool {
 	return errors.Is(err, bus.ErrSubjectNotDeployed) && !mayHaveStored(err)
+}
+
+// streamRefusesForGood reports whether the stream refused the message itself
+// (bus.StreamRefusesMessage: a message or headers past the stream's maxima, a message too large
+// for the store, a sealed stream) and no publish of it may have stored it: no send of the call
+// went out unanswered (mayHaveStored), and the call did not meet an earlier publish under its
+// message id still in process (earlierAttemptInProcess). Either leaves a stored copy possible, so
+// a refusal after it is not final. It is the one rule the 409 (writeBusUnavailable), the request
+// record's stream_refused (which reads that 409 back) and every refusal list (busRefusesForGood)
+// read.
+func streamRefusesForGood(err error) bool {
+	return bus.StreamRefusesMessage(err) && !mayHaveStored(err) && !earlierAttemptInProcess(err)
 }
 
 // writeGrantGuardRefusal answers a soft claim the grant guard refused (roleGrantGuarded) as the

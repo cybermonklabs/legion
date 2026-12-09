@@ -258,7 +258,7 @@ func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) 
 				queue:     queue,
 				handler:   func(*nats.Msg) {},
 			}
-			client.onAsyncError(tc.conn, tc.err)
+			client.onAsyncError(tc.conn, nil, tc.err)
 			if got := client.subscriptions[coreSubscription].refused; got != tc.want {
 				t.Fatalf("refused = %t after %v, want %t", got, tc.err, tc.want)
 			}

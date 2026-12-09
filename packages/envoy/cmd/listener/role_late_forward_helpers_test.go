@@ -170,9 +170,17 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 	return lateWithdrawal{body: body, eventID: failure.EventID, seq: forward.seq}
 }
 
-// withdrawalMarks is how many withdrawal marks of eventID role's kept lane holds (isWithdrawnFrame),
-// of every event where eventID is empty.
+// withdrawalMarks is how many withdrawals of eventID role holds, of every event where eventID is
+// empty: a late frame's marks on its kept lane (legacyWithdrawalMarks) and a prompt frame's index
+// facts (promptWithdrawalFacts).
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
+	t.Helper()
+	return legacyWithdrawalMarks(t, rig, role, eventID) + promptWithdrawalFacts(t, rig, role, eventID)
+}
+
+// legacyWithdrawalMarks is how many withdrawal marks of eventID role's kept lane holds
+// (isWithdrawnFrame), of every event where eventID is empty.
+func legacyWithdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
 		frame, err := readRoleFrame(stored.Data)
@@ -184,22 +192,57 @@ func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	})
 }
 
+// promptWithdrawalFacts is how many well-formed withdrawal index facts of eventID role's withdrawn
+// subtree holds (decodeWithdrawalRecord), of every event where eventID is empty.
+func promptWithdrawalFacts(t *testing.T, rig *crashRig, role, eventID string) int {
+	t.Helper()
+	return countStoredMatching(t, rig, withdrawalIndexPrefix+role+".*", func(stored bus.StoredMessage) bool {
+		fact, err := decodeWithdrawalRecord(stored)
+		return err == nil && (eventID == "" || fact.EventID == eventID)
+	})
+}
+
 // comeBack has a, which held role through the listener that is gone, register through the rig's
-// own listener, and returns its stand-in. Its relay meets the forward at seq while another
+// own listener, and returns its stand-in. Its relay meets the late forward at seq while another
 // session, or none, holds the role: it copies the frame to the kept lane, which the stream answers
-// a duplicate of the mark or the copy already there, and acknowledges it, so a receives nothing of
-// it. Only then does a claim the role, unless claim is false.
+// a duplicate of the late frame's mark or the copy already there, and acknowledges it, so a
+// receives nothing of it. Only then does a claim the role, unless claim is false. A prompt frame's
+// withdrawal is its index fact, which the relay meets differently (comeBackToAPromptWithdrawal).
 func comeBack(t *testing.T, rig *crashRig, a, role, message string, seq uint64, claim bool) *sessionStandIn {
 	t.Helper()
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, seq)
-	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
+	if got := framesOf(rig.throughHandover(back, a, role), message); len(got) != 0 {
 		t.Fatalf("%s received the forward %d times from its own subject, want none: the row loses nothing to retry for", a, len(got))
 	}
 	if claim {
 		rig.claim(rig.mux, a, role)
 	}
+	return back
+}
+
+// relayGaveBackAWithdrawnOriginalLine is the session relay's WARN line for a withdrawn prompt
+// original it cannot yet recover for a live holder (sessionRelays.takeOverFrame).
+const relayGaveBackAWithdrawnOriginalLine = "listener session relay gave a role message back to the server: its withdrawn original has no validated replacement"
+
+// comeBackToAPromptWithdrawal has a, which held role through the listener that is gone, register
+// through the rig's own listener, and returns its stand-in. Its relay meets the prompt frame of
+// eventID, whose withdrawal index fact the role lane stored, while no session holds the role: it
+// cannot recover the message for any live holder, so it gives the frame back with neither a send
+// nor an acknowledgement (sessionRelays.takeOverFrame), and a receives nothing of it. Only then
+// does a claim the role. The frame's recovery, or a forward past it, is then a's one delivery.
+func comeBackToAPromptWithdrawal(t *testing.T, rig *crashRig, a, role, message, eventID string) *sessionStandIn {
+	t.Helper()
+	back := startSessionStandIn(t, rig.url, a, answerDone)
+	rig.register(rig.mux, a, "epoch-2")
+	waitFor(t, a+"'s relay to give its withdrawn prompt frame back while no session holds "+role, func() bool {
+		return len(linesIn(rig.harness.logs.String(), relayGaveBackAWithdrawnOriginalLine, map[string]any{"session_id": a, "event_id": eventID})) > 0
+	})
+	if got := framesOf(rig.throughMarker(back, a), message); len(got) != 0 {
+		t.Fatalf("%s received its withdrawn prompt frame %d times while no session held the role, want none", a, len(got))
+	}
+	rig.claim(rig.mux, a, role)
 	return back
 }
 
@@ -218,7 +261,22 @@ func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
 	}
 }
 
-// framesOf is the frames of got that carry message.
+// heardOnce waits for standIn to receive eventID's frame of message, then for quiet, and fails
+// t unless it received message exactly once, under eventID.
+func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID string) {
+	t.Helper()
+	got := framesOf(crashAwaitEvents(t, standIn, []string{eventID}, nil, who), message)
+	got = append(got, framesOf(crashDrain(standIn, 2*time.Second), message)...)
+	if len(got) != 1 || got[0].item.EventID != eventID {
+		events := make([]string, len(got))
+		for i, frame := range got {
+			events[i] = frame.item.EventID
+		}
+		t.Fatalf("%s received the message under %v, want exactly once, under %s", who, events, eventID)
+	}
+}
+
+// framesOf selects deliveries of the message under test.
 func framesOf(got []relayedFrame, message string) []relayedFrame {
 	var of []relayedFrame
 	for _, frame := range got {
@@ -229,12 +287,11 @@ func framesOf(got []relayedFrame, message string) []relayedFrame {
 	return of
 }
 
-// heardOnce waits for standIn to receive eventID's frame of message, then for quiet, and fails
-// t unless it received message exactly once, under eventID.
-func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID string) {
+// heardOnceThroughHandover reads the real consumer's acknowledgement-floor and marker barrier.
+// It counts all relay deliveries through the handover, not a quiet interval.
+func heardOnceThroughHandover(t *testing.T, rig *crashRig, standIn *sessionStandIn, sessionID, role, who, message, eventID string) {
 	t.Helper()
-	got := framesOf(crashAwaitEvents(t, standIn, []string{eventID}, nil, who), message)
-	got = append(got, framesOf(crashDrain(standIn, 2*time.Second), message)...)
+	got := framesOf(rig.throughHandover(standIn, sessionID, role), message)
 	if len(got) != 1 || got[0].item.EventID != eventID {
 		events := make([]string, len(got))
 		for i, frame := range got {

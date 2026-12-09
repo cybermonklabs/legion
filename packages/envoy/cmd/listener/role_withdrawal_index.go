@@ -15,10 +15,6 @@ import (
 
 const withdrawalIndexPrefix = bus.KeptTopicPrefix + "withdrawn."
 
-// A recovery must start inside the duplicate window, with the kept-copy hour left for its
-// recipient. Equality permits the final attempt; a claim read cannot extend this bound.
-const withdrawalRecoveryBound = contracts.DeliveryDuplicateWindow - roleKeepWindow
-
 type withdrawalFact struct {
 	Kind          string    `json:"kind"`
 	Role          string    `json:"role"`
@@ -205,12 +201,19 @@ func promptRelayWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfi
 
 // recoveryMessage removes one routing prefix only when the record's agent subject, role and
 // actual forward message id establish that provenance. It does not reinterpret a user key alone.
+// A forward is named by its dedupe key - the publish route's, and a role-lane forward of a key that
+// names its upstream event - or by its event id - a role-lane forward of any other key
+// (roleForward.msgID) - and a forward past a withdrawn frame extends either root.
 func recoveryMessage(original roleStoredFrame) contracts.Envelope {
 	item := original.frame
-	root := bus.ForwardMsgID(item.DedupeKey, original.stored.Subject)
-	forwardID := original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark)
-	if forwardID && strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) && storedFrameRole(item, "") != "" && strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
-		item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	if !strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) || storedFrameRole(item, "") == "" || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+		return item
+	}
+	for _, root := range [...]string{bus.ForwardMsgID(item.DedupeKey, original.stored.Subject), bus.ForwardMsgID(item.EventID, original.stored.Subject)} {
+		if original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark) {
+			item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+			return item
+		}
 	}
 	return item
 }
@@ -249,14 +252,16 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if original.stored.Subject == subject && original.stored.MsgID != "" {
 			msgID = withdrawnForwardMsgID(original.stored.MsgID, original.stored.Sequence)
 		}
-		// Check after the blocking holder read and immediately before starting the forward.
-		if cfg.now().Sub(time.UnixMilli(message.IssuedAt)) > withdrawalRecoveryBound {
+		// Check after the blocking holder read and immediately before starting the forward: a
+		// recovery starts no later than the role lane's hold bound after the message was issued,
+		// with the kept-copy hour left for its recipient. Equality permits the final attempt.
+		if pastHoldBound(time.UnixMilli(message.IssuedAt), cfg.now()) {
 			return roleStoredFrame{}, fmt.Errorf("%w: the withdrawn message is past its recovery bound", errLateFrameUnsettled)
 		}
 		if err := ctx.Err(); err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: the recovery operation ended before its forward: %v", errLateFrameUnsettled, err)
 		}
-		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound())
+		ack, err := cfg.forwardAndWait(ctx, subject, forward.forwarded(), msgID, roleForwardBound(), holdBound{})
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement forward: %v", errLateFrameUnsettled, err)
 		}
@@ -312,15 +317,10 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		_, err := recoverRoleStoredFrame(ctx, cfg, original, role, "")
 		return err
 	}
-	key := strings.TrimPrefix(original.frame.DedupeKey, contracts.RoleForwardDedupePrefix)
-	raw, err := readRoleFrame(stored.Data)
+	key := frameForwardKey(original.frame.DedupeKey)
+	copy, err := takenCopyRecord(stored, original, role)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
-	}
-	copy := raw.envelope()
-	expectedID := takenFrameMsgID(key, role, seq)
-	if stored.Subject != bus.KeptRoleSubject(role) || stored.MsgID != expectedID || storedFrameRole(copy, "") != role || copy.EventID != original.frame.EventID || copy.Source != original.frame.Source || copy.SourceSession != original.frame.SourceSession {
-		return fmt.Errorf("%w: arbitration receipt has another role, event or message id", errLateFrameUnsettled)
+		return err
 	}
 	if isWithdrawnFrame(copy.DedupeKey, stored.MsgID, role) {
 		// Preserve the old late-frame mark's disposition only after validating its complete
@@ -336,18 +336,20 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	return nil
 }
 
-func acknowledgedRoleForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck) error {
-	if !ack.Duplicate {
-		return nil
-	}
-	subject := contracts.LegacyAgentSubject(forward.sessionID)
-	original, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward.forwarded(), ack.Sequence)
+// takenCopyRecord decodes stored, the kept-lane record that answered original's arbitration id
+// (takenFrameMsgID), and validates its identity: the role's kept lane, that exact id, the role, and
+// original's event and sender. Its caller judges the record's meaning - original's copied envelope
+// or a legacy mark - since a mark carries the same identity. Every mismatch, and a record that
+// cannot be read, is unsettled (errLateFrameUnsettled).
+func takenCopyRecord(stored bus.StoredMessage, original roleStoredFrame, role string) (contracts.Envelope, error) {
+	raw, err := readRoleFrame(stored.Data)
 	if err != nil {
-		return err
+		return contracts.Envelope{}, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
 	}
-	// The pending forward's role is the requested role: a valid fact for another role keeps the
-	// 409 key conflict instead of recovering an original this forward did not ask for.
-	requested := storedFrameRole(forward.item, storedFrameRole(original.frame, ""))
-	_, _, err = settleRoleStoredCopy(ctx, cfg, original, requested, forward.sessionID)
-	return err
+	copy := raw.envelope()
+	expectedID := takenFrameMsgID(frameForwardKey(original.frame.DedupeKey), role, original.stored.Sequence)
+	if stored.Subject != bus.KeptRoleSubject(role) || stored.MsgID != expectedID || storedFrameRole(copy, "") != role || copy.EventID != original.frame.EventID || copy.Source != original.frame.Source || copy.SourceSession != original.frame.SourceSession {
+		return contracts.Envelope{}, fmt.Errorf("%w: arbitration receipt has another role, event or message id", errLateFrameUnsettled)
+	}
+	return copy, nil
 }

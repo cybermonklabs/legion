@@ -406,12 +406,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout)
+			return forward(ctx, subject, item, msgID, timeout, bound)
 		}
-		wait, err := firstForwardOnClock(subject, item, msgID, window)
+		wait, err := firstForwardOnClock(ctx, subject, item, msgID, window, bound)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -819,7 +819,8 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // member's log when it starts, and on a failure logs what each member logged after that mark,
 // where nats-server's "JetStream cluster new stream leader" line names that cause. The rig's two
 // bus clients wait for each request the test needs answered, their stream ensure at each connect
-// among them, until the test's give-up (answeredClient), so no loaded machine ends the rig's setup.
+// among them, for the time left to the test's give-up, at most 30 minutes (answeredClient), so no
+// loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, answeredClient(t)...)

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -276,7 +277,7 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 	conn := answeringServer(t, "notifications.other", storedAck)
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second)
+	forward, err := client.StartRequestStoredTo(context.Background(), "notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second)
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
@@ -292,7 +293,7 @@ func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *test
 	conn := answeringServer(t, "notifications.other", "")
 	client := &Client{Conn: conn}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond)
+	forward, err := client.StartRequestStoredTo(context.Background(), "notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond)
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
@@ -320,12 +321,13 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
 		client := &Client{Conn: answeringServer(t, "", ack)}
-		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window)
+		pending, err := client.StartRequestStoredTo(context.Background(), "notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window)
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)
 		}
+		deadline, _ := pending.window.Deadline()
 		got, err := pending.Wait()
-		return got, time.Now().Before(pending.deadline), err
+		return got, time.Now().Before(deadline), err
 	}
 	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
 		t.Fatalf("a duplicate forward's wait = %+v (%v), want sequence 7 and Duplicate", got, err)
@@ -340,5 +342,83 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	got, _, err = forward(t, `{"stream":"","seq":7,"duplicate":true}`+"\n"+`{"seq":0,"duplicate":true}`+"\n"+`{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`)
 	if err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
 		t.Fatalf("a duplicate forward's wait behind a reply that names no stream = %+v (%v), want the stream's sequence 7 and Duplicate", got, err)
+	}
+}
+
+// The stream's acknowledgement settles a forward whose wait begins after its caller's context was
+// cancelled, when the acknowledgement was delivered before: nats.go answers a context that has
+// ended before it reads a reply already delivered (Subscription.NextMsgWithContext), and a wait
+// that read only that answer would call a stored forward not stored, which the role lane's stop
+// then holds and parks. The row waits until the acknowledgement is delivered to the forward's
+// reply subscription, a count nats.go keeps (Subscription.Pending), then cancels, then waits. The
+// control is a forward no acknowledgement answers, whose wait after the same cancel is
+// ErrForwardNotStored wrapping the cancel.
+func TestAForwardsAcknowledgementDeliveredBeforeItsCancelSettlesIt(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, ack string) (*PendingForward, context.CancelFunc) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		client := &Client{Conn: answeringServer(t, "", ack)}
+		pending, err := client.StartRequestStoredTo(ctx, "notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 30*time.Second)
+		if err != nil {
+			t.Fatalf("the forward was refused outright: %v", err)
+		}
+		return pending, cancel
+	}
+
+	acknowledged, cancel := start(t, storedAck)
+	testwait.Eventually(t, "the stream's acknowledgement to reach the forward's reply subscription", func() bool {
+		delivered, _, err := acknowledged.replies.Pending()
+		return err == nil && delivered > 0
+	})
+	cancel()
+	if got, err := acknowledged.Wait(); err != nil || got != (StoredAck{Sequence: 1}) {
+		t.Fatalf("a forward whose acknowledgement was delivered before its caller's cancel = %+v (%v), want the stream's sequence 1", got, err)
+	}
+
+	unanswered, cancel := start(t, "")
+	cancel()
+	if got, err := unanswered.Wait(); !errors.Is(err, ErrForwardNotStored) || !errors.Is(err, context.Canceled) || got != (StoredAck{}) {
+		t.Fatalf("a forward no acknowledgement answered, after its caller's cancel = %+v (%v), want ErrForwardNotStored wrapping context.Canceled", got, err)
+	}
+}
+
+// A no-responders answer that nats.go returns in the instant the forward's window ends is the
+// server's answer, not the window's end: next returns it, so Wait reports the forward not stored
+// with no responders, which leaves the message free to go to another holder (cmd/listener's
+// forwardMayBeStored), and not the window's error, which pins it to a holder nobody answered for.
+// No run can force that instant, so the row hands next a read that ends the window and returns
+// nats.ErrNoResponders. The control is a read that returns the window's own error, which next
+// answers as the window's end once no delivered reply is left.
+func TestAForwardsNoRespondersAnswerAtItsWindowsEndIsKept(t *testing.T) {
+	t.Parallel()
+	conn := answeringServer(t, "", "")
+	pending := func(t *testing.T) (*PendingForward, context.CancelFunc) {
+		t.Helper()
+		replies, err := conn.SubscribeSync(conn.NewInbox())
+		if err != nil {
+			t.Fatalf("subscribe the forward's reply inbox: %v", err)
+		}
+		t.Cleanup(func() { _ = replies.Unsubscribe() })
+		window, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		t.Cleanup(cancel)
+		return &PendingForward{replies: replies, window: window, caller: context.Background(), cancel: cancel}, cancel
+	}
+
+	answered, end := pending(t)
+	if _, err := answered.next(func(context.Context) (*nats.Msg, error) {
+		end()
+		return nil, nats.ErrNoResponders
+	}); !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("next with no responders read as the window ended = %v, want nats.ErrNoResponders", err)
+	}
+
+	ended, end := pending(t)
+	if _, err := ended.next(func(ctx context.Context) (*nats.Msg, error) {
+		end()
+		return nil, ctx.Err()
+	}); !errors.Is(err, context.Canceled) || errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("next with the window's own end read = %v, want context.Canceled", err)
 	}
 }

@@ -145,7 +145,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 				}
 				indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
 				rig.clock.mu.Lock()
-				rig.clock.at = time.UnixMilli(item.IssuedAt).Add(withdrawalRecoveryBound + after)
+				rig.clock.at = time.UnixMilli(item.IssuedAt).Add(roleHoldBound + after)
 				rig.clock.mu.Unlock()
 				answer := indexMarkedSend(t, rig, holder, role, "bound-key")
 				if after == 0 {

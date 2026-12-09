@@ -280,18 +280,23 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		if err := rig.lane.FlushWithContext(ctx); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Eventually(t, "the core role forward to report its outcome", func() bool {
-			logs := rig.harness.logs.String()
-			return strings.Contains(logs, `"msg":"listener role forwarded"`) || strings.Contains(logs, `"msg":"listener role forward failed"`)
-		})
-		if !rig.cfg().roleForwards.wait(ctx) {
-			t.Fatal("the real core lane did not finish")
-		}
 		if bad {
-			if !strings.Contains(rig.harness.logs.String(), "listener role forward failed") {
+			// The role lane holds an original whose withdrawal is unsettled, pinned and counted,
+			// for another attempt (roleForwarder.finishStored): it neither confirms delivery nor
+			// gives the message up, and the stop rule ends it if no attempt settles it.
+			waitFor(t, "the core role forward to hold the unsettled original", func() bool {
+				return len(linesIn(rig.harness.logs.String(), roleHeldLine, map[string]any{"event_id": pending.EventID})) > 0
+			})
+			if strings.Contains(rig.harness.logs.String(), `"msg":"listener role forwarded"`) || rig.cfg().roleForwards.outstanding() != 1 {
 				t.Fatal("core lane accepted an unsettled original")
 			}
 			return
+		}
+		testwait.Eventually(t, "the core role forward to report its outcome", func() bool {
+			return strings.Contains(rig.harness.logs.String(), `"msg":"listener role forwarded"`)
+		})
+		if !rig.cfg().roleForwards.wait(ctx) {
+			t.Fatal("the real core lane did not finish")
 		}
 	case "kept walk":
 		pending := item
@@ -397,7 +402,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		}
 		return
 	}
-	if state == "legacy late" && (reader == "HTTP confirmed repeat" || reader == "HTTP cold repeat" || reader == "kept walk") {
+	if state == "legacy late" && (reader == "HTTP confirmed repeat" || reader == "HTTP cold repeat" || reader == "held role forward" || reader == "kept walk") {
 		requireLegacyLateOutcome(t, rig, reader, role, recipient, message, original, storedFrame.EventID, phase)
 		return
 	}
@@ -408,15 +413,18 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	}
 }
 
-// requireLegacyLateOutcome states main's outcome at the three sites that keep its late-frame
-// arbitration. Each withdraws the late original by keeping a copy of it on the role's kept lane
+// requireLegacyLateOutcome states the outcome at the sites that keep main's late-frame arbitration.
+// Each withdraws the late original by keeping a copy of it on the role's kept lane
 // (notifications.envoy.kept.role.<role>) and makes no past-withdrawn forward on the holder's agent
-// subject: the HTTP confirmed and cold repeats keep one copy, and the kept walk keeps one beside the
-// row's own pending kept copy. The kept copy reaches the recipient beside the late original, event E
-// twice, unless its kept hour has ended on the moved clock; the kept walk judges hours on the wall
-// clock, so its copy is always delivered. The writer changes this outcome; a reader change that
-// alters it fails this row by name, and RD4/empty-index-write-parity compares the same writes with
-// the merge base.
+// subject: the HTTP confirmed and cold repeats and the role lane's held forward, whose duplicate of
+// the late frame the carry judges as the publish route does (judgeStoredForward,
+// forwardPastLateFrame), keep one copy, and the kept walk keeps one beside the row's own pending
+// kept copy. The kept copy reaches the recipient beside the late original, event E twice, unless
+// its kept hour has ended on the moved clock; the kept walk judges hours on the wall clock, so its
+// copy is always delivered. The prompt-withdrawal writer keeps this outcome: it marks only a copy on
+// the subject of a pinned holder with no session record, and a late frame keeps its existing
+// arbitration, subject and behaviour at these sites. A change that alters it fails this row by
+// name, and RD4/empty-index-write-parity compares the same writes with the merge base.
 func requireLegacyLateOutcome(t *testing.T, rig *crashRig, reader, role, recipient, message string, original bus.StoredMessage, event string, phase time.Duration) {
 	t.Helper()
 	ofEvent := func(stored bus.StoredMessage) bool {

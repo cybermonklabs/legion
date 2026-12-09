@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  The listener no longer loses a role message it takes from the role lane when NATS fails under
+  it. A forward, a claim or session read, or a keep that fails without the listener knowing that
+  the stream holds a copy - a dropped or stalled connection, a full stream, an id still in process,
+  a no-responders answer while a clustered stream changes its leader - holds the message, counted
+  in `envoy_role_forwards_outstanding`.
+  Each holder's forwards are retried under one `Nats-Msg-Id` for up to 71 hours.
+  No forward starts strictly past that bound, but a final pinned forward may start at the bound itself.
+  This also applies when a wait ends late or a forward queued behind its holder's earlier messages.
+  The lane creates a kept copy only when no earlier forward can still deliver another copy.
+  An unresolved pinned message stays held without a kept copy until it settles or the stop rule ends it.
+  `delivery_failed` is published only when the message ends and no earlier answer left a stored copy possible.
+  A forward the stream stores past its resolution's fence is withdrawn as the publish route
+  withdraws a late one, and the message's holder is resolved again, where it was reported failed;
+  a session's relay does not send a role message withdrawn from its session. At shutdown the
+  listener forwards or keeps every role message it holds or still has buffered within its 2 s wait
+  for them, ends each it cannot with one ERROR line counted `stop_unstored` or `stop_unknown`, and
+  counts `stop_untaken` the messages its drain could not take. A publish to a role with no live
+  holder whose keep failed on NATS is answered 503 with `Retry-After` instead of 404.
+time: 2026-11-17T20:40:37Z
+custom:
+  Issue: role-lane-holds-until-stored
