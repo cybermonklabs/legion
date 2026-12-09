@@ -102,6 +102,10 @@
  *   `/proc/<pid>/cwd`, which took 1.3 to 11.5 s alone on that box; the driver since walks its own
  *   tree instead, and its 35 runs on 8 CPUs (`taskset`, under a CPU quota of 8) with 16 busy loops
  *   on them, on that box at a load of about 400 the same day, took 0.28 s to 2.81 s.
+ * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
+ *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
+ *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
+ *   more than three times that reading and keeps the suite's deliberate stuck child short.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a stop row's driver (`stoppedLeg`) after 90 s, a
@@ -150,6 +154,8 @@ export const bounds = Object.freeze({
   /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
    *  stop or kill the row sends, and its names runs. */
   stoppedLeg: 90_000,
+  /** The deliberate stuck child that proves a timeout reports its output and live processes. */
+  stuckOnPurpose: 5_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */
