@@ -1,0 +1,74 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fault",
+    srcs = [
+        "broker.go",
+        "bucket.go",
+        "daemonapi.go",
+        "dispatch.go",
+        "fault.go",
+        "github.go",
+        "postgres.go",
+        "proc.go",
+        "provider.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/fault",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/steprecord",
+        "//packages/envoy/tlsalert",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_google_api//googleapi",
+    ],
+)
+
+go_test(
+    name = "fault_test",
+    srcs = [
+        "boundary_dispatch_code_reads_test.go",
+        "boundary_http_reads_test.go",
+        "boundary_reads_copied_http_test.go",
+        "boundary_reads_flow_test.go",
+        "boundary_reads_forms_r3_test.go",
+        "boundary_reads_forms_test.go",
+        "boundary_reads_test.go",
+        "fault_test.go",
+        "github_limit_readers_test.go",
+        "http_rules_test.go",
+        "http_test.go",
+        "outage_one_class_test.go",
+        "postgres_test.go",
+        "proc_test.go",
+        "provider_test.go",
+        "rules_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:tree",  # keep
+    ],
+    embed = [":fault"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtypes",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/steprecord",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_x_sys//unix",
+        "@org_golang_x_tools//go/cfg",
+    ],
+)

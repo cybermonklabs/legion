@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -33,7 +34,7 @@ type Reader struct {
 	// ctx is the write's context, held because text.Resolver's methods take none: the reader
 	// lives for one write and is never stored.
 	ctx      context.Context
-	q        Queryer
+	q        store.Queryer
 	kind, id string
 	origins  text.Origins
 	// writer is the author of the source's text, whom its short ids resolve for (Items).
@@ -83,7 +84,7 @@ type prefixKey struct {
 // for the same person the write did. A source that records no author resolves for the zero actor,
 // which proves nobody and so sees no item reserved for its author. An ask's answer part is the one
 // text of a source that another person wrote, and it resolves for its answerer (writtenBy).
-func NewReader(ctx context.Context, q Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins) *Reader {
+func NewReader(ctx context.Context, q store.Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins) *Reader {
 	return &Reader{ctx: ctx, q: q, writer: writer, kind: fromKind, id: fromID, origins: origins, source: &sourceReads{}}
 }
 
@@ -98,7 +99,7 @@ func NewReader(ctx context.Context, q Queryer, writer model.Actor, fromKind, fro
 // The document is no more read here than ScopeOf is: both are read by Questions, for a body
 // that holds a `#` candidate and for no other, so a create whose text names no question block
 // sends neither query (PendingDocument).
-func NewReaderInScope(ctx context.Context, q Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins, document *PendingDocument) *Reader {
+func NewReaderInScope(ctx context.Context, q store.Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins, document *PendingDocument) *Reader {
 	reader := NewReader(ctx, q, writer, fromKind, fromID, origins)
 	reader.source.pending = document
 	return reader
@@ -219,12 +220,12 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	if document == "" {
 		return nil, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, nil, document)
+	questions, err := questionMap(r.ctx, r.q, nil, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return nil, nil
 	}
-	source.questions = questions
+	source.questions = questions.Questions
 	return source.questions, nil
 }
 
@@ -235,7 +236,8 @@ func (r *Reader) scope() (string, error) {
 	if pending := r.source.pending; pending != nil {
 		return pending.Scope(r.ctx, r.q)
 	}
-	return scopeOf(r.ctx, r.q, nil, r.kind, r.id)
+	scope, err := scopeOf(r.ctx, r.q, nil, r.kind, r.id)
+	return scope.Document, err
 }
 
 // Items is the whole id of each short id the text writes, resolved within the owner the reference

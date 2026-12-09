@@ -52,7 +52,13 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // status todo, the merge snapshot, the number of the merge the change follows
 // (Issue.NextChangeFollows), the mark of the close on checks and the count of changes carried; the
 // generation's facts are cleared with the gate kept (record.Store.ClearChangeGeneration),
-// so the change asks no person to approve the design again; and the owning architect is told.
+// so the change asks no person to approve the design again; and the owning architect is told. An
+// open retro of no phase of the run before, the retro beside the merge that goes on while the issue
+// verifies, ends stopped there, by the next change's start (EndOpenRetro, with the cause
+// record.RetroEndNextChange), as a todo that takes the issue into a new run ends it (with the cause
+// record.RetroEndTodo), before the clear: the change is new work of a new generation, whose issue
+// takes no task of that retro (record.RetroTaskHolds), so it does not stay open beside the change
+// until its bound.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -69,14 +75,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	now := e.now()
 	next := issue.Generation + 1
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
-	if err != nil {
+	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {
 		return err
-	}
-	if check != nil && check.Open() {
-		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
-			return err
-		}
 	}
 	ids := make([]int64, 0, len(reasons))
 	for _, reason := range reasons {
@@ -85,10 +85,12 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
 		return err
 	}
-	// The status write is read against the status the record holds now, before the field below
-	// moves it: Dispatch's echo of that write then carries the status the record holds, so it
-	// re-enters nothing (dispatchIssue).
-	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
+	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
+	// at the status the record holds now, before the field below moves it. The outbox commits a
+	// UUID of the row before it sends the write, and Dispatch stores that UUID on the write's own
+	// event, so dispatchIssue matches the event by it and records it with no move, however far
+	// the record has gone on by the time the event comes back.
+	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
 		return err
 	}
 	started := issue
@@ -125,6 +127,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.MarkIssueMoved(ctx, tx, started.Key, now); err != nil {
 		return err
 	}
+	if err := e.EndOpenRetro(ctx, tx, started, record.RetroEndNextChange); err != nil {
+		return err
+	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
 		return err
 	}
@@ -138,6 +143,18 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	return e.tellChangeCount(ctx, tx, started, reasons)
+}
+
+// nextChangeStatus queues the Dispatch write of the todo that starts issue's next change, as status
+// queues an ordinary move: none where the record already reads todo, and otherwise one row
+// observed at the status the record holds. The row is of its own kind
+// (record.NextChangeStatusWrite), so its event is told apart from any other todo by the UUID the
+// outbox gives it, whatever start of a change queued it.
+func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Status == "todo" {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and

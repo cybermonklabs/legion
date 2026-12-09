@@ -24,7 +24,7 @@ func TestEveryAnswerOfTheServerRefusesContentSniffing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
-	handler := dispatchHandler(router, metrics.New(), database, nil, nil, nil, "", nil, issuers{}, nil)
+	handler := dispatchHandler(router, metrics.New(), database, nil, nil, nil, "", nil, nil, issuers{}, nil)
 	const person = "alice@example.com"
 	for _, row := range []struct {
 		name    string

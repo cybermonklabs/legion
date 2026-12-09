@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
@@ -18,7 +19,8 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
-import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor";
+import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -90,7 +92,7 @@ function questions(count: number): Store {
     id: `q-${index}`,
     last_reply: null,
   })) as IssueAskRow[];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   store.issue = {
     ...store.issue,
@@ -156,7 +158,7 @@ function Harness({ store }: { store: Store }): ReactNode {
     settled: false,
     texts: items.flatMap((item) =>
       item.kind === "decision"
-        ? [item.decision.heading, item.decision.text]
+        ? [decisionHeading(item.decision), item.decision.text]
         : item.kind === "question" || item.kind === "approval"
           ? [item.ask.question]
           : []
@@ -172,7 +174,6 @@ function Harness({ store }: { store: Store }): ReactNode {
     <PublishedReferenceNames published={names.published}>
       <HeaderCount />
       <WaitingList
-        decisionsDocument={decisionsDocumentId(store.issue.artifacts, store.decisions)}
         drawn={drawn}
         issue={store.issue}
         items={items}
@@ -241,7 +242,7 @@ test("K1: a question leaves the list and the count once its answer lands and the
 test("K2 and K3: a question stays while its answer is out, and stays with the refusal's words", async () => {
   const store = questions(1);
   const answer = Promise.withResolvers<never>();
-  spies.push(spyOn(api, "answerAsk").mockImplementation(() => answer.promise));
+  const answerAsk = answerAskAnswers().mockImplementation(() => answer.promise);
   const { view } = draw(store);
   try {
     await expectCount(1);
@@ -251,7 +252,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
     if (field === null) throw new Error("the question draws no answer box");
     await user.type(field, "Newest first.");
     await user.click(within(item).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(api.answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0")).toBeTruthy();
     await act(async () => {
@@ -275,14 +276,23 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
     await expectCount(before.length);
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     if (decision === undefined) throw new Error("the decisions fixture holds none to review");
-    const kept = { block_id: decision.block_id, kept_at: "2026-11-25T12:00:00Z", kept_by: READER };
+    const blockId = decisionBlockId(decision) ?? decision.node.id;
+    const kept = {
+      artifact_id: store.issue.primary_artifact_id,
+      block_id: blockId,
+      changed_version: decision.changed_version,
+      kept_at: "2026-11-25T12:00:00Z",
+      kept_by: READER,
+    };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
         // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
-          decisions: (store.decisions.decisions ?? []).map((one) =>
-            one.block_id === decision.block_id ? { ...one, kept, waiting_review: false } : one
+          entries: (store.decisions.entries ?? []).map((one) =>
+            one.ref === decision.ref
+              ? { ...one, kept, kept_by: READER, waiting_review: false }
+              : one
           ),
         } as IssueDecisions;
         return kept as never;
@@ -297,13 +307,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${decision.block_id}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${decision.block_id}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -313,7 +323,7 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
 test("K5: a thread leaves once the reply lands and the event refreshes the replies read", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   const { client, view } = draw(store);
   try {
     const rows = (store.replies.rows ?? []).filter(
@@ -338,13 +348,13 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"
   );
   if (stale === undefined) throw new Error("the issue fixture holds no stale approval");
-  spies.push(spyOn(api, "createArtifactReview").mockImplementation(async () => ({}) as never));
+  spies.push(answerArtifactReviews().mockImplementation(async () => ({}) as never));
   const { client, view } = draw(store);
   try {
     await expectCount(1);

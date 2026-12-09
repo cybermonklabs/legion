@@ -8,6 +8,7 @@ import type {
 } from "@legion/proof-editor";
 
 import type { BlockSchema } from "../../api/types";
+import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
@@ -100,13 +101,14 @@ export const createEditor: CreateEditor = async (root, options) => {
       options.beforeBuild?.(view);
     },
     drawMermaid: requestMermaidDrawing,
+    highlightCode: requestCodeHighlighting,
   });
-  options.onConstructed?.(construction);
-  const handle = await construction.bind();
+  // Binding shows the editor from its first batch, before the full build resolves.
   for (const [name, value] of Object.entries(editorAttributes)) {
-    handle.view.dom.setAttribute(name, value);
+    construction.view.dom.setAttribute(name, value);
   }
-  return handle;
+  options.onConstructed?.(construction);
+  return construction.bind();
 };
 
 // A standalone Yjs document for an editor with no live connection (a historical version). It is

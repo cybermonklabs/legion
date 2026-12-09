@@ -55,6 +55,8 @@ type ghRelayCache struct {
 	answerBound, totalBound int64
 	// Tests advance the completed store's deadline only after it finds a held lock.
 	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	// load's open of an entry, ghOpenPrivate. Tests act between its answer and load's use of it.
+	openEntry func(dir, name string, uid int) (*os.File, os.FileInfo, error)
 	// Pending publications belong to this call, not the shared on-disk cache.
 	mu      sync.Mutex
 	pending map[string]*ghCachePublication
@@ -119,7 +121,7 @@ func newGhRelayCache() *ghRelayCache {
 	}
 	return &ghRelayCache{dir: dir, uid: os.Getuid(), now: time.Now,
 		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, finalizeContext: context.WithTimeout,
-		pending: make(map[string]*ghCachePublication)}
+		openEntry: ghOpenPrivate, pending: make(map[string]*ghCachePublication)}
 }
 
 type ghCacheAnswer struct {
@@ -288,18 +290,11 @@ func (c *ghRelayCache) request(request *http.Request, onError func()) *ghCacheRe
 
 func (r *ghCacheRead) load() *ghCacheEntry {
 	c := r.cache
-	file, ok := ghOpenPrivate(c.dir, r.name, c.uid)
-	if !ok {
-		if _, err := os.Lstat(filepath.Join(c.dir, r.name)); !os.IsNotExist(err) {
-			r.failed(errGhCachePrivate)
-			r.failed(c.remove(r.ctx, r.name, nil))
-		}
-		return nil
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		r.failed(err)
+	// Only the open's own answer tells a miss from a refused entry: another call of the pod may
+	// publish this key just after it, and a second look at the path would take that for refused.
+	// An entry another call renamed over the one just opened is a miss too, and stays.
+	file, info, err := c.openEntry(c.dir, r.name, c.uid)
+	if os.IsNotExist(err) || errors.Is(err, errGhReplaced) {
 		return nil
 	}
 	bad := func(err error) *ghCacheEntry {
@@ -307,6 +302,10 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		r.failed(c.remove(r.ctx, r.name, info))
 		return nil
 	}
+	if err != nil {
+		return bad(errGhCachePrivate)
+	}
+	defer file.Close()
 	size := info.Size()
 	// The constant clamp lets CodeQL prove the allocation bound; settings only lower it.
 	if size < ghCacheHeaderSize+ghCacheTagSize+4 ||
@@ -520,11 +519,11 @@ func (c *ghRelayCache) touch(ctx context.Context, name string, old os.FileInfo) 
 }
 
 func (c *ghRelayCache) total() (int64, bool, error) {
-	file, ok := ghOpenPrivate(c.dir, ".size", c.uid)
-	if !ok {
-		if _, err := os.Lstat(filepath.Join(c.dir, ".size")); os.IsNotExist(err) {
-			return 0, false, nil
-		}
+	file, _, err := ghOpenPrivate(c.dir, ".size", c.uid)
+	if os.IsNotExist(err) {
+		return 0, false, nil
+	}
+	if err != nil {
 		return 0, false, errGhCachePrivate
 	}
 	defer file.Close()
@@ -554,8 +553,8 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		dirtyPath := filepath.Join(c.dir, ".writing")
 		_, dirtyErr := os.Lstat(dirtyPath)
 		if dirtyErr == nil {
-			dirty, ok := ghOpenPrivate(c.dir, ".writing", c.uid)
-			if !ok {
+			dirty, _, err := ghOpenPrivate(c.dir, ".writing", c.uid)
+			if err != nil {
 				return errGhCachePrivate
 			}
 			if err := dirty.Close(); err != nil {
@@ -640,7 +639,7 @@ func (c *ghRelayCache) trim() (int64, error) {
 		return 0, err
 	}
 	defer dir.Close()
-	if !ghOpenedAs(dir, c.dir, os.ModeDir, c.uid) {
+	if _, err := ghOpenedAs(dir, c.dir, os.ModeDir, c.uid); err != nil {
 		return 0, errGhCachePrivate
 	}
 	var entries []ghCacheDiskEntry
@@ -659,8 +658,8 @@ func (c *ghRelayCache) trim() (int64, error) {
 				suffix, temporary = strings.CutPrefix(name, ".size-")
 			}
 			if temporary && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
-				file, ok := ghOpenPrivate(c.dir, name, c.uid)
-				if !ok {
+				file, _, openErr := ghOpenPrivate(c.dir, name, c.uid)
+				if openErr != nil {
 					continue
 				}
 				_ = file.Close()
@@ -672,17 +671,13 @@ func (c *ghRelayCache) trim() (int64, error) {
 			if len(name) != 64 || strings.Trim(name, "0123456789abcdef") != "" {
 				continue
 			}
-			file, ok := ghOpenPrivate(c.dir, name, c.uid)
-			if !ok {
+			file, info, openErr := ghOpenPrivate(c.dir, name, c.uid)
+			if openErr != nil {
 				continue
 			}
-			info, statErr := file.Stat()
 			var header [ghCacheHeaderSize]byte
 			_, readErr := io.ReadFull(file, header[:])
 			_ = file.Close()
-			if statErr != nil {
-				return 0, statErr
-			}
 			if readErr != nil || header[ghCacheVersionOffset] != ghCacheVersion || c.expired(header[:]) {
 				if err := os.Remove(filepath.Join(c.dir, name)); err != nil && !os.IsNotExist(err) {
 					return 0, err

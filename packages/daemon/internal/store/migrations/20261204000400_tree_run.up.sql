@@ -28,15 +28,27 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration, before the way
--- back of every migration below it, since the ways back of a rollback run newest first. Which ways
--- back run depends on the release the rollback goes to:
--- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- database stopped, in a rollback to a release that does not hold this migration. Before the
+-- newer-release sequence below, run 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Run this way back after the ways
+-- back of the releases that reached main later, 20261203182606_release_suspends_claims,
+-- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the other
+-- newer releases above it, and before the way back of each older one below it, since a rollback
+-- runs the ways back newest release first, whatever their stamps. Which ways back run depends on
+-- the release the rollback goes to:
+-- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of each
--- migration above 20261201223437_done_by_checks that the store recorded and that release does not
--- hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
--- block B only where that release does not hold 20261201223437 either. Block B drops
+-- migration that the store recorded and that release does not hold, newest first, whatever its
+-- version (such as 20261201090000_run_retro_beside_merge, below 20261201223437_done_by_checks),
+-- and at the place of 20261201223437_done_by_checks in that order block A of that migration for
+-- each project, and its block B only where that release does not hold 20261201223437 either.
+-- Block B drops
 -- tree_generation, which the functions this migration writes read. This way back gives each
 -- issue_bundle, issue_release and issue_suspend row the outbox still holds the tree generation the
 -- release before reads, its root's generation: after the way back a member of a tree whose root

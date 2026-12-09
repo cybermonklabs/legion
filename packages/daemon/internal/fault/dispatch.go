@@ -16,29 +16,33 @@ import (
 const DispatchBoundary Boundary = "dispatch"
 
 const (
-	DispatchStatus         Op = "write_status"
-	DispatchStatusAt       Op = "write_status_at_reading"
-	DispatchMessage        Op = "post_message"
-	DispatchRelease        Op = "release_claim"
-	DispatchDesignGates    Op = "publish_design_gates"
-	DispatchRoleHolders    Op = "publish_role_holders"
-	DispatchRecord         Op = "publish_step_record"
-	DispatchPlan           Op = "publish_plan_record"
-	DispatchArtifact       Op = "attach_message_artifact"
-	DispatchReach          Op = "reach_dispatch"
-	DispatchCatchUp        Op = "catch_up_issue"
-	DispatchTransport      Op = "dispatch_transport"
-	DispatchRead           Op = "read_dispatch"
-	DispatchIssueRow       Op = "read_issue_row"
-	DispatchHandoff        Op = "read_handoff"
-	DispatchRoute          Op = "read_dispatch_route"
-	DispatchChanges        Op = "read_artifact_changes"
-	DispatchReviews        Op = "read_artifact_reviews"
-	DispatchArtifactToken  Op = "read_artifact_token"
-	DispatchUploadOver     Op = "upload_artifact_over"
-	DispatchCloseWait      Op = "publish_close_wait"
-	DispatchClaimHeld      Op = "read_claim_holder"
-	DispatchClaimContended Op = "read_claim_contention"
+	DispatchStatus          Op = "write_status"
+	DispatchStatusAt        Op = "write_status_at_reading"
+	DispatchStatusMarked    Op = "write_marked_status"
+	DispatchMessage         Op = "post_message"
+	DispatchRelease         Op = "release_claim"
+	DispatchDesignGates     Op = "publish_design_gates"
+	DispatchRoleHolders     Op = "publish_role_holders"
+	DispatchRecord          Op = "publish_step_record"
+	DispatchPlan            Op = "publish_plan_record"
+	DispatchArtifact        Op = "attach_message_artifact"
+	DispatchReach           Op = "reach_dispatch"
+	DispatchCatchUp         Op = "catch_up_issue"
+	DispatchTransport       Op = "dispatch_transport"
+	DispatchRead            Op = "read_dispatch"
+	DispatchIssueRow        Op = "read_issue_row"
+	DispatchListedEvents    Op = "read_listed_issue_events"
+	DispatchHandoff         Op = "read_handoff"
+	DispatchRoute           Op = "read_dispatch_route"
+	DispatchRouteAtV2       Op = "read_dispatch_route_v2"
+	DispatchChanges         Op = "read_artifact_changes"
+	DispatchReviews         Op = "read_artifact_reviews"
+	DispatchArtifactToken   Op = "read_artifact_token"
+	DispatchUploadOver      Op = "upload_artifact_over"
+	DispatchCloseWait       Op = "publish_close_wait"
+	DispatchClaimHeld       Op = "read_claim_holder"
+	DispatchClaimContended  Op = "read_claim_contention"
+	DispatchAdmissionBlocks Op = "read_admission_blocks"
 )
 
 const DispatchChildStatusRefusal Op = "read_child_status_refusal"
@@ -56,6 +60,15 @@ type dispatchNoAnswer interface {
 // DispatchIssueChanged identifies a conditional status write whose issue
 // moved after the read. The caller can reread it before the next write.
 const DispatchIssueChanged = "ISSUE_CHANGED"
+
+// DispatchWriteIDTaken is the 409 a marked status write (the Dispatch client's SetStatusMarked)
+// answers when an event already carries its UUID, on that issue or another: Dispatch stores a
+// given UUID on at most one event, so the write wrote nothing
+// (packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_status-writes+post.go, which
+// answers apicode.WriteIDTaken). Dispatch judges the request's fence first, so the event that
+// carries the UUID stands at or below the request's sequence, or on another issue. Keep the
+// spelling in sync with it.
+const DispatchWriteIDTaken = "WRITE_ID_TAKEN"
 
 // DispatchIssueNotFound is the 404 from an issue handler, not from the router.
 // A design-gates publication ends when its issue is missing but retries when
@@ -89,12 +102,14 @@ const (
 	DispatchParentStatusConflict = "PARENT_STATUS_CONFLICT"
 )
 
-// DispatchNotFound with DispatchNoRoutePrefix identifies a router 404.
-// Dispatch uses it when no handler ran, including during a rollout. A
-// handler can also return NOT_FOUND, but with a different message. Keep
-// these spellings in sync with the router in packages/envoy.
+// DispatchNotFound under /api/v1, or DispatchNoRoute under /api/v2, with DispatchNoRoutePrefix
+// identifies a router 404. Dispatch uses it when no handler ran, including during a rollout. A
+// handler can also return NOT_FOUND, but with a different message. Only the router answers
+// NO_ROUTE, so under /api/v2 the code alone tells its 404 from a handler's (DispatchRouteAtV2).
+// Keep these spellings in sync with the router in packages/envoy (routes/router.go, writeNoRoute).
 const (
 	DispatchNotFound      = "NOT_FOUND"
+	DispatchNoRoute       = "NO_ROUTE"
 	DispatchNoRoutePrefix = "no route for "
 )
 
@@ -105,9 +120,20 @@ const (
 	DispatchRouteUnserved        = "route_unserved"
 	DispatchClaimHeldCode        = "claim_held"
 	DispatchClaimContendedResult = "claim_contended"
+	DispatchLeftOutOfListing     = "left_out_of_listing"
 )
 
 func DispatchAccepted(status int) bool { return accepted(status) }
+
+// DispatchHTTP sorts an answer a caller read from Dispatch without the Dispatch client by the
+// operation's rules over its status alone. A rule of class zero takes the answer, and an
+// unlisted operation's answer is Transient.
+func DispatchHTTP(op Op, status int) Class {
+	if r := matchRule(op, dispatchRows[:], dispatchInput{status: status}); r != nil {
+		return r.class
+	}
+	return Transient
+}
 
 // FormatDispatchError keeps the message alone when the wire answer has no code.
 func FormatDispatchError(code, message string) string {
@@ -180,7 +206,12 @@ func (a dispatchInput) missingIssue() bool {
 }
 
 func (a dispatchInput) noRoute() bool {
-	return a.status == http.StatusNotFound && a.code == DispatchNotFound && strings.HasPrefix(a.message, DispatchNoRoutePrefix)
+	return a.status == http.StatusNotFound && (a.code == DispatchNotFound || a.code == DispatchNoRoute) &&
+		strings.HasPrefix(a.message, DispatchNoRoutePrefix)
+}
+
+func (a dispatchInput) noRouteAtV2() bool {
+	return a.status == http.StatusNotFound && a.code == DispatchNoRoute
 }
 
 func (a dispatchInput) recordedCode(op Op) string {
@@ -227,6 +258,14 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 	{DispatchStatusAt, Log, []rule[dispatchInput]{
 		dispatchConflict(CallerFault, DispatchIssueChanged, DispatchIssueChanged),
 		{input: "other Dispatch answer", class: Permanent},
+	}},
+	// The marked write of a next change's todo. Its ISSUE_CHANGED, at any status, is settled by the
+	// events after the request's sequence and then a fresh read. WRITE_ID_TAKEN ends the write, and
+	// the caller reads the issue's whole log for an event carrying the write's UUID first.
+	{DispatchStatusMarked, Architect, []rule[dispatchInput]{
+		{input: "ISSUE_CHANGED", class: CallerFault, matches: func(a dispatchInput) bool { return a.code == DispatchIssueChanged }},
+		dispatchConflict(Permanent, DispatchWriteIDTaken, DispatchWriteIDTaken),
+		dispatchFinalWrite, dispatchOther,
 	}},
 	{DispatchChildStatusRefusal, Architect, []rule[dispatchInput]{
 		dispatchConflict(Permanent, DispatchForeignChildOpen, DispatchForeignChildOpen),
@@ -275,6 +314,11 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 		{input: "router 404", class: Gone, matches: dispatchInput.noRoute},
 		dispatchOther,
 	}},
+	// Only the router answers NO_ROUTE, so its 404 under /api/v2 needs no reading of the message.
+	{DispatchRouteAtV2, Architect, []rule[dispatchInput]{
+		{input: "router 404 NO_ROUTE", class: Gone, matches: dispatchInput.noRouteAtV2},
+		dispatchOther,
+	}},
 	{DispatchChanges, Architect, []rule[dispatchInput]{
 		dispatchMissingArtifact,
 		{input: "router 404 or 405", class: Transient, code: DispatchRouteUnserved, matches: func(a dispatchInput) bool {
@@ -316,6 +360,21 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 			return cmp.Or(a.code, UnknownCode)
 		}},
 		{input: "other refusal", class: Permanent, codeFrom: func(a dispatchInput) string { return cmp.Or(a.code, UnknownCode) }},
+	}},
+	// A listing's read of one recorded issue's event log. A 5xx, coded or not, can be about that
+	// one log, so the listing leaves the issue out of its admission and reads it again after the
+	// boot. Every other answer fails the listing.
+	{DispatchListedEvents, Log, []rule[dispatchInput]{
+		{input: "5xx", class: Transient, code: DispatchLeftOutOfListing, matches: func(a dispatchInput) bool {
+			return a.status >= http.StatusInternalServerError
+		}},
+		dispatchOther,
+	}},
+	// `legion rank-readers` reads the admission blocks once, and reads the body of a 200 alone
+	// (DispatchHTTP).
+	{DispatchAdmissionBlocks, Log, []rule[dispatchInput]{
+		{input: "200", matches: func(a dispatchInput) bool { return a.status == http.StatusOK }},
+		{input: "other answer", class: Transient},
 	}},
 }
 

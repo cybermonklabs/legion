@@ -1,13 +1,11 @@
 /**
- * The addresses of the dashboard's pages as the shell reads them: the router's path patterns,
- * the parse and the build of an issue's and a project's path, and the tests the shell and the
- * rail make on a pathname. The Inbox's address grammar is `features/inbox/inbox-route.ts`'s.
+ * Helpers to parse and build dashboard page addresses and test a pathname for the shell and rail.
+ * Shared router patterns live in `app-route-paths.ts`. The Inbox's address grammar lives in
+ * `features/inbox/inbox-route.ts`.
  *
- * WHY A MODULE OF ITS OWN. The shell reads these addresses before it draws anything: the router,
- * the rail, the margin's column and the recent items. The grammar of `dispatch://` references and
- * the other addresses are in `routes.ts`, which imports this module, so a module that reads a
- * page's address imports these alone. This module reads one type from `routes.ts`
- * (`DocumentItem`), as a type only, so it imports no code of `routes.ts`.
+ * The shell, rail, margin and recent items use these helpers before the dashboard draws.
+ * `routes.ts` adds `dispatch://` references and imports these helpers. This module imports only
+ * the `DocumentItem` type from `routes.ts`, so it does not load that module.
  */
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
@@ -15,6 +13,14 @@ import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { matchPath } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import {
+  // biome-ignore lint/style/noRestrictedImports: This module owns live-route parsing and building.
+  AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  MACHINE_LOGIN_PATH,
+} from "../../app-route-paths";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";
@@ -92,19 +98,23 @@ export type IssueTab = (typeof ISSUE_TABS)[number];
  *  as the same page. */
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
-/** An issue tab whose whole route is the tab itself (`@legion/contracts`'s `PLAIN_ISSUE_TABS`,
- *  which the server reads the same way): no block, no slug, no id. Each one is parsed from the
- *  segment of its own name, built as `<issue>/<kind>`, shown as `<KEY> <kind>` and is the tab of
- *  its own name, so the chains here and in `routes.ts` hold the seven in one arm rather than one
- *  apiece and an eighth tab is that list. The spec, the conversation and the decisions stay out
- *  of it: a spec route carries a block, the conversation is written `log` in a reference and
- *  `conversation` in a path, and the Decisions tab is a view of the issue's `decisions.md`,
- *  which a reference names as that document. */
-type PlainIssueTab = (typeof PLAIN_ISSUE_TABS)[number];
+/** An issue tab whose whole route is the tab itself: each tab of `@legion/contracts`'s
+ *  `PLAIN_ISSUE_TABS`, which the server reads the same way, and the Decisions tab. No block, no
+ *  slug, no id. Each one is parsed from the segment of its own name, built as `<issue>/<kind>`,
+ *  shown as `<KEY> <kind>` and is the tab of its own name, so the chains here and in `routes.ts`
+ *  hold the eight in one arm rather than one apiece and a ninth tab is that list. The spec and the
+ *  conversation stay out of it: a spec route carries a block, and the conversation is written
+ *  `log` in a reference and `conversation` in a path. The Decisions tab reads the issue's decision
+ *  nodes, so its page and its reference `dispatch://<KEY>/decisions` name the issue, as the
+ *  server's `text` reads both, and its reference is written as the issue, as every tab's is
+ *  (`buildDispatchReference`). */
+const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, "decisions"] as const;
+
+type PlainIssueTab = (typeof ISSUE_TAB_ROUTES)[number];
 
 /** The plain tab a path segment names, or `undefined` for anything else. */
 export function plainIssueTab(value: string): PlainIssueTab | undefined {
-  return PLAIN_ISSUE_TABS.find((tab) => tab === value);
+  return ISSUE_TAB_ROUTES.find((tab) => tab === value);
 }
 
 type PlainIssueRoute = Extract<IssueRoute, { kind: PlainIssueTab }>;
@@ -112,7 +122,7 @@ type PlainIssueRoute = Extract<IssueRoute, { kind: PlainIssueTab }>;
 /** Whether the route is one of those tabs, narrowing it for the builders here and in
  *  `routes.ts` and leaving the rest of the union to the arms that follow. */
 export function isPlainIssueRoute(route: IssueRoute): route is PlainIssueRoute {
-  return PLAIN_ISSUE_TABS.some((tab) => tab === route.kind);
+  return ISSUE_TAB_ROUTES.some((tab) => tab === route.kind);
 }
 
 export const projectKeyPattern = "[A-Z][A-Z0-9]{1,9}";
@@ -123,9 +133,6 @@ const projectPathPattern = new RegExp(`^/projects/(${projectKeyPattern})(?:/(.*)
 const issueDocumentPathPattern = new RegExp(
   `^(?:${ISSUE_DOCUMENT_SEGMENTS.join("|")})/([^/?#\\s]+)$`
 );
-
-/** The page of an agent's artifact, the router's pattern for `AgentArtifactRoute`. */
-export const AGENT_ARTIFACT_PATH = "/agents/:sessionId/artifacts/:slug";
 
 export function isPrimaryDocumentArtifactRoute(
   route: IssueRoute,
@@ -143,9 +150,6 @@ export function issueTabForRoute(
   }
   if (route.kind === "conversation") {
     return "conversation";
-  }
-  if (route.kind === "decisions") {
-    return "decisions";
   }
   if (route.kind === "dashboard") {
     return "dashboard";
@@ -241,9 +245,6 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   }
   if (target === "conversation") {
     return { key, kind: "conversation" };
-  }
-  if (target === "decisions") {
-    return { key, kind: "decisions" };
   }
   // A handoff's page address. It opens that handoff's entry in the history on the new page and
   // its card on today's Conversation tab, and names nothing in text (`routes.ts`'s
@@ -389,9 +390,6 @@ export function buildIssuePath(route: IssueRoute): string {
   if (route.kind === "handoff") {
     return `${issue}/handoffs/${encodeURIComponent(route.handoffId)}`;
   }
-  if (route.kind === "decisions") {
-    return `${issue}/decisions`;
-  }
   if (route.kind === "dashboard") {
     return `${issue}/dashboard`;
   }
@@ -457,26 +455,16 @@ export function routeHasMargin(pathname: string, search = ""): boolean {
  *  own, above that splat, as this does. */
 export function routeIsInbox(pathname: string): boolean {
   return (
-    pathname === "/" ||
-    (matchPath("/credentials/*", pathname) !== null &&
-      matchPath("/credentials/machine", pathname) === null)
+    pathname === INBOX_PATH ||
+    (matchPath(CREDENTIALS_PATH, pathname) !== null &&
+      matchPath(MACHINE_LOGIN_PATH, pathname) === null)
   );
 }
-
-/** The signed-in person's answers and ask replies (`AnswersPage`), linked from the Inbox page. */
-export const ANSWERS_PATH = "/answers";
-
-/** One person's page (`PersonPage`), linked from the signed-in login in the rail. */
-export const PERSON_PATH = "/people/:login";
 
 /** The page of the person this login names. */
 export function buildPersonPath(login: string): string {
   return `/people/${encodeURIComponent(login)}`;
 }
-
-/** The live agent view's route pattern, shared by the router and `routeFillsViewport`. */
-export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
-export const AGENT_WORKSPACE_PATH = "/agents/workspace";
 
 export interface AgentLiveRoute {
   left: string | null;

@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // calloutPublishersFile is the list legacy-subjects-gate.sh's fact (a3), the publishers, reads for
@@ -55,7 +56,7 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 	t.Helper()
 	named := reflect.TypeFor[T]()
 	path, typeName := named.PkgPath(), named.Name()
-	module, err := filepath.Abs("../../..")
+	module, err := filepath.Abs(testcheckout.In(t, "../../.."))
 	require.NoError(t, err)
 	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
 	list.Dir = module
@@ -195,7 +196,7 @@ type calloutPublishers struct {
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
 	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
+	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
 	}
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)

@@ -1,7 +1,30 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ABSENT_FIELD_WORDS, absentFieldWords, LEFT_OUT } from "../dispatch-commands/as-of";
+import {
+  type Artifact,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  zodSchemaApi,
+} from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { z } from "zod";
+import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
+import {
+  absentOf,
+  answer,
+  jsonBody,
+  loadCapture,
+  outputOf,
+} from "../../test/kind-at-cut/recordings";
+import {
+  ABSENT_FIELD_WORDS,
+  absentFieldWords,
+  LEFT_OUT,
+  ReadCut,
+} from "../dispatch-commands/as-of";
+import { documentListLines } from "../dispatch-commands/document-targets";
+import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
   callsAtCutProblems,
@@ -126,6 +149,20 @@ const ISSUE_FIELDS = [
   "the component ids",
   "the unknown components",
   ...ASK_WORDING_FIELDS,
+];
+
+/** The words for the fields `dispatch results --issue` leaves out at the cut: what GitHub says
+ *  now, and the version of each check's words, which no index holds at the cut. */
+const RESULTS_FIELDS = [
+  "what each check is compared with on GitHub now",
+  "why a check is compared with nothing",
+  "whether a pass stands now",
+  "the CI result of each check",
+  "where the commit of each result stands now",
+  "the GitHub currency of each result",
+  "the document version of each check",
+  "the digest of the words of each check",
+  "whether the words of a check moved after each result",
 ];
 
 describe("each read command with and without --as-of", () => {
@@ -440,17 +477,7 @@ describe("each read command with and without --as-of", () => {
     const { present, past } = await readBothWays(READ_FORMS.results, {
       noHistory: [],
       parts: [],
-      fields: [
-        "what each check is compared with on GitHub now",
-        "why a check is compared with nothing",
-        "whether a pass stands now",
-        "the CI result of each check",
-        "where the commit of each result stands now",
-        "the GitHub currency of each result",
-        "the document version of each check",
-        "the digest of the words of each check",
-        "whether the words of a check moved after each result",
-      ],
+      fields: RESULTS_FIELDS,
     });
     const presentText = body(present.stdout).join("\n");
     expect(presentText).toContain("A pass stands: yes, from implementer.");
@@ -468,6 +495,175 @@ describe("each read command with and without --as-of", () => {
   });
 });
 
+describe("kinds and approvals left out by the real producer at the cut", () => {
+  const producer = loadCapture("producer");
+  const makeDirectory = temporaryDirectories("real-kind-at-cut");
+
+  test("the issue's document list names the omitted kind, while the present answer still says doc", async () => {
+    const result = await runCapturedCli(producer, "bytes-issue", makeDirectory());
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(`- plan-md (plan.md, left out at ${producer.cut})`);
+    expect(result.stdout).not.toContain("undefined");
+    const now = jsonBody<{ artifacts: Artifact[] }>(answer(producer, "bytes-issue-now"));
+    expect(documentListLines(now.artifacts)).toContain("- plan-md (plan.md, doc)");
+  });
+
+  test("the issue and default project collections describe an omitted kind in words", () => {
+    for (const label of ["bytes-list", "bytes-project-list"]) {
+      const response = answer(producer, label);
+      expect(response.status).toBe(200);
+      expect(absentOf(response).some((pointer) => pointer.endsWith("/kind"))).toBe(true);
+      expect(documentListLines(jsonBody<Artifact[]>(response), producer.cut)).toContain(
+        `- plan-md (plan.md, left out at ${producer.cut})`
+      );
+    }
+  });
+
+  test("the project list names the document no issue holds with its kind, which neither server leaves out", async () => {
+    for (const capture of [producer, loadCapture("base")]) {
+      const { project } = capture.scenarios.bytes;
+      const created = jsonBody<{ artifact: Record<string, unknown> }>(
+        answer(capture, "create-bytes-project-document")
+      ).artifact;
+      expect(created).toMatchObject({
+        project,
+        issue_key: null,
+        slug: "handbook-md",
+        name: "handbook.md",
+        kind: "doc",
+      });
+      const line = "- handbook-md (handbook.md, doc)";
+      const result = await runCapturedCli(capture, "project-list", makeDirectory());
+      expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+      expect(result.stdout).not.toContain("undefined");
+      const actual = capture.runs["project-list"];
+      if (actual === undefined) throw new Error("Missing base invocation project-list");
+      expect(outputOf(actual).stdout).toContain(`Project: ${project}\nDocuments:\n${line}`);
+      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
+        outputOf(actual)
+      );
+    }
+  });
+
+  test("real metadata supplies the whole-approval, role and version-token omissions and their words", () => {
+    const response = answer(producer, "typeless-metadata");
+    const document = jsonBody<Record<string, unknown>>(response);
+    expect(absentOf(response)).toEqual(
+      expect.arrayContaining(["/kind", "/role", "/approval", "/versions/*/token"])
+    );
+    for (const field of ["kind", "role", "approval"])
+      expect(Object.hasOwn(document, field)).toBe(false);
+    const cut = new ReadCut(producer.cut);
+    cut.absent(absentOf(response));
+    for (const words of [
+      "the kind of each document that a Markdown upload may have made of a file",
+      "the role of each document whose kind no record gives",
+      "the approval of each document whose kind no record gives",
+      "the version tokens of each document whose kind no record gives",
+    ])
+      expect(cut.line()).toContain(words);
+  });
+
+  test("the issue reader words version-token pointers rather than calling them block tokens", async () => {
+    const result = await runCapturedCli(producer, "typeless-issue", makeDirectory());
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(
+      "the version tokens of each document whose kind no record gives"
+    );
+    expect(result.stdout).not.toContain("the block tokens");
+    expect(result.stdout).not.toContain("undefined");
+  });
+
+  test("whole criteria approvals are omitted in real issue and inbox responses, not the spec approval", () => {
+    const scenario = producer.scenarios.typeless;
+    type GateLine = { artifact_id: string; approval?: unknown };
+    for (const shape of ["issue", "inbox"] as const) {
+      const response = answer(producer, `typeless-${shape}`);
+      const value = jsonBody<{ approval_gate: GateLine[] } | { approval_gate: GateLine[] }[]>(
+        response
+      );
+      const rows = Array.isArray(value) ? value : [value];
+      const lines = rows.flatMap((row) => row.approval_gate);
+      const criteria = lines.find((line) => line.artifact_id === scenario.artifact);
+      const spec = lines.find((line) => line.artifact_id === scenario.primary);
+      if (criteria === undefined || spec === undefined) {
+        throw new Error(
+          `typeless-${shape} must list gate lines for criteria ${scenario.artifact} and spec ${scenario.primary}`
+        );
+      }
+      expect(Object.hasOwn(criteria, "approval")).toBe(false);
+      expect(Object.hasOwn(spec, "approval")).toBe(true);
+      expect(
+        absentOf(response).some((pointer) => /\/approval_gate\/[^/]+\/approval$/.test(pointer))
+      ).toBe(true);
+    }
+  });
+});
+
+/** The tools whose arguments the contract gives a `json` field. */
+const JSON_TOOLS = dispatchToolSpecs
+  .filter((spec) => {
+    const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as {
+      properties?: Record<string, unknown>;
+    };
+    return schema.properties?.json !== undefined;
+  })
+  .map((spec) => spec.name);
+
+/** Each read command that takes `json`, by its tool: a form the stand-in answers, with `--json`,
+ *  and the words of the fields it leaves out at the cut. */
+const JSON_READ_FORMS: Partial<
+  Record<DispatchToolName, { readonly argv: readonly string[]; readonly fields: readonly string[] }>
+> = {
+  dispatch_results: { argv: [...READ_FORMS.results, "--json"], fields: RESULTS_FIELDS },
+};
+
+/** Why `text` is no JSON document, or undefined where `JSON.parse` takes it whole. */
+function notJson(text: string): string | undefined {
+  try {
+    JSON.parse(text);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+// A program reads `--json` with `JSON.parse` or `jq`, at a cut too: a token that carries a cut
+// reads at it with no `--as-of` named. So standard output is the JSON alone, and the `Left out at`
+// line, which names the fields the answer left out, goes to standard error.
+describe("a read that prints JSON at a cut", () => {
+  // A read command given `json` through a merge fails here until a form of it runs below.
+  test("each read command that takes json has a form here", () => {
+    const reads: string[] = JSON_TOOLS.filter((tool) => dispatchCommands[tool].reads);
+    expect(reads.sort()).toEqual(Object.keys(JSON_READ_FORMS).sort());
+  });
+
+  for (const { argv, fields } of Object.values(JSON_READ_FORMS)) {
+    const cuts = [
+      ["with --as-of", () => standIn.run([...argv, "--as-of", CUT])],
+      ["under a token that carries a cut", () => standIn.run(argv, { whoamiCut: CUT })],
+    ] as const;
+    for (const [how, run] of cuts) {
+      test(`${argv.join(" ")} ${how} prints the JSON alone, and the Left out at line on stderr`, async () => {
+        const past = await run();
+        expect({
+          failed: past.code === 0 ? [] : [said(past)],
+          calls: callsAtCutProblems(past, CUT),
+          firstLine: past.stdout.split("\n")[0],
+          notJson: notJson(past.stdout),
+          leftOut: leftOutParts(past.stderr, CUT),
+        }).toEqual({
+          failed: [],
+          calls: [],
+          firstLine: "{",
+          notJson: undefined,
+          leftOut: [...fields].sort(),
+        });
+      });
+    }
+  }
+});
+
 /** The pointers of `asof.AbsentFields`, the table of every field a route can name absent, by
  *  route: the file packages/envoy/internal/dispatch/asof's TestTheAbsentFieldsFixtureIsAbsentFields
  *  writes from the table and holds to it. */
@@ -476,12 +672,28 @@ const ABSENT_FIELDS = join(
   "../../../envoy/internal/dispatch/asof/testdata/absent-fields.json"
 );
 
+/** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
+ *  reader ships first, so the clients already deployed can read that server's answers. Remove a
+ *  key once `AbsentFields` names it; the roster test fails until then. */
+const READER_FIRST_WORDS = [
+  "kind",
+  "role",
+  "approval",
+  "versions/*/token",
+  "snippet_tree_task_comments",
+];
+
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );
     const pointers = [...new Set(Object.values(byRoute).flat())].sort();
+    // A key that starts with `/` is a whole pointer, any other a pointer's end.
+    const namesAField = (end: string) =>
+      pointers.some((pointer) =>
+        end.startsWith("/") ? pointer === end : pointer.endsWith(`/${end}`)
+      );
     expect({
       // A few pointers of each kind, so a file that holds none fails here.
       notRead: [
@@ -491,13 +703,47 @@ describe("the words of the Left out at line", () => {
         "/results/*/href",
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
-      // A key that starts with `/` is a whole pointer, any other a pointer's end.
       wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(
-        (end) =>
-          !pointers.some((pointer) =>
-            end.startsWith("/") ? pointer === end : pointer.endsWith(`/${end}`)
-          )
+        (end) => !READER_FIRST_WORDS.includes(end) && !namesAField(end)
       ),
-    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [] });
+      readerFirstNamed: READER_FIRST_WORDS.filter(namesAField),
+    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [], readerFirstNamed: [] });
+  });
+
+  test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {
+    expect(
+      [
+        "/artifacts/2/versions/0/token",
+        "/versions/1/token",
+        "/open_asks/0/options/1/id",
+        "/ask/options/12/id",
+        "/blocks/3/token",
+        "/blocks/*/token",
+        "/token",
+        "/made/0/up",
+      ].map(absentFieldWords)
+    ).toEqual([
+      "the version tokens of each document whose kind no record gives",
+      "the version tokens of each document whose kind no record gives",
+      "the ids of ask options",
+      "the ids of ask options",
+      "the block tokens",
+      "the block tokens",
+      "the document token",
+      "/made/0/up",
+    ]);
+  });
+
+  test("the Left out at line names each field of the members an answer left out by index once", () => {
+    const cut = new ReadCut(CUT);
+    cut.absent([
+      "/artifacts/2/versions/0/token",
+      "/artifacts/2/versions/1/token",
+      "/open_asks/0/options/0/id",
+      "/open_asks/0/options/1/id",
+    ]);
+    expect(cut.line()).toBe(
+      `Left out at ${CUT}: the version tokens of each document whose kind no record gives, the ids of ask options`
+    );
   });
 });

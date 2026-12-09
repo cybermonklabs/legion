@@ -27,10 +27,10 @@ const (
 	Transact Op = "transact"
 
 	// ClaimWrite sorts failures to record a claim's row or its pending delivery:
-	// PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim,
-	// ReleaseHolds, or the pause's stop (Deps.PauseStopped). A transient failure
-	// is owed. A permanent error or caller fault is refused, and memory restores
-	// the stored row.
+	// PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, MarkDeliveryRan,
+	// AdmitClaim, ReleaseHolds, or the pause's stop (Deps.PauseStopped). A
+	// transient failure is owed. A permanent error or caller fault is refused, and
+	// memory restores the stored row.
 	ClaimWrite Op = "claim_write"
 
 	// SchemaProbe reads 42P01 as an absent claims table, so no legacy sandbox

@@ -303,6 +303,11 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	return r.write(reading.Key, status), nil
 }
 
+// SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.
+func (r *statusRecorder) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return r.SetStatusAt(ctx, reading, status)
+}
+
 // changedSince is Dispatch's refusal of a write fenced on reading's sequence where the issue the
 // fake keeps stands at another one (409 ISSUE_CHANGED), and r.err, Dispatch's trouble, before it.
 func (r *statusRecorder) changedSince(reading dispatch.Issue) error {
@@ -557,6 +562,9 @@ func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
+func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+}
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
@@ -579,6 +587,10 @@ func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ dispa
 }
 func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepExperiment) error {
 	r.taken = append(r.taken, "PutStepExperiment "+key)
+	return nil
+}
+func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepCommits) error {
+	r.taken = append(r.taken, "PutStepCommits "+key)
 	return nil
 }
 func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
@@ -1699,7 +1711,7 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	}
 }
 
-// theDecisionBlock is a decision block as a writer writes one into a text the daemon posts: a
+// theDecisionBlock is an ask block as a writer writes one into a text the daemon posts: a
 // question and its options inside an `ask` directive, which the reader draws a decision card for
 // and nobody can answer where it stands.
 const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
@@ -1711,7 +1723,7 @@ const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 // make a post it refuses: one of exactly as many lines as Dispatch holds a body to blocks, where
 // the marker is one block more, and one ending inside an open code fence, where the marker is
 // code inside the last block and carries it over the unit bound; each is CLOSE_REASON_TOO_LONG,
-// naming the bound. A reason holding a decision block is CLOSE_REASON_DECISION_BLOCK however
+// naming the bound. A reason holding an ask block is CLOSE_REASON_DECISION_BLOCK however
 // short it is, since a question in a message is one nobody can answer; that refusal names the
 // block and where the question belongs, and asks neither for a shorter reason nor for less of
 // what the reason quotes (INFRA-1201). Its post is refused too, and for the same block: the
@@ -1734,10 +1746,12 @@ func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
 		{name: "a reason that ends inside an open code fence",
 			reason: "see log\n\n```\n" + strings.Repeat("y", 31980), code: "CLOSE_REASON_TOO_LONG", takenAlone: true,
 			want: []string{fmt.Sprintf("block 2 (code_block) is 28 characters over the %d-character block limit", dispatchbody.BlockUnits)}},
-		{name: "a reason holding a decision block",
+		// The two sentences after the daemon's own are Dispatch's reader's (dispatchbody.Check),
+		// which spells the block its own way; the daemon passes them on as they are.
+		{name: "a reason holding an ask block",
 			reason: "The transport is still open.\n\n" + theDecisionBlock + "\n", code: "CLOSE_REASON_DECISION_BLOCK",
-			want: []string{"the reason holds a decision block", "body block 2 (ask) holds a decision block, which nobody can answer where it stands",
-				"ask the question in the issue's own document, as a decision block there, or open an ask with `dispatch ask`"},
+			want: []string{"the reason holds an ask block", "body block 2 (ask) holds an ask block, which nobody can answer where it stands",
+				"ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`"},
 			absent: []string{"shorten", "quot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

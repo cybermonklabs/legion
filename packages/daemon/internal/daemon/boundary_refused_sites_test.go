@@ -167,7 +167,8 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 					return workspace.Provision(ctx, run, request)
 				},
 				provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
-					return workspace.ProvisionReviewClone(ctx, run, request)
+					_, err := workspace.ProvisionReviewClone(ctx, run, request)
+					return err
 				},
 			}
 			repo := ghrepo.MustParse("acme/widgets")
