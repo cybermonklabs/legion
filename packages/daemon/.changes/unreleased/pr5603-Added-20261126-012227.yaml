@@ -1,8 +1,9 @@
 kind: Added
 body: |-
   The daemon adds admission by signals (daemon API entry `20261203164610`): it keeps the inputs of
-  the five signals (`idle`, `queue`, `provider` `headroom`, `kills`, `approvals`), admits issues
-  below P0 by them when a person turns the rule on, shows them and their change record in
+  the five signals (`idle`, `queue`, `provider` `headroom`, `kills`, `approvals`), applies them to
+  ordinary new runs in the judged effective order when enabled, preserves shared continuation
+  permission and authorized Force start, shows the signals and their change record in
   `legion state`, lets operators and the controller change settings through
   `legion project signals`, and has `legion claude-bridge` report model requests and issue-pod
   launchers report kills of processes of no role.

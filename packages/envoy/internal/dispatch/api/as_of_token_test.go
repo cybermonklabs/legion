@@ -1,9 +1,9 @@
 // as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
 // decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
 // whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// answers it and names the cut. Every other read and GET /ws/live answer it 403
-// AS_OF_TOKEN_NOT_SERVED naming the cut, and never read its as_of. Every row outside the read
-// class answers it 403 READ_ONLY_TOKEN, as it answers every read-only token.
+// answers it and names the cut. The authenticated grant inventory answers the
+// current stored grants without a cut. Every other read and GET /ws/live answer
+// 403 AS_OF_TOKEN_NOT_SERVED. Every write answers 403 READ_ONLY_TOKEN.
 package api
 
 import (
@@ -308,7 +308,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case name == asOfCallerV2Row && pass.asOf != "":
+				case (name == asOfCallerV2Row || name == "GET /api/v2/force-start-grants") && pass.asOf != "":
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",
@@ -323,6 +323,12 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						answer.Cut == nil || *answer.Cut != cutText(cut.Time()) || !slices.Equal(recorder.runs, []string{""}) {
 						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut and 200 naming the cut %s",
 							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs, cutText(cut.Time()))
+					}
+					answered++
+				case name == "GET /api/v2/force-start-grants":
+					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) ||
+						response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+						t.Errorf("the authenticated grant inventory answered %d %s with cuts %q, want one current read", response.Code, response.Body.String(), recorder.runs)
 					}
 					answered++
 				default:

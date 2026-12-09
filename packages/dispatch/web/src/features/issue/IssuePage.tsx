@@ -44,6 +44,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -337,6 +338,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
+  // Quote reply and Define on words of a comment, a message or an ask on the page
+  // (`threads/quote-reply.ts`).
+  useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -463,7 +467,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // A failed issue read is reported before an item link's landing: the landing waits on the
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError) {
+  const stateUnavailableForScope =
+    state.isError &&
+    state.error instanceof ApiError &&
+    state.error.status === 403 &&
+    state.error.code === "OAUTH_SCOPE_REQUIRED";
+  if (issue.isError || (state.isError && !stateUnavailableForScope)) {
     const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
       <section>

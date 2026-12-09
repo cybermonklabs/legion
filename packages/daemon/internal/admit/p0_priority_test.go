@@ -21,6 +21,7 @@ func level(priority record.Priority) *int { return priority.Level() }
 // left the stored priority alone would read P2, and the list holds P2 itself only once, where the
 // path is read against another issue's P2 record.
 func TestEveryPathFromDispatchStoresEachPriority(t *testing.T) {
+	t.Parallel()
 	for _, priority := range p0Priorities {
 		start := record.P2
 		if priority == record.P2 {
@@ -68,6 +69,7 @@ func TestEveryPathFromDispatchStoresEachPriority(t *testing.T) {
 // route applies in the request. The holder is P0, so a path that kept the stored priority would
 // leave P0.
 func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
+	t.Parallel()
 	t.Run("an issue event", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -90,11 +92,10 @@ func TestAMoveFromP0ToNoPriorityIsApplied(t *testing.T) {
 	})
 }
 
-// `legion state --json` gives each issue the priority its record holds, a number from 0 for P0 to
-// 3 for P3 and null for none, and `admission.p0Holders` counts the P0 issues holding a slot beside
-// `admission.active`, every holder. One holder stands at each priority of the list, and one more P0
-// issue waits in the line, which holds no slot and so is no P0 holder.
+// State gives each issue its own priority, and counts P0 holders within the slots reading.
+// The retired p0Holders field is absent from the current body. A waiting P0 holds no row.
 func TestTheStateGivesEachPriorityAndTheNumberOfP0Holders(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	want := map[string]any{}
 	for i, priority := range p0Priorities {
@@ -118,7 +119,11 @@ func TestTheStateGivesEachPriorityAndTheNumberOfP0Holders(t *testing.T) {
 	if active := admission["active"].([]any); len(active) != len(p0Priorities) {
 		t.Fatalf("admission.active = %v, want the %d holders", active, len(p0Priorities))
 	}
-	if got := admission["p0Holders"]; got != float64(1) {
-		t.Fatalf("admission.p0Holders = %v, want 1: LEGION-1 alone holds a slot at P0", got)
+	if got, present := admission["p0Holders"]; present {
+		t.Fatalf("current admission carries retired p0Holders = %v", got)
+	}
+	reading := admission["slots"].(map[string]any)
+	if got := reading["p0"]; got != float64(1) {
+		t.Fatalf("admission.slots.p0 = %v, want only LEGION-1 counted at P0", got)
 	}
 }

@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -38,18 +39,20 @@ const (
 // first run brings back.
 var rmMembers = []string{rmImplementing, rmMerging, rmAccepting, rmReopened}
 
-// putClaimRow records role's claim of key in root's tree at generation in state, the daemon's own
-// suspend standing for a suspended one (the durable record that the role has run), unless the
-// claim already has a row. midPhaseChild seeds its phase role's claim through it.
-func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, role claim.Role, generation int, state string) {
+// putClaimRow records token, a claim of key in root's tree at generation in state — role's own
+// token (claim.NewToken) where token is empty — the daemon's own suspend standing for a suspended
+// one (the durable record that the claim has run), unless the claim already has a row.
+// midPhaseChild seeds its phase role's claim through it.
+func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim.Token, role claim.Role, generation int, state string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := claim.NewToken(project, key, role)
-	if err != nil {
-		t.Fatal(err)
+	if token == "" {
+		if token, err = claim.NewToken(project, key, role); err != nil {
+			t.Fatal(err)
+		}
 	}
 	suspendedBy := ""
 	if state == "suspended" {
@@ -118,7 +121,7 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmAccepting, phase.Accepting, "needs_review")
-	putClaimRow(t, pool, rmRoot, rmAccepting, claim.RoleImplementer, 1, "suspended")
+	putClaimRow(t, pool, rmRoot, rmAccepting, "", claim.RoleImplementer, 1, "suspended")
 	parent := rmRoot
 	putIssue(t, pool, record.Issue{Key: rmReopened, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: rmReopened, Tree: rmRoot, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B4", LastDispatchSeq: 1})
@@ -141,7 +144,7 @@ func openRootGate(t *testing.T, pool *pgxpool.Pool) {
 // through): the claim stands ready at the root's new generation when its architect registers.
 func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
-	putClaimRow(t, pool, rmRoot, rmRoot, claim.RoleArchitect, 2, "ready")
+	putClaimRow(t, pool, rmRoot, rmRoot, "", claim.RoleArchitect, 2, "ready")
 	if states := claimStates(t, pool); states[string(architectToken(t, rmRoot))] != "ready" {
 		t.Fatalf("the claims = %v, want %s's architect started before it registers its spec", states, rmRoot)
 	}
@@ -232,7 +235,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	if !slices.Contains(waitingLine(t, pool, testProject, nil), rmImplementing) && !holdsSlot(t, pool, rmImplementing) {
 		t.Fatalf("the implementing %s stands neither in the line (%v) nor on a slot (%#v)", rmImplementing, waitingLine(t, pool, testProject, nil), slots(t, pool))
 	}
-	if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
+	if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the starts of the merging %s = %+v, want %+v: its merger, with merging's task", rmMerging, got, want)
 	}
 	if got, want := memberStarts(t, pool, rmAccepting), []memberStart{{role: claim.RoleArchitect}, {role: claim.RoleImplementer}}; !reflect.DeepEqual(got, want) {
@@ -250,11 +253,215 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
+// Accepting members need their own first admission whether or not they have stored roles.
+// A genuine old acceptance run ends when the tree parks, even though the member's generation
+// stays unchanged. The new promotion's open step, or its real raw resumes, then supplies a
+// durable waiting entry without inventing a worker task or inheriting the old permit.
+func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
+	t.Parallel()
+	for _, slotless := range []bool{false, true} {
+		for _, claimed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("slotless=%t/claimed=%t", slotless, claimed), func(t *testing.T) {
+				pool := migratedPool(t)
+				a := quiet(t, 1)
+				if slotless {
+					a = slotlessAdmission(t, 1)
+				}
+				runningTree(t, pool, false)
+				if !claimed {
+					if _, err := pool.Exec(t.Context(), `delete from claims where issue = $1`, rmAccepting); err != nil {
+						t.Fatal(err)
+					}
+				}
+				member := issue(t, pool, rmAccepting)
+				inTx(t, pool, func(tx pgx.Tx) {
+					ctx := a.engine.OpenFact(t.Context())
+					if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
+						t.Fatal(err)
+					}
+					if err := a.engine.SettleFact(ctx, tx); err != nil {
+						t.Fatal(err)
+					}
+				})
+				apply(t, pool, a, "accepting-tree-parks", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets",
+					Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, a.engine)
+				inTx(t, pool, func(tx pgx.Tx) {
+					runs, err := record.NewStore().StepRuns(t.Context(), tx, []string{rmAccepting})
+					if err != nil || len(runs) == 0 {
+						t.Fatalf("old acceptance runs = %+v, %v, want the real run the leave ended", runs, err)
+					}
+					for _, run := range runs {
+						if run.Run == record.RunOpen {
+							t.Fatalf("tree leave kept the old member's acceptance open: %+v", run)
+						}
+					}
+				})
+				if got := issue(t, pool, rmAccepting); got.Generation != member.Generation {
+					t.Fatalf("the member generation changed from %d to %d; this must exercise the unchanged-generation tree rerun", member.Generation, got.Generation)
+				}
+				apply(t, pool, a, "accepting-tree-returns", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets",
+					Seq: 3, Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, a.engine)
+				if slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+					t.Fatal("the old closed acceptance run offered admission before the new tree returned its members")
+				}
+				// This regression isolates acceptance from the other carried worker phases.
+				for _, other := range []string{rmImplementing, rmMerging} {
+					apply(t, pool, a, "other-member-finishes-"+other, intake.DispatchIssue{Key: other, ResolvedRepo: "acme/widgets",
+						Seq: 2, Type: "issue.closed", Status: "done", Title: other, Parent: rmRoot, Rank: "C"}, a.engine)
+				}
+				// The parent's own first phase remains behind its open accepting child.
+				seedMirrorChild(t, pool, rmAccepting, "needs_review", rmRoot)
+				registerApprovedSpec(t, pool, a, "accepting-tree-gate")
+				if got := issue(t, pool, rmAccepting); got.RunPermit != nil || holdsSlot(t, pool, rmAccepting) ||
+					!slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+					t.Fatalf("accepting member = %+v on slots %+v, want unpermitted and queued at the full ceiling", got, slots(t, pool))
+				}
+				runBranchRows(t, pool, rmAccepting)
+				starts := slices.DeleteFunc(startsOf(t, pool, rmAccepting), func(start midPhaseStart) bool { return start.news })
+				if claimed && len(starts) != 2 || !claimed && len(starts) != 0 {
+					t.Fatalf("stored role resumes = %+v, claimed %t: no fake worker may be created", starts, claimed)
+				}
+				for _, start := range starts {
+					if start.task != "" || start.needsSlot || start.claimable {
+						t.Fatalf("raw accepting resume %+v escaped first admission or changed its taskless shape", start)
+					}
+				}
+				// A stale member generation cannot reuse its old open step or raw resumes.
+				current := issue(t, pool, rmAccepting)
+				stale := current
+				stale.Generation++
+				putIssue(t, pool, stale)
+				if slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+					t.Fatal("a stale member step/resume supplied admission to another generation")
+				}
+				putIssue(t, pool, current)
+				root := issue(t, pool, rmRoot)
+				staleRoot := root
+				staleRoot.ReadmittedGeneration--
+				putIssue(t, pool, staleRoot)
+				if slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+					t.Fatal("an old tree re-admission supplied a current member's first admission")
+				}
+				putIssue(t, pool, root)
+				if !claimed {
+					// StepRuns answers every place of the member, and several can be open. An open
+					// run of another place, even carrying this run's StartedAt, is not the current
+					// accepting step and supplies no first admission.
+					standing := issue(t, pool, rmAccepting).Running
+					if len(standing) != 1 || standing[0].Phase != phase.Accepting {
+						t.Fatalf("accepting member stands at %+v, want its one accepting step", standing)
+					}
+					at := standing[0].Place.StepPlace(standing[0].Task)
+					moved, err := pool.Exec(t.Context(), `update step_starts set kind = 'retro', place = 0
+						where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'open'`, rmAccepting, at.Task, at.Kind, at.Place)
+					if err != nil || moved.RowsAffected() != 1 {
+						t.Fatalf("move the open acceptance run off its step = %v, %v, want exactly one row", moved, err)
+					}
+					if slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+						t.Fatal("an open run of another place supplied the accepting member's first admission")
+					}
+					if _, err := pool.Exec(t.Context(), `update step_starts set kind = $3, place = $4
+						where issue = $1 and task = $2 and kind = 'retro' and place = 0`, rmAccepting, at.Task, at.Kind, at.Place); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+						t.Fatal("the restored accepting step did not supply the member's first admission")
+					}
+				}
+				beforeSteps := stepWrites(t, pool, rmAccepting)
+				startIDs := func() []int64 {
+					t.Helper()
+					rows, err := pool.Query(t.Context(), `select id from outbox where issue = $1 and kind = 'supervise'
+						and payload->>'op' = 'start' and coalesce(payload->>'news', '') <> 'true' order by id`, rmAccepting)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+					if err != nil {
+						t.Fatal(err)
+					}
+					return ids
+				}
+				beforeIDs := startIDs()
+				// Free capacity without answering the newly invalidated delivery-rank ask.
+				result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "accepting-capacity-free",
+					intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
+						Type: "issue.closed", Status: "done", Title: rmActive, Rank: "A"},
+					Handlers(record.NewStore(), testProject, a.engine, a)...)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("free capacity = %+v, %v", result.Refusal, err)
+				}
+				if record.Continues(issue(t, pool, rmAccepting)) {
+					t.Fatal("accepting work bypassed the shared rank's first-admission decision")
+				}
+				drainRank(t, pool, a)
+				got := issue(t, pool, rmAccepting)
+				if got.RunPermit == nil || got.RunPermit.Generation != member.Generation ||
+					got.RunPermit.Source != record.RunPermitAdmission || !got.RunPermit.GrantedAt.Equal(fixedNow) ||
+					holdsSlot(t, pool, rmAccepting) == slotless {
+					t.Fatalf("first admission = permit %+v, slots %+v, slotless %t", got.RunPermit, slots(t, pool), slotless)
+				}
+				after := slices.DeleteFunc(startsOf(t, pool, rmAccepting), func(start midPhaseStart) bool { return start.news })
+				if len(after) != len(starts) {
+					t.Fatalf("admission replaced stored roles: before %+v, after %+v", starts, after)
+				}
+				for i, start := range after {
+					if !start.claimable {
+						t.Fatalf("original role resume %+v did not become claimable", start)
+					}
+					start.claimable = false
+					if start != starts[i] {
+						t.Fatalf("admission rewrote its role resume: before %+v, after %+v", starts[i], after[i])
+					}
+				}
+				if ids := startIDs(); !slices.Equal(ids, beforeIDs) {
+					t.Fatalf("first admission replaced its queued rows: before %v, after %v", beforeIDs, ids)
+				}
+				if !reflect.DeepEqual(stepWrites(t, pool, rmAccepting), beforeSteps) {
+					t.Fatal("first admission started the acceptance step twice")
+				}
+				// A later real child wait returns as a continuation, above capacity, retaining
+				// the newly earned permit rather than entering first admission again. An unmerged
+				// parent held at accepting returns to testing (workflow's goBack, Walk.returnPlace),
+				// and testing keeps a counted row under MainRule and under the explicit rule alike,
+				// which drops only post-review rows.
+				permit := *got.RunPermit
+				seedMirrorChild(t, pool, "LEGION-311", "todo", rmAccepting)
+				tick(t, pool, a, "admitted-acceptance-waits")
+				if waiting := issue(t, pool, rmAccepting); waiting.Phase != phase.AwaitingChildren ||
+					waiting.RunPermit == nil || *waiting.RunPermit != permit {
+					t.Fatalf("admitted acceptance's child wait = %+v, want its same permitted run", waiting)
+				}
+				// The child's close reaches the daemon as Dispatch's event through the mirror, the
+				// only producer of a record-less child's status (applyAsTheDaemon).
+				applyMirrored(t, pool, a, "acceptance-child-done", intake.DispatchIssue{Key: "LEGION-311", ResolvedRepo: "acme/widgets",
+					Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: rmAccepting, Rank: "C"}, a.engine)
+				returned := issue(t, pool, rmAccepting)
+				if returned.Phase != phase.Testing || returned.ChildrenWait != nil || returned.RunPermit == nil ||
+					*returned.RunPermit != permit || !holdsSlot(t, pool, rmAccepting) ||
+					slices.Contains(waitingLine(t, pool, testProject, nil), rmAccepting) {
+					t.Fatalf("later return = %+v on slots %+v, slotless %t: want testing with the same permit, its own counted row and no line entry",
+						returned, slots(t, pool), slotless)
+				}
+				testers := slices.DeleteFunc(startsOf(t, pool, rmAccepting), func(start midPhaseStart) bool {
+					return start.news || start.role != claim.RoleTester
+				})
+				if len(testers) != 1 || !testers[0].needsSlot || !testers[0].claimable ||
+					!strings.Contains(testers[0].task, "Phase: testing.") || !strings.Contains(testers[0].task, "start of accepting") {
+					t.Fatalf("tester starts of %s = %+v, want one tester task naming testing in place of the held start of accepting, claimable on its row",
+						rmAccepting, testers)
+				}
+			})
+		}
+	}
+}
+
 // INFRA-5471, case 1: a re-admitted root whose architect registers the spec a person already
 // approved before any promotion stops being a queued root at that registration, and its members
 // come back then, in the registration's own fact and with no daemon restart. A later pass starts
 // none of them again. On 2026-11-23 INFRA-3118's members waited from 18:30:41Z to 20:33:51Z.
 func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -282,6 +489,7 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 // brings the members back as it always has, and the registration after it starts none of them
 // again. It passes before and after the change.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -304,6 +512,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 // waits. Once the cleanup has confirmed, the promotion opens the tree's next epoch and brings the
 // members back.
 func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, true)
@@ -368,6 +577,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 // (store's TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun), which is the
 // record this test starts from.
 func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) { root.Generation = 2 })
@@ -395,6 +605,7 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 // first phase of its own, which would take a slot and start its work before its members' return.
 // The mark stands, and the members come back when the label does.
 func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -427,6 +638,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 // pass that sees its gate open brings nothing back, and the pass after the consumer reaches that
 // summary's position brings the members back.
 func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -460,6 +672,7 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 // wait mark. Once the root's gate has opened, the first pass of this release clears the
 // promotion mark and brings nothing back a second time.
 func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// movedOn is where the root stands after the earlier release's promotion: holding its
@@ -574,6 +787,7 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 // earlier release left and strand the members; a member's slot would fill the cap of one, so the
 // root would never be promoted.
 func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// before is how the running tree stands when the pause comes.

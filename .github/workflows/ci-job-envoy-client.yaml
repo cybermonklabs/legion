@@ -4,8 +4,12 @@ name: CI job envoy-client
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -22,76 +26,45 @@ on:
 
 jobs:
   envoy-client:
+    name: envoy-client-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: envoy-client/envoy-client
+      BAZEL_TARGETS: >-
+        //packages/contracts:build
+        //packages/envoy-client:typecheck
+        //packages/envoy/scripts/approve:typecheck
+        //packages/envoy-client:bun_test
+        //packages/envoy-client:bun_test_long
+        //packages/envoy-client:build
+        //.github/ci/jobs:envoy-client_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - name: Build contracts for Envoy client
-        run: bun run build
-        working-directory: packages/contracts
-      - name: Typecheck Envoy client
-        run: bun run typecheck
-        working-directory: packages/envoy-client
-      - name: Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)
-        # packages/envoy/scripts/approve/session.ts runs the agent session approve-check.sh drives
-        # with this package's broker credential and Dispatch client, and no other CI step loads it,
-        # so a change here that breaks it fails this step rather than only a run on a stack.
-        run: bunx tsc --noEmit -p ../envoy/scripts/approve
-        working-directory: packages/envoy-client
       - name: Pre-pull the NATS image the credential tests run
         # The nats:2.10 copy in .github/ci-images.yaml matches NATS_IMAGE in
         # packages/envoy-client/test/nats-server.ts.
         uses: ./.github/actions/pull-test-images
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
-      # TMPDIR is a directory of this step's own, read by the step below: a test file that leaves
-      # its temporary directory behind is how 7,063 of them gathered on a shared development
-      # machine, measured on 2026-11-07, which is the count this step keeps at zero. The suites
-      # take their directories from @legion/test-fixtures, whose rules are docs/testing.md's "Bun
-      # tests". It is exported on the command line rather than set in `env:` so the reading step
-      # can name the same path.
-      # The wrapper records one bun test command per run. Run the two scripts separately and
-      # check that their order matches the package's test script.
-      - name: Test Envoy client
-        run: |
-          main=test:main
-          long=test:long
-          want="bun run $main && bun run $long"
-          got=$(jq -r .scripts.test package.json)
-          if [ "$got" != "$want" ]; then
-            echo "::error::packages/envoy-client/package.json's test script is '$got', but this step runs '$want'." >&2
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/envoy-client-tmp"
-          TMPDIR="$RUNNER_TEMP/envoy-client-tmp" ../../.github/scripts/bun_test_run.py test bun run "$main"
-          TMPDIR="$RUNNER_TEMP/envoy-client-tmp" ../../.github/scripts/bun_test_run.py long bun run "$long"
-        working-directory: packages/envoy-client
-        env:
-          LEGION_E2E: "1"
-      - name: Check the Envoy client suite left no temporary directory behind
-        run: |
-          left=$(ls -A "$RUNNER_TEMP/envoy-client-tmp")
-          if [ -n "$left" ]; then
-            echo "the suite left these in its temporary directory:" >&2
-            printf '%s\n' "$left" >&2
-            exit 1
-          fi
-          echo "the suite left nothing in its temporary directory"
-      - name: Build Envoy client
-        run: bun run build
-        working-directory: packages/envoy-client
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: envoy-client
+      # The contracts build, the two typechecks (approve-check's session.ts loads this package's
+      # broker credential and Dispatch client, and no other job typechecks it), the package's two
+      # test runs (test:main, whose NATS rows use the image above through the runner's Docker, and
+      # test:long; each checks first that the package's test script is the two, and after that its
+      # suite left nothing in its own TMPDIR) and the build, on Bazel's own Bun and install.
+      - name: Run the reached Envoy client targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-client
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy-client
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

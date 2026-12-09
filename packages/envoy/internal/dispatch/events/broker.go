@@ -507,9 +507,18 @@ func Quiet(e model.Event) bool {
 		if resolvedPriorityOnly(e.Payload) {
 			return true
 		}
+	case model.ForceStartRequested, model.ForceStartDecided:
+		// Durable daemon intake consumes every event regardless of quiet. These
+		// transport facts ask no routed agent, claimant or follower to act.
+		return true
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		// Refresh is a document mutation side effect, not a human addressing its
 		// author. Retain it for every stream consumer without waking anyone.
+		return true
+	case "ask.rewriting", "ask.rewrite_failed":
+		// A person's Rewrite of an ask that runs, and one that failed or was not applied: an open
+		// page follows the rewrite on them, and no session is told of either as a card. Its
+		// ask.edited is quiet by its payload (quietAskEdit).
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
@@ -533,7 +542,8 @@ func Quiet(e model.Event) bool {
 		// opened or last handed back changes only the version it names, and a settlement's move
 		// that keeps the request waiting on the human (a settlement's version byte for byte the
 		// text the request names, docs.MoveApprovalAsk) changes only the number that text is
-		// stored under.
+		// stored under. A rewrite's edit (model.AskEditEventPayload.Rewrite) asks no agent anything
+		// either.
 		if quietAskEdit(e.Payload) {
 			return true
 		}
@@ -602,8 +612,8 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-// quietAskEdit reports whether an ask edit marks itself a quiet version move of an approval
-// request (model.AskEditEventPayload.Quiet), from either payload shape.
+// quietAskEdit reports whether an ask edit marks itself quiet (model.AskEditEventPayload.Quiet): a
+// quiet version move of an approval request, or a rewrite's edit, from either payload shape.
 func quietAskEdit(payload any) bool {
 	switch edit := payload.(type) {
 	case model.AskEditEventPayload:

@@ -2686,6 +2686,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "daemon_url", line: "daemon_url: http://127.0.0.1:13370", class: modelled},
 		{key: "instructions", line: "instructions: /etc/legion/instructions.md", class: modelled},
+		{key: "plan_guidance", line: "plan_guidance: /etc/legion/plan-guidance.md", class: modelled},
 		{key: "omp_invocation", line: "omp_invocation: mise x github:acme/omp@1 -- omp", class: modelled},
 		{key: "omp_launch_prefix", line: "omp_launch_prefix: [env, OMP_PROFILE=legion]", class: modelled},
 		{key: "worker_stream_port", line: "worker_stream_port: 13371", class: modelled},
@@ -2731,6 +2732,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
 			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+		},
+		{
+			key: "admission_p0_bound", line: "admission_p0_bound: 4", class: warned,
+			want: "setting admission_p0_bound changes nothing: no priority level starts a run outside admission_cap or under a limit of its own any more: a P0 issue waits for the ceiling and the admission signals as every new run does, in Dispatch's delivery rank order, and a run the daemon started continues whatever the count; remove admission_p0_bound from legion.yaml (dispatch://INFRA-8575)",
 		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},

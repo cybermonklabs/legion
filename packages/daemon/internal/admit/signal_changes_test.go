@@ -47,6 +47,7 @@ var changeRows = map[string]changeSeries{
 // millionth short of it must not. signals' own test holds each series' step
 // (TestEachSeriesStepIsItsValueStep).
 func TestSignalChangeInventory(t *testing.T) {
+	t.Parallel()
 	for _, name := range signals.Names() {
 		if _, held := changeRows[name]; !held {
 			t.Errorf("the series %s has no row of changeRows", name)
@@ -158,6 +159,7 @@ func holdsWord(name string, holds bool) string {
 // The entries one pass writes (passChanges), each row over every series of signals.Names()
 // (changeRows).
 func TestSignalChanges(t *testing.T) {
+	t.Parallel()
 	limit := func(value float64) *float64 { return &value }
 	pass := func(newest map[string]store.SeriesEntries, moved bool, on bool, series ...SeriesReading) []string {
 		return entryWords(passChanges(LiveReading{At: fixedNow, On: on, Series: series}, moved, newest))

@@ -66,6 +66,7 @@ func carriedRootForProject(t *testing.T, pool *pgxpool.Pool, project, key string
 // tree stands at admitted waiting for its own first phase, and the handed-over root ranks
 // behind that child. Both want a row and the cap has none.
 func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 
@@ -82,7 +83,7 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 		Generation: 1, Status: "todo", Rank: "A1", HandedOver: true})
 	carriedRoot(t, pool, "LEGION-200", phase.Implementing, "B")
 
-	// Both candidates are in the line, the child first by its tree root's rank.
+	// Both candidates are in the line, the child first by its own board rank.
 	assertWaiting(t, pool, []string{"LEGION-101", "LEGION-200"})
 
 	tick(t, pool, admission, "tick")
@@ -113,14 +114,10 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 	}
 }
 
-// A handed-over root that carries a phase whose work is already done takes no row: its own
-// issue has left the workflow (record.KeepsSlot, record.InWorkflow), and the grant reads the
-// phase the entry carries (admit's slotFor), which for a root whose tree is opened is the phase
-// its record carries. Holding it back would bound nothing and leave its tree closed, so it opens
-// at once with the cap full, and the pass after it deletes nothing. What its promotion then
-// starts of the run it carries is the opening's own business (admit's startMidPhaseMembers), and
-// takes no row here either.
+// A new handed-over tree carrying an already finished phase still needs first admission.
+// It holds no row after promotion, but that accounting choice grants no capacity exception.
 func TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 
@@ -131,17 +128,21 @@ func TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
+	if treeOpen(t, pool, "LEGION-200") {
+		t.Fatal("the unpermitted handed-over tree opened at the full ceiling")
+	}
+	assertWaiting(t, pool, []string{"LEGION-200"})
+	closeTree(t, pool, admission, "holder-finishes", "LEGION-100", "A")
 	if !treeOpen(t, pool, "LEGION-200") {
-		t.Fatalf("the tree of the handed-over root LEGION-200 is not open after the pass: a candidate whose promotion leaves it in a phase that keeps no row is promoted whatever the cap")
+		t.Fatal("the handed-over tree did not open once its first admission had capacity")
 	}
 	if carried := issue(t, pool, "LEGION-200"); carried.Status != "in_progress" {
-		t.Fatalf("the handed-over root = %#v, want in_progress: its promotion writes the status of a tree that runs", carried)
+		t.Fatalf("the handed-over root = %#v, want in_progress after promotion", carried)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, nil)
 
-	// The pass after it leaves the rows as they are: there is no row of the carried root to
-	// delete, and the cap's one row belongs to an issue that keeps it.
+	// A later pass creates no row for the finished phase.
 	tick(t, pool, admission, "tick-again")
 
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, nil)
 }

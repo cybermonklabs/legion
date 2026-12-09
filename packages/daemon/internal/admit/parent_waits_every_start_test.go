@@ -55,7 +55,7 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 // the handlers answered, a refusal included.
 func pwApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
+	result, err := applyRankedFact(t, context.Background(), pool, source, id, fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
@@ -84,15 +84,8 @@ func pwRefused(t *testing.T, result intake.Result, code, what string) {
 // GitHub's last answer for that head mergeable and clean, so an approval of it ends its round.
 func pwPullRequest(t *testing.T, pool *pgxpool.Pool, key string, state record.PullRequestState) {
 	t.Helper()
-	pwPullRequestNumbered(t, pool, key, 42, state)
-}
-
-// pwPullRequestNumbered records the same reviewable head as pwPullRequest at a distinct pull
-// request number, so several issues can have pull requests in the same repository.
-func pwPullRequestNumbered(t *testing.T, pool *pgxpool.Pool, key string, number int, state record.PullRequestState) {
-	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: "head-42",
+		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: "head-42",
 			Generation: 1, State: state, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
 			t.Fatalf("record the pull request of %s: %v", key, err)
@@ -729,6 +722,7 @@ func pwPaths(t *testing.T) []pwPath {
 		// filed, waits for it and is not delivered.
 		pwPath{name: "the pass on a start of testing written and not delivered", at: phase.Testing,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
+				firstAdmissionProject(t, pool, testProject)
 				admission := pwAdmission(t, 1)
 				seedStarted(t, pool, spFiller, phase.Implementing, nil)
 				spSeedParent(t, pool, spParent, phase.Testing, false, nil)
@@ -827,6 +821,7 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 // one live tree whose root, the parent, holds the slot its phase keeps, run through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
+	t.Parallel()
 	for _, move := range pwMoves(t) {
 		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
 	}
@@ -918,7 +913,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("worker starts = %+v, want none: the pass started no phase", starts)
 		}
 		queued := pwPayloads[record.MergeForwardMessage](t, pool, spParent)
-		if len(queued) != 1 || queued[0] != ask {
+		if len(queued) != 1 || !reflect.DeepEqual(queued[0], ask) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -1077,6 +1072,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// there, so the start is never delivered.
 	t.Run("a parent whose implementer's start was written and waits for a slot moves at the pass, the start not delivered", func(t *testing.T) {
 		pool := migratedPool(t)
+		firstAdmissionProject(t, pool, testProject)
 		admission := pwAdmission(t, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
 		spSeedParent(t, pool, spParent, phase.Implementing, false, nil)
@@ -1854,7 +1850,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		takeSlot(t, pool, spParent)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		spPass(t, pool, admission)
+		// Its current permit makes the promotion independent of rank. Inspect that commit,
+		// before another pass correctly stops the now-started parent on its open child.
+		spPassBeforeRank(t, pool, admission)
 
 		got := issue(t, pool, spParent)
 		if got.Phase != phase.Implementing || got.ChildrenWait != nil || got.HandedOverFrom != "" || !treeOpen(t, pool, spParent) {

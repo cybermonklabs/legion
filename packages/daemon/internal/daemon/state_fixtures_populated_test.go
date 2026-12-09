@@ -263,7 +263,8 @@ func populatedRecord(s *seeding) {
 
 	// The issues the daemon has started hold the cap's slots (admit's promotion, record.Store.PutSlot):
 	// LEGION-211's tree has not been opened, LEGION-209 waits at admitted, LEGION-207 closed and
-	// LEGION-214's label is off. The seven outside the P0 bound fill the file's cap of 7.
+	// LEGION-214's label is off. The eight holders stand one above the file's cap of 7, as runs that
+	// continue whatever the count can, and the ceiling counts each of them alike.
 	for _, slot := range []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: at(21, 18, 42, 11)},
 		{Issue: "LEGION-210", Index: 1, AdmittedAt: at(21, 19, 5, 26)},
@@ -803,9 +804,8 @@ func populatedDeployment(s *seeding) composition {
 
 // seedPopulatedRecord is the populated record the populated and paused states share, written in
 // the order its writers need: the issues, the outbox rows the claims' tasks name, the claims, the
-// deployment's boots and controller, the intake's give-ups, the pod's hold, the live P0 bound and
-// the store's state publication. It answers the daemon's composition of it and the outbox rows the
-// claims hold.
+// deployment's boots and controller, the intake's give-ups, the pod's hold and the store's state
+// publication. It answers the daemon's composition of it and the outbox rows the claims hold.
 func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	populatedRecord(s)
 	rows := populatedOutbox(s)
@@ -813,18 +813,24 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	c := populatedDeployment(s)
 	populatedIntake(s)
 	populatedPodHolds(s)
-	// The controller set the P0 bound to 3 while the daemon ran, below legion.yaml's 4 (the route
-	// writes it as admission's recordP0BoundChange does, store.RecordP0BoundChangeTx), so the bound
-	// in force is the live one and every key of the bound's view is in the record. LEGION-212, the
-	// one P0 issue holding a slot by its own priority, holds it outside the cap.
-	s.in("the live P0 bound", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := store.RecordP0BoundChangeTx(ctx, tx, store.P0BoundChange{Project: c.cfg.Project, Mode: store.P0BoundSet, Bound: 3,
-			By:     store.PauseActor{Kind: store.PauseByController, Session: "ses_controller"},
-			Reason: "the P0 issues outran the gateway", At: at(22, 9, 10, 0)})
-		return err
-	})
 	// The daemon runs a workflow, so its store holds state events (seeding.published).
 	s.published(c.cfg.Project, at(22, 9, 17, 30))
+	// The answered P0 precedes the P1 root and the root without a priority. LEGION-212 holds a
+	// slot and LEGION-216 waits on an issue, so LEGION-211 alone waits for a slot.
+	// LEGION-210 inherits LEGION-211's rank because it is its unfinished prerequisite.
+	s.ranked(c.cfg.Project, at(22, 9, 17, 30), "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{
+		{Issue: "LEGION-208", BelowFirst: true},
+		{Issue: "LEGION-210"},
+		{Issue: "LEGION-212"},
+		{Issue: "LEGION-218", BelowFirst: true},
+		{Issue: "LEGION-219", BelowFirst: true},
+		{Issue: "LEGION-220", BelowFirst: true},
+		{Issue: "LEGION-240", BelowFirst: true},
+		{Issue: "LEGION-241", BelowFirst: true},
+	},
+		record.RankBand{Band: "P0", Returned: []string{"LEGION-212"}},
+		record.RankBand{Band: "P1", Starting: []string{"LEGION-211"}},
+		record.RankBand{Band: "none", Starting: []string{"LEGION-216"}})
 	return c, rows
 }
 

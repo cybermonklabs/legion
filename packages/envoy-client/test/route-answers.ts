@@ -1,7 +1,8 @@
-// The answers Dispatch's routes declare, read from the OpenAPI document the server generates
-// (`packages/contracts/schemas/dispatch-openapi.json`, which `envoy-dispatch openapi --check`
-// keeps equal to the Go route table). `instance` writes the least or the most answer a schema
-// admits, which `src/__tests__/dispatch-write-rows.test.ts` drives every keyed write with.
+// The answers Dispatch's routes declare, read from the assembled OpenAPI documents.
+// `envoy-dispatch openapi --check` holds their committed entries to the Go route table.
+// Install or `gen:api` assembles the ignored documents from those entries.
+// `instance` writes the least or the most answer a schema admits, which
+// `src/__tests__/dispatch-write-rows.test.ts` drives every keyed write with.
 // `routeAnswer` is the answer a test's fake Dispatch serves for a keyed write: its route's least
 // answer with the members the test names, held to the route's schema, so a stub answers what
 // Dispatch can answer and fails the test that serves it on the commit that changes the route's
@@ -26,21 +27,29 @@ interface OpenApiDocument {
   >;
 }
 
-const document = JSON.parse(
-  readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
-) as OpenApiDocument;
+function readDocument(file: string, id: string): OpenApiDocument {
+  return JSON.parse(
+    readFileSync(new URL(`../../contracts/schemas/${file}`, import.meta.url), "utf8"),
+    (key, value: unknown) =>
+      key === "$ref" && typeof value === "string" && value.startsWith("#") ? `${id}${value}` : value
+  ) as OpenApiDocument;
+}
+
+const document = readDocument("dispatch-openapi.json", "dispatch");
+const v2Document = readDocument("dispatch-openapi-v2.json", "dispatch-v2");
 
 // The schema is reached by a JSON pointer into the document, as `stub-recordings.test.ts` of
 // `packages/dispatch` reaches it, so every `$ref` resolves into the document's components.
 const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
 ajv.addSchema({ $id: "dispatch", ...document });
+ajv.addSchema({ $id: "dispatch-v2", ...v2Document });
 
 /** `schema` with its `$ref` followed into the document's components. */
 function resolved(schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
-  const name = ref.replace("#/components/schemas/", "");
-  const target = document.components.schemas[name];
+  const [id, name] = ref.split("#/components/schemas/");
+  const target = (id === "dispatch-v2" ? v2Document : document).components.schemas[name ?? ""];
   if (target === undefined) throw new Error(`the document holds no schema ${ref}`);
   return resolved(target);
 }
@@ -97,6 +106,14 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type];
   if (extent === "least" && types.includes("null")) return null;
   const type = types.find((name) => name !== "null") ?? (schema.properties ? "object" : undefined);
+  // A schema of values alone (an `enum` with no `type`, as a union's discriminator overlay writes
+  // its state) is one of its values, in that value's own type: null for the least instance where
+  // it admits null, else its first value that is not null.
+  if (type === undefined && Array.isArray(schema.enum)) {
+    const values = schema.enum as unknown[];
+    if (extent === "least" && values.includes(null)) return null;
+    return values.find((value) => value !== null) ?? null;
+  }
   switch (type) {
     case "object": {
       const required = new Set((schema.required as string[] | undefined) ?? []);
@@ -132,7 +149,9 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
 /** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it). */
 function operationOf(route: string) {
   const [method, path] = route.split(" ") as [string, string];
-  const operation = document.paths[path]?.[method.toLowerCase()];
+  const operation = (path.startsWith("/api/v2/") ? v2Document : document).paths[path]?.[
+    method.toLowerCase()
+  ];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
@@ -183,7 +202,7 @@ export function onRoute(template: string, path: string): boolean {
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
-  const templates = Object.entries(document.paths)
+  const templates = Object.entries((path.startsWith("/api/v2/") ? v2Document : document).paths)
     .filter(
       ([template, operations]) => onRoute(template, path) && method.toLowerCase() in operations
     )
@@ -218,7 +237,7 @@ export function answerErrors(route: string, status: number, body: unknown): stri
   // A JSON pointer's step escapes `~` and `/` (RFC 6901).
   const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
   const validate = ajv.getSchema(
-    `dispatch#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`
+    `${path.startsWith("/api/v2/") ? "dispatch-v2" : "dispatch"}#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`
   );
   if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${status}`);
   if (validate(body)) return [];

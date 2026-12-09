@@ -176,6 +176,19 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         event.payload.previous_answer === undefined ? "Ask answered: " : "Answer changed: ",
         askQuestionProse(event),
       ];
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+      // The question as the agent wrote it, which the rewrite keeps as its original: a text of
+      // the record, drawn by the one reader of an event's line (`SentenceParts`).
+      return [
+        event.type === "ask.rewriting" ? "Ask rewrite started: " : "Ask rewrite failed: ",
+        eventProse(
+          event,
+          "payload.rewrite.original.body",
+          event.payload.rewrite.original.body,
+          textSourceOf("ask", event.payload.id, event.issue_key)
+        ),
+      ];
     case "ask.edited":
       return ["Ask edited: ", askQuestionProse(event)];
     case "ask.handed_back":
@@ -250,6 +263,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
       return "Issue closed";
+    case "issue.force_start_requested":
+      return "Force start requested";
+    case "issue.force_start_decided":
+      return event.payload.state === "started"
+        ? "Force start started the run"
+        : `Force start refused: ${event.payload.message}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"

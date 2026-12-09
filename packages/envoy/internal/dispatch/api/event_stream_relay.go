@@ -205,8 +205,8 @@ type eventStreamRelay struct {
 	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
 	afterRead func(safe int64, gap events.Gap)
 
-	// running counts every generation's goroutines. Add runs under mu and only while closed is
-	// false, so no Add can follow the Wait in wait.
+	// running counts the generation's background goroutines, not any subscribing request's.
+	// Work starts under mu only while closed is false, so shutdown starts none after wait.
 	running sync.WaitGroup
 
 	// mu guards closed, starting, startsRead, generation, and the running generation's cursor and
@@ -397,22 +397,28 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}
-	r.running.Add(2)
-	go func() { defer r.running.Done(); listener.Run(runCtx) }()
-	go func() { defer r.running.Done(); r.run(runCtx, g) }()
+	r.goDetached(func() { listener.Run(runCtx) })
+	r.goDetached(func() { r.run(runCtx, g) })
 	r.generation = g
 	return g
 }
 
 // wait marks the relay closed, so no generation starts again, then returns once every
 // generation's goroutines have. It is called after the lifetime ended, which ends them all. It
-// takes mu once before its Wait, so a start still finishing has either counted its goroutines by
+// takes mu once before waiting, so a start still finishing has either counted its goroutines by
 // then or will see the relay closed and start none (subscribe).
 func (r *eventStreamRelay) wait() {
 	r.mu.Lock()
 	r.closed = true
 	r.mu.Unlock()
 	r.running.Wait()
+}
+
+// goDetached starts a relay background goroutine under r.running: its work runs detached from any
+// subscribing request's transaction (such as POST /api/v2/issues/{key}/force-start-requests), while
+// keeping r.running a sync.WaitGroup for shutdown waits.
+func (r *eventStreamRelay) goDetached(work func()) {
+	r.running.Go(work)
 }
 
 // endLocked stops g and closes every subscription it holds, with mu held. Those subscribers'

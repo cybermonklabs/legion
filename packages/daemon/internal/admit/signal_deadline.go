@@ -113,10 +113,9 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // again, which arms nothing, so the start would wait for the next event.
 //
 // A committed deadline that is set and due at its writer's moment stands, at its moment and under
-// its fence, unless its writer may start an issue below P0 that takes a slot (signals.KeepsDue,
-// with startsBelowP0: the pass's own, which promoteHolds computes, and false for a writer that
-// runs no pass). The firing's own pass and every event's pass may, and write over it. A tick's
-// pass while admission by signals is on, which starts no issue below P0 that takes a slot
+// its fence, unless its writer may admit ordinary new runs (signals.KeepsDue,
+// with startsNewRuns: the pass's own predicate, or false for a writer that runs no pass).
+// Event and deadline passes may replace it. A tick with signals enabled starts no new run
 // (signals.Decide), and a report or a turn edge that runs no pass leave it, and the firing they
 // leave it to is applied after them under the fact lock by the timer's worker. The crossing's pass
 // is the firing's, which runs the crossing's start. Computed again at such a writer once the
@@ -152,12 +151,12 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // deadline's (signals.PassDeadline), only where its fence and moment are the committed deadline's
 // and it is due (deadlineFires): a firing of another fence or moment is stale and runs no pass, and
 // one before its moment is early and runs none.
-func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveReading, startsBelowP0 bool) error {
+func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveReading, startsNewRuns bool) error {
 	committed, err := a.store.SignalDeadline(ctx, tx, a.project)
 	if err != nil {
 		return err
 	}
-	if signals.KeepsDue(committed.Due, committed.Set, reading.At, startsBelowP0) {
+	if signals.KeepsDue(committed.Due, committed.Set, reading.At, startsNewRuns) {
 		return nil
 	}
 	crossing, due := reading.Deadline()
@@ -184,7 +183,7 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // the admission's clock and keeps the mark that runs the pass (record.NoteSignalsMoved) only where
 // they moved against the last committed pass, the record's newest entries of each series
 // (signalsMoved). Where none moved it runs no pass, and hands the reading to commitDeadline as a
-// writer that runs none (startsBelowP0 false), at the moment it read; commitDeadline states what
+// writer that runs none (startsNewRuns false), at the moment it read; commitDeadline states what
 // that writer writes. Where admission keeps no live signals, it keeps nothing. While the project is
 // paused it keeps no mark, reads no series and hands nothing to commitDeadline, whether admission
 // by signals is on or off, since no pass of a paused project writes the newest entries
@@ -244,9 +243,9 @@ func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string
 // changes of what the pass computed from the reading its gate read (writeSignalChanges), and the
 // reading of the inputs as the pass left them, its grants and releases among them, at the moment
 // its gate read the signals (gate.snapshot.At; a reading of that moment alone where the gate does
-// not decide by signals), which it hands to commitDeadline with startsBelowP0, the pass's
-// signals.StartsBelowP0 (promoteHolds); commitDeadline states what it writes.
-func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGate, startsBelowP0 bool, moves *passMoves) error {
+// not decide by signals), which it hands to commitDeadline with startsNewRuns, the pass's
+// signals.StartsNewRuns (promoteHolds); commitDeadline states what it writes.
+func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGate, startsNewRuns bool, moves *passMoves) error {
 	a.logSignalHolds(ctx, gate, moves)
 	if a.live == nil {
 		return nil
@@ -266,7 +265,7 @@ func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGat
 			return fmt.Errorf("read the signals after the %s pass: %w", gate.kind, err)
 		}
 	}
-	return a.commitDeadline(ctx, tx, reading, startsBelowP0)
+	return a.commitDeadline(ctx, tx, reading, startsNewRuns)
 }
 
 // logSignalHolds writes, once the fact commits, one line for each series that held each start the

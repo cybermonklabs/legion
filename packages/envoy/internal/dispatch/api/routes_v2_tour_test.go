@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json newTourContract (the path built runtime-relative ../../../../.., then opened: the committed /api/v2 document the route tour's contract subtest holds every answer to)
-
 // routes_v2_tour_test.go is the route tour of dispatch://INFRA-4071: one step per /api/v2 route
 // the rules of /api/v2 bind - every route but the rows of the INFRA-979 tree and the test hooks -
 // each a request the route answers with a status the step names, on a server of its own
@@ -36,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -115,6 +112,9 @@ type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	// As overrides the step's caller when that caller's own project scope fails closed (403
+	// PROJECT_SCOPE) before the route answers a missing object's 404.
+	As *tourCaller
 }
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
@@ -250,7 +250,7 @@ func TestV2RouteTour(t *testing.T) {
 				var before map[string]string
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before = withoutProofSpend(request, databaseFingerprint(t, tour.database))
 				}
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				response := tour.send(t, route, request, "")
@@ -261,7 +261,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					assertUnchanged(t, step.name()+" with an undeclared key", before, withoutProofSpend(request, databaseFingerprint(t, tour.database)))
 				}
 			})
 		}
@@ -311,6 +311,9 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
+					if missing.As != nil {
+						request.As = *missing.As
+					}
 					response := tour.send(t, route, request, "")
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
@@ -341,11 +344,12 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		for _, step := range steps {
-			if step.Method == http.MethodGet {
+			route := tour.stepRoute(t, step)
+			// A route that does not accept an Idempotency-Key has no replay to check.
+			if !keyedMethod(route) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
@@ -412,6 +416,19 @@ func TestV2RouteTour(t *testing.T) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
+}
+
+// withoutProofSpend is fingerprint without dpop_proofs where request presents a broker token. The
+// identity layer spends a broker token's proof when it reads the credential, before any route
+// refuses the request, so that insert is the one write a refused request makes (read_classes.go
+// lists it among the writes a read may make). Every other table stays in the comparison.
+func withoutProofSpend(request tourRequest, fingerprint map[string]string) map[string]string {
+	if request.As.Broker == nil {
+		return fingerprint
+	}
+	trimmed := maps.Clone(fingerprint)
+	delete(trimmed, "dpop_proofs")
+	return trimmed
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up
@@ -757,12 +774,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}

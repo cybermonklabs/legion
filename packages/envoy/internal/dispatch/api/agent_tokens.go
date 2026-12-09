@@ -29,6 +29,14 @@ const agentTokenPrefixLength = 8
 // agentTokenColumns is what every statement here answers of a row, as scanAgentToken reads it.
 const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`
 
+// These expressions merge grants for reads only. Inserts and rewrites of the scopes column
+// never name force-start, so a server of the previous release cannot drop or copy its grant.
+const agentTokenGrantedScopes = `scopes || array(
+	select scope from explicit_scope_grants where token_id = agent_tokens.id order by scope
+)`
+
+var agentTokenGrantedColumns = strings.Replace(agentTokenColumns, "scopes", agentTokenGrantedScopes, 1)
+
 // The mint and a token's last use each run one of two statements, one per table. Each names its
 // table in its own text, so the census of item-row writers (item_writer_census_test.go) reads the
 // table it writes, and takes what follows the table from one of these, so the two stay one text:
@@ -69,7 +77,7 @@ func (s *server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 // /api/v2/me/agent-tokens pages.
 func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.AgentToken, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+agentTokenColumns+`
+		select `+agentTokenGrantedColumns+`
 		from agent_tokens
 		where owner = $1
 		union all
@@ -101,13 +109,9 @@ func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.Agent
 // /api/v2/me/agent-tokens (createAgentTokenV2).
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
-	// Scopes is the set the new token holds. A body that names none at all leaves it to the
-	// caller's own set but p0 (callerScopes), which is why the field is a pointer: an empty array
-	// is a token that holds nothing, and that is a different request from one that asks for the
-	// default. A token holds p0 only where its body names it and its maker holds it. A set that
-	// holds read is a read-only token's: read alone, or read beside person, never beside approve
-	// or p0.
-	Scopes *[]string `json:"scopes" enum:"person,approve,p0,read"`
+	// Scopes is the complete requested set, including explicit grants. Omitting it takes the
+	// caller's defaults, excluding p0 and force-start. Read may accompany only person.
+	Scopes *[]string `json:"scopes" enum:"person,approve,p0,force-start,read"`
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
@@ -137,7 +141,16 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
 	}
-	scopes, ok := tokenScopes(w, r, actor, input.Scopes)
+	resolve := s.optionalActor
+	if input.Scopes != nil && slices.Contains(*input.Scopes, model.ScopeForceStart) {
+		resolve = s.callerWithScopes
+	}
+	caller, _, err := resolve(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	scopes, ok := tokenScopes(w, r, input.Scopes, caller.Credential, false)
 	if !ok {
 		return
 	}
@@ -159,11 +172,18 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	defer tx.Rollback(r.Context())
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, actor.ID, input.Name, hash[:], prefix, scopes))
+	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, actor.ID, input.Name, hash[:], prefix, withoutForceStart(scopes)))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
+	if slices.Contains(scopes, model.ScopeForceStart) {
+		if err := setTokenForceStart(r.Context(), tx, token.ID, actor.ID, true); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	token.Scopes = scopes
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
@@ -174,7 +194,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
 // No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
-	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0"`
+	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,force-start"`
 }
 
 // updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
@@ -219,8 +239,14 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 			"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
 		return
 	}
-	scopes, ok := tokenScopes(w, r, actor, input.Scopes)
-	if !ok {
+	// Resolve before locking the target: the caller may present that very token.
+	resolve := s.optionalActor
+	if slices.Contains(*input.Scopes, model.ScopeForceStart) {
+		resolve = s.callerWithScopes
+	}
+	caller, _, err := resolve(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -229,11 +255,23 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	retainedForceStart := false
+	if slices.Contains(*input.Scopes, model.ScopeForceStart) {
+		retainedForceStart, err = lockRetainedTokenForceStart(r.Context(), tx, r.PathValue("id"), actor.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	scopes, ok := tokenScopes(w, r, input.Scopes, caller.Credential, retainedForceStart)
+	if !ok {
+		return
+	}
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
 		set scopes = $3
 		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes))
+		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, withoutForceStart(scopes)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
@@ -256,6 +294,15 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
+	// Retaining a locked grant neither delegates it again nor inserts a replacement. In
+	// particular, an unscoped caller cannot recreate a grant a concurrent revocation removed.
+	if !retainedForceStart {
+		if err := setTokenForceStart(r.Context(), tx, token.ID, actor.ID, slices.Contains(scopes, model.ScopeForceStart)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	token.Scopes = scopes
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
@@ -263,24 +310,40 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, token)
 }
 
-// tokenWords is every word a personal token's scopes may hold: the scopes a credential acts under
-// (model.Scopes: person, approve and p0), and read (model.ScopeRead), which marks a token that may
-// only read.
+// lockRetainedTokenForceStart locks an owned token before its grant, as revocation does.
+// A grant read FOR UPDATE cannot disappear before this transaction ends. If a revocation
+// committed first, PostgreSQL rechecks the row and answers no grant instead of stale authority.
+func lockRetainedTokenForceStart(ctx context.Context, tx pgx.Tx, id, owner string) (bool, error) {
+	var held string
+	err := tx.QueryRow(ctx, `select id::text from agent_tokens where id = $1 and owner = $2 for update`, id, owner).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock the token retaining force-start: %w", err)
+	}
+	err = tx.QueryRow(ctx, `
+		select scope from explicit_scope_grants where token_id = $1 and scope = $2 for update
+	`, id, model.ScopeForceStart).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock the token's retained force-start grant: %w", err)
+	}
+	return true, nil
+}
+
+// tokenWords is the supported vocabulary for a personal token, including read and explicit grants.
 var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
 
-// tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
-// names none, the set the caller's own credential holds but p0 (callerScopes). It writes its own
-// refusal and answers false for a set the token may not hold (400 TOKEN_SCOPES_INPUT) and for one
-// the caller does not hold itself (403 OAUTH_SCOPE_REQUIRED): a credential gives a token only what
-// it holds, or a token narrowed to one scope would mint itself a wide one. So a credential without
-// p0 that names p0 is refused, also where the token it changes holds p0 already, since a change
-// sends the token's whole set. read is the one word the caller need not hold, since it gives the
-// token nothing: it narrows the token to reading. A read-only token holds read alone or beside
-// person, never beside approve or p0, since settling what a person settles and making work P0 are
-// writes. A scope named twice is stored once.
-func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requested *[]string) ([]string, bool) {
+// tokenScopes checks the requested set against the request's current credential, never the act
+// recorded for attribution: a browser's nil act is not permission to delegate an explicit grant.
+// Only a scope edit retaining a grant locked by lockRetainedTokenForceStart may keep force-start
+// without the caller holding it. It must leave that grant untouched, never insert it again.
+func tokenScopes(w http.ResponseWriter, r *http.Request, requested *[]string, credential *model.Credential, retainedForceStart bool) ([]string, bool) {
 	if requested == nil {
-		return callerScopes(actor), true
+		return callerScopes(credential), true
 	}
 	// At most the words this deployment knows, whatever the body holds: an unknown word is
 	// refused and a repeat is folded, so a long array buys no room.
@@ -288,13 +351,11 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 	for _, scope := range *requested {
 		if !slices.Contains(tokenWords, scope) {
 			writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-				"%q is no scope this deployment knows; the scopes are %s, %s, %s and %s",
-				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeRead))
+				"%q is no scope this deployment knows; the scopes are %s",
+				scope, strings.Join(tokenWords, ", ")))
 			return nil, false
 		}
-		// Act is nil for a browser, whose person holds every scope, which is what Holds answers
-		// for one; a token's act carries the set its own row names.
-		if scope != model.ScopeRead && !actor.Act.Holds(scope) {
+		if scope != model.ScopeRead && !(scope == model.ScopeForceStart && retainedForceStart) && !credential.Holds(scope) {
 			refuseMissingScope(w, r, scope, fmt.Sprintf(
 				"this request's credential does not hold the %s scope, so it cannot give it to a token", scope))
 			return nil, false
@@ -310,39 +371,59 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 		return nil, false
 	}
 	if slices.Contains(scopes, model.ScopeRead) &&
-		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0)) {
+		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) || slices.Contains(scopes, model.ScopeForceStart)) {
 		writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-			"a token holding %s holds it alone or beside %s, never beside %s or %s: settling what a person settles and making work P0 are writes",
-			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0))
+			"a token holding %s holds it alone or beside %s, never beside %s, %s or %s: those scopes permit writes",
+			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeForceStart))
 		return nil, false
 	}
 	return scopes, true
 }
 
-// withoutP0 is scopes less p0, which a person gives a token only by naming it: the set a mint that
-// names no scopes gives. It answers scopes itself where it holds no p0, so only a set holding p0
-// allocates.
-func withoutP0(scopes []string) []string {
-	if !slices.Contains(scopes, model.ScopeP0) {
+// withoutForceStart is the stored scopes column. Explicit grants belong only in their own table.
+// Return the original slice when no grant is present.
+func withoutForceStart(scopes []string) []string {
+	if !slices.Contains(scopes, model.ScopeForceStart) {
 		return scopes
 	}
-	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == model.ScopeP0 })
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == model.ScopeForceStart })
 }
 
-// mintDefaultScopes is the set a mint that names no scopes gives when a browser makes it: every
-// scope a person's own credential holds (model.Scopes) but p0. Every such mint shares this one
-// slice, so none allocates; nothing writes it.
-var mintDefaultScopes = withoutP0(model.Scopes)
+// mintDefaultScopes is the ordinary browser mint's immutable default, independent of vocabulary.
+var mintDefaultScopes = []string{model.ScopePerson, model.ScopeApprove}
 
-// callerScopes is the set a mint that names no scopes gives: every scope the caller's own
-// credential holds but p0. That is the scopes actingPerson copied onto Act for a token that acted
-// for its person, less p0, and mintDefaultScopes for a browser, whose cookie names no agent
-// because the person themselves acted.
-func callerScopes(actor model.Actor) []string {
-	if actor.Act == nil {
+// callerScopes is a new token's default: its maker's ordinary scopes, never p0 or force-start.
+// Both require an explicit choice on every mint, even when the maker holds them.
+func callerScopes(credential *model.Credential) []string {
+	if credential == personCredential {
 		return mintDefaultScopes
 	}
-	return withoutP0(actor.Act.Scopes)
+	scopes := credential.Scopes
+	if !slices.Contains(scopes, model.ScopeP0) && !slices.Contains(scopes, model.ScopeForceStart) {
+		return scopes
+	}
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool {
+		return scope == model.ScopeP0 || scope == model.ScopeForceStart
+	})
+}
+
+// setTokenForceStart changes only the explicit grant. A repeated grant preserves its original
+// giver and time. The caller has already checked delegation against the current credential.
+func setTokenForceStart(ctx context.Context, tx pgx.Tx, id, giver string, granted bool) error {
+	var err error
+	if granted {
+		_, err = tx.Exec(ctx, `
+			insert into explicit_scope_grants (token_id, scope, granted_by)
+			values ($1, $2, $3)
+			on conflict (token_id, scope) where token_id is not null do nothing
+		`, id, model.ScopeForceStart, model.CanonicalLogin(giver))
+	} else {
+		_, err = tx.Exec(ctx, `delete from explicit_scope_grants where token_id = $1 and scope = $2`, id, model.ScopeForceStart)
+	}
+	if err != nil {
+		return fmt.Errorf("set the token's force-start grant: %w", err)
+	}
+	return nil
 }
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
@@ -398,6 +479,12 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 	if revoked == 0 {
 		return false, nil
 	}
+	if _, err := tx.Exec(ctx, `
+		delete from explicit_scope_grants
+		where token_id = $1 and exists (select 1 from agent_tokens where id = $1 and owner = $2)
+	`, id, owner); err != nil {
+		return false, fmt.Errorf("remove revoked token grants: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
 	}
@@ -418,7 +505,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	var revokedAt *time.Time
 	var readOnly bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select id::text, name, owner, scopes, revoked_at, false
+		select id::text, name, owner, `+agentTokenGrantedScopes+`, revoked_at, false
 		from agent_tokens
 		where token_hash = $1
 		union all

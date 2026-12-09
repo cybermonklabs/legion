@@ -1212,9 +1212,15 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	ctx := context.Background()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
-	w, client, installs, _, js := repositoryRigJS(t, installs, quickInstallReads)
+	// Both legacy merging anchors are counted runs now. Leave exactly two further rows for
+	// the two recoveries, configuring the handler before the refresher starts.
+	w, client, installs, _, js := repositoryRigJS(t, installs, quickInstallReads, func(w *workflowRuntime) {
+		w.admission = admit.New(w.records, w.engine, 4, "LEGION", quietLogger())
+		w.handlers[len(w.handlers)-1] = w.admission
+	})
 	engine, admission := rigHandlers(w)
 	w.bootID, w.holdPollInterval = "behind-boot", 10*time.Millisecond
+	startFixtureRankReader(t, w)
 	const first, second, unrelated = "LEGION-1400", "LEGION-1401", "LEGION-1499"
 	client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1))
 	repo := "acme/widgets"
@@ -1234,9 +1240,14 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
 	t.Cleanup(func() { cancel(); <-done; <-polled })
-	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool { return recordedIssue(t, w, first) != nil })
+	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool {
+		return recordedIssue(t, w, first) != nil && slices.Contains(slotHolders(t, w.pool), first)
+	})
 	if n := rowCount(t, w, "select count(*) from slots where issue = '"+first+"'"); n != 1 {
 		t.Fatalf("%s holds %d slots, want one", first, n)
+	}
+	if got, want := slotHolders(t, w.pool), []string{first, anchorWidgets, anchorTools}; !slices.Equal(got, want) {
+		t.Fatalf("slots before the second recovery = %v, want %v with one recovery row still available", got, want)
 	}
 
 	// A second outage in the same boot, on a repository no record names yet, now that the consumer
@@ -1247,7 +1258,12 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 		t.Fatalf("%s recorded as %+v while orbit/gadgets' read fails", second, got)
 	}
 	installs.setFailing(nil, "implement orbit/gadgets")
-	testwait.Eventually(t, second+" admitted by the second recovery", func() bool { return recordedIssue(t, w, second) != nil })
+	testwait.Eventually(t, second+" admitted by the second recovery", func() bool {
+		return recordedIssue(t, w, second) != nil && slices.Contains(slotHolders(t, w.pool), second)
+	})
+	if got, want := slotHolders(t, w.pool), []string{first, second, anchorWidgets, anchorTools}; !slices.Equal(got, want) {
+		t.Fatalf("slots after both recoveries = %v, want exactly %v", got, want)
+	}
 }
 
 // The refresher reads GitHub again of its own for an issue's unread repository (its third job,

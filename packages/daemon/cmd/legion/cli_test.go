@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -50,7 +51,13 @@ var legionBuild = sync.OnceValues(func() (string, error) {
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
 	}
-	if out, err := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".").CombinedOutput(); err != nil {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil
@@ -71,19 +78,20 @@ func buildLegion(t *testing.T) string {
 var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
-	{"start"}, {"stop"}, {"state"}, {"legions"}, {"status"},
-	{"issue"}, {"issue", "status"},
+	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
+	{"issue"}, {"issue", "status"}, {"issue", "force-start"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"}, {"claims", "suspend"}, {"claims", "resume"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"}, {"claims", "forget-session"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
-	{"project"}, {"project", "pause"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
+	{"project"}, {"project", "pause"}, {"project", "resume"},
 	{"project", "signals"}, {"project", "signals", "on"}, {"project", "signals", "off"}, {"project", "signals", "set-limit"}, {"project", "signals", "clear-limit"},
 	{"sessions"}, {"sessions", "import"},
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
 	{"merge-history-report"},
+	{"tree-waits"},
 }
 
 // legionHidden is every command only a program runs — a pod's, a pane's, git's or an image
@@ -91,7 +99,7 @@ var legionCommands = [][]string{
 // to. Each sets Hidden, so neither help nor completion offers it, its group's included.
 var legionHidden = [][]string{
 	{"worker-shim"},
-	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},

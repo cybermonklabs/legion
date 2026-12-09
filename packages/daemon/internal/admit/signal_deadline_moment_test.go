@@ -24,6 +24,7 @@ import (
 // none, under a fence one higher, and T's firing would be stale. The admission's clock answers
 // T-1s until the pass's gate has read the signals, and T+1s after it.
 func TestSignalDeadlineAPassJudgesAtTheMomentItsGateRead(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	lt, committed := killDeadlineTest(t, pool, "")
 	waiting, started := "the trees open of [ACME-301] are []", "the trees open of [ACME-301] are [ACME-301]"
@@ -69,6 +70,7 @@ func TestSignalDeadlineAPassJudgesAtTheMomentItsGateRead(t *testing.T) {
 // next event. Judged at T, the pass starts the root. The admission's clock answers T up to and at
 // the firing's check, and T-1s after it.
 func TestSignalDeadlineAFiringsPassJudgesAtItsMomentThoughTheClockStepsBack(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	lt, committed := killDeadlineTest(t, pool, "")
 	var stepped atomic.Bool
@@ -121,6 +123,7 @@ func calledFrom(name string) bool {
 // fence among it, and its firing names the committed deadline and runs its pass. Armed at the
 // crossing itself, the firing would name a moment the store does not hold, and be stale.
 func TestSignalDeadlineIsKeptToTheMicrosecondTheStoreKeeps(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Queue: 2.0000000001}))
 	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")

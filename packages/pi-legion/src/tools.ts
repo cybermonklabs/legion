@@ -2,7 +2,7 @@ import {
   DESIGN_GATE_STEPS,
   LEGION_ROLES,
   type LegionRole,
-  type LegionStepRole,
+  tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
@@ -13,8 +13,6 @@ import {
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
-  LegionP0BoundNumber,
-  type LegionPhase,
   LegionPlanRegisterRequest,
   LegionProjectSignalsRequest,
   type LegionState,
@@ -35,7 +33,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "@legion/pi-shared/daemon-client";
-import type { HandoffReport } from "@legion/pi-shared/handoff-record";
+import type { HandoffReporter } from "@legion/pi-shared/handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -145,8 +143,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "signals_off",
     "set_signal_limit",
     "clear_signal_limit",
-    "set_p0_bound",
-    "clear_p0_bound",
     "replay_give_up",
     "discard_give_up",
   ],
@@ -177,8 +173,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   signals_off: ["reason"],
   set_signal_limit: ["signal", "part", "limit", "reason"],
   clear_signal_limit: ["signal", "part", "reason"],
-  set_p0_bound: ["bound", "unbounded", "reason"],
-  clear_p0_bound: ["reason"],
   replay_give_up: ["giveUp", "consumer", "throughSeq"],
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
@@ -235,14 +229,28 @@ const pauseActorWords = (session: string | undefined): string =>
 const pauseWords = (id: number, since: string, by: string, reason: string): string =>
   `pause ${id} since ${since} by ${by}: ${reason}`;
 
+/** The pause line's name of a claim of `issue` on `role` whose token is `token`, by the rule `legion
+ * state`'s pause line and the `why` name a claim (the daemon's `api.ClaimNameInIssue`): its issue and
+ * role, and `(claim <token>)` beside them where the token's agent is not the role, so a second agent of
+ * one role such as `implementer-2` reads apart from the role's own claim. `tokenAgent`, the twin of the
+ * daemon's `claim.Token.Cut`, reads the agent with no project needed; a token that names no agent (the
+ * controller's among them) is named by its issue and role. */
+function pausedClaimName(issue: string, role: string, token: string): string {
+  const agent = tokenAgent(token);
+  return agent !== undefined && agent !== role
+    ? `${issue} ${role} (claim ${token})`
+    : `${issue} ${role}`;
+}
+
 /**
  * The summary's line on the project's pause, in the words `legion state` prints for an operator
  * (`pausedSummary` and `lastPauseSummary` in `packages/daemon/cmd/legion/project.go`), so the
- * controller and an operator read the same words. The times are not the same text: `legion
- * state` prints each at whole seconds, and this line prints the daemon's own string. While the
- * project is paused: the pause, since when, by whom and why, the roles whose stop it still waits
- * on, each by issue and role, and how many rows it holds, which `legion state` leaves to its
- * JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
+ * controller and an operator read the same words: `legion state` and this line name a claim by the
+ * same agent-vs-role rule (`pausedClaimName`), its token beside its issue and role where the token's
+ * agent is not the role. The times are not the same text: `legion state` prints each at whole seconds,
+ * and this line prints the daemon's own string. While the project is paused: the pause, since when, by
+ * whom and why, the claims whose stop it still waits on, each by its issue and role and,
+ * where the token's agent is not the role, its token, and how many rows it holds, which `legion state` leaves to its JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
  * ended. The state carries one of the two at most, and neither before the project's first pause,
  * when the summary has no such line.
  *
@@ -253,11 +261,11 @@ const pauseWords = (id: number, since: string, by: string, reason: string): stri
 function pauseSummary(state: LegionState): string | undefined {
   const paused = state.paused;
   if (paused !== undefined) {
-    const roles = paused.waitsOn.map((stop) => `${stop.issue} ${stop.role}`);
+    const claims = paused.waitsOn.map((stop) => pausedClaimName(stop.issue, stop.role, stop.claim));
     const waitsOn =
-      roles.length === 0
-        ? "no role"
-        : `${roles.length} ${roles.length === 1 ? "role" : "roles"} — ${roles.join(", ")}`;
+      claims.length === 0
+        ? "no claim"
+        : `${claims.length} ${claims.length === 1 ? "claim" : "claims"} — ${claims.join(", ")}`;
     const rows = paused.held.length;
     const holds = rows === 0 ? "no row" : `${rows} ${rows === 1 ? "row" : "rows"}`;
     const by = pauseActorWords(paused.by.kind === "controller" ? paused.by.session : undefined);
@@ -279,39 +287,23 @@ function pauseSummary(state: LegionState): string | undefined {
 }
 
 /**
- * The summary's `p0` line (C3 and C4 of dispatch://INFRA-5636): how many of the issues holding a
- * slot admission treats as P0 (Dispatch's resolved P0, or own P0 with an older Dispatch release),
- * which hold it outside the cap, the P0 bound in force (`none` for no bound), and the live value
- * that stands with who set it, when and why. The daemon writes `p0Holders` and `p0Bound` together,
- * and a body served below the P0 start's contract entry carries neither (`withoutP0Start`), so the
- * summary has the line only for a body that carries both.
- */
-function p0Summary({ admission }: LegionState): string | undefined {
-  if (admission?.p0Holders === undefined || admission.p0Bound === undefined) return undefined;
-  const p0Bound = admission.p0Bound;
-  let line = `p0 holders ${admission.p0Holders} bound ${p0Bound.bound ?? "none"}`;
-  const live = p0Bound.live;
-  if (live !== undefined) {
-    const by = pauseActorWords(live.setBy.kind === "controller" ? live.setBy.session : undefined);
-    line += ` set ${live.bound ?? "none"} by ${by} at ${live.setAt}: ${live.reason}`;
-  }
-  return line;
-}
-
-/**
  * The summary's line on the wakes the daemon's pacing holds until their turn
  * (`wakesWaiting`): how many, and after `next` the earliest moment any of them is due, which is
  * when the pacing lets the next one out. The state lists them in claim order, so the earliest is
  * searched for; it is compared as a time and printed as the daemon wrote it. `wakes waiting 0` is
- * a state outside every wave. A state that carries no such key has no such line, because it says
- * nothing of what waits, where a 0 would say that nothing does: the daemon leaves the key off the
- * state it serves a caller it reads as below the contract that added the key (`api.stateFor`,
- * `withoutWakesWaiting`; `LegionStateResponse` says which callers those are). The loop runs over
- * the state's own list, so each `dueAt` is read under `wakesWaiting`, the name
+ * a state outside every wave. A state that carries no such key says nothing of what waits, where
+ * a 0 would say that nothing does: the daemon leaves the key off the state it serves a caller it
+ * reads as below contract 53, the contract that added the key (`api.stateFor`,
+ * `withoutWakesWaiting`; `LegionStateResponse` says which callers those are). Its line says so
+ * and carries no count, because a summary with no such line reads as one in which no wave holds
+ * the starts.
+ * The loop runs over the state's own list, so each `dueAt` is read under `wakesWaiting`, the name
  * `LEGION_ANSWER_READS` declares.
  */
-function wakesWaitingSummary(state: LegionState): string | undefined {
-  if (state.wakesWaiting === undefined) return undefined;
+function wakesWaitingSummary(state: LegionState): string {
+  if (state.wakesWaiting === undefined) {
+    return "wakes waiting unknown: the daemon left wakesWaiting off this state, as it does for a caller it reads as below contract 53";
+  }
   let next: string | undefined;
   let nextAt = Number.POSITIVE_INFINITY;
   for (const wake of state.wakesWaiting) {
@@ -329,14 +321,20 @@ function wakesWaitingSummary(state: LegionState): string | undefined {
  * intake gave up on that no replay or discard has closed. One line for each consumer with any
  * open, with how many and the newest stream sequence among them, which is the `throughSeq` of a
  * replay_give_up or discard_give_up of all of them; `intake give-ups (none)` while none is open.
- * A state that carries no such key has no such line, as with `wakesWaiting`: the daemon leaves
- * the key off the state it serves a caller it reads as below the contract that added it
- * (`api.stateFor`, `withoutIntakeGiveUps`). Each field is taken off the state's own
- * `intakeGiveUps` and the `consumers` under it, the names `LEGION_ANSWER_READS` declares.
+ * A state that carries no such key says nothing of what is open, where `(none)` would say that
+ * nothing is: the daemon leaves the key off the state it serves a caller it reads as below
+ * contract 228, the contract that added it (`api.stateFor`, `withoutIntakeGiveUps`). Its line
+ * says so and names no consumer, as the wakes line does for `wakesWaiting`
+ * (wakesWaitingSummary). Each field is taken off the state's own `intakeGiveUps` and the
+ * `consumers` under it, the names `LEGION_ANSWER_READS` declares.
  */
 function intakeGiveUpsSummary(state: LegionState): readonly string[] {
   const giveUps = state.intakeGiveUps;
-  if (giveUps === undefined) return [];
+  if (giveUps === undefined) {
+    return [
+      "intake give-ups unknown: the daemon left intakeGiveUps off this state, as it does for a caller it reads as below contract 228",
+    ];
+  }
   if (giveUps.consumers.length === 0) return ["intake give-ups (none)"];
   return giveUps.consumers.map(
     (consumer) =>
@@ -347,21 +345,20 @@ function intakeGiveUpsSummary(state: LegionState): readonly string[] {
 /** The first line of every summary: what the lines below it are, since they are not JSON. */
 const SUMMARY_LEGEND =
   "legion state summary. Lines: project; paused: while the project is paused (the pause, since " +
-  "when, by whom and why, the roles whose stop it still waits on, how many rows it holds) or " +
+  "when, by whom and why, the claims whose stop it still waits on, how many rows it holds) or " +
   "last pause: once a pause has ended (that pause, then when and by whom it was ended); " +
   "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
   "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
   "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
-  "order, which puts priority first; " +
-  "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
-  "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
-  "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
+  "order (Dispatch's delivery rank); " +
+  "active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
-  "wakes the daemon's pacing holds until their turn, 0 outside a wave; " +
+  "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
+  "unknown: where the daemon served no count; " +
   "intake give-ups <consumer> open <count> newest seq <stream sequence>, one line for each " +
   "consumer with messages the daemon's intake gave up on and no replay or discard has closed, " +
-  "or intake give-ups (none); " +
+  "or intake give-ups (none), or intake give-ups unknown: where the daemon served none; " +
   "capability <name> <status> [detail] [config <legion.yaml line>]; " +
   "repository <repo> [(served as <name>)]: <why>, as `legion state` prints it, for each " +
   "repository the live records name that GitHub's last read did not name or a role App is not " +
@@ -409,8 +406,6 @@ function stateSummary(state: LegionState): string {
     // contract that added it writes none, and the line is left out.
     const slots = admission.slots;
     if (slots?.line !== undefined) lines.push(slots.line);
-    const p0 = p0Summary(state);
-    if (p0 !== undefined) lines.push(p0);
     lines.push(
       `active ${admission.active?.join(" ") || "(none)"}`,
       `waiting ${admission.waiting?.join(" ") || "(none)"}`
@@ -429,8 +424,10 @@ function stateSummary(state: LegionState): string {
       lines.push(`held ${held.issue ?? "-"} ${held.reason ?? "-"}${by}`);
     }
   }
-  const wakesWaiting = wakesWaitingSummary(state);
-  if (wakesWaiting !== undefined) lines.push(wakesWaiting);
+  // Printed for every body, one without `wakesWaiting` or `intakeGiveUps` too, unlike the lines
+  // above: a summary with no wakes line reads as one in which no wave holds the starts
+  // (wakesWaitingSummary), and one with no give-ups line reads as none open.
+  lines.push(wakesWaitingSummary(state));
   lines.push(...intakeGiveUpsSummary(state));
   for (const capability of state.capabilities ?? []) {
     // A row that is not `present` is one someone acts on, so it keeps the fact its check found
@@ -632,7 +629,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires; for signals_on, signals_off, set_signal_limit and clear_signal_limit, which each require it, the person's cited word: whose word it is and what they said. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, register_gate's reason for its basis, and discard_give_up's required why. For signals_on, signals_off, set_signal_limit and clear_signal_limit, cite the person's word: whose word it is and what they said. No other operation takes reason, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -696,18 +693,6 @@ function toolSchema(pi: PiApi): unknown {
     limit: z
       .number()
       .describe("set_signal_limit's limit, which the signal holds admission at or over")
-      .optional(),
-    bound: z
-      .number()
-      .describe(
-        "set_p0_bound's bound: how many P0 issues may hold an admission slot at once outside the cap, a whole number from 1 to 2147483647. Name it or unbounded, never both"
-      )
-      .optional(),
-    unbounded: z
-      .boolean()
-      .describe(
-        "set_p0_bound's no bound: true sets no P0 bound, whatever legion.yaml's admission_p0_bound says. Name it or bound, never both"
-      )
       .optional(),
   });
 }
@@ -969,13 +954,14 @@ export function createLegionTool(deps: {
    * (`findHandoffReport`): for a file-backed phase the role works or, once the issue has moved
    * on, the one it left, the newest Dispatch handoff record of that phase and the head its body
    * names under `head`, which for the implementer's round, while the issue stands in
-   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`;
-   * otherwise, and for a left phase with no record or an implementer's left record naming no head,
-   * the commit the workspace stands on, alone. Throws
-   * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
-   * in implementing, the implementer's record names no head, the commit its workspace stands on
-   * is not pushed, or its record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
+   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`
+   * (or the merged head of a branch GitHub deleted, `HandoffReporter`); otherwise, and for a left
+   * phase with no record or an implementer's left record naming no head, the commit the workspace
+   * stands on, alone. Throws naming the remedy when the phase the role works has no record,
+   * Dispatch does not answer, or, in implementing, the implementer's record names no head, the
+   * commit its workspace stands on is not pushed (save at that merged head), or its record's head
+   * is not that commit. */
+  readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
   readonly branchHead: () => Promise<string>;
@@ -1045,7 +1031,13 @@ export function createLegionTool(deps: {
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a " +
+        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
+        "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
+        "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
+        "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
+        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
+        "each key and the name of its agent, a key keeping the name " +
+        "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
         "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
         "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
         "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
@@ -1057,9 +1049,12 @@ export function createLegionTool(deps: {
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first, and a plan of an issue " +
+        "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
+        "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
-        "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
+        "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
+        "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +
+        "(PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
         "in force (PLAN_DOCUMENT_CHANGED), a document of another issue (ARTIFACT_NOT_ON_ISSUE), an issue outside your tree " +
         "(ISSUE_OUTSIDE_TREE), an issue the daemon has not recorded whose Dispatch status is not triage, backlog, icebox or todo " +
@@ -1223,10 +1218,11 @@ export function createLegionTool(deps: {
         "It reaches an agent whose claim is stored working and that no process stands behind: the daemon reads that agent's " +
         "process when the request arrives, suspends the agent where it stands, and starts it again with the task its dead turn held. " +
         "The daemon refuses it for an agent whose claim's process that read finds running " +
-        "(CLAIM_IN_A_TURN), for an agent whose session is being compacted, whose process is not read at " +
+        "(CLAIM_IN_A_TURN; where the claim is no longer working after that read, the sentence says " +
+        "so and names its state), for an agent whose session is being compacted, whose process is not read at " +
         "all (CLAIM_IN_A_TURN), for an agent whose process the runtime would not answer for, for " +
-        "one whose claim records no process to read, and for one whose claim moved under the request and that a second read " +
-        "finds no longer working or gone once more, each left exactly as the request found it " +
+        "one whose claim records no process to read, and for one whose claim moved under the request and that a later view " +
+        "finds no longer working before a second read or that a second read finds gone once more, each left exactly as the request found it " +
         "(CLAIM_UNSETTLED; an agent whose claim moved is otherwise answered as that second read finds it), for an agent a " +
         "suspension that does not outrank yours is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
         "its claim is working, CLAIM_UNSETTLED where it is not), for an agent whose claim is between states — " +
@@ -1245,10 +1241,11 @@ export function createLegionTool(deps: {
         "says whether the session was compacted and, when it was not, why; the agent is back either way. The daemon " +
         "refuses it for an agent whose claim is suspended, failed or retired, and for one whose claim is stored working " +
         "and that no process stands behind (CLAIM_NOT_RUNNING: fresh_session reaches both), for an " +
-        "agent whose process the daemon reads as running (CLAIM_IN_A_TURN), for an agent whose " +
+        "agent whose process the daemon reads as running (CLAIM_IN_A_TURN; where the claim is no " +
+        "longer working after that read, the sentence says so and names its state), for an agent whose " +
         "session is being compacted already (CLAIM_IN_A_TURN), for an agent whose process the " +
         "runtime would not answer for, for one whose claim records no process to read, and for one " +
-        "whose claim moved out of working while the request was made " +
+        "whose claim moved out of working before that read " +
         "(CLAIM_UNSETTLED), for an agent a " +
         "suspension is held over (CLAIM_IN_A_TURN where its claim is working, CLAIM_UNSETTLED " +
         "where it is not), for an agent whose claim is between states — queued, with its launch in " +
@@ -1312,15 +1309,9 @@ export function createLegionTool(deps: {
         "The tool refuses missing fields, blank reasons, unknown signal or part names, and limits that are not positive numbers. " +
         "The daemon checks which part the signal takes and whether the limit is in range (SIGNAL_SETTING_INVALID). " +
         "The answer gives changed (whether the setting changed) and the current settings. " +
-        "A P0 issue, one Dispatch resolves to P0 (its own priority, else the nearest issue's above it), starts outside the admission cap; set_p0_bound (bound or " +
-        "unbounded, reason) sets how many P0 issues may hold a slot at once, or no bound with unbounded true, whatever " +
-        "legion.yaml's admission_p0_bound says, and clear_p0_bound (reason) returns to legion.yaml's; neither takes an " +
-        "issue. Change the bound only on a person's word, and cite it in reason. " +
-        "Each is in force from the change's own admission pass on, with no restart: a lower bound stops nothing that " +
-        "runs, and at the bound a P0 issue waits first in the line. The answer is the bound in force, legion.yaml's and the " +
-        "value set that stands; read_state's summary gives the same on its p0 holders line. The daemon refuses a set that " +
-        "names neither bound nor unbounded, both, or a bound below 1 or above 2147483647 (INVALID_P0_BOUND), and a change with no reason " +
-        "(P0_BOUND_REASON_REQUIRED). " +
+        "The admission ceiling and signals stop only new runs, in Dispatch's delivery order. " +
+        "A started run keeps its permission through waits and takes its slot back as soon as it is runnable, even above the ceiling. " +
+        "No priority level bypasses admission. " +
         "replay_give_up applies again give-ups, the messages the daemon's intake gave up on because their handling kept " +
         "failing or they did not decode, which the daemon keeps whole. The daemon runs each one through the handling a " +
         "live delivery takes and publishes nothing to the stream, so replay once the fix for a record's last error runs in " +
@@ -1407,42 +1398,11 @@ export function createLegionTool(deps: {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.projectResume({ grantId }));
           }
-          // A change of admission by signals names no issue either, and each is the person's: it
-          // is validated whole, the person's cited word in reason among it, before its grant is
-          // minted, and its answer is the daemon's own, whether it moved the setting and the
-          // settings as they stand.
           const action = SIGNAL_ACTIONS[operation];
           if (action !== undefined) {
             const change = signalChange(parameters, operation, action);
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.projectSignals({ grantId, ...change }));
-          }
-          // The P0 bound's set and clear name no issue either, and are validated whole before the
-          // grant is minted; each answer is the daemon's own: the bound in force after the change.
-          if (operation === "set_p0_bound" || operation === "clear_p0_bound") {
-            const reason = requiredString(parameters, operation, "reason");
-            if (operation === "clear_p0_bound") {
-              const { grantId } = await controllerGrant(active.sessionID);
-              return jsonSuccess(await client.p0BoundClear({ grantId, reason }));
-            }
-            const { bound, unbounded } = parameters;
-            if ((bound === undefined) === (unbounded !== true)) {
-              throw new Error(
-                "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both"
-              );
-            }
-            const checked = bound === undefined ? undefined : LegionP0BoundNumber.safeParse(bound);
-            if (checked !== undefined && !checked.success) {
-              throw new Error("set_p0_bound's bound is a whole number from 1 to 2147483647");
-            }
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(
-              await client.p0Bound(
-                checked === undefined
-                  ? { grantId, unbounded: true, reason }
-                  : { grantId, bound: checked.data, reason }
-              )
-            );
           }
           // The replay and the discard of the intake's give-ups name no issue either. Each is
           // validated whole, its selection and the discard's reason, before its grant is minted,

@@ -255,8 +255,7 @@ func idleClaim(t *testing.T, pool *pgxpool.Pool, key, tree string, role claim.Ro
 	}
 }
 
-// The queued root every row of the gate's tests offers a slot to, below P0, and the root that
-// holds one, which no signal takes back.
+// The queued ordinary new run and the holder whose slot signals never take back.
 const (
 	gateQueued = "ACME-301"
 	gateHolder = "ACME-302"
@@ -360,6 +359,20 @@ type lineRow struct {
 	prio    map[string]record.Priority
 }
 
+// signalQueuedChild is a never-started child in the live gate's project.
+func signalQueuedChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
+	t.Helper()
+	putIssue(t, pool, record.Issue{Key: key, Tree: parent, Parent: new(parent), Project: acmeProject,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: key,
+		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "b", LastDispatchSeq: 1})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: acmeProject, Seq: 1,
+			Status: record.Carry("todo"), Parent: record.Carry(parent), Blockers: record.Carry([]string{})}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // The holds of the line every row of lineRows names (TestLiveSignalGate/line), and
 // the line's order and the cap beside them.
 var gateLineHolds = []string{"line order with spare cap", "full cap", "priority", "legion label off", "not todo", "open blocker",
@@ -400,7 +413,7 @@ func lineRows() []lineRow {
 		{hold: "closed design gate", cap: 3, keys: []string{"ACME-322"}, held: "ACME-322", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
 			acmeRoot(t, pool, "ACME-321", phase.Admitted, "in_progress", "a", nil, nil)
 			takeSlot(t, pool, "ACME-321")
-			acmeChild(t, pool, "ACME-322", "ACME-321", phase.Admitted, "todo", "b")
+			signalQueuedChild(t, pool, "ACME-322", "ACME-321")
 		}},
 		{hold: "ancestor's hold", cap: 3, keys: []string{"ACME-324"}, held: "ACME-324", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
 			acmeRoot(t, pool, "ACME-323", phase.Implementing, "in_progress", "a", nil, nil)
@@ -416,7 +429,7 @@ func lineRows() []lineRow {
 				Project: acmeProject, Title: "ACME-325", Phase: phase.Done, Generation: 1, Status: "done", Rank: "a", HandedOver: true,
 				LingerUntil: &until, LastDispatchSeq: 1})
 			seedMirrorIn(t, pool, acmeProject, "ACME-325", "done")
-			acmeChild(t, pool, "ACME-326", "ACME-325", phase.Admitted, "todo", "b")
+			signalQueuedChild(t, pool, "ACME-326", "ACME-325")
 		}},
 		{hold: "paused project", cap: 2, keys: []string{"ACME-327"}, held: "ACME-327", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
 			acmeQueuedRoot(t, pool, "ACME-327", "a")
@@ -448,6 +461,7 @@ func startedOf(t *testing.T, pool *pgxpool.Pool, keys []string) []string {
 // for each hold of the line that stands with admission by signals on (gateLineHolds). It fails
 // where one lacks a row, and where a row is of no series the live daemon computes.
 func TestSignalGateInventory(t *testing.T) {
+	t.Parallel()
 	series := map[string]bool{}
 	parts := map[string]bool{}
 	for _, row := range seriesRows() {
@@ -483,9 +497,9 @@ func TestSignalGateInventory(t *testing.T) {
 	}
 }
 
-// With admission by signals on, the live signals decide each start below P0 at an event's pass, by
-// the five series as the store keeps their inputs, and with it off nothing changes.
+// Live signals decide ordinary new runs from the persisted inputs of the five series.
 func TestLiveSignalGate(t *testing.T) {
+	t.Parallel()
 	// off: admission by signals off, with a limit set and the kills over it, starts the waiting root
 	// at the tick's pass as the daemon always did, and logs no hold.
 	t.Run("off", func(t *testing.T) {
@@ -502,9 +516,7 @@ func TestLiveSignalGate(t *testing.T) {
 			t.Errorf("the passes logged starts a signal held %q, want none while admission by signals is off", held)
 		}
 	})
-	// series: each of the five series at its limit holds the start below P0 and logs it with the
-	// series, its value and its limit, the holder keeps its slot, and a P0 root still starts; the
-	// series under its limit, with no limit, or not recorded holds nothing.
+	// Each series at its limit holds both P0 and other new runs and logs each hold.
 	t.Run("series", func(t *testing.T) {
 		for _, row := range seriesRows() {
 			signal, part := store.SignalPart(row.name)
@@ -522,7 +534,7 @@ func TestLiveSignalGate(t *testing.T) {
 				acmeQueuedRoot(t, pool, gateQueued, "y")
 				acmeQueuedRoot(t, pool, urgent, "z")
 				lt.resume(t, pool, "resume")
-				want := "the trees open of [ACME-301 ACME-304] are [ACME-304]"
+				want := "the trees open of [ACME-301 ACME-304] are []"
 				if starts {
 					want = "the trees open of [ACME-301 ACME-304] are [ACME-301 ACME-304]"
 				}
@@ -534,7 +546,8 @@ func TestLiveSignalGate(t *testing.T) {
 				}
 				wantLines := []string(nil)
 				if !starts {
-					wantLines = []string{fmt.Sprintf("%s %s/%s %v at %v", gateQueued, signal, part, row.value, limits[row.name])}
+					wantLines = []string{fmt.Sprintf("%s %s/%s %v at %v", urgent, signal, part, row.value, limits[row.name]),
+						fmt.Sprintf("%s %s/%s %v at %v", gateQueued, signal, part, row.value, limits[row.name])}
 				}
 				if got := lt.heldLines(t); !slices.Equal(got, wantLines) {
 					t.Errorf("the starts a signal held, as logged = %q, want %q", got, wantLines)
@@ -573,9 +586,7 @@ func TestLiveSignalGate(t *testing.T) {
 			})
 		}
 	})
-	// tick: with admission by signals on and every series under its limit, a tick starts no issue
-	// below P0 that takes a slot, and gives the waiter's slot back and starts the P0 root as the
-	// tick does with it off.
+	// An enabled tick still releases waiters and wakes the controller, but starts no new run.
 	t.Run("tick", func(t *testing.T) {
 		outcome := func(sw SignalSwitch) string {
 			t.Helper()
@@ -590,6 +601,12 @@ func TestLiveSignalGate(t *testing.T) {
 			acmeQueuedRoot(t, pool, ranked, "b")
 			acmeQueuedRoot(t, pool, urgent, "c")
 			tickThrough(t, pool, lt.admission, "tick")
+			if record.Continues(issue(t, pool, ranked)) || record.Continues(issue(t, pool, urgent)) {
+				t.Fatal("the release's changed line admitted a new run without a current decision")
+			}
+			// The release invalidates the old rank decision. Supply a current decision for
+			// the next tick rather than treating the display fallback as admission authority.
+			tickThrough(t, pool, lt.admission, "tick-current-rank")
 			var notices int
 			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'tick'`).Scan(&notices); err != nil {
 				t.Fatalf("count the tick notices: %v", err)
@@ -599,7 +616,7 @@ func TestLiveSignalGate(t *testing.T) {
 		if got, want := outcome(SignalSwitch{}), "ACME-330 holds no slot; the trees open of [ACME-332 ACME-333] are [ACME-332 ACME-333]; 1 tick notice"; got != want {
 			t.Errorf("the tick with admission by signals off: %s\nwant %s", got, want)
 		}
-		if got, want := outcome(on(map[string]float64{signals.Kills: 3})), "ACME-330 holds no slot; the trees open of [ACME-332 ACME-333] are [ACME-333]; 1 tick notice"; got != want {
+		if got, want := outcome(on(map[string]float64{signals.Kills: 3})), "ACME-330 holds no slot; the trees open of [ACME-332 ACME-333] are []; 1 tick notice"; got != want {
 			t.Errorf("the tick with admission by signals on: %s\nwant %s", got, want)
 		}
 	})
@@ -610,6 +627,7 @@ func TestLiveSignalGate(t *testing.T) {
 // reason that names such requests and their count, never as the tokens of the minute's other
 // requests. A request of a model the project does not count leaves it as it is.
 func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		untold []string
@@ -658,6 +676,7 @@ func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
 // idle share as a value the daemon cannot compute, with the failed read as its reason, and such a
 // value holds no start.
 func TestAPassWhoseHolderClaimsReadFailsLeavesTheIdleShareUnrecordedAndStarts(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 3}))

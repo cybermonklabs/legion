@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -134,7 +135,7 @@ type meV2 struct {
 // getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The
 // server's origins, which whoami names beside it (Deps.WhoamiOrigins), are no member of meV2.
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
+	actor, human, err := s.callerWithScopes(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -900,6 +901,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
+	// Whether the request asked to dismiss or restore, read off the rows it named before step 2
+	// drops those it did not take: a request that asked and found nothing to write still names
+	// its count, 0.
+	asked := dismissals.dismiss.named() || dismissals.restore.named()
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -926,6 +931,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	dismissals.dismiss.roots = roots
 	updated := 0
+	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {
 		rows    inboxDismissRows
@@ -934,11 +940,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		changed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
 		}
+		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
 	}
@@ -968,6 +975,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
+	}
+	if asked {
+		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, nil
 }

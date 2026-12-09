@@ -45,7 +45,7 @@ func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, observed ...intake.IssueStatus) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), testProject)
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", eventID,
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", eventID,
 		intake.ControllerTick{Observed: observed}, mirror, engineStub{}, admission); err != nil {
 		t.Fatalf("apply the controller tick %s: %v", eventID, err)
 	}
@@ -104,6 +104,7 @@ func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 // start waits on the row as every phase worker's start does
 // (record.SuperviseRequest.NeedsSlot) until the row's return delivers it.
 func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
+	t.Parallel()
 	t.Run("the wait begins, the slot goes to the candidate behind it, and the last done brings it back", func(t *testing.T) {
 		const (
 			waiter    = "LEGION-10"
@@ -187,8 +188,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 			blocker = "LEGION-92"
 		)
 		pool := migratedPool(t)
-		// One slot for the two of them, so the pass that ends both waits has exactly one to give
-		// and the order is what decides which issue takes it.
+		// The ceiling is one, but both issues already ran. Their returns restore two rows in
+		// the same pass, without another first admission.
 		admission := quiet(t, 1)
 		step := steppingClock(admission)
 		seedStarted(t, pool, older, phase.Implementing, nil)
@@ -215,14 +216,18 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if got := issue(t, pool, newer); got.ReleasedForWaitAt == nil || !got.ReleasedForWaitAt.Equal(later) {
 			t.Fatalf("%s was released at %v, want %v, the moment of the pass that found it waiting", newer, got.ReleasedForWaitAt, later)
 		}
+		before := []string{older, newer}
+		if line := waitingLine(t, pool, testProject, nil); !slices.Equal(line, before) {
+			t.Fatalf("the waiting line = %v, want %v in release-time order before either wait ends", line, before)
+		}
 
 		step(later.Add(time.Hour))
 		dispatchEvent(t, pool, admission, "both-waits-end", blocker, "done")
 
-		// The one free slot goes to the issue that gave its row back first.
-		assertRowHolders(t, pool, older)
-		if line := waitingLine(t, pool, testProject, nil); !slices.Equal(line, []string{newer}) {
-			t.Fatalf("the waiting line = %v, want %v: the issue behind it keeps its place for the next slot", line, []string{newer})
+		// Both continuations return, without keeping the newer one queued for capacity.
+		assertRowHolders(t, pool, older, newer)
+		if line := waitingLine(t, pool, testProject, nil); len(line) != 0 {
+			t.Fatalf("the waiting line = %v, want neither permitted return left waiting", line)
 		}
 	})
 

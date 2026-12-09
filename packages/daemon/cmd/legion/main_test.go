@@ -20,9 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -829,6 +831,7 @@ func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-ldflags", "-X main.revision="+commit+" -X main.release=v9.9.9", "-o", binary, ".")
+	build.Dir = testcheckout.Dir(t)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -911,6 +914,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	stamped, refused := filepath.Join(t.TempDir(), "legion"), filepath.Join(t.TempDir(), "legion")
 	for binary, linked := range map[string]string{stamped: stamp, refused: strayStamp} {
 		build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+linked, "-o", binary, ".")
+		build.Dir = testcheckout.Dir(t)
 		if built, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("go build stamped %q: %v\n%s", linked, err, built)
 		}
@@ -1264,6 +1268,64 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
+}
+
+// `legion config check` names the owners' plan guidance after the project lines, as the path boot
+// reads, and refuses a guidance file boot would refuse; a file that sets no `plan_guidance` prints
+// no such line, which every other expectation here holds.
+func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
+	t.Run("a guidance file beside the configuration", func(t *testing.T) {
+		legionState(t)
+		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
+		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
+		if err := os.WriteFile(guidance, []byte("Review on another model family.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+		want := demoCheckConfigOK +
+			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
+			tmuxCapabilityGaps + tmuxPauseUnavailable
+		if code != 0 || out.String() != want || errb.Len() != 0 {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+		}
+	})
+
+	t.Run("a guidance file that does not exist", func(t *testing.T) {
+		legionState(t)
+		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
+		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
+
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+		want := "legion config check: plan guidance file " + guidance + " could not be read"
+		if code != 1 || !strings.HasPrefix(errb.String(), want) {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
+		}
+	})
+
+	// Boot's read refuses a file over the bound, naming the key, before it writes anything, and
+	// `legion config check` makes the same refusal.
+	t.Run("a guidance file over the bound", func(t *testing.T) {
+		legionState(t)
+		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
+		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
+		if err := os.WriteFile(guidance, []byte(strings.Repeat("g", configpkg.PlanGuidanceMaxBytes+1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+		want := "legion config check: plan_guidance names " + guidance + ", which holds more than"
+		if code != 1 || !strings.HasPrefix(errb.String(), want) {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
+		}
+	})
 }
 
 // `legion config check` validates the file the way boot does, says so, and exits: no App
@@ -2245,6 +2307,59 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 	}
 }
 
+func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState and workflowConfig).
+	legions := legionState(t)
+	const served = `{"daemon":{"project":"DEMO"},"issues":{}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, served)
+	}))
+	defer server.Close()
+	host, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, marker := workflowConfig(t, port, "bind: "+host+"\nrole_prompt_files: {planner: planner.md}\n")
+	source := filepath.Join(filepath.Dir(path), "planner.md")
+	if err := os.WriteFile(source, []byte("Plan the next step.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := legionRun(t, "config", "check", "--config", path); code != 0 {
+		t.Fatalf("config check with the source: exit %d, stderr %q", code, stderr)
+	}
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := legionRun(t, "state", "--config", path, "--json"); code != 0 || stdout != served {
+		t.Fatalf("state without the source: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	claim(t, legions, registry.Entry{Team: "DEMO", ConfigPath: path, PID: reapedPID(t), Port: port, Bind: host, StartedAt: time.Now().UTC()})
+	if code, stdout, stderr := legionRun(t, "stop", "--config", path); code != 0 || !strings.Contains(stdout, "not running") {
+		t.Fatalf("stop without the source: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, found, err := registry.Find(legions, "DEMO"); err != nil || found {
+		t.Fatalf("registry after stop without the source: found %t, error %v, want the stale entry removed", found, err)
+	}
+	for _, args := range [][]string{{"config", "check"}, {"probe-boot"}} {
+		code, stdout, stderr := legionRun(t, append(args, "--config", path)...)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "role_prompt_files.planner") || !strings.Contains(stderr, "could not be read") {
+			t.Errorf("%v without the source: exit %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
+	}
+}
+
 // `legion stop` prints the loader's refusal as `legion start` does (printRefusal): a URL pasted
 // where a key goes, made-up user name and password in its userinfo, is refused as an unknown key
 // by its line alone, since a name of no key's shape is no typo of a key. A password holding a "'",
@@ -2544,6 +2659,31 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 	}
 }
 
+func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
+	legionState(t)
+	first := `{"pullRequest":1301,"mergeCommit":"a1b2c3d4","openedAt":"2026-10-19T09:00:00Z","role":"tester","looks":1}`
+	second := `{"pullRequest":1302,"mergeCommit":"b2c3d4e5","openedAt":"2026-10-19T12:00:00Z","role":"tester","looks":1}`
+	for _, tc := range []struct{ name, list, want string }{
+		{"current daemon", `,"productionChecks":[` + first + `,` + second + `]`, "open production checks: 2; the oldest, LEGION-208 #1301 at a1b2c3d"},
+		{"legacy daemon", "", "open production checks: 1; the oldest, LEGION-208 #1302 at b2c3d4e"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, `{"daemon":{"project":"LEGION"},"issues":{"LEGION-208":{"key":"LEGION-208","phase":"verifying","status":"testing","check":`+second+tc.list+`}}}`)
+			}))
+			defer server.Close()
+			t.Setenv("LEGION_DAEMON_URL", server.URL)
+			t.Setenv("LEGION_ISSUE", "")
+			var out, errb bytes.Buffer
+			if code := run(t.Context(), []string{"legion", "state"}, &out, &errb); code != 0 || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("legion state = %d, %q, %q; want line starting with %q", code, out.String(), errb.String(), tc.want)
+			}
+		})
+	}
+}
+
 // Plain `legion state` names the oldest head's merge wait by what its record holds:
 //   - a merge state and a read time -> `GitHub said <state>, read <time>`
 //   - a merge state and no read time -> `GitHub said <state>, read time not recorded`
@@ -2657,11 +2797,8 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told which roots wait on a person, how many of them
-// a person answered and the daemon's own published waiting line still names, and each by key with
-// what it waits on: such a root keeps its slot while it waits (record.PhaseKeepsSlot), so `active`
-// alone does not say what it waits for. The state carries no admission block, since the line
-// reads the issues alone and each root here would stand in `active`.
+// Plain state reports person waits independently of the active-slot census. These fixtures omit
+// admission entirely, so a mixed-build caller can still read the issue-level waiting details.
 func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2715,18 +2852,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // it, so what the count leaves out is a root of another Dispatch project, whose line this
 // daemon does not build, and every root at all against a daemon below contract 58, which
 // serves no place. 0 is the true answer for a caller that cannot see the line.
-//
-// The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
-// says what the count is, so the sample is built here from the state the guide describes and read
-// back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// It is read there and never in the guide itself: a test that reads the guide puts the guide in
-// this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
-// is internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample, in the job
-// whose subject is a file's words (INFRA-1413). That the guide also names the words of the wait
-// itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
-// which reads each out of the source that declares it. (INFRA-1100.)
-func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
+func TestAwaitingSummaryCountsOnlyAnsweredRootsInThePublishedLine(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	const (
@@ -2760,89 +2886,33 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 			}
 		})
 	}
-
-	const extract = "awaiting_summary_extract.txt"
-	body, err := os.ReadFile(extract)
-	if err != nil {
-		t.Fatalf("read %s: %v", extract, err)
-	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the guide's
-	// own bytes, indentation included.
-	quoted := string(body)
-	for strings.HasPrefix(quoted, "#") {
-		_, quoted, _ = strings.Cut(quoted, "\n")
-	}
-	quoted = strings.TrimLeft(quoted, "\n")
-	sample := awaitingSummary(map[string]api.Issue{"WIDGETS-9": {WaitingOn: &api.WaitingOnView{Kind: "ask", Ask: "7f3c2a10"}}})
-	if !strings.Contains(quoted, sample) {
-		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for a "+
-			"state with one unanswered root", extract, sample)
-	}
-	// The `P0:` line the sample prints under `admission:` for the same state: three issues hold a
-	// slot under a cap of 4, none of them P0, and no P0 bound stands in legion.yaml or was set
-	// while the daemon runs.
-	p0Line := p0AdmissionLine(api.Admission{Cap: 4, Active: []string{"WIDGETS-11", "WIDGETS-12", "WIDGETS-13"},
-		P0Holders: new(0), P0Bound: &api.P0BoundView{}})
-	if !strings.Contains(quoted, p0Line) {
-		t.Errorf("%s does not carry %q, the line the guide's `legion state` sample prints for three "+
-			"holders of a slot, none of them P0, and no P0 bound", extract, p0Line)
-	}
 }
 
-// The operator's guide prints the waiting-line block as its sample, so the block is built here
-// from the state the guide describes and read back out of waiting_line_block_extract.txt, the
-// copy of the guide's two passages committed beside this package: the header with the count,
-// one member of each part with its key, its place, its part and the daemon's sentence, and the
-// two lines the block takes instead — nothing waiting, and a daemon that served this caller no
-// sentence at all. A reader of the guide meets all four.
-//
-// They are read there and never in the guide itself: a test that reads the guide puts the guide
-// in this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the
-// guide is internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock, in
-// the job whose subject is a file's words (INFRA-1413). That copy is its own file rather than
-// more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
-// keeps these two passages thirty lines apart and one quotation of one contiguous passage
-// cannot hold both; its header says the rest.
-//
-// The sentences are written here rather than read from the render, which is another package's
-// and unexported (projection's waitingLineReason, held to R5's words by that package's own
-// WaitingLineReason test), so a change to either side is read here as the change it is. What
-// this test holds is the shape the command prints around them: a guide that says the block
-// names the key, the place and the part, while the command prints something else, is the defect
-// it exists to catch. (INFRA-2554.)
-func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
+// The CLI preserves the daemon's reason text and prints each entry's key, place and part.
+func TestWaitingLineBlockPrintsEntriesAndMissingReasonStates(t *testing.T) {
 	t.Parallel()
-	const (
-		returned = "Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back," +
-			" and it takes the free slots before the issues at P1 that have not started."
-		starting = "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank," +
-			" and 1 issue at P1 whose work came back stands ahead of all of them."
-	)
 	waiting := []string{"WIDGETS-14", "WIDGETS-15"}
 	issues := map[string]api.Issue{
-		"WIDGETS-14": waitingMember("WIDGETS-14", 1, len(waiting), "returned", returned),
-		"WIDGETS-15": waitingMember("WIDGETS-15", 2, len(waiting), "starting", starting),
+		"WIDGETS-14": waitingMember("WIDGETS-14", 1, 2, "returned", "returned reason"),
+		"WIDGETS-15": waitingMember("WIDGETS-15", 2, 2, "starting", "starting reason"),
 	}
-	const extract = "waiting_line_block_extract.txt"
-	body, err := os.ReadFile(extract)
-	if err != nil {
-		t.Fatalf("read %s: %v", extract, err)
-	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the
-	// guide's own bytes, each passage under the `# <path>` line that names it.
-	quoted := string(body)
-	for strings.HasPrefix(quoted, "#") {
-		_, quoted, _ = strings.Cut(quoted, "\n")
-	}
-	// A member of `waiting` whose issue carries no view at all, which is the body a daemon below
-	// the contract that added the sentence serves: the block says so on one line.
-	noReasons := waitingLineLines(waiting[:1], map[string]api.Issue{})
-	printed := append(waitingLineLines(waiting, issues), append(waitingLineLines(nil, nil), noReasons...)...)
-	for _, line := range printed {
-		if !strings.Contains(quoted, line) {
-			t.Errorf("%s does not carry %q, a line the guide's waiting-line block prints", extract, line)
-		}
+	for _, tc := range []struct {
+		name    string
+		waiting []string
+		issues  map[string]api.Issue
+		want    []string
+	}{
+		{"entries", waiting, issues, []string{"waiting line: 2",
+			"  WIDGETS-14 1 of 2, returned: returned reason",
+			"  WIDGETS-15 2 of 2, starting: starting reason"}},
+		{"none", nil, nil, []string{"waiting line: none"}},
+		{"old caller", waiting[:1], nil, []string{"waiting line: the daemon sent no reasons at this caller's contract"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := waitingLineLines(tc.waiting, tc.issues); !slices.Equal(got, tc.want) {
+				t.Fatalf("waitingLineLines = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3860,8 +3930,8 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 	running := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +
 		`"priority":null,"workers":{},"slot":{"index":0,"admittedAt":"2026-09-23T00:00:00Z"}}`
 	heldChild := `"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"admitted","status":"todo","tree":"LEGION-208","priority":null,"workers":{}}`
-	// The waiting member carries its place in the line as the daemon writes it for a root that has
-	// not started.
+	// The waiting member carries its place in the line as a daemon before the delivery rank wrote
+	// it for a root that has not started: with `rootRank`, and a reason by its own Dispatch rank.
 	queuedRoot := `"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"admitted","status":"todo","tree":"LEGION-211","priority":null,"workers":{},` +
 		`"waitingLine":{"place":1,"length":1,"part":"starting","kind":"queued_root","partPlace":1,"partLength":1,"holdsSlot":false,` +
 		`"rootRank":"00011","ownRank":"00011","rootKey":"LEGION-211","priority":null,"reason":"It has not started. ` +

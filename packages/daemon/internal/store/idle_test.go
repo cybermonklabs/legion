@@ -273,7 +273,7 @@ func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	var view pods.IdleView
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, "legion", issue, st.idleRecordsOf())
+		view, err = readIdleView(ctx, tx, "legion", issue, record.OutOfWorkflowStatuses, st.idleRecordsOf())
 		return err
 	}); err != nil {
 		t.Fatalf("read the idle view of %s: %v", issue, err)
@@ -324,7 +324,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{}, nil
 	})
 	if err != nil || kept {
@@ -339,7 +339,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	}
 
 	var seen pods.IdleView
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
@@ -387,7 +387,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 
 	// A second release never starts behind the first: the decision is asked, sees the mark, and
 	// nothing more is written.
-	again, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	again, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		if !view.Releasing {
 			t.Error("the second decision was handed a view that does not report the release in progress")
 		}
@@ -424,7 +424,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	const theirs = "OTHERPROJECT-9"
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, record.OutOfWorkflowStatuses, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleArchitect, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
@@ -459,7 +459,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
 		Boundary: true}
 
-	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
 	})
 	if err == nil || refused {
@@ -473,7 +473,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		t.Fatalf("outbox rows = %d, want none written by a mark the store refused", rows)
 	}
 
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{teardown}}, nil
 	})
 	if err != nil || !marked {
@@ -493,7 +493,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	// decide for the row itself.
 	decision, err := st.IssueRelease(ctx, "legion",
 		IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last},
-		record.OutOfWorkflow)
+		record.OutOfWorkflowStatuses)
 	if err != nil || !decision.SuspendsNoRole {
 		t.Fatalf("the teardown's decision = %+v, %v; want it to carry the release that suspends no role", decision, err)
 	}
@@ -872,7 +872,7 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 
 	_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 	queue(newsOnly)
-	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 	if err != nil {
 		t.Fatalf("IssueReleaseStop: %v", err)
 	}
@@ -884,7 +884,7 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 		t.Fatal("the view reads nothing waiting, though a start carrying a task is queued for the pod's architect")
 	}
-	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary); err != nil || decision.Act != ReleaseCancel {
+	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseCancel {
 		t.Fatalf("the boundary = %s (%v) with a start carrying a task queued after the mark, want %s", decision.Act, err, ReleaseCancel)
 	}
 }
@@ -994,7 +994,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s with %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1010,30 +1010,34 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 	}
 }
 
-// A hook prompt or a phase-ended message is for the claim record.WorkerClaim gives its role: the
-// claim of the role's phases row while that row runs a step of the plan, else the role's own
-// claim, whose token is the role's own (claim.NewToken), whatever role that claim is on now. Two
-// claims can hold one role - a keyed agent on a step of that role beside the role's own claim from
-// an earlier version of the plan - and a claim takes the role of each step its agent runs. So the
-// row holds the pod, and cancels a release at its boundary, only while the claim it is for is one
-// this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role. A
-// phases row a new generation cleared (its step_task empty, its claim kept) gives no claim, as
-// WorkerClaim reads it.
+// A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
+// token is the role's own (claim.NewToken), whatever role that claim is on now: a writer names the
+// claim wherever it is not that token (record.HookPrompt.Claim, record.PhaseEnded.Claim), and the
+// daemon's executor delivers a row that names none to that token (record.ClaimOrOwn). Two claims
+// can hold one role - a keyed agent on a step of that role beside the role's own claim from an
+// earlier version of the plan - and a claim takes the role of each step its agent runs. So the row
+// holds the pod, and cancels a release at its boundary, only while its role's own claim is one
+// this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role or
+// works its step.
 //
-// The cases are each other's control. A predicate that matched any claim on the row's role, as the
-// predicate before this one did, holds the pod where the claim the row is for failed while another
-// claim of its role is idle (the first, the second and the last case), and holds nothing where the
-// role's own claim is idle on another role's step (the third). The last two turn on the phases row
-// of the role's step: a predicate that read the role's own token alone fails both.
+// The cases are each other's control. The first, the second and the fourth plant the role's own
+// claim failed beside an idle claim of a keyed agent on its role: with no phases row of the role,
+// with the row a new generation cleared naming the keyed agent, and with the role's step the keyed
+// agent's. The third plants the role's own claim idle on a reviewer's step beside the keyed agent's
+// failed claim on the role, and the fifth the role's own claim idle beside the keyed agent's failed
+// claim on the role's step. A predicate that matched any claim on the row's role holds the pod in
+// the first, the second and the fourth, and holds nothing in the third. A predicate that read the
+// claim of the step's worker for a row naming none fails the last two, whose phases row names the
+// keyed agent on the role's step.
 //
 // The review round cap's prompt is for the claim it carries, whatever its role's phases row and its
 // role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt). Its keyed agent is the
 // planner, the worker the prompt was written for on the implementer's step, so its row holds the
 // pod, and cancels a release, exactly while the planner's claim is idle: in the first, the second
-// and the fourth case. The control of that rule is the predicate that read the row's claim from
-// its role, as it reads a hook prompt's: it fails the first two, where no phases row runs the step
-// and the role's own failed claim decides, the second being a new generation that cleared the row
-// the prompt was written under, and the third, where the role's own claim is idle.
+// and the fourth case. A predicate that read the row's claim from its role fails the first two,
+// where no phases row runs the step and the role's own failed claim decides, the second being a
+// new generation that cleared the row the prompt was written under, and the third, where the
+// role's own claim is idle.
 func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1060,9 +1064,9 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 			{name: "the role's own claim is idle on a reviewer's step and the keyed agent's claim on the role failed",
 				ownRole: claim.RoleReviewer, ownState: supervise.StateIdle, keyed: supervise.StateFailed, holds: true},
 			{name: "the role's step is the keyed agent's, whose claim is idle, and the role's own claim failed",
-				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a", holds: true},
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a"},
 			{name: "the role's step is the keyed agent's, whose claim failed, and the role's own claim is idle",
-				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a"},
+				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a", holds: true},
 		} {
 			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
 				st := migratedStore(t)
@@ -1096,7 +1100,7 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1112,88 +1116,74 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	}
 }
 
-// Under the key by step a role can hold a phases row for each step it runs, so the idle view reads
-// each role's row now — the one record.PhaseRowOf picks over the rows — for both readers that weigh
-// a role's phases row: heldMessageForNoClaimThisPodAnswers, whose claim decides whether a kept
-// message holds the pod (view.Waiting, the claim record.WorkerClaim reads off that row), and
-// phasesOf, which carries each role's claim and step (view.Phases). This holds both readers to
-// record.PhaseRowOf over rows of contrasting claims, including a highest-entry row a new generation
-// cleared above an older row that still runs a step.
-func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
+// A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
+// record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
+// works the step of its role when the idle rule reads it. Here the implementer's phases row names
+// the claim of one numbered agent, `…-implementer-2`, on its step, and the row names another's,
+// `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
+// two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
+// while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
+// are each other's control: the first plants the claim the row names failed beside the step's
+// worker idle, and the second the claim it names idle beside the step's worker failed, so a
+// predicate that read the step's worker decides both the other way.
+func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	t.Parallel()
-	own := claim.Token("legion-legion-legion-208-implementer")
-	keyed := claim.Token("legion-legion-legion-208-implementer-2")
-	// live keeps the claims that run in this pod: the keyed agent's. The implementer's own claim
-	// has failed, so a row whose record.WorkerClaim is that token holds no pod.
-	live := map[claim.Token]bool{keyed: true, own: false}
-	// row is one phases row of the implementer, by its step, its claim and its entry.
-	type row struct {
-		stepTask  string
-		stepPlace int
-		claim     claim.Token
-		entry     int64
-	}
-	for _, tc := range []struct {
-		name string
-		rows []row
+	worker := claim.Token("legion-legion-legion-208-implementer-2")
+	named := claim.Token("legion-legion-legion-208-implementer-3")
+	for _, row := range []struct {
+		kind    string
+		payload record.OutboxPayload
 	}{
-		{name: "the highest-entry row's live claim decides over an older row of the failed own claim",
-			rows: []row{
-				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 2},
-				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
-			}},
-		{name: "rows level on one entry: the later step decides",
-			rows: []row{
-				{stepTask: "b", stepPlace: 1, claim: keyed, entry: 2},
-				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
-			}},
-		{name: "a highest-entry row a new generation cleared holds no pod above an older row that runs a step",
-			rows: []row{
-				{stepTask: "", stepPlace: 0, claim: keyed, entry: 2},
-				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 1},
-			}},
+		{"a hook prompt", record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, Claim: named,
+			From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
+		{"a phase-ended message", record.PhaseEnded{Role: claim.RoleImplementer, Claim: named, From: "implementing",
+			To: "awaiting_children", Reason: "the admission pass stopped the implementer's implementing phase"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := migratedStore(t)
-			ctx := context.Background()
-			openRunningTree(t, st)
-			for _, c := range []supervise.Claim{
-				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
-				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
-				{Token: keyed, Role: claim.RoleImplementer, State: supervise.StateIdle},
-			} {
-				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
-				if err := st.PutClaim(ctx, c); err != nil {
+		for _, tc := range []struct {
+			name                string
+			workerState, nState supervise.ClaimState
+			holds               bool
+		}{
+			{name: "the claim it names failed and the step's worker is idle", workerState: supervise.StateIdle, nState: supervise.StateFailed},
+			{name: "the claim it names is idle and the step's worker failed", workerState: supervise.StateFailed, nState: supervise.StateIdle, holds: true},
+		} {
+			t.Run(row.kind+": "+tc.name, func(t *testing.T) {
+				st := migratedStore(t)
+				ctx := context.Background()
+				openRunningTree(t, st)
+				for _, c := range []supervise.Claim{
+					{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+					{Token: worker, Role: claim.RoleImplementer, State: tc.workerState},
+					{Token: named, Role: claim.RoleImplementer, State: tc.nState},
+				} {
+					c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+					if err := st.PutClaim(ctx, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task)
+					values ($1, $2, $3, '', 0, '', 'a')`, rootIssue, string(claim.RoleImplementer), string(worker)); err != nil {
 					t.Fatal(err)
 				}
-			}
-			rows := make([]record.PhaseRow, len(tc.rows))
-			for i, r := range tc.rows {
-				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
-					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
-				if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-					values ($1, 'implementer', $2, '', 0, '', $3, $4, $5)`, rootIssue, string(r.claim), r.stepTask, r.stepPlace, r.entry); err != nil {
-					t.Fatal(err)
-				}
-			}
-			queueWaitingKeptRow(t, st, keptRoleMessageRows[0].payload)
+				queueWaitingKeptRow(t, st, row.payload)
 
-			now := record.PhaseRowOf(rows, claim.RoleImplementer)
-			wc, err := record.WorkerClaim("legion", rootIssue, claim.RoleImplementer, rows)
-			if err != nil {
-				t.Fatal(err)
-			}
-			view := idleViewOf(t, st, rootIssue)
-			// phasesOf takes the row now, so view.Phases carries that row's claim and step.
-			if got := view.Phases[claim.RoleImplementer]; got.Claim != now.Claim || got.StepTask != now.StepTask {
-				t.Fatalf("view.Phases[implementer] = %+v, want {Claim:%q StepTask:%q}, record.PhaseRowOf's row", got, now.Claim, now.StepTask)
-			}
-			// The kept hook prompt holds the pod only while the row now's record.WorkerClaim is a
-			// claim this pod answers, so view.Waiting reads the liveness of that one claim.
-			if view.Waiting != live[wc] {
-				t.Fatalf("view.Waiting = %t, want %t: the hook prompt's row holds the pod while the row now's claim %q is live", view.Waiting, live[wc], wc)
-			}
-		})
+				if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
+					t.Fatalf("the view reads a row waiting for a role of the pod = %t where %s, want %t", view.Waiting, tc.name, tc.holds)
+				}
+				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
+				if err != nil {
+					t.Fatalf("IssueReleaseStop: %v", err)
+				}
+				want := ReleaseActs
+				if tc.holds {
+					want = ReleaseCancel
+				}
+				if decision.Act != want {
+					t.Fatalf("the boundary = %s for %s where %s, want %s", decision.Act, decision.Cause, tc.name, want)
+				}
+			})
+		}
 	}
 }
 
@@ -1202,8 +1192,10 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
 // the row's role idle, the row holds the pod, and cancels a release at its boundary, only while
 // the role's own claim is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: a predicate that read a claim of any project on the issue, as the one
-// before did, holds the pod in the first two, and one that let every such row go fails the third.
+// are each other's control: the first plants the role's own claim failed and the second no claim
+// of its own, each beside ACME's idle claim of the role, and the third the role's own claim idle,
+// so a predicate that read a claim of any project on the issue holds the pod in the first two, and
+// one that let every such row go fails the third.
 // For the review round cap's prompt each case's claim is the one the row carries, the planner's,
 // in the role's own claim's place. ACME's claim of the planner, `legion-acme-legion-208-planner`,
 // is another token than the one the row carries, so no predicate that reads the carried claim
@@ -1248,7 +1240,7 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1375,14 +1367,14 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 		}
 	}
 	boundaryDecides := func(t *testing.T, r release, act ReleaseAct, cause ReleaseCause) {
-		decision, err := r.st.IssueReleaseStop(r.ctx, "legion", rootIssue, r.boundary)
+		decision, err := r.st.IssueReleaseStop(r.ctx, "legion", rootIssue, r.boundary, record.OutOfWorkflowStatuses)
 		if err != nil || decision.Act != act || decision.Cause != cause {
 			t.Fatalf("the boundary = %s for %s, %v; want %s for %s", decision.Act, decision.Cause, err, act, cause)
 		}
 	}
 	teardownDecides := func(t *testing.T, r release, act ReleaseAct, cause ReleaseCause) {
 		decision, err := r.st.IssueRelease(r.ctx, "legion",
-			IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: r.last}, record.OutOfWorkflow)
+			IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: r.last}, record.OutOfWorkflowStatuses)
 		if err != nil || decision.Act != act || decision.Cause != cause {
 			t.Fatalf("the teardown = %s for %s, %v; want %s for %s", decision.Act, decision.Cause, err, act, cause)
 		}
@@ -1458,7 +1450,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 						return err
 					}
 					due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
-					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue)
+					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue, record.OutOfWorkflowStatuses)
 					return err
 				}); err != nil {
 					t.Fatalf("read the outbox: %v", err)
@@ -1476,6 +1468,196 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(true)
+		})
+	}
+}
+
+// A re-admission's real taskless accepting-role resume cannot carry needsSlot, whose shape
+// requires a task. Its permit wait must nevertheless agree across listing, claiming, held-row,
+// idle and backstop readers. Invalidated rows remain drainable by the existing executor fences.
+func TestATasklessAcceptingResumeWaitsOnlyForItsCurrentFirstAdmission(t *testing.T) {
+	t.Parallel()
+	type testCase struct {
+		name                string
+		edit                func(*record.SuperviseRequest)
+		sql                 string
+		wait                bool
+		member              bool
+		status              string
+		rootStatus          string
+		customOutOfWorkflow []string
+		customWait          bool
+	}
+	cases := []testCase{
+		{name: "current unpermitted run", wait: true},
+		{name: "current unpermitted member run", member: true, wait: true},
+		{name: "custom list excludes the member's status", member: true, status: "todo", wait: true,
+			customOutOfWorkflow: []string{"todo"}},
+		{name: "custom list excludes the root's status", member: true, rootStatus: "todo", wait: true,
+			customOutOfWorkflow: []string{"todo"}},
+		{name: "custom list leaves the member's canonical outside status in workflow", member: true, status: "triage",
+			customOutOfWorkflow: []string{"todo"}, customWait: true},
+		{name: "custom list leaves the root's canonical outside status in workflow", member: true, rootStatus: "triage",
+			customOutOfWorkflow: []string{"todo"}, customWait: true},
+		{name: "an old permit is not current permission", sql: `update issues set run_permit_generation = 1,
+			run_permit_granted_at = now(), run_permit_source = 'admission' where key = $1`, wait: true},
+		{name: "an old slot is not current permission", sql: `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, wait: true},
+		{name: "root architect start with no phase", edit: func(r *record.SuperviseRequest) { r.Role, r.Phase = claim.RoleArchitect, "" }},
+		{name: "no current re-admission", sql: `update issues set readmitted_generation = 0 where key = $1`},
+		{name: "stale member generation", edit: func(r *record.SuperviseRequest) { r.Generation = 1 }},
+		{name: "stale tree re-admission", edit: func(r *record.SuperviseRequest) { r.Readmission.Seq = 6 }},
+		{name: "unrelated taskless start", edit: func(r *record.SuperviseRequest) { r.Readmission = nil }},
+		{name: "moved phase", sql: `update issues set phase = 'implementing' where key = $1`},
+		{name: "closed issue", sql: `update issues set status = 'done' where key = $1`},
+		{name: "unreturned tree", sql: `update issues set members_owed = true where key = $1`},
+		// The issue rows still name the current run; only the tree's independent lifetime ended
+		// or was never the workflow's. Each such row stays drainable by the executor's fences.
+		{name: "cleanup-reserved lifecycle", sql: `update tree_lifecycles set cleanup_started = true where tree = $1`},
+		{name: "cleanup-confirmed lifecycle", sql: `update tree_lifecycles set cleanup_started = true,
+			cleanup_confirmed_at = now() where tree = $1`},
+		{name: "operator-owned lifecycle", sql: `update tree_lifecycles set authority = 'operator' where tree = $1`},
+		{name: "absent lifecycle", sql: `delete from tree_lifecycles where tree = $1`},
+	}
+	for _, status := range record.OutOfWorkflowStatuses {
+		cases = append(cases,
+			testCase{name: "member outside workflow at " + status, member: true, status: status},
+			testCase{name: "root outside workflow at " + status, member: true, rootStatus: status})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			openRunningTree(t, st)
+			if _, err := st.Pool().Exec(ctx, `update issues set phase = 'accepting', status = 'needs_review',
+				generation = 2, tree_generation = 2, readmitted_generation = 2, readmitted_seq = 7,
+				members_owed = false where key = $1`, rootIssue); err != nil {
+				t.Fatal(err)
+			}
+			issue := rootIssue
+			if tc.member {
+				issue = childIssue
+				if _, err := st.Pool().Exec(ctx, `insert into issues
+					(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, $2, 'LEGION', 'member', 'accepting', 2, 'needs_review', 'B', 1)`,
+					issue, rootIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status != "" {
+				if _, err := st.Pool().Exec(ctx, `update issues set status = $2 where key = $1`, issue, tc.status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.rootStatus != "" {
+				if _, err := st.Pool().Exec(ctx, `update issues set status = $2 where key = $1`, rootIssue, tc.rootStatus); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
+				Generation: 2, Phase: phase.Accepting, Readmission: &record.Readmission{Issue: rootIssue, Seq: 7}}
+			if tc.edit != nil {
+				tc.edit(&request)
+			}
+			row, err := record.NewOutboxRow(issue, request, time.Now())
+			if err != nil {
+				t.Fatalf("the existing taskless resume shape was refused: %v", err)
+			}
+			if tc.sql != "" {
+				if _, err := st.Pool().Exec(ctx, tc.sql, rootIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			records := record.NewStore()
+			pods, err := st.PodRecordsOf("LEGION")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = records.EnqueueID(ctx, tx, row)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wait bool) {
+				t.Helper()
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					due, err := records.DueRows(ctx, tx, "LEGION", issue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+					if err != nil {
+						return err
+					}
+					held, err := records.HeldRows(ctx, tx, "LEGION", issue, time.Now().Add(time.Minute))
+					if err != nil {
+						return err
+					}
+					waits, err := pods.WaitsForItsSlot(ctx, tx, issue, record.OutOfWorkflowStatuses)
+					if err != nil {
+						return err
+					}
+					owed, err := records.OwedStarts(ctx, tx, "LEGION")
+					if err != nil {
+						return err
+					}
+					isDue := slices.ContainsFunc(due, func(row record.OutboxRow) bool { return row.ID == id })
+					isHeld := slices.ContainsFunc(held, func(row record.HeldRow) bool { return row.ID == id })
+					isOwed := slices.ContainsFunc(owed, func(row record.OwedStart) bool { return row.ID == id && row.FirstAdmission })
+					if isDue == wait || isHeld || waits != wait || isOwed != wait {
+						t.Fatalf("due %t, held behind a running row %t, backstop wait %t, owed %t; want admission wait %t and no running-row hold", isDue, isHeld, waits, isOwed, wait)
+					}
+					if wait {
+						if _, taken, err := records.ClaimRow(ctx, tx, id, time.Now().Add(time.Minute), time.Minute); err != nil || taken {
+							t.Fatalf("claim before first admission = %t, %v, want no lease", taken, err)
+						}
+						var attempts int
+						var lease string
+						if err := tx.QueryRow(ctx, `select attempts, lease_token from outbox where id = $1`, id).Scan(&attempts, &lease); err != nil {
+							return err
+						}
+						if attempts != 0 || lease != "" {
+							t.Fatalf("unadmitted resume spent attempts %d or lease %q", attempts, lease)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if view := idleViewOf(t, st, issue); view.Waiting == wait {
+					t.Fatalf("idle waiting = %t, want %t", view.Waiting, !wait)
+				}
+			}
+			if tc.customOutOfWorkflow != nil {
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					waits, err := pods.WaitsForItsSlot(ctx, tx, issue, tc.customOutOfWorkflow)
+					if err != nil {
+						return err
+					}
+					view, err := readIdleView(ctx, tx, "legion", issue, tc.customOutOfWorkflow, st.idleRecordsOf())
+					if err != nil {
+						return err
+					}
+					if waits != tc.customWait || view.Waiting == tc.customWait {
+						t.Fatalf("with custom outside statuses %v: backstop wait %t, idle waiting %t; want admission wait %t",
+							tc.customOutOfWorkflow, waits, view.Waiting, tc.customWait)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(tc.wait)
+			if !tc.wait {
+				return
+			}
+			// This is the same atomic grant admission makes. It must release the original
+			// resumes, not replace them or infer a grant from their phase or an old row.
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: issue, Index: 0, AdmittedAt: time.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
 		})
 	}
 }
@@ -1530,7 +1712,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			}
 			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 			queueRecord()
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil || decision.Act != ReleaseActs {
 				t.Fatalf("the boundary with step records queued below and above the release's rows = %s for %s, %v; want %s",
 					decision.Act, decision.Cause, err, ReleaseActs)
@@ -1544,7 +1726,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 				t.Fatal("control: the idle view reads nothing waiting, though a start of the pod's tester is queued")
 			}
-			decision, err = st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err = st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil || decision.Act != ReleaseCancel || decision.Cause != ReleaseCauseOvertaken {
 				t.Fatalf("control: the boundary with a start of the tester queued = %s for %s, %v; want %s for %s",
 					decision.Act, decision.Cause, err, ReleaseCancel, ReleaseCauseOvertaken)
@@ -1567,4 +1749,133 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 	}
 	return waiting
+}
+
+// StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
+// so the outbox's start retires it where it no longer does (internal/daemon's
+// retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
+// it, and a member of a tree that lingers, do not. An open production check keeps its issue
+// standing, so a look's unstarted tester claim is not retired by another start. A retro after the
+// close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
+// retro's own start, not a workflow start, runs after the close.
+func TestStandsForUnstartedClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
+		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', null, 1),
+		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', null, 1),
+		('LEGION-300', 'LEGION-300', 'LEGION', 'a root lingering after its close', 'done', 1, 'done', 'C', now() + interval '1 hour', 1),
+		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'D', null, 1),
+		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', null, 1),
+		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', null, 1)`); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+		values ('LEGION-304', 'LEGION', 'LEGION-304', 'acme/widgets', 304, 'abc', now(), now() + interval '336 hours')`); err != nil {
+		t.Fatalf("seed the open production check: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-305-implementer', null, '', '')`); err != nil {
+		t.Fatalf("seed the open retro: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		issue  string
+		stands bool
+	}{
+		{name: "an issue in the workflow stands", issue: "LEGION-301", stands: true},
+		{name: "an issue that left the workflow does not stand", issue: "LEGION-302", stands: false},
+		{name: "a member of a lingering tree does not stand", issue: "LEGION-303", stands: false},
+		{name: "a closed issue whose production check is open stands", issue: "LEGION-304", stands: true},
+		{name: "a closed issue whose retro after its close is open does not stand", issue: "LEGION-305", stands: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stands bool
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var e error
+				stands, e = StandsForUnstartedClaim(ctx, tx, tc.issue, record.OutOfWorkflow)
+				return e
+			}); err != nil {
+				t.Fatalf("read whether %s stands: %v", tc.issue, err)
+			}
+			if stands != tc.stands {
+				t.Fatalf("StandsForUnstartedClaim(%s) = %t, want %t", tc.issue, stands, tc.stands)
+			}
+		})
+	}
+}
+
+// Under the key by step a role can hold a phases row for each step it runs, so the idle view's
+// phasesOf reads each role's row now — the one record.PhaseRowOf picks over those rows — into
+// view.Phases, with its claim and its step. The cases contrast rows that phasesOf must pick the row
+// now over, including a highest-entry row a new generation cleared above an older row that still
+// runs a step.
+func TestTheIdleViewReadsAnImplementersRowNowIntoPhases(t *testing.T) {
+	t.Parallel()
+	own := rootToken(claim.RoleImplementer)
+	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
+	// row is one phases row of the implementer, by its step, its claim and its entry.
+	type row struct {
+		stepTask  string
+		stepPlace int
+		claim     claim.Token
+		entry     int64
+	}
+	for _, tc := range []struct {
+		name string
+		rows []row
+	}{
+		{name: "the highest-entry row's claim decides over an older row of the own claim",
+			rows: []row{
+				{stepTask: "a", stepPlace: 1, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
+			}},
+		{name: "rows level on one entry: the later step decides",
+			rows: []row{
+				{stepTask: "b", stepPlace: 1, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
+			}},
+		{name: "a highest-entry row a new generation cleared stands above an older row that runs a step",
+			rows: []row{
+				{stepTask: "", stepPlace: 0, claim: numbered, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: numbered, entry: 1},
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			for _, c := range []supervise.Claim{
+				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
+				{Token: numbered, Role: claim.RoleImplementer, State: supervise.StateIdle},
+			} {
+				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := make([]record.PhaseRow, len(tc.rows))
+			for i, r := range tc.rows {
+				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
+					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutPhase(ctx, tx, rows[i])
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			now := record.PhaseRowOf(rows, claim.RoleImplementer)
+			view := idleViewOf(t, st, rootIssue)
+			// phasesOf takes the row now, so view.Phases carries that row's claim and step.
+			if got := view.Phases[claim.RoleImplementer]; got.Claim != now.Claim || got.StepTask != now.StepTask {
+				t.Fatalf("view.Phases[implementer] = %+v, want {Claim:%q StepTask:%q}, record.PhaseRowOf's row", got, now.Claim, now.StepTask)
+			}
+		})
+	}
 }

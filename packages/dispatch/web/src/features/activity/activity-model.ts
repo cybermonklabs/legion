@@ -107,6 +107,12 @@ function describe(
         : "updated the issue";
     case "issue.closed":
       return "closed the issue";
+    case "issue.force_start_requested":
+      return "requested Force start";
+    case "issue.force_start_decided":
+      return event.payload.state === "started"
+        ? "reported the Force start run as started"
+        : `reported Force start refused: ${event.payload.message}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"
@@ -214,6 +220,21 @@ function describe(
           ? "made an ask lose its quote: “"
           : "re-anchored an ask after an edit: “",
         askQuestionProse(event),
+        "”",
+      ];
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+      // The question as the agent wrote it, which the rewrite keeps as its original.
+      return [
+        event.type === "ask.rewriting"
+          ? "asked Dispatch to rewrite the question “"
+          : "could not rewrite the question “",
+        eventProse(
+          event,
+          "payload.rewrite.original.body",
+          event.payload.rewrite.original.body,
+          textSourceOf("ask", event.payload.id, event.issue_key)
+        ),
         "”",
       ];
     case "ask.edited":

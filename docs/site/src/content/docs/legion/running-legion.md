@@ -494,11 +494,9 @@ Dispatch read them, delete the files, then install every App from
   capacity against those limits (three pods per 8-vCPU floor node, so about 96 on the 32 floor
   nodes of `limits.cpu: 256`, or three on each of `limits.memory` / 64 GiB floor nodes when that is
   smaller) once the probe pod and,
-  under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
-  the daemon has started rather than the pods. An issue can keep its pod with no slot through
-  `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
-  to wait on another issue
+  under `controller: daemon`, the controller's pod are counted.
+  `admission_cap` limits new runs and counts each permitted run with runnable work once, rather than counting pods.
+  An issue can keep its pod without a slot in `verifying`, or while it waits on another issue, an open child or a person
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
@@ -545,15 +543,16 @@ prefix in an unprivileged container, unpacking
 one by hand works for some tools and not others, and what rules out a client a role unpacks onto
 its own `PATH` is the withheld `operator-setup` capability, not the unpacking itself.
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`). A digest
-is published in the summary of each run that builds the worker image and in the body of each `legion-v<version>`
+is published in the summary of each run that pushes the worker image and in the body of each `legion-v<version>`
 GitHub release; for a `sha-` or release-version worker-image tag,
 `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest. Worker-image
-tags are `sha-<the commit's first 12 hex digits>` for every build and `<legion version>` for a
+tags are `sha-<the commit's first 12 hex digits>` for every build that pushes and `<legion version>` for a
 release. The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
 earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a
-worker-image digest. A tag does not say which build published it, and a pull request's build publishes
-a `sha-` tag too. Every build except a pull request's, and a release build on `main` that links a
-plugin version which did not reach npm, carries a GitHub artifact attestation, and
+worker-image digest. A merge group's build probes the image and pushes nothing. A tag does not say
+which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
+that pushes, except a release build on `main` that links a plugin version which did not reach npm,
+carries a GitHub artifact attestation, and
 `docs/kubernetes.md` in the repository ("Pin by digest, never by tag") gives the `gh attestation
 verify` command that accepts an image only when `main` built it from the commit its tag names.
 
@@ -897,6 +896,25 @@ What each part is for:
   launch with no restart; a role already running keeps what it launched with. An edit that leaves
   the file missing, unreadable or blank stops no launch: launches carry the text last read, and
   the daemon logs a warning naming the file.
+- **`plan_guidance`** (optional) names a Markdown file of your guidance for the plans that owners
+  write: which steps a task takes, which agent takes each, what a review and a test must be. It is
+  appended to the system prompt of each owner (each architect) alone, after its addressing and
+  before `instructions`; no other agent reads it. Legion requires none of it and refuses no plan
+  that does not follow it. The daemon reads the file at boot and refuses to start, as
+  `legion config check` refuses, when it is missing, unreadable or holds only blank lines
+  (`plan guidance file <path> is empty`), and, naming `plan_guidance`, when the path is not a
+  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB. Where the path
+  is written with a character other than lower-case letters, digits, `.`, `_`, `-` and `/`, or
+  holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16
+  letters and digits, read in any case, no refusal prints it: each refusal names `plan_guidance`
+  alone (`plan_guidance names a file that is empty`).
+  It writes its copy to `<state_dir>/plan-guidance.md` under the line
+  `# Plan guidance of this deployment (<project>)`. It reads the file again before every launch,
+  as it reads `instructions`, so a changed file reaches each owner at its next launch with no
+  restart; a running owner keeps the prompt it started with, and no pod is replaced. An edit that
+  makes the file unusable (missing, unreadable, blank, no regular file, or over 64 KiB) stops no
+  launch: owners launch with the text last read, and the daemon logs a warning naming the file.
+  `legion state --json` answers the path at `settings.plan_guidance`. It must hold no secret.
 - **`hooks`** (optional) is the list of prompts the daemon puts in front of the workers of an
   issue whose work keeps going back. Each entry carries `name`, its own and named once in the
   file; `on`, the event, and `work_back`, a move to an earlier phase, is the one event the daemon
@@ -1068,7 +1086,12 @@ What each part is for:
   so a deployment that wants fewer notices raises the number, to 596 at most),
   `review_round_cap` (3),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
-  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
+  (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
+  bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
+  more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
+  workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
+  or a person re-admits its issue, a move of it or its root back to `todo`
+  ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
@@ -1081,14 +1104,34 @@ What each part is for:
   ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
   interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
   the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
-  that has an Envoy message waiting, which Envoy keeps for one hour, and the relaunch of a role
-  whose own process died; the second holds every other paced wake. At each turn the pacing lets
-  out the head of the first queue, except that while both hold wakes the turn after three
+  that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
+  own process died, and the merger's start after an architect signs off an issue; the second holds
+  every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
+  settlement) among them. The sign-off is recorded on the acceptance's step, and the task's first
+  move into `merging` in that run takes it, so only that move's start of the merger is marked. The
+  daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
+  or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
+  the start or the claim retires, so a restart and a pause keep the merger in the first queue; the
+  start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
+  that start's work. A sign-off an earlier release made counts only where the store's records
+  prove it outstanding; where they prove neither that nor its use, the merger's start gets no
+  sign-off priority, though a waiting message or a charged death still puts it first, and the log
+  names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
+  logs how many such sign-offs stand, zero included. At each turn the pacing
+  lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. The daemon's line
-  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`) and the
-  turns it waited (`turnsWaited`), and is a warning with `lateForMessage` for a message wake let
-  out more than 45 minutes after the message that marked it. The arithmetic behind the defaults: 8
+  out in one turn, so the queues change the order of a wave and never its rate. A launch that
+  begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
+  queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
+  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
+  turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
+  later than that its work started (`laterThanDue`, read as the work starts rather than at the
+  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
+  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a wake of the first
+  queue also names its `reason` (`sign-off`, `message` or `death`). A `catch-up` names the same
+  fields, its work starting when the outbox publishes it. The line is a warning with
+  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
+  it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
@@ -1346,6 +1389,11 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   identity for one of its own session, and a launch into a pod that carries that identity carries
   no Dispatch token
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
+  may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
+  its own, each role trades its pod's identity for one of its own session, and no launch carries an
+  Envoy token
+  ([The daemon's own Envoy credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 - **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
   with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
   `session_store: postgres`, the key `session_dsn_secret` names, with the session database's
@@ -1400,6 +1448,18 @@ Set every variable your route depends on in `pod.env`, which outranks a reposito
 To change the model of one of Oh My Pi's model roles later, edit its line under `modelRoles` in your
 `overlay.yml` and run `apply.sh` again.
 Pods started after that use it; a running pod keeps its files until it is relaunched.
+Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on
+`modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of
+`overlay.yml` moves one Legion role alone. To give one Legion role a model of its own (the reviewer
+on another model family than the implementer, say), name under that role in `role_config_files` an
+overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
+operator's overlays, so its `default` outranks theirs for that role alone. Under Kubernetes the file
+must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays
+are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles
+keep running in it on the overlays it holds, and the role stays on its old model until the pod's
+idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for
+it, at the restart where the controller runs and otherwise at its next launch (the
+`role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
 A role whose settings name no model runs on the `default` line.
 A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
 `default` line.
@@ -1720,14 +1780,13 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   ```text
   legion WIDGETS on http://192.0.2.10:13370 — schema 12, boot 7 started 2026-10-03T09:12:40Z (first boot 2026-09-20T15:02:11Z)
-  admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
-  slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
-  P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
-  waiting line: 2
-    WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.
-    WIDGETS-15 2 of 2, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank, and 1 issue at P1 whose work came back stands ahead of all of them.
+  admission: 4 issues hold a slot, cap 4, 1 waiting; 2 live trees; 9 issues
+  slots: 4 of 4 in use (0 P0): 2 working (oldest 2026-10-03T09:58Z), 0 stopped, 0 person, 0 issue, 2 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 0 wait only for a slot, 0 in all. 2 holders rank below WIDGETS-15, which waits for a slot.
+  rank: priority first, read 2026-10-03T10:00:00Z
+  waiting line: 1
+    WIDGETS-15 1 of 1, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.
   blocked on Dispatch links: none
-  admission.held: none
+  admission.held: 1 issue — root_awaiting_person 1
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
@@ -1757,15 +1816,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   A tree of four issues holding a slot holds four of them, and `live trees` counts the trees that
   run whether or not any issue of theirs holds a slot.
-  The regular cap counts only holders that are not P0: a P0 issue needs no free regular slot and
-  starts outside the regular cap while below any P0 bound (the `P0:` line shows P0 holders and
-  the P0 bound).
+  The cap counts every holder alike, whatever its priority: no priority level starts an issue outside it.
+  The cap stops only new runs: a run the daemon started keeps its permission until it ends, leaves the workflow or starts a new generation, and takes its slot back in the pass its wait ends, even above the cap.
 
   The `slots` line under it says what each slot in use is spent on.
-  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is.
-  A P0 issue holds its slot outside the cap, so the slots in use can be more than the cap: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
+  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is: a count for the reader, since the cap counts a P0 holder as it counts any other.
+  The slots in use can be more than the cap, because a run that continues takes its slot back whatever the count: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
   A holder is P0 where Dispatch resolves its priority to P0, its own or the one it takes from the nearest issue above it that has one, and, with a Dispatch release that resolves none, where its own priority is P0.
-  That is the count of `admission.p0Holders` and of the `P0:` line, so the three numbers agree.
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
   A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while a claim it started is not yet ready, and while a released pod is coming back for one of its roles that has not taken its first turn; a start of a claim that nothing will wake is not.
@@ -1787,10 +1844,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   It also counts each started parent in `awaiting_children` that holds no slot, from the moment its wait on its children began.
   `wait only for a slot` counts no such parent, since its next start waits on its open children.
 
-  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
-  It counts holders below that issue by priority, then tree root rank, then issue rank.
-  An issue uses its own priority or its tree root's, with no priority after P3.
-  It reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
+  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else, as Dispatch's current delivery rank decision names it.
+  A holder counts when that decision says that this issue ranks above the holder.
+  A holder with no order against that issue does not count.
+  It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while no current decision orders the line, and `--json` then carries no `belowFirstWaiting`.
+  Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
+  When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
@@ -1799,31 +1858,29 @@ Closing the terminal leaves the project without one, and the daemon logs
   [The five signals](/legion/legion/admission-signals/#the-five-signals) says what each signal is and how the daemon computes it: [`idle`](/legion/legion/admission-signals/#idle), [`queue`](/legion/legion/admission-signals/#queue), [`provider` `headroom`](/legion/legion/admission-signals/#provider-headroom), [`kills`](/legion/legion/admission-signals/#kills) and [`approvals`](/legion/legion/admission-signals/#approvals).
   [The limits](/legion/legion/admission-signals/#the-limits) gives the range of each limit, and [What the rule does](/legion/legion/admission-signals/#what-the-rule-does) says which starts admission by signals holds while it is on.
 
-  The `waiting line` block under it names the issues of `admission.waiting`, in the order the
-  daemon promotes them.
-  It orders them by the priority Dispatch resolves first: P0, P1, P2, P3, and then issues with no
-  priority.
-  With an older Dispatch release that sends no `resolved_priority`, the order falls back to the
-  issue's own priority or its Legion root's for the line alone, and that fallback never makes an
-  issue P0.
-  Within one priority, issues whose work came back stand first, oldest first by the moment it came
-  back.
-  Issues that have not started follow, ordered by the Dispatch rank of each issue's tree root and
-  then its own.
-  A priority change in Dispatch moves the issue at the next admission pass, and priority takes no
-  slot back from work that runs. The order is strict and nothing ages: while a higher priority
-  has an issue that can take a slot, no issue of a lower one, and none with no priority, reaches
-  a free slot, however long it has waited; an entry that waits on another issue is passed over,
-  as Waiting says. Each line gives the issue's key, its place in the line, the part
-  it stands in (`returned` or `starting`) and the daemon's own sentence for that place: what put
-  the issue in the line and when, the priority it waits at and where that priority came from,
-  where it stands among the issues of its own priority and part, and whether
-  it waits for a free slot or already holds its admission slot and resumes whatever the cap
-  says. The block names ten issues at most and then `and <N> more`, because a busy deployment
+  The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
+  If the daemon cannot use the decision, that line gives the reason instead.
+  The `waiting line` block lists `admission.waiting`.
+  Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
+  Within each band, returned work stands before new starts, oldest first.
+  Dispatch orders new starts within the band.
+  The daemon passes over an issue that still waits on another issue.
+  The daemon starts no new run without a current decision, including when Dispatch has no delivery-rank route.
+  Permitted continuations resume without that decision.
+  Each missing-route read logs `delivery rank fallback` with the project.
+  The legacy order is display-only and grants no new admission.
+  Each line gives the issue's key, place in the list, part and reason.
+  The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
   `waiting line: none` while nothing waits, and
   `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served
   this caller no sentence at all, which is what a daemon older than the sentence serves.
+
+  Before deploying a release that changes the delivery rank setting, run `legion rank-readers --since <deploy-time>`.
+  Give the deploy time of the reader release in RFC 3339 format.
+  Use a Dispatch bearer that can list all configured projects.
+  The command reads `dispatch_url` and `dispatch_token_file` from `--config` unless you supply `--dispatch-url` and `--dispatch-token-file`.
+  Continue only if the command prints `CLEAR`.
 
   **The experiment lines.** There is one per experiment the project declares, counting the issues
   drawn each arm of that experiment under each mode it was drawn in:
@@ -1875,20 +1932,18 @@ Closing the terminal leaves the project without one, and the daemon logs
   runs, the issue's **Steps** tab shows that line, and `dispatch plans --project <KEY>` ends the
   issue's line with `variant <experiment>/<variant>`.
 
-  The `roots waiting on a person` line counts the roots in phase `awaiting_person`, each holding
-  the slot it took when the daemon started it, how many of them a person
-  answered and the published line still names — each standing within its priority,
-  among the issues whose work came back, oldest first, until the pass that resumes it — and each by key
-  with what it waits on (`none` when no root waits). A daemon older than contract 58 serves no
-  `waitingLine`, so that count reads 0 against one, which is the true answer for a caller that
-  cannot see the line, and a root of another Dispatch project, whose line this daemon does not
-  publish, is counted by nobody. An
-  unanswered one is in `admission.active` and in no line; an answered one is in both lists until
-  the pass that reads the answer resumes it, so this line is where the wait itself is named.
-  While an answered root stands in the line, nothing is sent to its architect about the wait:
-  the `waitingLine` of the root's own issue, with the daemon's sentence in it, is the whole of
-  what is recorded, and the daemon resumes
-  the architect itself on the pass that reads the answer, taking no further slot for it.
+  The `roots waiting on a person` line counts roots in phase `awaiting_person` and names what each waits on.
+  It also counts answered waits that the published line still names.
+  A current daemon releases each waiting root's admission row and keeps its run permission.
+  The wait reserves no capacity, so the root is not in `admission.active` merely because it waits on a person.
+  The pass that reads the answer restores the permitted root's row and queues its architect's resume.
+  No free slot, signal reading or rank decision is needed for that return.
+
+  The issue's `waitingOn` and any `waitingLine` reading describe the recorded wait.
+  The daemon sends no separate capacity-wait task to the architect.
+  A daemon older than contract 58 serves no `waitingLine`, so the count derived from that line reads 0.
+  Roots of another Dispatch project are not counted by this daemon.
+  The line prints `none` when no root waits.
 
   The `open production checks` line counts the production checks still open and names the
   oldest: its pull request, merge commit, the role working it, which look it
@@ -1938,21 +1993,28 @@ Closing the terminal leaves the project without one, and the daemon logs
   `none` ([The project's repositories](#the-projects-repositories)).
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake
-  (`worker_wakes_per_minute`, above): how many wait, and each by claim token with the kind of wake
-  it is — `launch`, a role process about to start; `plugin-refresh`, the relaunch of a session
-  whose plugin speaks an earlier daemon contract, which the daemon replaces at that one wake and
-  asks nothing of first; `catch-up`, the notice a start writes to an
-  architect that is already running — and the pacing's estimate, at the read, of the moment it
-  lets that wake out, by its place in the queues (`wakes waiting: 2 —
+  (`worker_wakes_per_minute`, above): how many wait, and
+  each by claim token with the kind of wake it is — `launch`, a role process about to start;
+  `plugin-refresh`, the relaunch of a session whose plugin speaks an earlier daemon contract, which
+  the daemon replaces at that one wake and asks nothing of first; `catch-up`, the notice a start
+  writes to an architect that is already running — and the
+  pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
+  (`wakes waiting: 2 —
   legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
   holds a place and no moment of its own. A change to the queues or to the pace can move that
   moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later.
-  Nothing waits outside a restart, a re-admission or a stale-plugin wave, which is why an
+  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
-  It is what says whether a wave is still going out, and the latest `due` on it is the pacing's
-  estimate of when the last of that wave goes.
+  It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
+  the pacing's estimate of when the last of that wave goes.
+  A launch the daemon holds out of the pacing because its claim's launches failed
+  `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
+  turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
+  moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
+  retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
+  issue, launches the claim sooner.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -1991,7 +2053,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
   says what each reason means and what to do.
 
-  `--json` prints everything the daemon records: `admission` (`cap`, `p0Holders` how many slot holders are P0 and outside `cap`, `p0Bound` the P0 bound in force with configured and live values, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, `blocked`, and `signals` and `signalChanges`, admission by signals and its record of changes, which [Admission by signals](/legion/legion/admission-signals/#read-the-signals) describes), each
+  `--json` prints everything the daemon records: `admission` (`cap`, `active` the slot holders, `waiting` the judged line, `trees` the live roots, `blocked`, `rank`, and `signals` and `signalChanges`, described in [Admission by signals](/legion/legion/admission-signals/#read-the-signals)), each
   issue under `issues` with its `phase`, `status`, `tree` (the root of its tree), on a root
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
@@ -2021,24 +2083,24 @@ Closing the terminal leaves the project without one, and the daemon logs
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
   issue that gave its slot back to wait on another issue,
-  [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)); `priority`, the
-  priority that placed the issue in the line (the priority Dispatch resolves for it, 0 for P0 to
-  3 for P3, or null for an issue that waits after P3; with an older Dispatch release that sends
-  no `resolved_priority`, its own priority or its Legion root's for line order alone); `partPlace` and
-  `partLength`, its place among the issues of its own priority and part and how many they are; `holdsSlot`,
-  true for an issue that already holds its admission slot and so takes no free one; `since`,
-  the moment a `returned` issue's work came back; `rootRank`, `ownRank` and `rootKey`, the two
-  Dispatch ranks that placed a `starting` issue and the key of its tree root; and `reason`, the
-  sentence the block above prints. Beside them, on every issue that is not working now,
+  [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+  `priority` gives the band under priority first: 0 for P0 through 3 for P3, or null for none.
+  Under board rank alone there is one band, and `priority` is absent.
+  `partPlace` and `partLength` count within the same band and part.
+  `holdsSlot` is true when the issue already holds an admission slot.
+  Returned work carries `since`, when it came back.
+  A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.
+  `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
   `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
   in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head its last pull request merged; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
   holds in the workflow that stands in none of the three lists — and a `reason` sentence; an
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
   head its last pull request merged: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose
-  worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
-  answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run.
+  An unanswered person or design wait remains in `admission.trees` and `admission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+  An issue at work whose worker runs, one `held`, or one outside the workflow carries no `why`.
+  A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its
   `place` and its `length` alone, and no `partPlace`. Then, for a closed
   issue whose
@@ -2052,7 +2114,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
   `role`, `kind` and `dueAt`, the pacing's estimate, at the read, of the moment it lets the wake
   out, which a later read can name earlier or later; an array, never null, and empty at every
-  moment outside a wave),
+  moment outside a wave; a launch held out of the pacing for its claim's failed launches is not
+  in it, and its claim's `wake` names it as `launch-held`, with `dueAt` the moment that hold
+  ends),
   `repositories` (`live`, one entry for each repository the project's live records name, sorted:
   its `repo`, as the records keep it; `servedAs`, the other name of its `repository_renames` pair
   where the daemon calls GitHub under that one; `apps` — `{"implement": bool, "review": bool}`,
@@ -2097,6 +2161,33 @@ Closing the terminal leaves the project without one, and the daemon logs
   kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
+
+### Read a wait on a delivery issue
+
+From a worker's shell, run `legion tree-waits` with the root issue, the issue that carries the next usable result, and the Dispatch comment that records that result.
+The comment must belong to the root or the delivery issue.
+The command reads up to 12 issue records per membership check, including the starting issue, to bound the number of requests.
+If it reaches that limit before finding the root, it reports `unknown` and explains why.
+
+```sh
+legion tree-waits WIDGETS-12 WIDGETS-13 \
+  dispatch://WIDGETS-13/comment/ace2045a-ae93-4318-ae9a-e76a567631a1
+```
+
+The command prints JSON with source links and read times.
+It uses the worker's existing Dispatch and GitHub clients and writes nothing to either service.
+It reports open direct prerequisites recorded on the selected delivery issue.
+Pass `--pr https://github.com/OWNER/REPO/pull/NUMBER` to check an unfinished delivery issue's pull request.
+The command reads GitHub only if it verifies the delivery and comment, reads all direct prerequisites, and finds none open.
+It checks for a merge conflict and for a pending check that a ruleset on the base branch requires from a named GitHub App.
+It does not read classic branch protection.
+Select the pull request that delivers the result, not a newer pull request for the same issue.
+Use a pull request on the issue's Legion branch in its resolved repository, or one listed in the issue's external links.
+If the branch names another issue, the command reports `unknown`.
+Without `--pr`, the command does not read GitHub.
+Use `--compare <issue>` to check recorded direct links to another issue in the same tree.
+`unknown` means the sources did not establish a wait, not that the issue is clear.
+The command does not infer indirect waits or verify production delivery.
 
 ## Take a tree out
 

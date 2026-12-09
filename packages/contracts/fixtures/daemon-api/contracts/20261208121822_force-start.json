@@ -1,0 +1,51 @@
+{
+  "answers": [
+    {
+      "answer": "force-start",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "code",
+        "generation",
+        "issue",
+        "message",
+        "request_id",
+        "state"
+      ],
+      "addValues": {
+        "state": [
+          "refused",
+          "started"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/issues/{key}/force-start",
+      "change": "add",
+      "addFieldPaths": [
+        "request_id"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "force-start",
+      "routes": [
+        "POST /legion/v1/issues/{key}/force-start"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "force-start",
+      "keyPath": "state",
+      "values": [
+        "started",
+        "refused"
+      ]
+    }
+  ]
+}

@@ -16,8 +16,7 @@ import (
 // in implementing whose implementer is idle with no pending task, holding its slot while its
 // children run and one more child is open, stops its phase and waits on its children in
 // awaiting_children with no slot. A root in awaiting_person, on an ask or on its design gate,
-// holding its slot while it waits on a person, is `person`, from the moment its wait began. The
-// children run in their implementers' turns, `working`.
+// also releases its row. The two children remain working under their own rows.
 //
 // The shapes: ACME-1, a root in implementing, holds its slot since 329 hours before the tick; its
 // implementer's claim is idle with no task, its newest turn lasting seven seconds and ending two
@@ -27,14 +26,12 @@ import (
 // before, and ACME-6, a root in awaiting_person on its design gate's version 1 since two hours
 // before, hold slots and have no claim in a turn.
 //
-// An open Dispatch child stops the phase under way: ACME-4, open, holds
-// ACME-1's next start, so the tick's pass moves ACME-1 into awaiting_children (admit's
-// childrenWaits) and the release frees its slot, awaiting_children keeping none: 4 of 5 in use,
-// ACME-2 and ACME-3 working and ACME-5 and ACME-6 person. ACME-1 holds no slot and stands in no
-// line, and it is started work without a slot in all (reading (b): a started issue before its
-// review that holds no slot, its wait on its children included) from the tick, the moment it
-// entered the wait (record.ChildrenWait.Since), and no wait only for a slot.
+// The tick moves the parent into awaiting_children and releases all three waiting roots'
+// rows. Only ACME-2 and ACME-3 remain counted: 2 of 5 in use, both working. ACME-1 is started
+// work without a slot from the tick, when it entered its child wait. The person waits stand
+// outside the returned line until answered. The changed holders invalidate the stored rank.
 func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T) {
+	t.Parallel()
 	lastTurnEnd := fixedNow.Add(-2 * time.Hour)
 	turnStarts := map[string]time.Time{"ACME-2": fixedNow.Add(-40 * time.Minute), "ACME-3": fixedNow.Add(-25 * time.Minute)}
 	askSince, gateSince := fixedNow.Add(-6*time.Hour), fixedNow.Add(-2*time.Hour)
@@ -83,9 +80,9 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 			t.Fatalf("the tick notice carries no slots reading: %s", payload)
 		}
 		oldestTurn := turnStarts["ACME-2"]
-		working, person := record.StateCount{Count: 2, Oldest: &oldestTurn}, record.StateCount{Count: 2, Oldest: &askSince}
+		working := record.StateCount{Count: 2, Oldest: &oldestTurn}
 		waitingParent := record.StateCount{Count: 1, Oldest: &fixedNow}
-		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}
+		want := record.SlotsReading{InUse: 2, Cap: 5, Working: working, StartedWithoutSlot: waitingParent}
 		want.Line = record.SlotsLine(want)
 		if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
 			t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)

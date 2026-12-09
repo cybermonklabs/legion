@@ -21,8 +21,7 @@ import {
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
-import type { AgentArtifactRef, LocalPicture } from "../dispatch-picture-tools";
-import type { ToolImage } from "../dispatch-pictures";
+import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
@@ -107,10 +106,8 @@ export interface DispatchToolResult {
   /** What the caller should hear beside the result rather than in it: the dispatch CLI writes
    *  each line to stderr. The text already says what the reader needs. */
   readonly warnings?: readonly string[];
-  /** The call was answered and did nothing: Dispatch refused the write and the text says so.
-   *  A tool reads the text, so this rides beside it; the dispatch CLI exits 1 on it, which is
-   *  what `skill://dispatch` promises a refusal is, so a script that reads the status is not
-   *  told a create happened. */
+  /** The command reports no completed operation: Dispatch refused it, or a Force start request
+   *  remains pending. The CLI exits 1, while a tool reads the state and reason in `text`. */
   readonly refused?: boolean;
 }
 

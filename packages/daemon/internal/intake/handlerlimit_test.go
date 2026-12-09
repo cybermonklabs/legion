@@ -142,12 +142,14 @@ var reviewBoundedReads = map[string]string{
 var otherFactBoundedReads = map[string]string{
 	"PrepareRepository": "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all",
 	"PrepareArtifact":   "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all",
+	"PrepareForceStart": "a ForceStart fact reads its replay, local fences and persisted Dispatch authorization inside one AckWait for the whole preparation (handleMessage); it is neither an issue, artifact nor pull request fact, so repository preparation, artifact preparation, recordedPullRequest and the review resolvers make no other bounded read",
 }
 
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
 // name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
 var consumerSpecNotReads = map[string]string{
 	"Now":        "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
+	"RankWatch":  "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
 	"WakeOutbox": "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
 }
 

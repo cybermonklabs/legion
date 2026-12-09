@@ -83,19 +83,24 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
 			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
+		// A Force start request reads authorization, not the issue's current row or claim.
+		{fact: intake.ForceStart{Issue: "LEGION-904", Request: &dispatch.ForceStartRequest{
+			Issue: "LEGION-904", Labels: []string{"legion"}, LastSeq: 8}, Prepared: true}},
 	}
 	for _, fact := range []intake.Fact{
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
 		intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchAskTurn{}, intake.DispatchDefaultAssignee{}, intake.ApprovalsBootRead{},
 		intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.ProjectResumed{}, intake.SignalDeadline{},
-		intake.P0BoundChanged{},
+		intake.ProjectUpdated{Project: testProject, Seq: 4},
+		intake.ForeignIssue{Key: "OTHER-1", Seq: 4, Status: "todo", Blockers: []string{"LEGION-900"}},
+		intake.RankDecisionRead{}, intake.RankExpired{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestEnqueued{}, intake.QueueTimeline{}, intake.QueueBootStatus{}, intake.ModelRequests{}, intake.TurnEdge{},
 		intake.SignalSettingChanged{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.CloseChecksRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
+		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},
 		intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},

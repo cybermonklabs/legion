@@ -185,7 +185,7 @@ func testProjectDefaultAssignee(t *testing.T) {
 	t.Helper()
 	const subject = "notifications.dispatch.project.ACME.settings.project_default_assignee.updated"
 	data := readDispatchEnvelope(t, "project-default-assignee.json")
-	got, err := decodeMessage(subject, "ACME", nil, data)
+	got, err := decodeMessage(subject, "ACME", nil, data, nil)
 	if err != nil {
 		t.Fatalf("decode the move of the default assignee: %v", err)
 	}
@@ -202,13 +202,13 @@ func testProjectDefaultAssignee(t *testing.T) {
 		"an event with no sequence":       func(e map[string]any) { delete(e, "seq") },
 		"an event with no time":           func(e map[string]any) { delete(e, "created_at") },
 	} {
-		if poison, err := decodeMessage(subject, "ACME", nil, editEnvelope(t, data, edit)); err == nil {
+		if poison, err := decodeMessage(subject, "ACME", nil, editEnvelope(t, data, edit), nil); err == nil {
 			t.Errorf("%s decoded to %#v, want it refused", name, poison.Fact)
 		}
 	}
 	// A subject of another project's default assignee is none this daemon's durable takes, and is
 	// refused rather than taken for its own.
-	if other, err := decodeMessage("notifications.dispatch.project.OTHER.settings.project_default_assignee.updated", "ACME", nil, data); err == nil {
+	if other, err := decodeMessage("notifications.dispatch.project.OTHER.settings.project_default_assignee.updated", "ACME", nil, data, nil); err == nil {
 		t.Errorf("another project's default assignee subject decoded to %#v, want it refused", other.Fact)
 	}
 }
@@ -233,7 +233,7 @@ func testIssueAssignee(t *testing.T) {
 		{name: "an assignee that is no login", unread: true, edit: func(e map[string]any) { payloadOf(e)["assignee"] = 7 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, editEnvelope(t, original, tc.edit))
+			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, editEnvelope(t, original, tc.edit), nil)
 			if err != nil {
 				t.Fatalf("decode: %v, want no poison", err)
 			}
@@ -281,7 +281,7 @@ func testAskAskedOf(t *testing.T) {
 			want: signals.AskEvent{Kind: signals.AskAskedOf, Ask: askID, Issue: "CAPTURE-4", State: signals.ReportsOpen}, unread: "asked_of 7 is no person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, editEnvelope(t, original, tc.edit))
+			decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, editEnvelope(t, original, tc.edit), nil)
 			if err != nil {
 				t.Fatalf("decode: %v", err)
 			}

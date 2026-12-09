@@ -46,12 +46,21 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+export const FORCE_START: DispatchScopeChoice<"force-start"> = {
+  allows:
+    "Overrides the admission ceiling and capacity signals for one eligible run. Needs neither Act as you nor Set P0.",
+  id: "force-start",
+  label: "Force start",
+};
+
+export const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
+
 /** What each scope a Dispatch sign-in may ask for is called where a person decides it: the words
  *  Settings gives the same scope on a personal token. Keyed by contracts' own type, so a scope
  *  contracts adds to `DISPATCH_SIGN_IN_SCOPES` fails the build until it has its words here. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
-> = { p0: SET_P0, person: ACT_AS_YOU };
+> = { "force-start": FORCE_START, p0: SET_P0, person: ACT_AS_YOU };
 
 /** The scopes a Dispatch sign-in may ask a person to approve, in contracts' order
  *  (`DISPATCH_SIGN_IN_SCOPES`, the list the broker and the clients read too), as the consent page
@@ -68,12 +77,10 @@ export function signInScopeChoice(
   return DISPATCH_SIGN_IN_CHOICES.find((choice) => choice.id === scope);
 }
 
-/** Whether the consent page starts `scope`, a word a sign-in asked for, ticked: every scope it
- *  draws in its own words but `p0`, which the person ticks for that one sign-in themselves
- *  (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa), so no Approve press gives a
- *  session P0 unasked; and no word this build does not know, which the page draws as itself. */
+/** Known consent scopes start ticked except the independent P0 and Force start opt-ins.
+ *  Unknown scope words also start unticked. */
 export function signInScopeStartsTicked(scope: string): boolean {
-  return scope !== SET_P0.id && signInScopeChoice(scope) !== undefined;
+  return scope !== SET_P0.id && scope !== FORCE_START.id && signInScopeChoice(scope) !== undefined;
 }
 
 /** `scopes`, the words a sign-in asked for or was approved, as a line names them: each known scope

@@ -1,9 +1,5 @@
 package legion
 
-//ci:reads packages/contracts/fixtures/daemon-api/state.json os.ReadFile (daemonAPIFixture, ../../../../contracts/fixtures/daemon-api): the state document the daemon's own internal/daemon/state_fixtures_test.go writes, which a whole read's decode must read
-//ci:reads packages/contracts/fixtures/daemon-api/observed-state.json os.ReadFile (daemonAPIFixture, ../../../../contracts/fixtures/daemon-api): the observed view the daemon's own internal/api/state_golden_test.go writes from state.json, which a whole read's decode must read
-//ci:reads packages/contracts/fixtures/daemon-api/state-narrowed-repositories.json TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders os.ReadFile (narrowedStatePath, ../../../../contracts/fixtures/daemon-api): the state the daemon's own internal/api/state_golden_test.go writes for a caller below the P0 start's entry, which a whole read's decode must read to no number of P0 holders
-
 import (
 	"encoding/json"
 	"os"
@@ -59,10 +55,10 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // state.json. dispatch://INFRA-1077's acceptance A4 asks for a test
 // on this side that reads such a document, because a Dispatch-side decoder held only to
 // hand-written literals cannot tell when the daemon's own shape moves. Of each golden, every field
-// the Legion board and the four metrics take from a read survives the decode — the settings the
-// board carries, the admission block its header and queue are drawn from, the number of P0
-// holders its header copies, and each issue's phase and claims — and so does every field a whole
-// read needs to be a good read: daemon.project, which must name the setting's project,
+// the Legion board and the four metrics take from a read survives the decode — settings,
+// admission lists and each issue's phase and claims — while an omitted legacy P0 count stays
+// omitted. Every field a whole read needs also survives: daemon.project, matched to the
+// settings' project,
 // daemon.stateSeq, the cursor's starting point, and the dispatch_url of the settings
 // (fetchWhole); so does daemon.stateRun, which a good read takes as the cursor's run
 // (recordWhole). Of the pull request the decode keeps nothing, though state.json carries one:
@@ -71,8 +67,10 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // not measured, a board card carries no CI verdict, and no reader is left for the pull request's
 // state.
 func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
+	t.Parallel()
 	for _, golden := range []string{"state.json", "observed-state.json"} {
 		t.Run(golden, func(t *testing.T) {
+			t.Parallel()
 			body, err := os.ReadFile(daemonAPIFixture(golden))
 			if err != nil {
 				t.Fatalf("read the daemon's state golden: %v", err)
@@ -92,18 +90,14 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			if state.Admission.Cap == nil || *state.Admission.Cap == 0 {
 				t.Errorf("admission.cap = 0: the board's header counts the slots in use against it")
 			}
-			// The daemon's number of P0 holders, which the board's header gives beside the cap
-			// (dispatch://INFRA-5636): the decode keeps the golden's own value.
-			raw, carried := goldenAdmission(t, body)["p0Holders"]
-			if !carried {
-				t.Fatal("the golden's admission carries no p0Holders, so the P0 holders' decode proves nothing")
+			// The current daemon retired the P0 capacity split. Absence must survive the real
+			// decoder as absence, not turn into a made-up zero. Older daemon bodies still decode
+			// their own number (TestTheStateReadStatesNoContractAndKeepsP0Holders).
+			if raw, carried := goldenAdmission(t, body)["p0Holders"]; carried {
+				t.Fatalf("the current golden carries retired admission.p0Holders %s", raw)
 			}
-			var held int
-			if err := json.Unmarshal(raw, &held); err != nil {
-				t.Fatalf("the golden's admission.p0Holders %s is no number: %v", raw, err)
-			}
-			if state.Admission.P0Holders == nil || *state.Admission.P0Holders != held {
-				t.Errorf("admission.p0Holders decodes to %v, want the golden's %d", state.Admission.P0Holders, held)
+			if state.Admission.P0Holders != nil {
+				t.Errorf("admission.p0Holders decodes to %d, want none from the current daemon", *state.Admission.P0Holders)
 			}
 			if len(state.Issues) == 0 {
 				t.Fatalf("the golden carries no issue, so this test proves nothing")
@@ -131,6 +125,10 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			fields := map[string]int{}
 			for _, observation := range state.Observations() {
 				fields[observation.Field]++
+				if observation.Field == FieldAdmission {
+					got := goldenAdmission(t, []byte(`{"admission":`+string(observation.Value)+`}`))
+					assertAdmissionRankJSON(t, got["rank"], goldenAdmission(t, body)["rank"])
+				}
 			}
 			for _, field := range []string{FieldAdmission, FieldSettings} {
 				if fields[field] != 1 {
@@ -172,6 +170,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 // board's header gives null for it (dispatch://INFRA-5636). The rest of the block still decodes,
 // so what is absent is the number alone.
 func TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders(t *testing.T) {
+	t.Parallel()
 	body, err := os.ReadFile(narrowedStatePath())
 	if err != nil {
 		t.Fatalf("read the daemon's narrowed state golden: %v", err)

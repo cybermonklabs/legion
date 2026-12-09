@@ -72,6 +72,7 @@ func killDeadlineTest(t *testing.T, pool *pgxpool.Pool, holder string) (*liveTes
 // fence in the transaction of each fact whose pass computed another, armed once that fact commits,
 // and fired as intake.SignalDeadline, whose stale or early firing runs no pass.
 func TestSignalDeadline(t *testing.T) {
+	t.Parallel()
 	// absent: off, with no limit, or with no crossing due, no deadline is committed or armed.
 	t.Run("absent", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -321,6 +322,7 @@ func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (in
 // keeps the mark that runs the pass nor reads a series, and a report that would set the deadline
 // sets none.
 func TestSignalReportPredicate(t *testing.T) {
+	t.Parallel()
 	// moves-nothing: a turn edge that starts an idle hour and a report whose tokens fall in the
 	// minute under way change no hold and no value the last pass recorded: each runs no pass, the
 	// report's request is kept, and each sets the deadline, to the idle holder's hour and then to
@@ -522,6 +524,7 @@ func holderTurnStarts(t *testing.T, pool *pgxpool.Pool, holder string) intake.Tu
 // writes its value entry as every pass does while the rule is off, and the same edge told again
 // moves nothing and runs none. With the rule on, a report reads every series, as it always did.
 func TestASignalFactKeepsNoMarkAndReadsOnlyWhatItCanMove(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	const holder = "ACME-350"
@@ -576,18 +579,19 @@ func TestASignalFactKeepsNoMarkAndReadsOnlyWhatItCanMove(t *testing.T) {
 }
 
 // Where a signal crosses its limit with no event, the firing of the project's one deadline
-// runs an admission pass, and the tick starts no issue below P0 that takes a slot. A tick whose
-// pass runs at the deadline's moment, before the firing applies, starts no such issue, and the
+// runs an admission pass, and the tick starts no ordinary new run. A tick whose pass runs at the
+// deadline's moment before the firing applies starts none, and the
 // firing that comes after it still runs the pass that starts the root the kills held at their
 // limit: the tick's pass does not take the firing's pass away, which would leave the root waiting
 // for the next event that runs a pass.
 func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	lt, committed := killDeadlineTest(t, pool, "")
 	lt.at(committed.Due)
 	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
 	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0 that takes a slot", got)
+		t.Errorf("after the tick at the deadline: %s, want the ordinary new run still waiting", got)
 	}
 	passes := lt.passCount()
 	applyThrough(t, pool, lt.admission, "signals", "fire-after-the-tick", intake.SignalDeadline{At: committed.Due, Fence: committed.Fence})
@@ -601,19 +605,20 @@ func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T)
 }
 
 // Where a signal crosses its limit with no event, the firing of the project's one deadline
-// runs an admission pass. A tick's pass at the deadline's moment starts no issue below P0 that
-// takes a slot and records what it read of each series, the crossing among them. A report of
+// runs an admission pass. A tick at the deadline starts no ordinary new run and records
+// what it read of each series, the crossing among them. A report of
 // model requests that then arrives before the firing applies finds no series moved against that
 // pass, so it runs no pass of its own. The root the kills held at their limit must still start
 // once the firing applies: neither the tick nor the report may take the firing's pass away, which
 // would leave the root waiting for the next event that runs a pass.
 func TestAReportBetweenATicksPassAndADueDeadlinesFiringLeavesTheRootToStart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	lt, committed := killDeadlineTest(t, pool, "")
 	lt.at(committed.Due)
 	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
 	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0 that takes a slot", got)
+		t.Errorf("after the tick at the deadline: %s, want the ordinary new run still waiting", got)
 	}
 	lt.at(committed.Due.Add(5 * time.Second))
 	lt.request(t, pool, "r1", committed.Due.Add(time.Second), 10)

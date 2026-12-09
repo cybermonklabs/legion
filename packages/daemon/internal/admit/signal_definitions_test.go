@@ -163,6 +163,7 @@ func definitionRows() []definitionRow {
 // and since when, and no value and no hold for a signal whose input is missing, is api's
 // TestAdmissionSignalState.
 func TestEachSignalTheDaemonComputesIsItsDefinitionOverTheSameFacts(t *testing.T) {
+	t.Parallel()
 	rows := definitionRows()
 	named := map[string]bool{}
 	for _, row := range rows {

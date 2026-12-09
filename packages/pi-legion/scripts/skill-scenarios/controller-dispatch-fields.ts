@@ -29,7 +29,7 @@ const BODY = exclusions(
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
   [
-    "add.[] remove.[] asked_of holders.[].role holders.[].session mentions.[].target target",
+    "add.[] remove.[] asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
     "routing or membership",
   ],
   [
@@ -49,9 +49,10 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] verdict",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
     "state or routing tags",
   ],
+  ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
   [
     "design_gates.[].step gated_steps.[] gates.[].step result source steps.[]",
     "enum choices for workflow steps, results or plan source",
@@ -103,12 +104,42 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/issues/{key}/status-writes"],
+      ["POST", "/api/v2/issues/{key}/status-writes"],
+    ]),
+    fields: exclusions([
+      "write_id",
+      "the marked status write's machine UUID, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    fields: exclusions(
+      ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
+      [
+        "plugin_receipt_to_accept_ms",
+        "machine delivery timing (finite elapsed number in ms), not person-written prose",
+      ]
+    ),
+  },
+  {
+    match: routes([
       ["PATCH", "/api/v1/priorities/{id}"],
       ["PATCH", "/api/v2/priorities/{id}"],
     ]),
     fields: exclusions([
       "expected.description expected.description.[] expected.title expected.title.[]",
       "write precondition, not the replacement",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/deploys"],
+      ["POST", "/api/v2/deploys"],
+    ]),
+    fields: exclusions([
+      "config_fingerprint image_digest",
+      "the deployed build's image and configuration identifiers",
     ]),
   },
   {
@@ -127,6 +158,35 @@ const SCOPED_BODY = [
         "personal read state",
       ]
     ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/results"],
+      ["POST", "/api/v1/issues/{key}/results/dry-run"],
+      ["POST", "/api/v1/projects/{key}/results"],
+      ["POST", "/api/v2/issues/{key}/results"],
+      ["POST", "/api/v2/issues/{key}/results/dry-run"],
+    ]),
+    fields: exclusions(["verdict", "state or routing tags"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
+    fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/lenses"]]),
+    fields: exclusions(["on triggered_by", "references to other records"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"]]),
+    fields: exclusions(
+      ["from to", "references to other records"],
+      ["action", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/risks"]]),
+    fields: exclusions(["lens prevented_by", "references to other records"]),
   },
   {
     match: routes([
@@ -161,6 +221,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/projects/{key}/delivery-rank"],
+      ["POST", "/api/v2/projects/{key}/delivery-rank"],
+    ]),
+    fields: exclusions([
+      "holding.[] returned.[] starting.[] waiting.[]",
+      "issue keys of a read-only rank request",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -179,6 +249,22 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/definitions"],
+      ["POST", "/api/v2/definitions"],
+    ]),
+    fields: exclusions(
+      [
+        "document",
+        "reference to the document the defined words are in (or ask_id), not person-written prose",
+      ],
+      [
+        "words.[]",
+        "the person's selection of words already in that ask or document, addressing the passage to define",
+      ]
+    ),
   },
 ];
 
@@ -200,7 +286,10 @@ const SCOPED_QUERY = [
       ["POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
       ["POST", "/api/v2/_test/agents/{session_id}/stream/publish"],
     ]),
-    fields: exclusions(["as", "test-only stream selector"]),
+    fields: exclusions(
+      ["as", "test-only stream selector"],
+      ["before", "test-only history cursor the hook answers"]
+    ),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

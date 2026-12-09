@@ -744,6 +744,18 @@ func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
 	served := state
 	served.LowestPluginContract = lowestPluginContract(claims)
 	served.Contract = &ContractView{Daemon: DaemonAPIVersion(), Caller: stripContract(below)}
+	for _, row := range standIns() {
+		if row.state != nil && restoreContract(below) < row.contract {
+			served = row.state(served)
+		}
+		if row.issue != nil && restoreContract(below) < row.contract {
+			issues := make(map[string]Issue, len(served.Issues))
+			for key, issue := range served.Issues {
+				issues[key] = row.issue(issue)
+			}
+			served.Issues = issues
+		}
+	}
 	marshalled := func(body State) []byte {
 		t.Helper()
 		encoded, err := json.Marshal(body)

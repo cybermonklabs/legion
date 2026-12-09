@@ -2393,6 +2393,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
  * has no entry fails the walk below, and so does an entry for a method that sends none.
  */
 const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+  forceStart: "force-start",
   issue: "issue",
   updateIssue: "issue-update",
   // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
@@ -2440,6 +2441,15 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
   writeHandoff: "handoff-write",
+  // The reasoning nodes' writes, each sent by its own command.
+  invokeLens: "lens",
+  addLensFinding: "finding",
+  writeRisk: "risk",
+  writeConstraint: "constraint",
+  writePointer: "pointer",
+  writeNodeState: "state",
+  settleNode: "settle",
+  convertPremortem: "premortem-convert",
   createProject: "project",
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
@@ -2447,6 +2457,9 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
   syncArchitectureSource: "architecture-sync",
+  // `dispatch architecture-source --action add` and `--action remove`.
+  putArchitectureSource: "architecture-source",
+  deleteArchitectureSource: "architecture-source",
   // `dispatch spec-source --action add` and `--action remove`.
   putSpecSource: "spec-source",
   deleteSpecSource: "spec-source",

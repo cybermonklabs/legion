@@ -71,6 +71,11 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 	var logs syncBuffer
 	pool, w := catchUpRigLogging(t, client, 1, slog.New(slog.NewJSONHandler(&logs, nil)))
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		// These candidates are created after this project's cutover, and the answered carried
+		// work has not received its first permit. It therefore still competes in rank order.
+		if _, _, err := records.CutOverRunPermits(ctx, tx, "CAPTURE", catchUpClock()); err != nil {
+			return err
+		}
 		held := record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "answered root", Phase: phase.AwaitingPerson,
 			Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			LastDispatchSeq: catchUpHandout,
@@ -82,6 +87,7 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	})
+	seedFixtureRank(t, pool, "CAPTURE", []string{"CAPTURE-1"}, []string{"CAPTURE-2"}, []string{"CAPTURE-1", "CAPTURE-2"})
 	if want := []string{"CAPTURE-1", "CAPTURE-2"}; !reflect.DeepEqual(waitingLine(t, pool), want) {
 		t.Fatalf("the line before the boot = %v, want %v: the answered root first, the root that never ran behind it",
 			waitingLine(t, pool), want)

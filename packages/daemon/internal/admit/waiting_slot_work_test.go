@@ -68,6 +68,7 @@ func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands
 // be opened with no architect running (record.WaitsForSlot), so a person's decision on it
 // reaches that architect rather than being kept for a start that is never queued.
 func TestReturningASlotStopsNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("the work of a waiting issue is untouched", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-10"
@@ -146,11 +147,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
-	// The issue in merging has no live binding, so the wait has no row to take. The repair of
-	// a worker with no task reaches it as it reaches any unbound issue in accepting, retro or
-	// merging (resumeSlottedWorkers' second half, record.SlotRule.InSlotlessPhase): the merger is
-	// started at once on a start held for no slot, though the link still holds the issue, and the
-	// issue never stands in the line as a release for a wait, since it needs no slot to wait for.
+	// A merging run keeps its row, and its prerequisite link holds no work. The repair sends
+	// the merger its owed entry on that same row without a wait-release mark.
 	t.Run("a merger with no task in merging is started again whatever holds its issue", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-20"
@@ -164,15 +162,15 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 
 		tick(t, pool, admission, "the-wait-begins")
 
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row in merging, want none: merging keeps no row", waiter)
+		if !holdsSlot(t, pool, waiter) {
+			t.Fatalf("%s lost its runnable merging row to a prerequisite link", waiter)
 		}
 		if marked := issue(t, pool, waiter).ReleasedForWaitAt; marked != nil {
-			t.Fatalf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", waiter, marked)
+			t.Fatalf("%s carries a release for a wait at %v, want none: a merging prerequisite holds no work", waiter, marked)
 		}
 		got := startsOf(t, pool, waiter)
-		if len(got) != 1 || got[0].role != claim.RoleMerger || got[0].needsSlot || !got[0].claimable {
-			t.Fatalf("the starts of %s = %+v, want the merger's one row, held for no slot and claimable at once: merging runs on no slot, so the wait holds nothing of it",
+		if len(got) != 1 || got[0].role != claim.RoleMerger || !got[0].needsSlot || !got[0].claimable {
+			t.Fatalf("the starts of %s = %+v, want the merger's one row marked for its own slot and claimable at once",
 				waiter, got)
 		}
 		if want := seededEntryTask(waiter); got[0].task != want {
@@ -211,7 +209,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s holds a row while it waits, want none", waiter)
 		}
 
-		if _, err := intake.ApplyFact(context.Background(), pool, "api", "implemented", intake.HandoffComplete{
+		if _, err := applyRankedFact(t, context.Background(), pool, "api", "implemented", intake.HandoffComplete{
 			Generation: 1, Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented",
 			Commit: "head", HandoffRecord: "implement", HandoffVersion: 1}, engine, admission); err != nil {
 			t.Fatalf("complete the implementer's phase of %s: %v", waiter, err)
@@ -352,6 +350,7 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 // and names it past the day. The control is a worker of an issue that waits on nothing, quiet as
 // long, which the list names at the configured bound in both ticks.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
+	t.Parallel()
 	const (
 		waiter  = "LEGION-60"
 		control = "LEGION-61"
@@ -410,6 +409,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 // issue its slot back and clears the mark, and the first application of the same fact after it
 // writes the start row and the architect's notice.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsSentItsTaskOnceItsBlockerIsDone(t *testing.T) {
+	t.Parallel()
 	const (
 		waiter  = "LEGION-70"
 		blocker = "LEGION-97"

@@ -662,6 +662,13 @@ type stateNarrowing struct {
 // before any band's half of an issue, none of which takes a worker off an issue, so they are the
 // claims the body would have carried.
 //
+// A fourth pair touches `startWaitsForPod`, both keeping the list: startWaitsForPodContract's band
+// leaves the key off the wire by a flag on the issue (Issue.startWaitsHidden, withoutStartWaitsForPod),
+// and startWaitTokenContract's writes each start as its role alone, each role once, in place of its
+// `{role, token}` object (withoutStartWaitTokens). Each finds the list the source answered whichever
+// runs first, so each reports its move and writes its line, and a caller below both is served no
+// `startWaitsForPod` (MarshalJSON reads the flag).
+//
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
 // ask (valueStrip). They are the rows of valueStrips, applied, recorded and described from there
@@ -761,8 +768,9 @@ func frozenValueStrips() []valueStrip {
 // route, and what writes them back on the state's own keys and on each issue's for a caller whose
 // restore is below that contract, which still requires them. `state` is nil for a stand-in whose
 // keys are all an issue's, and `issue` is nil for one whose keys are all the body's own. A
-// stand-in writes a constant the reader parses rather than a fact, so no stand-in reports a move
-// and the log records none.
+// stand-in writes a constant the reader parses, or a value the source already read and the body
+// keeps off its own keys (withRetiredP0Bound's stored live value), never a fact it invents, so no
+// stand-in reports a move and the log records none.
 type standIn struct {
 	contract int
 	state    func(State) State
@@ -2389,13 +2397,58 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
-// every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are
-// pointers with `omitempty`, so nil takes the key off. Admission is a value of the state, so the
-// state the source answered is left as it was, as withoutPause leaves it.
+// every reader what it always said: the cap of the slots. Both are pointers with `omitempty`, so
+// nil takes the key off. It runs after the stand-in of the entry that retired both keys
+// (withRetiredP0Bound), so a caller below p0BoundContract is served neither. Admission is a value
+// of the state, so the state the source answered is left as it was, as withoutPause leaves it.
 func withoutP0Start(state State) (State, bool) {
 	moved := state.Admission.P0Holders != nil || state.Admission.P0Bound != nil
 	state.Admission.P0Holders, state.Admission.P0Bound = nil, nil
 	return state, moved
+}
+
+// withRetiredP0Bound is state whose admission carries `p0Holders` and `p0Bound` again, the two
+// keys retiredP0BoundContract took off this route, as the stand-ins a reader below that contract is
+// served: no holder stands outside the ceiling, so `p0Holders` is 0; no bound is in force or
+// configured, so `bound` and `configured` are null; and `live` is the value the project's newest
+// stored change of the retired bound left standing (Admission.LegacyP0BoundLive), absent where none
+// stands, as that reader's daemon read it. Nothing writes that table any more. Admission is a value
+// of the state, so the state the source answered is left as it was.
+func withRetiredP0Bound(state State) State {
+	none := 0
+	state.Admission.P0Holders = &none
+	state.Admission.P0Bound = &P0BoundView{Live: state.Admission.LegacyP0BoundLive}
+	return state
+}
+
+// withoutDeliveryRank leaves off `admission.rank` for a reader below the delivery rank entry.
+func withoutDeliveryRank(state State) (State, bool) {
+	moved := state.Admission.Rank != nil
+	state.Admission.Rank = nil
+	return state, moved
+}
+
+// withLegacyRootRank restores the older wire key without changing the source view.
+func withLegacyRootRank(issue Issue) Issue {
+	if line := issue.WaitingLine; line != nil && line.LegacyRootRank != "" {
+		view := *line
+		view.showRootRank = true
+		issue.WaitingLine = &view
+	}
+	return issue
+}
+
+// withBelowFirstWaitingCount serves a reader below the delivery rank entry the
+// `admission.slots.belowFirstWaiting` it requires, `{"count": 0}`, where no current decision
+// orders the line and the key is absent: the shape the slots-reading entry defined for a line
+// with no first waiting issue. The reading is the source's, so it is copied before it is written.
+func withBelowFirstWaitingCount(state State) State {
+	if slots := state.Admission.Slots; slots != nil && slots.BelowFirstWaiting == nil {
+		reading := *slots
+		reading.BelowFirstWaiting = &record.BelowFirstWaiting{}
+		state.Admission.Slots = &reading
+	}
+	return state
 }
 
 // withoutResolvedPriority is the issue with no `resolvedPriority` or `priorityFrom`, the two keys
@@ -2418,13 +2471,15 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-// withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
-// startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
-// key off, and the band reports a move only for an issue whose list holds a role. Issue is a
-// value, so the state the source answered is left as it was.
+// withoutStartWaitsForPod is the issue the state route serves a caller below startWaitsForPodContract,
+// which knows no `startWaitsForPod`: it leaves the key off the wire by a flag on the issue
+// (Issue.startWaitsHidden), which MarshalJSON reads, and keeps the list for the band of
+// startWaitTokenContract to find, so each band writes its own line whichever runs first. The band
+// reports a move only for an issue whose list holds a start. Issue is a value, so the state the source
+// answered is left as it was.
 func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	moved := len(issue.StartWaitsForPod) > 0
-	issue.StartWaitsForPod = nil
+	issue.startWaitsHidden = true
 	return issue, moved
 }
 

@@ -36,6 +36,14 @@ type heldRoleHoldersPublish struct {
 	held    atomic.Bool
 }
 
+func (*heldRoleHoldersPublish) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in heldRoleHoldersPublish")
+}
+
+func (*heldRoleHoldersPublish) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in heldRoleHoldersPublish")
+}
+
 func newHeldRoleHoldersPublish(client dispatch.Client) *heldRoleHoldersPublish {
 	return &heldRoleHoldersPublish{Client: client, entered: make(chan []dispatch.RoleHolder, 1), release: make(chan struct{})}
 }
@@ -193,7 +201,7 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 
 	want := []roleHoldersPublished{
 		{Issue: issue, Holders: []dispatch.RoleHolder{}},
-		{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-architect"}}},
+		{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-architect", Claim: heldClaim(t, issue, claim.RoleArchitect), WorksStep: true}}},
 	}
 	if landed := r.client.taken(); !reflect.DeepEqual(landed, want) {
 		t.Fatalf("Dispatch took %+v in that order, want %+v: the older set first and the newer one last", landed, want)

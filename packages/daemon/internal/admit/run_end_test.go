@@ -17,12 +17,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
@@ -235,6 +235,7 @@ func runningFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handl
 // the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
 // one run it should, so the measure is of a settle that ran.
 func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
+	t.Parallel()
 	type cost struct{ statements, rows int64 }
 	measure := func(t *testing.T, others int) cost {
 		t.Helper()
@@ -307,12 +308,14 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 // which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
 // fact the table has no row for fails by name.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name   string
 		source string
 		// arrange brings the running tree to the state the fact applies on.
 		arrange func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
 		fact    intake.Fact
+		refused string
 		// leaves is the issue the fact takes out of the step it stands in, "" for none.
 		leaves string
 		// keeps is the issue the fact acts on and leaves in the step it stands in, its run still
@@ -354,6 +357,20 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: runsTheDefaultTask(planning),
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
+		// Force start grants only a new run, never a restart of a step already running. This
+		// prepared request names the running child's current fences, so the already-started
+		// refusal, not stale authorization, is what keeps its step and run open.
+		"ForceStart": {{name: "a new-start request on a running child is refused and keeps its step",
+			arrange: func(_ *testing.T, _ *pgxpool.Pool, admission *Admission, _ intake.Handler) {
+				admission.UseForceStart(true)
+			},
+			fact: intake.ForceStart{Issue: planning, RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Prepared: true,
+				Request: &dispatch.ForceStartRequest{RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Issue: planning, Project: testProject,
+					LastSeq: 3, Actor: dispatch.ForceStartActor{Kind: "user", ID: "owner@example.test"}, CredentialKind: "cookie",
+					Scopes: []string{"force-start"}, CreatedAt: fixedNow.Add(-time.Second), Deadline: fixedNow.Add(time.Minute)},
+				Target: intake.ForceStartFence{Present: true, Key: planning, Generation: 1, TreeRun: 1, Tree: finishedRoot, Parent: finishedRoot},
+				Root:   intake.ForceStartFence{Present: true, Key: finishedRoot, Generation: 1, TreeRun: 1, Tree: finishedRoot}},
+			keeps: planning, refused: "FORCE_START_ALREADY_STARTED"}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)
@@ -423,8 +440,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				result, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission)
+				if err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
+				}
+				if tc.refused != "" && (result.Refusal == nil || result.Refusal.Code != tc.refused) {
+					t.Fatalf("%s's refusal = %+v, want %s", kind, result.Refusal, tc.refused)
 				}
 				if tc.leaves != "" {
 					after := issue(t, pool, tc.leaves)
@@ -461,7 +482,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
 		pool, admission, engine := runningFinishingTree(t)
-		if _, err := intake.ApplyFact(context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
@@ -490,15 +511,12 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.DispatchResultChanged{},
+		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.
 		intake.MergeRead{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},
-		// A change of the P0 bound, which records it and makes the pass every fact that is not a
-		// Dispatch issue makes.
-		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 	} {
 		if name := factName(fact); name == kind {
 			return fact

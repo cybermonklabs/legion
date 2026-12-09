@@ -1,0 +1,32 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "admission.p0Bound",
+        "admission.p0Bound.bound",
+        "admission.p0Bound.configured",
+        "admission.p0Bound.live",
+        "admission.p0Bound.live.bound",
+        "admission.p0Bound.live.reason",
+        "admission.p0Bound.live.setAt",
+        "admission.p0Bound.live.setBy",
+        "admission.p0Bound.live.setBy.kind",
+        "admission.p0Bound.live.setBy.session",
+        "admission.p0Holders"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/project/p0-bound",
+      "change": "remove"
+    },
+    {
+      "route": "POST /legion/v1/project/p0-bound/clear",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

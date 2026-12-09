@@ -299,7 +299,11 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	// The probe holds every route scope, including the explicitly stored grant.
+	if _, err := database.SeedForceStartOwner(t.Context(), "alice"); err != nil {
+		t.Fatal(err)
+	}
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"

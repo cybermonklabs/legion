@@ -52,6 +52,14 @@ type changeSetDispatch struct {
 	history []int
 }
 
+func (*changeSetDispatch) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in changeSetDispatch")
+}
+
+func (*changeSetDispatch) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in changeSetDispatch")
+}
+
 func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

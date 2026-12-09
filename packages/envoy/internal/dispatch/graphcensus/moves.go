@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -86,7 +87,8 @@ var RemovedByAPerson = `exists (
 		) newest
 		where newest.asserted)`
 
-// restoreWorkRead is the restore's work in one statement, as ReadRestoreWork answers it.
+// restoreWorkRead is the restore's work in one statement, as ReadRestoreWork answers it; $1 is the
+// block types that wait on a person (censusWaitingTypes).
 var restoreWorkRead = `
 	select work.shape, work.issue_key, work.ask_id, work.address, work.block_id, spec.ref_key,
 	       exists (select 1 from document_blocks held where held.artifact_id = spec.id and held.block_id = work.block_id)
@@ -94,18 +96,19 @@ var restoreWorkRead = `
 		select '` + RestoreReturns + `' as shape, k.issue_key, k.id::text as ask_id,
 		       spec.ref_key || '#' || k.block_id as address, k.block_id, spec.id as spec_id
 		from asks k
-		join artifacts spec on spec.id = k.block_artifact_id and spec.is_primary and spec.issue_key = k.issue_key
+		join artifacts spec on spec.id = k.block_artifact_id and spec.is_primary and not ` + refs.DocumentRetired("spec.id") + `
+		                   and spec.issue_key = k.issue_key
 		where k.kind = 'question' and k.block_id is not null and ` + answeredAsk + ` and not ` + RemovedByAPerson + `
 		  and not exists (
 			select 1 from document_blocks d
-			where d.artifact_id = spec.id and d.block_id = k.block_id and d.type = 'ask')
+			where d.artifact_id = spec.id and d.block_id = k.block_id and d.type = any($1::text[]))
 		  and not ` + owesBlockIndex("spec.id") + `
 		union all
 		select '` + RestoreMoves + `', decisions.issue_key, k.id::text, d.node_id, d.block_id, spec.id
 		from ` + decisionsDocuments + ` decisions -- kept for one release: decisions-documents-fn
-		join document_blocks d on d.artifact_id = decisions.id and d.type = 'ask'
+		join document_blocks d on d.artifact_id = decisions.id and d.type = any($1::text[])
 		join asks k on k.block_artifact_id = decisions.id and block_id_key(k.block_id) = block_id_key(d.block_id)
-		join artifacts spec on spec.issue_key = decisions.issue_key and spec.is_primary
+		join artifacts spec on spec.issue_key = decisions.issue_key and spec.is_primary and not ` + refs.DocumentRetired("spec.id") + `
 		where not ` + owesBlockIndex("decisions.id") + `
 		  and not ` + owesBlockIndex("spec.id") + `
 	) work
@@ -119,20 +122,26 @@ var restoreWorkRead = `
 //
 //   - RestoreReturns: an answered `question` ask whose row names its issue's spec
 //     (asks.block_artifact_id is the issue's primary document) and whose block the spec does not
-//     hold as an ask block - no document_blocks row of type ask holds the ask's block id in it.
+//     hold as an ask block - no document_blocks row of a type that waits on a person holds the
+//     ask's block id in it.
 //     Address is the spec's old address of that block. An ask is answered as its node holds it
 //     (answeredAsk), and an ask a person removed from the spec is none (RemovedByAPerson): the
 //     step reads who removed the rest before it writes one back (docs' restore).
 //   - RestoreMoves: an ask block a decisions document holds (decisionsDocuments), open, answered,
 //     declined, resolved or withdrawn alike (ruling D1: every ask block of that document moves): a
-//     document_blocks row of type ask of that document, whose asks row names the document and
-//     that block id. Address is the block's address there.
+//     document_blocks row of a type that waits on a person of that document, whose asks row names
+//     the document and that block id. Address is the block's address there.
 //
 // A document that still owes its block index is left out, both the spec and the decisions
 // document, until the index catches up: its rows are not current, so neither what it holds nor
-// what collides with it is known.
+// what collides with it is known. A retired spec is left out of both shapes
+// (refs.DocumentRetired): it takes no new text, so the restore writes nothing into it and reads no
+// retired spec (docs' restoreIssueDecisions), and work listed for it is work no restore can do,
+// which the decisions step would count as owed (docs' countDecisionStepOwed) on every tick. A
+// retired decisions document is left out by decisionsDocuments' own rule, unless a later edit made
+// it owed again.
 func ReadRestoreWork(ctx context.Context, q graphstore.Queryer) ([]RestoreWork, error) {
-	rows, err := q.Query(ctx, restoreWorkRead)
+	rows, err := q.Query(ctx, restoreWorkRead, censusWaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the restore's work: %w", err)
 	}
@@ -141,6 +150,16 @@ func ReadRestoreWork(ctx context.Context, q graphstore.Queryer) ([]RestoreWork, 
 		err := row.Scan(&work.Shape, &work.Issue, &work.Ask, &work.Address, &work.BlockID, &work.Spec, &work.Collides)
 		return work, err
 	})
+}
+
+// censusWaitingTypes is the block types that wait on a person, as the installed manifest declares
+// them, or as the embedded manifest does where the installed one declares none: the pre-deploy
+// census runs before the migration that flags the waiting type.
+func censusWaitingTypes() []string {
+	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
+		return waiting
+	}
+	return pmdoc.EmbeddedWaitingTypes()
 }
 
 // Collision is one block id the restore must change: the block id of an ask it owes an issue's
@@ -233,7 +252,8 @@ func (r DanglingReport) Count(set string) int64 {
 // a block a document_blocks row holds is no dangling target, and neither is one whose moves end at
 // an ask whose row stands - the heading of a section that cites an answered ask a person removed,
 // which answers that ask - nor one in a document that still owes its block index, whose rows are
-// not current.
+// not current. A retired document (refs.DocumentRetired) is never left out so, as storeOnlyRead
+// reads it: a target in it that resolves to no block is dangling, whatever its marks say.
 // The counter reads no other target: a `#b-` citation in prose is free text nothing validates,
 // a block of a document past the deferral bound resolves to no block until the index catches up,
 // and a block an edit deleted, before this release or since, resolves to none for good, so a count
@@ -259,7 +279,8 @@ var danglingRead = `
 		where (select reach.kind from moved_to_reach(t.address) reach) is null
 		  and not exists (
 			select 1 from artifacts a join document_block_versions owed on owed.artifact_id = a.id
-			where a.ref_key = split_part(t.address, '#', 1) and owed.version is null)
+			where a.ref_key = split_part(t.address, '#', 1) and owed.version is null
+			  and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
 	)
 	select distinct d.counted, cited.kind, cited.id, d.address
 	from dangling d

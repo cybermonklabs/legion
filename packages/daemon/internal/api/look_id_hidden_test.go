@@ -62,7 +62,7 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	if err != nil {
 		return State{}, nil, err
 	}
-	check, err := p.records.ProductionCheck(ctx, tx, hiddenCheckChild)
+	check, err := p.records.NewestProductionCheck(ctx, tx, hiddenCheckChild)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -650,6 +650,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
 		"POST /legion/v1/issues/status":                {notRead: "writes an issue's Dispatch status and answers an empty object or refusal"},
 		"POST /legion/v1/issues/pod-update":            {notRead: "opens an issue's pod-update round and returns only the round's id, its reasons and whether this request opened it"},
+		"POST /legion/v1/issues/{key}/force-start":     {notRead: "applies an authorized request and returns only its immutable decision: request id, issue, state, generation and refusal code and message; reads no claim or check"},
 		"POST /legion/v1/gates/register":               {notRead: "registers a design-gate artifact version and answers an empty object or refusal"},
 		"POST /legion/v1/plans/register":               {notRead: "registers a plan artifact version and answers an empty object or refusal"},
 		"POST /legion/v1/tasks/stop":                   {notRead: "stops a parent's phase task for open children and answers an empty object or refusal"},
@@ -666,8 +667,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/defects/withdraw":             {notRead: "withdraws a reported defect and returns only the defect's id and its state"},
 		"POST /legion/v1/project/pause":                {notRead: "pauses the project and returns only the pause record"},
 		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
-		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},
-		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/project/signals":              {notRead: "changes the switch or a limit of admission by signals and returns only whether it changed and the project's signal settings"},
 		"POST /legion/v1/operator/project/signals":     {notRead: "changes the switch or a limit of admission by signals for the operator and returns only whether it changed and the project's signal settings"},
 		"POST /legion/v1/operator/claims/{token}/close": {
@@ -678,14 +677,10 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
-		"POST /legion/v1/operator/intake/replay":    {notRead: "operator replay of a failed intake event; reads no claim or check"},
-		"POST /legion/v1/operator/intake/discard":   {notRead: "operator discard of a failed intake event; reads no claim or check"},
-		"POST /legion/v1/operator/project/pause":    {notRead: "operator project pause; returns only the pause record"},
-		"POST /legion/v1/operator/project/resume":   {notRead: "operator project resume; returns only the pause record"},
-		"POST /legion/v1/operator/project/p0-bound": {notRead: "operator P0 bound write; returns only the bound"},
-		"POST /legion/v1/operator/project/p0-bound/clear": {
-			notRead: "operator P0 bound clear; returns only the bound",
-		},
+		"POST /legion/v1/operator/intake/replay":  {notRead: "operator replay of a failed intake event; reads no claim or check"},
+		"POST /legion/v1/operator/intake/discard": {notRead: "operator discard of a failed intake event; reads no claim or check"},
+		"POST /legion/v1/operator/project/pause":  {notRead: "operator project pause; returns only the pause record"},
+		"POST /legion/v1/operator/project/resume": {notRead: "operator project resume; returns only the pause record"},
 		"/": {notRead: "catch-all 404 handler answering a static 'no route' refusal"},
 	}
 

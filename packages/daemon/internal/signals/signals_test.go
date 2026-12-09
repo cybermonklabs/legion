@@ -325,10 +325,9 @@ func TestAnAskCountsWhereItWaitsOnTheDefaultAssignee(t *testing.T) {
 	}
 }
 
-// The decision for one entry below P0: a tick lets none start under a mode, an event and a deadline
-// do while no signal that has a limit binds and the holders do not fill the ceiling, a signal binds
-// at its limit and not below it, and under Off every pass is the cap.
-func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
+// The new-run decision uses the ceiling at every pass; enabled signals also bar ticks
+// and recorded readings at their limits.
+func TestTheDecisionForANewRunByModeAndPassKind(t *testing.T) {
 	t.Parallel()
 	killsRead := func(value Value, limit *float64) Snapshot {
 		return Snapshot{At: clock(10, 30), Readings: map[string]Reading{Kills: {Value: value, Limit: limit}}}
@@ -402,25 +401,24 @@ func TestFirstChangeIsTheFirstMomentAfterAtWhereTheAnswerChanges(t *testing.T) {
 	}
 }
 
-// A committed deadline that is due at a writer's moment stands unless the writer may start an issue
-// below P0 that takes a slot (StartsBelowP0).
-func TestADueDeadlineStandsUnlessItsWriterMayStartAnIssueBelowP0ThatTakesASlot(t *testing.T) {
+// A due deadline stands unless its writer may admit ordinary new runs.
+func TestADueDeadlineStandsUnlessItsWriterMayStartANewRun(t *testing.T) {
 	t.Parallel()
 	due := clock(10, 40)
 	for _, tc := range []struct {
 		name          string
 		set           bool
 		at            time.Time
-		startsBelowP0 bool
+		startsNewRuns bool
 		want          bool
 	}{
-		{"due at the writer's very moment, a writer that starts no issue below P0 that takes a slot", true, due, false, true},
-		{"due before the writer's moment, a writer that starts no issue below P0 that takes a slot", true, clock(10, 45), false, true},
-		{"due at the writer's moment, a writer that may start an issue below P0 that takes a slot", true, due, true, false},
-		{"not yet due, a writer that starts no issue below P0 that takes a slot", true, clock(10, 35), false, false},
+		{"due now, no new admission", true, due, false, true},
+		{"due earlier, no new admission", true, clock(10, 45), false, true},
+		{"due now, new admission allowed", true, due, true, false},
+		{"not due, no new admission", true, clock(10, 35), false, false},
 		{"none committed", false, due, false, false},
 	} {
-		if got := KeepsDue(due, tc.set, tc.at, tc.startsBelowP0); got != tc.want {
+		if got := KeepsDue(due, tc.set, tc.at, tc.startsNewRuns); got != tc.want {
 			t.Errorf("%s: the deadline stands %t, want %t", tc.name, got, tc.want)
 		}
 	}

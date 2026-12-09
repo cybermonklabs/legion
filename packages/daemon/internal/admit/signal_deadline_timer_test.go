@@ -58,6 +58,7 @@ func (handTimer) Reset(time.Duration) bool { return false }
 // F's fire waits up to a second for F+1 to be armed and fired: a timer whose check and firing are
 // one step lets no Arm in until F's fire returns, so F+1 is armed and fires after it.
 func TestSignalDeadlineTimerFiresTheNewerDeadlineArmedAsAnOlderOneFires(t *testing.T) {
+	t.Parallel()
 	hand := &handClock{now: fixedNow}
 	older := record.SignalDeadline{Due: fixedNow, Set: true, Fence: 4}
 	newer := record.SignalDeadline{Due: fixedNow, Set: true, Fence: 5}

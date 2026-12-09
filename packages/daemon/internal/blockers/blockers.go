@@ -240,7 +240,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // child's hand-over to a root of its own without its run. So no issue is exempt unless the run it
 // is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
 // not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
-// and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
+// and its permitted run takes its row back on resume whatever they say now (waitsOf). Everything else is checked like
 // any other issue: a child that has been released but never started, a waiting root that only left
 // the line and came back, and a child handed over from a finished tree as a root of its own without
 // its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
@@ -342,16 +342,16 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // daemon's own rule both waits give it back.
 //
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
-// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
-// retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
-// effective review approval; even a bound issue there gives no row back for a wait on another
-// issue. In either case, admit's releaseSlotsForWaits frees no row and marks no release, and the
-// line places the issue in no entry of record.LineWaitingOnIssue. None of that rests on the order
-// the admission pass runs its releases in.
+// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say: a root waiting
+// on a person (awaiting_person, answered or not) among them, whose wait gave its row back and whose
+// resume takes it back on its permit. In accepting, retro and merging (record.PastReviewSlotPhase)
+// an issue keeps its row and gives none back for a wait on another issue: its work there writes no
+// more of the change. In either case, admit's releaseSlotsForWaits frees no row and marks no
+// release, and the line places the issue in no entry of record.LineWaitingOnIssue. None of that
+// rests on the order the admission pass runs its releases in.
 //
-// Three started issues wait on neither, though a rule names them. A root waiting on a person
-// (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
-// holds is what its resume takes back. A tree's own root whose design gate has never opened
+// Two started issues wait on neither, though a rule names them. A tree's own root whose design
+// gate has never opened
 // is its architect writing the design, which is the whole of that tree's work (record.AtWork at
 // phase.Admitted): releasing it would take the slot of the one issue of the tree that is working.
 // And a root that arrived from another tree carrying the row it held there
@@ -365,10 +365,7 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	rule := facts.Rule.OrMain()
-	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
-		return nil
-	}
-	if issue.AwaitingPerson() {
+	if !facts.KeepsSlot(issue) || record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		return nil
 	}
 	if issue.Phase == phase.Admitted && record.AtWork(issue, facts.Gates[issue.Tree]) {
@@ -430,8 +427,8 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // all. The facts come back with the held set, the child waits and the started issues' waits
 // filled, so the release, the promotion, the architect's notice and the state's `blocked` all
 // answer from the one judgement.
-// slots is the caller's own read of the slots table, which record.Waiting reads as the set of
-// issues already holding one.
+// slots is the project's own slots (record.OwnSlots), which record.Waiting reads as the set of
+// issues already holding one and the stored decision must cover as its holders.
 //
 // The held rows are what the line left behind, with the word for why (record.Waiting's second
 // answer, which C2 of dispatch://INFRA-3107 asks the pass for, so that a reader cannot take a
@@ -439,11 +436,14 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
 // tellStalledTrees), which takes the words of this judgement rather than walking the project's
-// issues again; every other caller takes the value and ignores it. now is the caller's
-// own clock, and the one thing it decides is one of those words: the tree_closed word asks
-// whether a root's linger is still running at it (record.Lingering), so that a parked root's
-// member reads tree_parked once that root's linger has run out. It reaches the judgement as
-// record.LineFacts.Now, which the line's own placement reads nowhere.
+// issues again. The caller's clock decides whether a root still lingers and whether a decision
+// with hidden inputs has expired. When the stored rank cannot order this line, JudgeLine keeps
+// Waiting's order and records why in the facts, but for one unread state: where Dispatch answered
+// that it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the
+// daemon gave it before the reader release (record.LineBeforeRank, record.LineFacts.RankFallback).
+// This fallback is display-only: admission starts no new run without a current decision.
+// A decision orders it only while it was read for the line's keys in their parts, the returned
+// keys in the line's own order, its holders and the issues that wait for a slot now (SlotWaiters).
 //
 // It is the one place the line is judged: admission's own pass (admit's promoteHolds), the
 // projected state and the controller tick's read of what the project waits on all come through
@@ -472,7 +472,40 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)
 	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)
-	return rows, facts, line, held, err
+	if err != nil {
+		return rows, facts, nil, nil, err
+	}
+	facts.RankState, err = store.RankState(ctx, tx, project)
+	if err != nil {
+		return rows, facts, nil, nil, err
+	}
+	facts.RankCurrent, facts.RankFallback, facts.RankReason = false, false, ""
+	decision := facts.RankState.Decision
+	switch {
+	case facts.RankState.Unread != nil:
+		facts.RankReason = facts.RankState.Unread.Reason
+		// The one unread state whose line still moves: Dispatch serves no delivery-rank route.
+		if facts.RankReason == record.RankReasonNoRoute {
+			line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
+		}
+	case decision == nil:
+		facts.RankReason = record.RankReasonNoDecision
+	case decision.Project != project:
+		facts.RankReason = record.RankReasonLineChanged
+	case decision.Expired(facts.Now):
+		facts.RankReason = record.RankReasonExpired
+	case !decision.CoversHolders(slots):
+		facts.RankReason = record.RankReasonHoldersChanged
+	case !decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts))):
+		facts.RankReason = record.RankReasonWaitingChanged
+	default:
+		if ordered, ok := record.OrderLine(line, *decision); ok && decision.CoversReturned(line) {
+			line, facts.RankCurrent = ordered, true
+		} else {
+			facts.RankReason = record.RankReasonLineChanged
+		}
+	}
+	return rows, facts, line, held, nil
 }
 
 // loadMissing adds to rows the mirror rows of the keys among keys whose row it does not already

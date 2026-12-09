@@ -37,6 +37,13 @@ func WithIssueWrites(ctx context.Context) context.Context {
 	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
 }
 
+// WithFreshIssueWrites isolates tentative writes from the surrounding fact.
+// Discarding this context discards its in-memory marks, as a SQL savepoint
+// discards its rows. The caller owns whether any of those rows may commit.
+func WithFreshIssueWrites(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
+}
+
 // IssuesWritten is the key of each issue a write in ctx touched, in the order of the first write of
 // each: nothing for a ctx that keeps no writes (WithIssueWrites).
 func IssuesWritten(ctx context.Context) []string {
@@ -52,7 +59,7 @@ func IssuesWritten(ctx context.Context) []string {
 // That record is an issue's own rows — its issues row in any column, its phase rows, its slot,
 // its pull request, its hand-over fence, and what a clear of its generation empties — the copy of
 // what Dispatch says of an issue and of its claim, a root's asks, a design gate, a plan's rows,
-// and the inputs of the signals of admission by signals: a memory kill, a merge-queue event, an
+// the delivery rank state, and the inputs of admission by signals: a memory kill, a merge-queue event, an
 // ask, an assignee and a default assignee, a token limit, the moment an input began to be kept and
 // why its boot read failed. Every writer of those rows in this package keeps the mark when its
 // statement matches a row (noteRowsWritten), whatever else it keeps: a statement that matches no

@@ -28,7 +28,7 @@ func TestDecodeSignalInputs(t *testing.T) {
 	t.Run("github-enqueued", func(t *testing.T) {
 		t.Parallel()
 		data := readFixture(t, "pr-enqueued.json")
-		got, err := decodeMessage(subject, "LEGION", capturedRepositories, data)
+		got, err := decodeMessage(subject, "LEGION", capturedRepositories, data, nil)
 		if err != nil {
 			t.Fatalf("decode pr-enqueued: %v", err)
 		}
@@ -37,7 +37,7 @@ func TestDecodeSignalInputs(t *testing.T) {
 			t.Fatalf("fact = %#v, want %#v", got.Fact, want)
 		}
 		// Another project's pull request in the same heard repository keeps nothing.
-		other, err := decodeMessage(subject, "OTHER", capturedRepositories, data)
+		other, err := decodeMessage(subject, "OTHER", capturedRepositories, data, nil)
 		if err != nil {
 			t.Fatalf("decode pr-enqueued for another project: %v", err)
 		}
@@ -63,7 +63,7 @@ func TestDecodeSignalInputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotNoIssue, err := decodeMessage(subject, "LEGION", capturedRepositories, noIssue)
+		gotNoIssue, err := decodeMessage(subject, "LEGION", capturedRepositories, noIssue, nil)
 		if err != nil {
 			t.Fatalf("decode pr-enqueued on non-issue branch: %v", err)
 		}
@@ -92,7 +92,7 @@ func TestDecodeSignalInputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := decodeMessage(subject, "LEGION", capturedRepositories, data)
+		got, err := decodeMessage(subject, "LEGION", capturedRepositories, data, nil)
 		if err != nil {
 			t.Fatalf("decode dequeued: %v", err)
 		}
@@ -104,7 +104,7 @@ func TestDecodeSignalInputs(t *testing.T) {
 	t.Run("github-merged", func(t *testing.T) {
 		t.Parallel()
 		data := readFixture(t, "pr-merged.json")
-		got, err := decodeMessage(subject, "LEGION", capturedRepositories, data)
+		got, err := decodeMessage(subject, "LEGION", capturedRepositories, data, nil)
 		if err != nil {
 			t.Fatalf("decode pr-merged: %v", err)
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"time"
 )
 
 // The Go mirror of the part of a Legion daemon's `GET /legion/v1/state` Dispatch records. The
@@ -74,10 +75,9 @@ type Daemon struct {
 type Admission struct {
 	// Cap is the deployment's admission cap, the slots the header counts against.
 	Cap *int `json:"cap,omitempty"`
-	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
-	// a daemon serves a caller below that contract, so none stays none here rather than 0.
+	// P0Holders preserves a legacy daemon's own P0 count for the board. The current daemon
+	// retired this capacity split and sends none. Missing stays missing, never an invented zero.
+	// No consumer subtracts this count from Active or Cap.
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// Active is every issue holding a slot, which a daemon may widen to children as well as
 	// roots (dispatch://INFRA-980). The board counts the slots in use from it, and from each
@@ -90,6 +90,31 @@ type Admission struct {
 	Trees []string `json:"trees,omitempty"`
 	// Blocked is each issue a blocker link holds, with the issues it waits on.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
+	// Rank is the last delivery rank read and whether the daemon can use it now.
+	Rank *AdmissionRank `json:"rank,omitempty"`
+}
+
+// AdmissionRank records the daemon's delivery rank for the waiting line.
+type AdmissionRank struct {
+	Setting string      `json:"setting,omitempty" enum:"priority_first,board_rank_alone"`
+	Order   []string    `json:"order" nullable:"false"`
+	ReadAt  *time.Time  `json:"readAt"`
+	Unread  *RankUnread `json:"unread"`
+}
+
+// MarshalJSON writes an empty order as an array even when no order was recorded.
+func (rank AdmissionRank) MarshalJSON() ([]byte, error) {
+	type wire AdmissionRank
+	if rank.Order == nil {
+		rank.Order = []string{}
+	}
+	return json.Marshal(wire(rank))
+}
+
+// RankUnread is why the waiting line lacks a current rank and when it stopped having one.
+type RankUnread struct {
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
 }
 
 // BlockedIssue is one entry of `admission.blocked`: the issue, and the issues nobody has finished

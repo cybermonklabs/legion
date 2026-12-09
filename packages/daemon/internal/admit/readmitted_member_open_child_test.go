@@ -32,6 +32,7 @@ const rmOpenChild = "LEGION-310"
 // role of it that ran, with no task, and the start of its step. The other members come back as
 // #5303 brings them back either way.
 func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
+	t.Parallel()
 	for _, run := range []struct {
 		name  string
 		first func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
@@ -63,7 +64,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 
 				run.first(t, pool, admission)
 
-				if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
+				if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
 					t.Fatalf("the starts of the merging %s = %+v, want %+v: the other members come back as before", rmMerging, got, want)
 				}
 				if row.held == "" {
@@ -216,6 +217,7 @@ func stepStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.StepRecor
 // The control row has no open Dispatch child anywhere: the member's worker is launched at the
 // promotion beside the root's, and the pass after it leaves the root in implementing, told nothing.
 func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t *testing.T) {
+	t.Parallel()
 	for _, gate := range []struct {
 		name string
 		open bool
@@ -232,8 +234,11 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 		} {
 			t.Run(gate.name+"/"+row.name, func(t *testing.T) {
 				pool := migratedPool(t)
+				firstAdmissionProject(t, pool, testProject)
 				admission := pwAdmission(t, 2)
 				carriedRoot(t, pool, crRoot, phase.Implementing, "A")
+				// This case starts with a current-generation admission grant, not an old
+				// generation's permit copied into a new run.
 				takeSlot(t, pool, crRoot)
 				midPhaseChild(t, pool, crRoot, crMember, phase.Implementing, "in_progress")
 				if gate.open {
@@ -244,7 +249,9 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					seedMirrorChild(t, pool, crOpenChild, "backlog", crMember)
 				}
 
-				spPass(t, pool, admission)
+				spPassBeforeRank(t, pool, admission)
+				// A permitted carried root promotes in this pass, without a rank answer.
+				// Inspect that commit before a subsequent pass can stop it on its child.
 
 				// 1. The root's carried implementing starts, open child or not.
 				root := issue(t, pool, crRoot)
@@ -315,6 +322,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 // the stop does not leave the member to it (startsMembersThisPass). The control row is the same
 // tree with no open child, whose member stays in implementing, told nothing.
 func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		child bool

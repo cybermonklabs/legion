@@ -20,6 +20,7 @@ import (
 // which runs one more only where it changes a row too (a pull request's merge-queue event read
 // again under its repository's new name). A pass is counted where it commits (UsePassObserver).
 func TestASignalInputRunsThePassWhereItChangedARow(t *testing.T) {
+	t.Parallel()
 	enters := func(id int64, repo string) intake.QueueTimeline {
 		return intake.QueueTimeline{Repo: repo, Number: 7, Events: []signals.QueueEvent{
 			{ID: id, Repo: repo, PullRequest: 7, At: fixedNow.Add(-30 * time.Minute), Enters: true}}}

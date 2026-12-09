@@ -102,6 +102,14 @@ type statusWrites struct {
 	lastSeq   map[string]int64
 }
 
+func (*statusWrites) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in statusWrites")
+}
+
+func (*statusWrites) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in statusWrites")
+}
+
 // standsAt has Dispatch hold issue at lastSeq from here on.
 func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
@@ -121,6 +129,11 @@ func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, st
 	s.writes = append(s.writes, reading.Key+"="+status)
 	s.sequences = append(s.sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
+}
+
+// SetStatusMarked is this stand-in's own SetStatusAt too: the marked write is a status write.
+func (s *statusWrites) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return s.SetStatusAt(ctx, reading, status)
 }
 
 // controllerDaemon is the daemon's HTTP surface as `legion controller start` and `legion issue status`

@@ -1,0 +1,84 @@
+{
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/ForceStartRefused"
+        },
+        {
+          "properties": {
+            "state": {
+              "enum": [
+                "refused"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/ForceStartStarted"
+        },
+        {
+          "properties": {
+            "state": {
+              "enum": [
+                "started"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  ],
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "started",
+        "refused"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "issue",
+    "state"
+  ],
+  "type": "object",
+  "x-discriminator": {
+    "mapping": {
+      "refused": "#/components/schemas/ForceStartRefused",
+      "started": "#/components/schemas/ForceStartStarted"
+    },
+    "propertyName": "state"
+  }
+}

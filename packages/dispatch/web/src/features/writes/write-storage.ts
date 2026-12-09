@@ -79,7 +79,7 @@ export type KeptField =
   | { readonly name: string; readonly file: true };
 
 /** The request's method, path and optional message source, with its JSON body or upload form. */
-export type KeptRequest = Pick<WriteRequest, "messageSource" | "method" | "path"> &
+export type KeptRequest = Pick<WriteRequest, "deadlineMs" | "messageSource" | "method" | "path"> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 /** One write as it is kept: everything a reload needs to make it again, show it and order it. */
@@ -144,6 +144,7 @@ const keptFieldShape = shape.either(
 ) satisfies Shape<KeptField>;
 
 const keptRequestFields = {
+  deadlineMs: shape.optional(shape.number),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,

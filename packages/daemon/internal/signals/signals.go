@@ -86,10 +86,10 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 	return time.Time{}, false
 }
 
-// KeepsDue reports whether a deadline writer at at leaves a due deadline unchanged
-// (startsBelowP0 from StartsBelowP0); admit's commitDeadline states the rule.
-func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
-	return set && !at.Before(due) && !startsBelowP0
+// KeepsDue says whether this writer must preserve a due deadline because it cannot
+// admit ordinary new runs. admit's commitDeadline states the timer rule.
+func KeepsDue(due time.Time, set bool, at time.Time, startsNewRuns bool) bool {
+	return set && !at.Before(due) && !startsNewRuns
 }
 
 // steps is the step of each series' value, by its name of Names().

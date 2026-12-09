@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // schemaNames overrides the schema name a Go type is declared under. It exists so a Go type whose
@@ -59,6 +60,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
+	// A person's definition is the route's whole answer, so it takes the plain name; the meaning of
+	// each selection the component answers is a part of it, named apart from it.
+	reflect.TypeOf(definitionRead{}):      "Definition",
+	reflect.TypeOf(reviewer.Definition{}): "DefinitionMeaning",
 
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
@@ -179,16 +184,23 @@ type rawField struct {
 }
 
 // rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
-// absence, null, and a value, or decide whether to parse the field.
+// absence, null, and a value, or decide whether to parse the field: the pre-mortem conversion's
+// prevented_by is read entry by entry.
 //
-// A field that always refuses absence, such as answerAskInput's expected_edited_at, uses
-// `required:"true"`, the tag jsonschema-go reads.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at and
+// premortemConvertInput's prevented_by, uses `required:"true"`, the tag jsonschema-go reads.
 // An entry whose key names no field that a struct of any emitted object declares fails the emit.
 //
 // A row is keyed by the struct that declares the field, and serves every object that embeds that
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
+	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+	}},
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
@@ -244,31 +256,42 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
-	// GET /api/v1/asks/open's default_assignee: openAsksResponse.DefaultAssignee (asks.go) states
-	// when the answer leaves it out, sends null and sends a login.
+	// The open-asks response may omit the project default, send null or send a login.
 	{reflect.TypeOf(openAsksResponse{}), "default_assignee"}: rawField{Fragment: openAPIProjectDefaultAssignee, Nullable: true},
+	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
+	// of the wrong shape or type is refused naming its position rather than failing the whole body
+	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
+	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(patchPriorityExpected{}), "description"}: rawField{Fragment: openAPIExpectedValues, Nullable: true},
 }
 
-// itemUnion is a request type whose JSON is a union of arms its Go type cannot state
-// (itemUnions): Key is the member whose value picks the arm, and Arms the arm types by the values
-// that pick them.
+// itemUnion is a wire type whose JSON is a union of arms its Go type cannot state
+// (itemUnions): Key is the member whose value picks the arm, and Arms the arm types by
+// the values that pick them. Response arms are complete, closed objects.
 type itemUnion struct {
 	Key  string
 	Arms map[string]any
 }
 
-// itemUnions names the request types whose JSON carries, beside the type's own members, the
-// members of the arm its key picks, which the handler reads out of the bytes rather than through
-// a field: an item of PATCH /api/v2/me/marks is {kind, id, ...fields}, its fields its kind's mark
-// write (markArms), read by markItemWrite as PATCH /api/v2/me/marks/{kind}/{id} reads its body by
-// the path's kind. The document declares such a type as that union (writeItemUnions). An entry
-// naming a type neither document declares fails the emit.
+// itemUnions names wire types whose JSON must match the arm its key picks. An item of
+// PATCH /api/v2/me/marks holds its kind's fields beside its own (markArms).
+// A Force start answer carries exactly the fields of its state, including the required
+// prerequisite of a refusal. The document declares each type as that union
+// (writeItemUnions). An entry naming a type neither document declares fails the emit.
 var itemUnions = map[reflect.Type]itemUnion{
 	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
+	reflect.TypeOf(model.ForceStartResult{}): {Key: "state", Arms: map[string]any{
+		"started": model.ForceStartStarted{},
+		"refused": model.ForceStartRefused{},
+	}},
+	reflect.TypeOf(model.ForceStartResponse{}): {Key: "state", Arms: map[string]any{
+		"started": model.ForceStartStarted{},
+		"refused": model.ForceStartRefused{},
+		"pending": model.ForceStartPending{},
+	}},
 }
 
 // The schemas rawFieldSchemas writes out, where no Go type names what a field's bytes hold.

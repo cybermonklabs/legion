@@ -1018,7 +1018,11 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	// Reach the keyed layer on routes that require an explicit grant too.
+	if _, err := database.SeedForceStartOwner(t.Context(), "alice"); err != nil {
+		t.Fatal(err)
+	}
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue

@@ -7,8 +7,6 @@ import {
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
-  LegionProjectP0BoundClearRequest,
-  LegionProjectP0BoundRequest,
   type LegionState,
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
@@ -294,8 +292,6 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "signals_off",
         "set_signal_limit",
         "clear_signal_limit",
-        "set_p0_bound",
-        "clear_p0_bound",
         "replay_give_up",
         "discard_give_up",
       ],
@@ -353,8 +349,6 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     signal: { type: "string", enum: ["idle", "queue", "provider", "kills", "approvals"] },
     part: { type: "string", enum: ["headroom"] },
     limit: { type: "number" },
-    bound: { type: "number" },
-    unbounded: { type: "boolean" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -374,8 +368,6 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "retry_or_escalate",
     "withdraw_defect",
     "pause",
-    "set_p0_bound",
-    "clear_p0_bound",
     "register_gate",
     "discard_give_up",
     "replay_give_up",
@@ -399,8 +391,6 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   signal: ["set_signal_limit", "clear_signal_limit"],
   part: ["set_signal_limit", "clear_signal_limit"],
   limit: ["set_signal_limit"],
-  bound: ["set_p0_bound", "unbounded"],
-  unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -3472,14 +3462,12 @@ test("the controller asks for the replacement of an issue's pod with its own gra
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
 // phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound, the intake's
-// replay_give_up and discard_give_up, and the four changes of admission by signals (signals_on,
-// signals_off, set_signal_limit and clear_signal_limit) stay the controller's alone.
+// replace_pod, the agent actions, pause, resume, intake replay/discard and the four signal
+// operations stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(35);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3779,120 +3767,44 @@ test("the controller changes admission by signals on a person's cited word and r
   }
 });
 
-// The P0 bound (C3 of dispatch://INFRA-5636, check c-bound-tool). The controller sets the bound
-// with one operation, which sends exactly the request the daemon API contract describes, a bound or
-// none with its reason, and clears it with another. Each goes through the real daemon client, so
-// the answer the controller reads is the golden the daemon's own route test wrote, parsed by the
-// contract's schema: the set of 2, then the set of none, whose bound in force and live bound are
-// null, then the clear. A call the tool can tell is wrong is refused before a grant is minted.
-test("the controller sets and clears the P0 bound, each request the contract's and each answer the daemon's golden", async () => {
-  const { posted, daemon } = goldenDaemon({
-    "/legion/v1/project/p0-bound": ["p0-bound.json", "p0-bound-none.json"],
-    "/legion/v1/project/p0-bound/clear": "p0-bound-clear.json",
-  });
+// Retired operations refuse before minting a grant or sending a request.
+test("the retired P0 bound operations are unavailable and write nothing", async () => {
+  const { posted, daemon } = goldenDaemon({});
   const minted: string[] = [];
   const tool = controllerTool(daemon, minted);
-  const run = (parameters: Record<string, unknown>) =>
-    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
-  const reason = "the P0 issues outran the gateway";
-
-  const set = await run({ op: "set_p0_bound", bound: 2, reason });
-  expect(set.isError).toBeUndefined();
-  expect(set.details).toEqual(daemonFixture("p0-bound.json"));
-  const none = await run({ op: "set_p0_bound", unbounded: true, reason });
-  expect(none.isError).toBeUndefined();
-  expect(daemonFixture("p0-bound-none.json")).toMatchObject({ bound: null, live: { bound: null } });
-  expect(none.details).toEqual(daemonFixture("p0-bound-none.json"));
-  const cleared = await run({ op: "clear_p0_bound", reason: "back to the file" });
-  expect(cleared.details).toEqual(daemonFixture("p0-bound-clear.json"));
-  expect(posted).toEqual([
-    ["/legion/v1/project/p0-bound", { grantId: "controller-grant-1", bound: 2, reason }],
-    ["/legion/v1/project/p0-bound", { grantId: "controller-grant-1", unbounded: true, reason }],
-    [
-      "/legion/v1/project/p0-bound/clear",
-      { grantId: "controller-grant-1", reason: "back to the file" },
-    ],
-  ]);
-  // Each request is one the contract describes, as the daemon's request-shape records do.
-  expect(LegionProjectP0BoundRequest.safeParse(posted[0]?.[1]).success).toBeTrue();
-  expect(LegionProjectP0BoundRequest.safeParse(posted[1]?.[1]).success).toBeTrue();
-  expect(LegionProjectP0BoundClearRequest.safeParse(posted[2]?.[1]).success).toBeTrue();
-
-  const refusals = [
-    [
-      { op: "set_p0_bound", reason },
-      "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both",
-    ],
-    [
-      { op: "set_p0_bound", bound: 2, unbounded: true, reason },
-      "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both",
-    ],
-    [
-      { op: "set_p0_bound", bound: 0, reason },
-      "set_p0_bound's bound is a whole number from 1 to 2147483647",
-    ],
-    [
-      { op: "set_p0_bound", bound: 2147483648, reason },
-      "set_p0_bound's bound is a whole number from 1 to 2147483647",
-    ],
-    [{ op: "set_p0_bound", bound: 2 }, "set_p0_bound requires reason"],
-    [{ op: "clear_p0_bound" }, "clear_p0_bound requires reason"],
-  ] as const;
-  for (const [parameters, text] of refusals) {
-    await expect(run(parameters)).resolves.toEqual({
-      content: [{ type: "text", text }],
-      details: {},
-      isError: true,
+  for (const op of ["set_p0_bound", "clear_p0_bound"]) {
+    const result = await tool.execute(
+      "",
+      { op, bound: 2, reason: "an old caller" },
+      undefined,
+      undefined,
+      context("ses_controller")
+    );
+    expect(result.isError).toBeTrue();
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining("not available to"),
     });
   }
-  expect(posted).toHaveLength(3);
-  expect(minted).toHaveLength(3);
+  expect(posted).toEqual([]);
+  expect(minted).toEqual([]);
 });
 
-// read_state's summary gives the P0 holders, the bound in force and the live value that stands,
-// on one line after the admission cap's, and no such line for a body served below the P0 start's
-// contract entry, which carries neither key, nor for a body that carries one key and not the
-// other, which no daemon serves: it writes the two together.
-test("the read_state summary gives the P0 holders and the P0 bound in force", async () => {
+test("the read_state summary omits retired P0 bound displays from mixed-build state", async () => {
   const base = daemonFixture("state.json") as LegionState;
-  const summaryOf = async (state: LegionState) => {
-    const { daemon } = recordingDaemon({ state });
-    return (
-      await controllerTool(daemon, []).execute(
-        "",
-        { op: "read_state" },
-        undefined,
-        undefined,
-        context("ses_controller")
-      )
-    ).content[0];
-  };
-  const admission = base.admission;
-  const live = admission?.p0Bound?.live;
-  if (
-    admission?.p0Holders === undefined ||
-    live === undefined ||
-    live.setBy.kind !== "controller"
-  ) {
-    throw new Error(
-      "state.json carries no P0 holders or no live P0 bound set by the controller: this test proves nothing"
-    );
-  }
-  expect(await summaryOf(base)).toMatchObject({
-    text: expect.stringContaining(
-      `\np0 holders ${admission.p0Holders} bound ${admission.p0Bound?.bound} set ${live.bound} by the controller (session ${live.setBy.session}) at ${live.setAt}: ${live.reason}\n`
-    ),
-  });
-
-  const { p0Holders: _held, p0Bound: _bound, ...older } = admission;
-  for (const body of [
-    older,
-    { ...older, p0Holders: admission.p0Holders },
-    { ...older, p0Bound: admission.p0Bound },
+  for (const admission of [
+    base.admission,
+    { ...base.admission, p0Holders: 3, p0Bound: { bound: 2, configured: 4 } },
   ]) {
-    const summary = await summaryOf({ ...base, admission: body });
-    expect(summary).toMatchObject({ text: expect.stringContaining("\nadmission cap ") });
-    expect(summary).toMatchObject({ text: expect.not.stringContaining("\np0 holders") });
+    const { daemon } = recordingDaemon({ state: { ...base, admission } });
+    const result = await controllerTool(daemon, []).execute(
+      "",
+      { op: "read_state" },
+      undefined,
+      undefined,
+      context("ses_controller")
+    );
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("\nadmission cap ") });
+    expect(result.content[0]).toMatchObject({ text: expect.not.stringContaining("\np0 holders") });
   }
 });
 
@@ -4498,7 +4410,7 @@ test("read_state's summary names the live trees and each held issue with its rea
 
 // What the controller reads of the pause in `read_state` with no field (dispatch://INFRA-3759,
 // R6): one line while the project is paused, naming the pause, since when, by whom and why, the
-// roles whose stop it still waits on and how many rows it holds; one line while the project
+// claims whose stop it still waits on and how many rows it holds; one line while the project
 // runs after a pause, naming that pause and when and by whom it was ended; and neither before
 // the project's first pause. The three states are the daemon's goldens, read through the client.
 test("read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs", async () => {
@@ -4510,7 +4422,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 roles — LEGION-207 implementer, " +
+    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
     "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
     "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
@@ -4530,7 +4442,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every role has stopped for, with nothing held yet, and one that waits on two roles
+  // A pause every role has stopped for, with nothing held yet, and one that waits on three claims,
+  // one of them a second agent's (`implementer-2`), named with its token as `legion state` names it,
   // and holds one row.
   const pause = {
     id: 9,
@@ -4541,7 +4454,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const settled = legionState({ paused: { ...pause, waitsOn: [], held: [] } });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: settled }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on no role; holds no row",
+      "waits on no claim; holds no row",
   ]);
   const waiting = legionState({
     paused: {
@@ -4559,30 +4472,44 @@ test("read_state's summary prints the pause's line while the project is paused a
           role: "tester",
           askedAt: "2026-11-16T08:00:00Z",
         },
+        {
+          claim: "legion-infra-infra-102-implementer-2",
+          issue: "INFRA-102",
+          role: "implementer",
+          askedAt: "2026-11-16T08:00:00Z",
+        },
       ],
       held: [{ id: 41, kind: "notice", issue: "INFRA-100", waitedSeconds: 30 }],
     },
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 roles — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 3 claims — INFRA-100 architect, INFRA-101 tester, " +
+      "INFRA-102 implementer (claim legion-infra-infra-102-implementer-2); holds 1 row",
   ]);
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
-// many wakes the pacing holds until their turn and when the earliest of them is due. The
-// controller's skill has it read that count before it asks for a start again
-// (`skills/legion-controller/references/operations.md`, step 3 of "Actions on an agent"), so a
-// summary without the line leaves that step with nothing to read.
-test("read_state's summary counts the wakes the pacing holds and says when the earliest is due", async () => {
+// many wakes the pacing holds until their turn and when the earliest of them is due, or, where the
+// daemon served no count, a line that says so. The controller's skill has it read that count
+// before it asks for a start again (`skills/legion-controller/references/operations.md`, step 3
+// of "Actions on an agent"), so a summary without the line leaves that step with nothing to read.
+test("read_state's summary counts the wakes the pacing holds and says when the earliest is due, or that the daemon served no count", async () => {
   const wakesLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("wakes waiting"));
 
-  // A state without the key says nothing of what waits, so the summary has no such line: the
-  // daemon leaves the key off the state it serves a caller it reads as below the contract that
-  // added the key (`LegionStateResponse`).
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(wakesLines(unsaid)).toEqual([]);
+  // A state without the key says nothing of what waits, and the summary says that rather than
+  // leaving the line out: a summary with no such line reads as a moment no wave holds the
+  // starts.
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 53,
+  // the contract that added it (`LegionStateResponse`), so the line names the key and that
+  // contract, and carries no count a reader could take for the pacing's.
+  const unsaid = wakesLines(await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon));
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toMatch(/^wakes waiting \d/);
+  expect(unserved).toContain("wakesWaiting");
+  expect(unserved).toMatch(/\b53\b/);
 
   // Outside a wave the list is empty, and the line says so and names no moment.
   const none = legionState({ wakesWaiting: [] });
@@ -4654,17 +4581,14 @@ test("read_state's summary prints the slots line", async () => {
 
 // The slots line gives the number of P0 holders after the slots in use: every holder is
 // a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
-// summary prints the daemon's line as it wrote it, so the number the controller reads is the
-// body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
-// and the reader keeps `p0` rather than dropping a key it does not name.
+// The summary prints the daemon's slots line unchanged. Its P0 count is part of that reading,
+// not a capacity exception or a separate active P0-holder display.
 test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {
   const line =
     "slots: 160 of 157 in use (3 P0): 100 working (oldest 2026-11-20T09:00Z), 1 stopped, 0 person, 0 issue, 59 idle (oldest 2026-11-20T08:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot.";
   const state = legionState({
     admission: {
       cap: 157,
-      p0Holders: 3,
-      p0Bound: { bound: null },
       active: [],
       waiting: [],
       blocked: [],
@@ -4692,19 +4616,19 @@ test("read_state's summary prints a slots line that counts its P0 holders, and s
   expect(capLine).toBeGreaterThan(0);
   expect(lines[capLine + 1]).toBe(line);
   expect(lines[capLine + 1]).toContain("160 of 157 in use (3 P0):");
-  expect(lines[capLine + 2]).toBe("p0 holders 3 bound none");
+  expect(lines.some((each) => each.startsWith("p0 holders "))).toBeFalse();
   expect(lines.filter((each) => each.startsWith("slots: "))).toEqual([line]);
-  // The P0 count the summary prints is the body's own `admission.p0Holders`.
+  // The P0 count belongs to the slots reading, already included in inUse.
   const printedP0 = Number(/in use \((\d+) P0\)/.exec(lines[capLine + 1] ?? "")?.[1]);
-  expect(state.admission?.p0Holders).toBe(printedP0);
   expect(state.admission?.slots?.p0).toBe(printedP0);
 });
 
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for
 // each consumer with open give-ups, with how many and the newest stream sequence among them, which
 // is the throughSeq of a replay or a discard of all of them, and one line saying none is open.
-// A state without the key, served to a caller below the contract that added it, says nothing.
-test("the read_state summary prints each consumer's open give-ups and their newest sequence", async () => {
+// A state without the key, served to a caller below the contract that added it, has a line that
+// says the daemon served no give-ups.
+test("the read_state summary prints each consumer's open give-ups and their newest sequence, or that the daemon served none", async () => {
   const giveUpLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("intake give-ups"));
 
@@ -4722,8 +4646,19 @@ test("the read_state summary prints each consumer's open give-ups and their newe
   );
   expect(giveUpLines(none)).toEqual(["intake give-ups (none)"]);
 
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(giveUpLines(unsaid)).toEqual([]);
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 228,
+  // the contract that added it (`LegionStateResponse`). A summary with no give-ups line reads as
+  // one with none open, so the line names the key and that contract, and is neither
+  // `intake give-ups (none)` nor a consumer's count.
+  const unsaid = giveUpLines(
+    await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon)
+  );
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toBe("intake give-ups (none)");
+  expect(unserved).not.toMatch(/ open \d+ newest seq \d+$/);
+  expect(unserved).toContain("intakeGiveUps");
+  expect(unserved).toMatch(/\b228\b/);
 });
 
 test("read_state's filters answer full records, and name what they cannot select", async () => {

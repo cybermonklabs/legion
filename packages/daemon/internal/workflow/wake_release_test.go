@@ -42,7 +42,7 @@ func markRelease(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
 	project := wakeProjectToken(t)
-	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", func(pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", record.OutOfWorkflowStatuses, func(pods.IdleView) (store.IdleReleaseMark, error) {
 		return store.IdleReleaseMark{Generation: wakeIssueGeneration, Role: claim.RoleImplementer, Rows: []store.IdleReleaseRow{
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":7,"treeGeneration":7}`)},
@@ -66,7 +66,7 @@ func markTwoRoleRelease(t *testing.T, st *store.Store) (implementer, architect, 
 	t.Helper()
 	ctx := context.Background()
 	project := wakeProjectToken(t)
-	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", func(pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", record.OutOfWorkflowStatuses, func(pods.IdleView) (store.IdleReleaseMark, error) {
 		return store.IdleReleaseMark{Generation: wakeIssueGeneration, Role: claim.RoleImplementer, Rows: []store.IdleReleaseRow{
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":7}`)},
@@ -93,7 +93,7 @@ func markTwoRoleRelease(t *testing.T, st *store.Store) (implementer, architect, 
 func stoppedByTheRelease(t *testing.T, pool *pgxpool.Pool, st *store.Store, role claim.Role, row int64) {
 	t.Helper()
 	setClaimState(t, pool, role, "suspended", "released")
-	if err := st.ReleaseSuspendedClaim(context.Background(), wakeProjectToken(t), "LEGION-208", role, row); err != nil {
+	if err := st.ReleaseSuspendedClaim(context.Background(), wakeProjectToken(t), "LEGION-208", wakeToken(t, role), row); err != nil {
 		t.Fatalf("record the %s claim the release suspended: %v", role, err)
 	}
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, row); err != nil {
@@ -221,7 +221,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 
 			// The release records the claim as released, and the wake is delivered again.
 			setClaimState(t, rig.pool, claim.RoleImplementer, "suspended", "released")
-			if err := st.ReleaseSuspendedClaim(context.Background(), wakeProjectToken(t), "LEGION-208", claim.RoleImplementer, boundary); err != nil {
+			if err := st.ReleaseSuspendedClaim(context.Background(), wakeProjectToken(t), "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 				t.Fatalf("record the claim the release suspended: %v", err)
 			}
 			if err := applyWake(rig, "wake", fact); err != nil {
@@ -239,10 +239,10 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		// The release has recorded the implementer as released, and is then cancelled before the
 		// start its cancel queued runs.
 		boundary := markRelease(t, st)
-		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", claim.RoleImplementer, boundary); err != nil {
+		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 			t.Fatalf("record the claim the release suspended: %v", err)
 		}
-		resume := func(role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
 			if err != nil {
@@ -341,7 +341,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
 			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
 		}
-		resume := func(role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
 			if err != nil {
@@ -398,7 +398,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
 			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
 		}
-		resume := func(role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
 			if err != nil {
@@ -417,7 +417,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			store.ReleaseCancelPause{At: time.Now()}); err == nil {
 			t.Fatal("the first attempt's DeclineIssueRelease under an ended context = nil, want it to fail")
 		}
-		stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", boundary)
+		stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", boundary, record.OutOfWorkflowStatuses)
 		if err != nil || stop.Act != store.ReleaseActs {
 			t.Fatalf("the implementer's stop after the check's failed attempt = %s for %s, %v; want it to act: the mark stands",
 				stop.Act, stop.Cause, err)
@@ -495,14 +495,14 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 
 				detail := wake.take(t, rig)
 
-				stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", architect)
+				stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", architect, record.OutOfWorkflowStatuses)
 				if err != nil || stop.Act != store.ReleaseActs {
 					t.Fatalf("the architect's stop after the wake = %s for %s, %v; want it to act: the wake is of a role the release recorded",
 						stop.Act, stop.Cause, err)
 				}
 				stoppedByTheRelease(t, rig.pool, st, claim.RoleArchitect, architect)
 				decision, err := st.IssueRelease(ctx, project, store.IssueReleased{Issue: "LEGION-208", Tree: "LEGION-208",
-					IssueGeneration: wakeIssueGeneration, TreeGeneration: wakeIssueGeneration, Row: teardown}, record.OutOfWorkflow)
+					IssueGeneration: wakeIssueGeneration, TreeGeneration: wakeIssueGeneration, Row: teardown}, record.OutOfWorkflowStatuses)
 				if err != nil || decision.Act != store.ReleaseActs {
 					t.Fatalf("the teardown after the wake = %s for %s, %v; want it to act: the wake is of a role the release recorded",
 						decision.Act, decision.Cause, err)
@@ -515,13 +515,18 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				// release recorded with the roles the mark suspended, then the mark cleared, then
 				// the row finished.
 				roles := make([]string, 0, len(decision.Suspended))
-				for _, role := range decision.Suspended {
-					roles = append(roles, string(role))
+				claims := make([]string, 0, len(decision.Suspended))
+				for _, c := range decision.Suspended {
+					if c.Role != "" && !slices.Contains(roles, string(c.Role)) {
+						roles = append(roles, string(c.Role))
+					}
+					claims = append(claims, string(c.Token))
 				}
+				slices.Sort(claims)
 				slices.Sort(roles)
 				releasedAt := wakeAt.Add(5 * time.Minute)
 				released, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: project, Issue: "LEGION-208",
-					Generation: wakeIssueGeneration, Roles: roles, At: releasedAt})
+					Generation: wakeIssueGeneration, Roles: roles, Claims: claims, At: releasedAt})
 				if err != nil {
 					t.Fatalf("record the release: %v", err)
 				}
@@ -576,7 +581,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			t.Fatalf("applying the wake during the release = %v, want a retry: the release has not recorded the claim", err)
 		}
 		setClaimState(t, rig.pool, claim.RoleImplementer, "suspended", "released")
-		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", claim.RoleImplementer, boundary); err != nil {
+		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 			t.Fatalf("record the claim the release suspended: %v", err)
 		}
 		if err := applyWake(rig, "wake", fact); err != nil {

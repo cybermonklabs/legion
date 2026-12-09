@@ -205,6 +205,14 @@ type statusRecorder struct {
 	eventsErr error
 }
 
+func (*statusRecorder) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in statusRecorder")
+}
+
+func (*statusRecorder) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in statusRecorder")
+}
+
 // planVersion keys statusRecorder.plans: one version of one document.
 func planVersion(artifactID string, version int) string {
 	return fmt.Sprintf("%s@%d", artifactID, version)
@@ -301,6 +309,11 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 		return dispatch.Issue{}, err
 	}
 	return r.write(reading.Key, status), nil
+}
+
+// SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.
+func (r *statusRecorder) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return r.SetStatusAt(ctx, reading, status)
 }
 
 // changedSince is Dispatch's refusal of a write fenced on reading's sequence where the issue the
@@ -556,6 +569,9 @@ func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff
 
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
+}
+func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
 }
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil

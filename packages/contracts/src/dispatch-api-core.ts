@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
+import {
+  DISPATCH_ACT_SCOPES,
+  type DISPATCH_SCOPES,
+  type DISPATCH_TOKEN_SCOPES,
+} from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
@@ -53,8 +57,8 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  proved, and the personal token presented, by id and name. It is absent wherever the person
  *  acted themselves, which is every act made at a browser.
  *
- *  `scopes` is the set of `DISPATCH_SCOPES` (`person`, `approve`, `p0`) that credential held at
- *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
+ *  `scopes` is the set of `DISPATCH_ACT_SCOPES` (`person`, `approve`, `p0`) that credential held at
+ *  the act (`force-start`, a daemon's `legion-status` and `read` are never recorded), recorded with it and
  *  never read back from the token. A person who narrows a token afterwards narrows what it may do
  *  next, and does not undo what it did while it held `approve` or `p0`. `p0` lets a credential
  *  make work P0, as `DISPATCH_SCOPES` says, and no mint gives it by default.
@@ -67,7 +71,7 @@ export const ActorActSchema = z
     session_proven: z.literal(true).optional(),
     token_id: z.string().optional(),
     token_name: z.string().optional(),
-    scopes: z.array(z.enum(DISPATCH_SCOPES)).optional(),
+    scopes: z.array(z.enum(DISPATCH_ACT_SCOPES)).optional(),
   })
   .readonly();
 
@@ -258,6 +262,8 @@ export const ProjectSchema = z
      *  that proves the architect's session, and a role-holder publication only on one that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
+    /** The project's delivery-rank setting. Older events and servers omit it. */
+    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
     created_at: z.string(),
   })
   .readonly();

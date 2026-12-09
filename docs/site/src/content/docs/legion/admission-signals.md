@@ -1,13 +1,13 @@
 ---
 title: Admission by signals
-description: The five signals the Legion daemon can admit issues below P0 by, how legion state shows them and the record of their changes, how a person turns admission by signals on and off and sets and clears each limit, each limit's range, and the provider's configuration.
+description: The five signals for ordinary new runs, their state and change record, runtime settings, limit ranges and provider configuration.
 sidebar:
   order: 4.2
 ---
 
-Admission by signals is a rule of the daemon's admission pass for the issues below P0.
-While it is on, the next issue below P0 in the waiting line that takes a slot starts only while each signal that has a limit reads under that limit and the cap has room, so the cap is then a ceiling only.
-While it is off, the daemon admits as it always has, under the cap alone.
+Admission by signals governs ordinary new runs in the current judged Dispatch line.
+While it is on, a new run needs each configured signal below its limit and room below the shared safety ceiling.
+While it is off, only the signal restrictions disappear; rank, the ceiling and other eligibility holds remain.
 Every project starts with it off and with no limit, and only a person turns it on, sets a limit or clears one.
 
 The daemon computes the signals whether the rule is on or off, shows them in `legion state`, and keeps a record of each change of them.
@@ -17,16 +17,22 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
 
 ## What the rule does
 
-- A P0 issue starts as it does with the rule off: outside the cap, under the P0 bound where one is set, whatever the signals read.
+- Numeric classification, including P0, grants no signal or ceiling bypass and creates no separate bound.
 
-- An issue below P0 starts while every signal that has a limit reads under its limit, and the cap has room.
-  A signal holds admission where it reads at or over its limit.
-  A start that takes no slot, or that starts on a slot that a waiter lends, is not held by the signals, as it is not held by the cap.
+- An ordinary new run starts in the current judged effective-rank order, including inherited prerequisite rank.
+  An unread, expired or membership-mismatched decision starts no new work.
+  Equality with a configured signal limit holds the start.
+
+- A run begins with its architect's design task or first phase worker task.
+  Its persisted permission survives waits, phase changes, send-backs, idle release and restart.
+  A runnable continuation takes its slot back even above the ceiling while signals bind.
+  Workflow exit ends permission; reopening needs new admission.
+  Authorized Force start uses the shared scoped operation to bypass capacity and signals, not dependencies, design approval or project pause.
 
 - A signal with no limit holds nothing.
-  A signal that the daemon cannot compute holds nothing either, so the worst case is the cap alone, which is how the daemon admits with the rule off.
+  A signal that the daemon cannot compute holds nothing either; the ceiling, rank and other eligibility holds still apply.
 
-- Every other hold on a start stays: a Dispatch link, a wait on a person, a paused project.
+- Other eligibility holds remain: the required label and status, unfinished dependencies, design approval, ancestor holds, a lingering tree and project pause.
 
 - A signal holds only a start that has not happened.
   The pass takes no slot from a holder because a signal is over its limit.
@@ -39,10 +45,10 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   Whether a series moved has one definition, `signals.SeriesMoved` in the daemon's package `internal/signals`.
 
 - While the rule is on, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it with no event, as when a kill leaves its hour.
-  At that moment the timer fires and runs an admission pass, which can start the issues below P0 that the crossing lets start.
+  At that moment the timer fires and runs a pass that can admit new runs allowed by the crossing.
   Each pass of a project that is not paused sets the timer again, and so does a report or a turn's start or end that runs no pass.
-  A crossing's firing runs its pass even where a tick, or a report or a turn's start or end that runs no pass, comes between the crossing's moment and the firing: none of them can start an issue below P0 that takes a slot, so none of them sets the timer again once its moment has come.
-  A pass that can start such an issue at or after that moment, such as an event's, takes the firing's place: it starts those issues itself and sets the timer for the next crossing, and the firing it replaced runs no pass.
+  A tick, or a report or turn edge that runs no pass, cannot consume a due firing because it cannot admit ordinary new runs.
+  An event or deadline pass can consume it and compute the next crossing.
   A pass judges at the moment it read the signals, not when it ends: a pass that read them before the crossing's moment leaves the timer to its firing, and it reads the next crossing at that same moment, from what it left.
   The firing's own pass reads the signals at the firing's moment or later, so a wall clock that steps back after the firing comes still lets that pass start what the crossing lets start.
   The daemon sets the timer again at each boot from the moment it stored, and for the same moment where a firing comes before it.
@@ -51,9 +57,10 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   When the rule is turned off, the next pass of a project that is not paused clears the timer.
   Whether a pass, a report or a turn leaves a timer whose moment has come to its firing has one definition too, `signals.KeepsDue` in `internal/signals`.
 
-- While the rule is on, the controller's tick does everything it did before, except start an issue below P0 that takes a slot.
+- While the rule is on, the controller's tick retains every action except ordinary new admission.
+  Permitted continuations still run.
 
-- While the rule is on, each admission pass decides each start below P0 that takes a slot by one definition, `signals.Decide` in the daemon's package `internal/signals`.
+- The pure signal decision for ordinary new runs is `signals.Decide` in `internal/signals`.
 
 ## The five signals
 
@@ -158,7 +165,7 @@ The approvals change only at events, so this signal has no crossing of its own f
 
 ### The limits
 
-Because a limit holds admission at or above it ([What the rule does](#what-the-rule-does)), a limit of 0 would hold every start below P0, so each legal range starts above 0.
+Because equality holds new admission, a limit of 0 would hold every ordinary new run, so each legal range starts above 0.
 The daemon refuses a limit outside its series' range and changes nothing.
 
 | Series | Unit | Legal limit | Step of a value entry |
@@ -176,7 +183,7 @@ No admission decision depends on it: a pass the step lets go by would decide wha
 
 ### `legion state`
 
-`legion state` prints one line for admission by signals, after the `slots` line and the `P0` line where it prints one:
+`legion state` prints one line for admission by signals after the `slots` line:
 
 ```text
 signals: admission by signals on; idle 0.25 limit 0.5 does not hold; queue not recorded (the daemon keeps the merge queue's events from 2026-11-26T06:00:00Z, so the span this signal counts is whole from 2026-11-26T12:00:00Z) limit none does not hold; provider/headroom 0.42 limit 0.9 does not hold; kills 3 limit 2 holds since 2026-11-26T07:00:00Z; approvals 1 limit none does not hold

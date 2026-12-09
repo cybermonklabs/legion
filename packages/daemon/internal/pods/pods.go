@@ -206,7 +206,7 @@ type IdleRoot struct {
 	LingerUntil *time.Time
 	// AwaitingPerson is whether the root waits on a person (phase awaiting_person) and Answered
 	// whether that person has answered, which leaves the root waiting only for the admission pass
-	// that resumes it on the slot it holds.
+	// that resumes it and restores its row without a free-capacity check.
 	AwaitingPerson bool
 	Answered       bool
 }
@@ -235,10 +235,45 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
-// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
 func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
+}
+
+// FirstAdmissionWaitSQL is the shared predicate over an outbox row named outbox for a real
+// taskless accepting-role resume that still awaits first admission. startMidPhaseMembers writes
+// these resumes with the tree's current re-admission identity. Their shape cannot carry
+// needsSlot, which requires a worker task; they wait for the canonical run permit instead.
+// Admission grants that permit with the counted row, or without a row under a slotless rule.
+//
+// Only a current, in-workflow resume of the current tree run waits here, and only while the
+// tree's lifecycle is open under the workflow (treelifecycle.Lifecycle.OpenUnderWorkflow, keyed
+// by claim.ProjectToken of the root's Dispatch project). Old generations, phases, re-admissions,
+// closed issues and absent, operator-owned or cleanup-reserved lifecycles remain runnable so the
+// ordinary outbox fences can drain them. The owed-start read, outbox claimability and
+// idle/backstop readers all embed this predicate. outOfWorkflowParam names the bound text array
+// of statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
+func FirstAdmissionWaitSQL(outOfWorkflowParam string) string {
+	return `outbox.kind = 'supervise' and coalesce(outbox.payload->>'op', '') = 'start'
+	and coalesce(outbox.payload->>'phase', '') = 'accepting'
+	and coalesce(outbox.payload->>'task', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
+	and exists (select 1 from issues admission_issue join issues admission_root on admission_root.key = admission_issue.tree
+		where admission_issue.key = outbox.issue and admission_issue.phase = 'accepting'
+			and admission_issue.generation = coalesce((outbox.payload->>'generation')::bigint, 0)
+			and admission_issue.status <> all(` + outOfWorkflowParam + `::text[])
+			and admission_issue.run_permit_generation is distinct from admission_issue.generation
+			and admission_root.tree = admission_root.key and admission_root.readmitted_generation > 0
+			and admission_root.phase <> 'done' and admission_root.status <> all(` + outOfWorkflowParam + `::text[])
+			and admission_root.linger_until is null
+			and admission_root.readmitted_generation = admission_root.generation
+			and admission_root.tree_generation = admission_root.generation and not admission_root.members_owed
+			and outbox.payload->'readmission'->>'issue' = admission_root.key
+			and coalesce((outbox.payload->'readmission'->>'seq')::bigint, 0) = admission_root.readmitted_seq
+			and exists (select 1 from tree_lifecycles admission_lifecycle
+				where admission_lifecycle.project = regexp_replace(lower(admission_root.project), '[^a-z0-9]', '', 'g')
+					and admission_lifecycle.tree = admission_root.key
+					and admission_lifecycle.authority = 'workflow' and not admission_lifecycle.cleanup_started))`
 }
 
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
@@ -385,8 +420,7 @@ type IdleView struct {
 	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
 	// has none. The worker of a role's step is read from it as every reader of a role's worker
 	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
-	// version of the plan), and only one of them works the role's step. This package sits below
+	// (record.WorkerClaim), and only one of them works the role's step. This package sits below
 	// record, so the view carries the row's fields rather than the rule.
 	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
@@ -394,12 +428,14 @@ type IdleView struct {
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a kept role message (a row the daemon
 	// publishes with keep and no source session) whose claim is no claim this pod answers (store's
-	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): such a
-	// claim comes back only by a start or a resume, the operator's or the controller's, which
-	// brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built before
-	// its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads
-	// only whether there is one, so the store reads only that.
+	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
+	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
+	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
+	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
+	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
+	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
+	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
+	// reads only whether there is one, so the store reads only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
 	// start waits for the issue's pod, built before the deployment defined them or, for a start on

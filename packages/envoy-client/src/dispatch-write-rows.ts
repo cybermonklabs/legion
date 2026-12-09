@@ -29,6 +29,7 @@ import {
   askFields,
   commentFields,
   ExternalLinkSchema,
+  ForceStartResponseSchema,
   InboundActorSchema,
   issueFields,
   messageFields,
@@ -175,8 +176,9 @@ const actor = InboundActorSchema;
  *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
  *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
  *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), and a result's dry run (`dryRunResult`, a validation-only preview, which records
- *  nothing). */
+ *  is written), and a result's dry run (`dryRunResult`, a validation-only preview,
+ *  `POST /api/v1/issues/{key}/results/dry-run`: its handler, `dryRunCheckResult`, records nothing
+ *  and appends no event). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
 /** `row`, marked as the row of a route that stores nothing (`rowStores`). */
@@ -218,6 +220,7 @@ const updatedIssue = z.looseObject({
 });
 
 export const WRITE_ROWS = {
+  forceStart: ForceStartResponseSchema,
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
    *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It
@@ -425,5 +428,79 @@ export const WRITE_ROWS = {
     artifact: z.looseObject(uploadedDocument),
     version: pictureUpload.version,
     advice,
+  }),
+  invokeLens: z.looseObject({
+    address: z.string(),
+    kind: z.string(),
+    on: z.string(),
+    visibility: z.string(),
+    author: z.looseObject({ kind: z.string(), id: z.string() }).nullable(),
+    triggered_by: z.string().nullable(),
+    verdict: z.string().nullable(),
+    findings: z
+      .array(z.looseObject({ address: z.string(), text: z.string(), visibility: z.string() }))
+      .nullable(),
+  }),
+  addLensFinding: z.looseObject({
+    address: z.string(),
+    lens: z.string(),
+    visibility: z.string(),
+  }),
+  writeRisk: z.looseObject({
+    address: z.string(),
+    lens: z.string(),
+    visibility: z.string(),
+    prevented_by: z.array(z.string()).nullable(),
+  }),
+  writeConstraint: z.looseObject({
+    address: z.string(),
+    visibility: z.string(),
+    standard: z.string().nullable(),
+    reference: z.string().nullable(),
+    measurement: z.string().nullable(),
+    value: z.string().nullable(),
+    taken_where: z.string().nullable(),
+  }),
+  writePointer: z.looseObject({
+    action: z.string(),
+    kind: z.string(),
+    node: z.looseObject({ address: z.string() }),
+    to: z.looseObject({ address: z.string() }),
+    from: z.looseObject({ address: z.string() }).nullable(),
+  }),
+  writeNodeState: z.looseObject({
+    previous: z.string(),
+    node: z.looseObject({
+      address: z.string(),
+      kind: z.string(),
+      state: z.string(),
+      visibility: z.string(),
+    }),
+  }),
+  settleNode: z.looseObject({
+    previous: z.string(),
+    node: z.looseObject({
+      address: z.string(),
+      kind: z.string(),
+      state: z.string(),
+      visibility: z.string(),
+    }),
+  }),
+  convertPremortem: z.looseObject({
+    summary: z.string(),
+    dry_run: z.boolean(),
+    already_converted: z.boolean(),
+    document: z.looseObject({ address: z.string() }),
+    lens: z.looseObject({ address: z.string().nullable() }),
+    risks: z
+      .array(
+        z.looseObject({
+          number: z.number().int(),
+          address: z.string().nullable(),
+          heading: z.string(),
+          prevented_by: z.array(z.string()).nullable(),
+        })
+      )
+      .nullable(),
   }),
 } satisfies Record<string, z.ZodType>;

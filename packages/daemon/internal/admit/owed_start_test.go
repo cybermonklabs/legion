@@ -126,14 +126,12 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 			t.Fatalf("seed the %s's row of %s: %v", role, key, err)
 		}
 	})
-	putClaimRow(t, pool, root, key, role, 1, "suspended")
+	putClaimRow(t, pool, root, key, "", role, 1, "suspended")
 	return token
 }
 
-// A3's eighth return, which is admission's own start rather than a transition: a re-admitted
-// tree whose two children stand mid-phase. The child in testing waits for a slot of its own;
-// the tree's root slot does not cover it. The retro child has no live binding, so its start
-// needs no slot and is claimable as soon as the branch row ahead of it runs.
+// A re-admitted tree's mid-phase children each need their own first admission, including a
+// child in retro. The root's slot covers neither child, and no member keeps an old permit.
 //
 // The promotion writes everything but the tasks in the fact's own transaction: the root's new
 // generation and Dispatch status, each child's branch row, and a task-less start of each role of
@@ -153,6 +151,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 // promotion itself stops and resumes nothing, and the start row is what resumes it, when the
 // child's slot comes.
 func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
+	t.Parallel()
 	const root, testing_, retro = "LEGION-208", "LEGION-209", "LEGION-211"
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -191,11 +190,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase
-		// waits says whether the child's start waits for an admission slot. workflow.StartOrOwe
-		// reads record.SlotRule.KeepsSlotAt for the child and the phase of its start. The tester
-		// waits, but the retro implementer has no live binding and does not wait.
-		waits bool
-	}{testing_: {role: claim.RoleTester, phase: phase.Testing, waits: true}, retro: {role: claim.RoleImplementer, phase: phase.Retro}} {
+	}{testing_: {role: claim.RoleTester, phase: phase.Testing}, retro: {role: claim.RoleImplementer, phase: phase.Retro}} {
 		// The re-admission rewrites no phase: the phase a member's record carries is the phase it
 		// stands in, since the merge is what ends merging and no phase of this workflow waits for
 		// one.
@@ -212,9 +207,8 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 			t.Fatalf("the starts of %s = %+v, want the %s one, carrying its resume task: the only role of it that has run is the one whose phase it stands in",
 				child, starts, want.role)
 		}
-		if starts[0].needsSlot != want.waits || starts[0].claimable == want.waits {
-			t.Fatalf("the start of %s = %+v, want it marked for a slot = %t and claimable = %t: a start waits for the row its phase keeps, and runs at once where its phase keeps none",
-				child, starts[0], want.waits, !want.waits)
+		if !starts[0].needsSlot || starts[0].claimable {
+			t.Fatalf("the start of %s = %+v, want its first-admission row marked for a slot and unclaimable", child, starts[0])
 		}
 	}
 	for token, state := range claimStates(t, pool) {
@@ -231,12 +225,17 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	}
 	assertMidPhaseChildrenAreNotStranded(t, pool, root, map[string]claim.Token{testing_: tester, retro: implementer})
 
-	// The slot the testing child takes delivers that child's one task. The retro child's start
-	// waited for no row at all, so the slot of another issue neither frees it nor holds it.
+	// The testing child's row releases only its own task. The retro's first admission still
+	// needs a row of its own.
 	takeSlot(t, pool, testing_)
 	for _, row := range startsOf(t, pool, testing_) {
 		if !row.claimable {
 			t.Fatalf("the start %+v of %s is still held, want its slot to have freed it", row, testing_)
+		}
+	}
+	for _, row := range startsOf(t, pool, retro) {
+		if row.claimable || !row.needsSlot {
+			t.Fatalf("retro start %+v bypassed its own first admission", row)
 		}
 	}
 }

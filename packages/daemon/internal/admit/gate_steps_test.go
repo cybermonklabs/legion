@@ -29,14 +29,11 @@ const criteriaDoc = "artifact-criteria"
 // the root keeps its slot, it does not enter awaiting_person, and no phase starts, because the
 // record knows no document of that step to hand to a person. The same root with that step
 // registered and still closed enters awaiting_person, which is what tells the two apart. Neither
-// tells the controller anything (#4065). It keeps its row through either, since a started
-// issue holds one of the cap's slots while it stands in a phase that keeps one (record.KeepsSlot),
-// as admitted and awaiting_person do, and this root stands in admitted with a gate that has never
-// opened, or in awaiting_person, throughout: those are two of the three roots that keep their row
-// even while they wait on another issue (blockers.waitsOf), and the third, a queued root carrying
-// the row it held in another tree, is not driven here. It starts once the step is registered and
-// approved.
+// tells the controller anything (#4065). The root keeps a row while its architect writes the
+// design at admitted. Once it waits on a person it reserves none; the other queued root can
+// use that capacity. Its answer resumes the permitted run without a new admission.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
+	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	t.Run("the step nobody registered", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -83,7 +80,7 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 			waiting.Awaiting.GateVersion != 2 {
 			t.Fatalf("the root = %#v, want it waiting on the Verification document at version 2", waiting.Awaiting)
 		}
-		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-755", Index: 0, AdmittedAt: fixedNow}})
 		if notices := controllerNotices(t, pool); len(notices) != 0 {
 			t.Fatalf("controller notices = %#v, want none: the controller's skill does nothing for a root that waits on a person", notices)
 		}
@@ -94,6 +91,7 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 // a tree gated on several steps arrives approved on each of them as the old root was, and the new
 // root's phases run on from where the old tree left them.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -152,11 +150,10 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	}
 }
 
-// A step nobody has registered holds the tree's work and nothing more: the wait a registered
-// step after it raised still reaches the person, and the root keeps the row it holds through
-// that wait (record.KeepsSlot). Reading the unregistered step as the step the person has would
-// leave this root with no wait left to answer while a person holds its approval request.
+// An unregistered step does not hide the person wait another step raised. The root releases
+// its row for that actual wait, and the registered document still names what the person answers.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -172,7 +169,7 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 		waiting.Awaiting.GateVersion != 3 {
 		t.Fatalf("the root = %#v, want it waiting on its primary document at version 3", waiting.Awaiting)
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-755", Index: 0, AdmittedAt: fixedNow}})
 }
 
 // The approval a re-admission keeps for the next architect's start carries the step it is of, so
@@ -180,6 +177,7 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 // the Verification document approved below its latest version, that architect is sent to the
 // Verification document at the Verification document's versions, not to the spec.
 func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
@@ -226,6 +224,7 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 // list that names spec and not criteria still gates a tree on the criteria row its root
 // registered (record.TreeSteps), and no step joins a list that names criteria.
 func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// catchUp is whether the boot holds the root for the catch-up of its event window.

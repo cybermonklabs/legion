@@ -331,12 +331,13 @@ const LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   person: "Act as you",
   approve: "Approve and control credentials",
   p0: "Set P0",
+  "force-start": "Force start",
   read: "Read only",
 };
 
 /** Each word the mint form offers, by the label of its box, in the form's order. */
 const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
-  ["person", "approve", "p0", "read"] as const
+  ["person", "approve", "p0", "force-start", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
 /** The Set P0 box for `subject`, or null where none is drawn: the box is drawn only once whoami
@@ -350,12 +351,13 @@ function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
   return screen.findByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-/** The mint form's boxes drawn now, each with its word, in the form's order. Every box but Set
- *  P0 is drawn from the start, and `box` fails the row where one is missing; Set P0 is drawn
- *  only once whoami names p0, and a form that draws none holds no p0. */
+/** Current-caller scopes control whether P0 and Force start boxes are drawn. */
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
-    const drawn = id === "p0" ? setP0Box("new token") : box(label, "new token");
+    const drawn =
+      id === "p0" || id === "force-start"
+        ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
+        : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
 }
@@ -376,6 +378,8 @@ const SETUP: Record<string, readonly DispatchTokenScope[]> = {
   p0: ["p0", "person"],
   read: ["person", "read"],
   "person,read": ["approve", "read"],
+  "person,approve,force-start": ["force-start"],
+  "force-start": ["force-start", "person"],
 };
 
 /** The Settings token section listing `listed`, none unless given, its mint form at its start. */
@@ -497,6 +501,36 @@ const STATE_TABLE: readonly {
     result: ["p0"],
   },
   { state: "with p0 on alone", holds: ["p0"], press: "p0", result: [] },
+  {
+    state: "at its start (person and approve on)",
+    holds: ["person", "approve"],
+    press: "force-start",
+    result: ["person", "approve", "force-start"],
+  },
+  {
+    state: "with person, approve and force-start on",
+    holds: ["person", "approve", "force-start"],
+    press: "person",
+    result: ["force-start"],
+  },
+  {
+    state: "with force-start on alone",
+    holds: ["force-start"],
+    press: "read",
+    result: ["read"],
+  },
+  {
+    state: "with read on alone",
+    holds: ["read"],
+    press: "force-start",
+    result: ["force-start"],
+  },
+  {
+    state: "with read and person on",
+    holds: ["person", "read"],
+    press: "force-start",
+    result: ["person", "force-start"],
+  },
 ];
 
 for (const row of STATE_TABLE) {
@@ -505,11 +539,14 @@ for (const row of STATE_TABLE) {
   const result = row.result.length === 0 ? "nothing" : row.result.join(" and ");
   test(`the mint form ${row.state}: ${event} leaves ${result} on`, async () => {
     const user = userEvent.setup();
-    answerWhoami(NAMES_P0);
+    answerWhoami({ scopes: ["person", "approve", "p0", "force-start"] });
     const restore = renderMintForm();
     try {
       if ([...row.holds, row.press, ...row.result].includes("p0")) {
         await drawnSetP0Box("new token");
+      }
+      if ([...row.holds, row.press, ...row.result].includes("force-start")) {
+        await screen.findByRole("checkbox", { name: "Force start (new token)" });
       }
       for (const scope of SETUP[row.holds.join(",")] ?? []) {
         await user.click(box(LABELS[scope], "new token"));
@@ -670,9 +707,10 @@ const holdsP0: AgentToken = {
 
 /** The mint, answered as Dispatch answers one: a new token holding the scopes the mint named. */
 function answerMints(): Mock<typeof api.createAgentToken> {
+  let minted = 0;
   return spyOn(api, "createAgentToken").mockImplementation(async (input) => ({
     ...token,
-    id: "22222222-2222-2222-2222-222222222222",
+    id: `22222222-2222-2222-2222-${String(++minted).padStart(12, "0")}`,
     name: input.name,
     scopes: input.scopes ?? null,
     token: MINTED,
@@ -685,6 +723,166 @@ async function pressNewToken(user: UserEvent, label: string): Promise<void> {
   await user.paste(label);
   await user.click(screen.getByRole("button", { name: "New token" }));
 }
+
+test("Force start needs an explicit mint choice, can stand alone, and resets after minting", async () => {
+  const user = userEvent.setup();
+  answerWhoami({ scopes: ["person", "approve", "force-start"] });
+  const createAgentToken = answerMints();
+  const restore = renderMintForm();
+  try {
+    const force = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Force start (new token)",
+    });
+    expect(force.checked).toBe(false);
+    await pressNewToken(user, "ordinary");
+    await screen.findByRole("cell", { name: "ordinary" });
+    expect(createAgentToken).toHaveBeenLastCalledWith(
+      { name: "ordinary", scopes: ["person", "approve"] },
+      keyedAttempt
+    );
+    expect(box("Force start", "ordinary").checked).toBe(false);
+
+    await user.click(force);
+    await user.click(box("Act as you", "new token"));
+    expect(formHolds()).toEqual(["force-start"]);
+    await pressNewToken(user, "capacity override");
+    await screen.findByRole("cell", { name: "capacity override" });
+    expect(createAgentToken).toHaveBeenLastCalledWith(
+      { name: "capacity override", scopes: ["force-start"] },
+      keyedAttempt
+    );
+    expect(box("Force start", "capacity override").checked).toBe(true);
+    expect(box("Act as you", "capacity override").checked).toBe(false);
+    expect(box("Approve and control credentials", "capacity override").checked).toBe(false);
+    expect(formHolds()).toEqual(["person", "approve"]);
+    expect(force.checked).toBe(false);
+  } finally {
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("a holder can give Force start on a token row and clear Act as you without clearing it", async () => {
+  const user = userEvent.setup();
+  answerWhoami({ scopes: ["person", "approve", "force-start"] });
+  const setScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(async (id, scopes) => ({
+    ...token,
+    id,
+    scopes,
+  }));
+  const restore = renderMintForm([token]);
+  try {
+    const force = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Force start (architect)",
+    });
+    expect(force.checked).toBe(false);
+    await user.click(force);
+    await waitFor(() => expect(force.checked).toBe(true));
+    await user.click(box("Act as you", "architect"));
+    await waitFor(() => expect(box("Act as you", "architect").checked).toBe(false));
+    expect(force.checked).toBe(true);
+    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    expect(setScopes).toHaveBeenLastCalledWith(token.id, ["force-start"], keyedAttempt);
+  } finally {
+    restore();
+    setScopes.mockRestore();
+  }
+});
+
+for (const [state, answer, held] of [
+  ["has not answered", { scopes: ["person", "approve", "force-start"] }, true],
+  ["names no force-start", NAMES_P0, false],
+  ["failed", "failed", false],
+] as const) {
+  test(`when whoami ${state}, Force start is absent and edits keep an existing grant`, async () => {
+    const user = userEvent.setup();
+    const whoami = answerWhoami(answer, { held });
+    const setScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(async (id, scopes) => ({
+      ...token,
+      id,
+      scopes,
+    }));
+    const createAgentToken = answerMints();
+    const restore = renderMintForm([{ ...token, scopes: ["person", "approve", "force-start"] }]);
+    try {
+      await screen.findByRole("cell", { name: "architect" });
+      await waitFor(() => expect(whoami.asked()).toBeGreaterThan(0));
+      expect(screen.queryByRole("checkbox", { name: /^Force start/ })).toBeNull();
+      await user.click(box("Approve and control credentials", "architect"));
+      await waitFor(() =>
+        expect(box("Approve and control credentials", "architect").checked).toBe(false)
+      );
+      expect(setScopes).toHaveBeenLastCalledWith(token.id, ["person", "force-start"], keyedAttempt);
+      await pressNewToken(user, "ordinary");
+      await screen.findByRole("cell", { name: "ordinary" });
+      expect(createAgentToken).toHaveBeenLastCalledWith(
+        { name: "ordinary", scopes: ["person", "approve"] },
+        keyedAttempt
+      );
+    } finally {
+      restore();
+      whoami.release();
+      setScopes.mockRestore();
+      createAgentToken.mockRestore();
+    }
+  });
+}
+
+test("a failed current-scope refresh hides cached Force start offers and omits a ticked mint choice", async () => {
+  const user = userEvent.setup();
+  const whoami = spyOn(api, "whoAmIScopes").mockResolvedValue(["person", "approve", "force-start"]);
+  const granted = {
+    ...token,
+    id: "44444444-4444-4444-4444-444444444444",
+    name: "holder",
+    scopes: ["person", "approve", "force-start"],
+  };
+  const list = spyOn(api, "listAgentTokens").mockResolvedValue([token, granted]);
+  const create = answerMints();
+  const setScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(async (id, scopes) => ({
+    ...(id === granted.id ? granted : token),
+    scopes,
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await user.click(await screen.findByRole("checkbox", { name: "Force start (new token)" }));
+    expect(box("Force start", "architect").checked).toBe(false);
+    expect(box("Force start", "holder").checked).toBe(true);
+    whoami.mockRejectedValue(new Error("scope refresh failed"));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["whoami-scopes"] });
+    });
+    expect(client.getQueryState(["whoami-scopes"])?.status).toBe("error");
+    expect(client.getQueryData<readonly string[]>(["whoami-scopes"])).toContain("force-start");
+    await waitFor(() =>
+      expect(screen.queryByRole("checkbox", { name: /^Force start/ })).toBeNull()
+    );
+    expect(box("Act as you", "new token").checked).toBe(true);
+    expect(box("Approve and control credentials", "new token").checked).toBe(true);
+    await user.click(box("Approve and control credentials", "holder"));
+    await waitFor(() =>
+      expect(setScopes).toHaveBeenCalledWith(granted.id, ["person", "force-start"], keyedAttempt)
+    );
+    await pressNewToken(user, "after failed refresh");
+    await screen.findByRole("cell", { name: "after failed refresh" });
+    expect(create).toHaveBeenCalledWith(
+      { name: "after failed refresh", scopes: ["person", "approve"] },
+      keyedAttempt
+    );
+  } finally {
+    cleanup();
+    client.clear();
+    whoami.mockRestore();
+    list.mockRestore();
+    create.mockRestore();
+    setScopes.mockRestore();
+  }
+});
 
 test("once whoami names p0, the mint form draws Set P0, clear, with the line saying what it allows", async () => {
   answerWhoami(NAMES_P0);

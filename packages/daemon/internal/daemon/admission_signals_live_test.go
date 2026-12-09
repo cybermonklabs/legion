@@ -574,6 +574,12 @@ func blockedKeys(state api.State) []string {
 	return keys
 }
 
+// holdsSlot reports whether key is listed in state.Admission.Active (kept locally after
+// provider removal of p0_start_live_test.go so the preserved old live driver compiles).
+func holdsSlot(state api.State, key string) bool {
+	return slices.Contains(state.Admission.Active, key)
+}
+
 // queueReads says whether the queue's value in state is the recorded timeline's wait.
 func (r *admissionSignalsLive) queueReads(series store.SignalSeriesReading) bool {
 	return series.Value != nil && math.Abs(*series.Value-admissionSignalsQueueWait.Hours()) < 1e-9

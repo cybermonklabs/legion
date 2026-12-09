@@ -174,7 +174,11 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// fails here. That every write the server mounts is a row of this table is the routes package's
 	// TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		// A successful identity lookup must pass every route's scope gate.
+		if _, err := database.SeedForceStartOwner(t.Context(), "alice"); err != nil {
+			t.Fatal(err)
+		}
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
 		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
 		createArtifactIssue(t, handler)

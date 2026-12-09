@@ -1,1 +1,36 @@
-20261203151000_outbox_kind_queue_timeline_read, of cybermonklabs/legion#5603, inserts the outbox kind `queue_timeline_read` into `outbox_kinds` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](../kubernetes.md#rolling-back-the-release-that-admits-by-signals) (step 1, before `20261203030347_outbox_kinds`).
+20261203151000_outbox_kind_queue_timeline_read inserts `queue_timeline_read` into `outbox_kinds` and changes none of the phase-entry columns.
+Its way back deletes queued rows, the kind row and its own version row, idempotently.
+Run it before the outbox-kinds rollback drops that table.
+
+## Rolling back the release that admits by signals
+
+The seven migrations add signal inputs, runtime settings, change records and one outbox kind.
+An earlier daemon reads none of the new tables or columns and runs over the migrated database, but leaves gaps in their input history.
+Before starting it, remove `signal_token_limit_per_minute` and `signal_token_model_pattern` from each project in `legion.yaml`: an older loader refuses those keys.
+It reads no signal settings, arms no signal timer and does not enable no-role kill reports in its launcher handshake.
+
+The way back prevents a roll forward from treating the earlier daemon's unrecorded activity as a complete signal window.
+Stop every daemon sharing the database before the rollback; all projects share the tables and migration versions.
+Run each migration header's final transaction, without its SQL comment markers, through `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, in this order:
+
+1. `20261203151000_outbox_kind_queue_timeline_read`: delete queued timeline reads before the kind row, then its version row.
+   This must precede `20261203030347_outbox_kinds` if the rollback continues past that release.
+
+2. `20261126072843_signal_settings`: drop settings, change records and change ids.
+   A person must set the limits and switch again after the roll forward; the change record starts at id 1.
+
+3. `20261126055316_signal_deadlines`: drop deadlines and delete their processed firing marks.
+   New fences start at 1 after the roll forward, so an old mark must not turn a new firing into a duplicate.
+
+4. `20261126042544_model_requests`: drop model requests, minute totals, configured token-limit history and claim turns.
+
+5. `20261126025927_approval_asks`: drop asks, issue assignees and project default assignees kept for approvals.
+
+6. `20261126020201_queue_events`: drop queue events and progress, remove the queue input row and the input read-error column.
+
+7. `20261126011110_memory_kills`: drop kills and `signal_inputs` last, because earlier steps remove rows from that table.
+
+Each transaction deletes its migration's version row so the roll forward applies it again.
+The first boot then starts each input's coverage anew rather than treating the rollback interval as recorded.
+Kills remain unrecorded until their hour is complete; queue history may need its six-hour window.
+Roll back and roll forward every daemon sharing this database together.

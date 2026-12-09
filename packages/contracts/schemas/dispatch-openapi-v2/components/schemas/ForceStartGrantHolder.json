@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "person": {
+      "type": "string"
+    },
+    "token": {
+      "$ref": "#/components/schemas/ForceStartGrantToken"
+    }
+  },
+  "type": "object"
+}

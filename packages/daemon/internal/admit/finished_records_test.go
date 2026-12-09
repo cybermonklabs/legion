@@ -104,6 +104,7 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 // slot stands free), and the controller tick — reads the same statements and the same rows with
 // 10,000 finished records as with none.
 func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
+	t.Parallel()
 	branch := "legion/" + runningChild(0)
 	facts := []struct {
 		name, source string
@@ -130,7 +131,7 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		registerController(t, pool)
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
-		admission := newAdmission(t, runningTrees+10, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		admission := newAdmission(t, 2*runningTrees+10, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		costs := make([]cost, len(facts))
 		for i, tc := range facts {

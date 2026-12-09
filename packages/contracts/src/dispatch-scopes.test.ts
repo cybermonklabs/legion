@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 
 import document from "../schemas/dispatch-openapi.json";
-import { ActorActSchema, DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "./dispatch-api";
+import {
+  ActorActSchema,
+  DISPATCH_SCOPES,
+  DISPATCH_SIGN_IN_SCOPES,
+  DISPATCH_TOKEN_SCOPES,
+} from "./dispatch-api";
 
 // The scope `p0` is what a priority of 0 needs: only a credential that holds it may make an
 // issue's own priority P0, a person at a browser holds it, and a personal token holds it only
@@ -9,9 +14,11 @@ import { ActorActSchema, DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "./dispat
 // holds, an act that a credential holding it made records it, and the document every client is
 // typed from says on both issue writes that a priority of 0 needs it.
 
-test("DISPATCH_SCOPES and DISPATCH_TOKEN_SCOPES name p0", () => {
-  expect([...DISPATCH_SCOPES]).toEqual(["person", "approve", "p0"]);
-  expect([...DISPATCH_TOKEN_SCOPES]).toEqual(["person", "approve", "p0", "read"]);
+test("scope vocabulary names force-start without widening recorded acts", () => {
+  expect([...DISPATCH_SCOPES]).toEqual(["person", "approve", "p0", "force-start"]);
+  expect([...DISPATCH_TOKEN_SCOPES]).toEqual(["person", "approve", "p0", "force-start", "read"]);
+  expect([...DISPATCH_SIGN_IN_SCOPES]).toEqual(["person", "p0", "force-start"]);
+  expect(ActorActSchema.safeParse({ scopes: ["force-start"] }).success).toBe(false);
 });
 
 // An act records the credential's whole set (`actScopes` in the Go server), so the act of a token

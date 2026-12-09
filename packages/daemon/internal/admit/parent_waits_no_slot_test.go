@@ -582,6 +582,31 @@ func pnTestingPaths() []pnTestingPath {
 					Status: "todo", Title: "root", Rank: "A", HandedOver: handed},
 					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
 						Clock: func() time.Time { return fixedNow }}, nil))
+				// The root's first admission must open its tree and queue its tester before the
+				// carried member can take capacity. Its unchanged issue generation does not
+				// retain the permit of the ended tree run.
+				assertRowHolders(t, pool, root)
+				if got := issue(t, pool, member); got.Generation != 1 || record.Continues(got) || holdsSlot(t, pool, member) {
+					t.Fatalf("the re-admitted member = generation %d, permit %+v on slots %+v; want its first admission still held",
+						got.Generation, got.RunPermit, slots(t, pool))
+				}
+				start := pnWorkerStart(t, pool, member, claim.RoleTester)
+				tester, marked := keptWorkerStart(t, pool, member, claim.RoleTester)
+				runBranchRows(t, pool, member)
+				if !marked || keptDue(t, pool, member, tester) {
+					t.Fatalf("the tester's start %d is marked %t and due %t, want its task queued but held by the full ceiling",
+						tester, marked, keptDue(t, pool, member, tester))
+				}
+				// Room for a fresh admission, not a continuation inferred from Testing, releases
+				// the original queued task on the same worker once the rank reader answers.
+				spPass(t, pool, newAdmission(t, 2, nil))
+				assertRowHolders(t, pool, root, member)
+				if !record.Continues(issue(t, pool, member)) || !keptDue(t, pool, member, tester) {
+					t.Fatal("the tester's queued start was not released by its first admission")
+				}
+				if after := pnWorkerStart(t, pool, member, claim.RoleTester); !reflect.DeepEqual(after, start) {
+					t.Fatalf("the tester's first admission replaced its start: got %+v, want %+v", after, start)
+				}
 			}},
 		{name: "the pass's send of an entry whose phases row names no task", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
@@ -630,6 +655,7 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // the hand-over, the held list and the stalled measure). Every case runs through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
+	t.Parallel()
 	// The first case is the check's own run of the wait. Its first read is what the negative
 	// control fails at: with no child open, the implementer's completion moves the parent to
 	// testing, which keeps its slot.
@@ -782,6 +808,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// the child reaches done with its pull request merged.
 		seedWaiting(t, pool, above, "A")
 		counted := spPhaseRow(t, pool, spParent, claim.RoleImplementer)
+		holdersBeforeReturn := slots(t, pool)
 		back := pnChildDone(t, pool, restarted)
 
 		if back.Phase != phase.Testing || back.ChildrenWait != nil || back.Status != workflow.PhaseStatus(phase.Testing) {
@@ -789,8 +816,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				spParent, back.Phase, back.ChildrenWait, back.Status)
 		}
 		starts := pwWorkerStarts(t, pool, spParent)
-		if len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].needsSlot || starts[0].claimable {
-			t.Fatalf("starts of %s = %+v, want the tester's one start waiting for a slot", spParent, starts)
+		if len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].needsSlot || !starts[0].claimable {
+			t.Fatalf("starts of %s = %+v, want the tester's one start claimable in the return's commit", spParent, starts)
 		}
 		work := starts[0].task
 		for _, want := range []string{"Phase: testing.", "start of testing", wait.Reason, pnMergedChildren(spParent, pnMerged(spChild, 51)),
@@ -801,11 +828,20 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		pnAsksNoForwardMerge(t, "the tester's task", work)
 		pnBaseMergeTimes(t, "the tester's task", work, 1)
-		if entry := spEntry(spLine(t, pool), spParent); entry == nil || entry.Kind != record.LineReturning || entry.Part != record.PartReturned {
-			t.Fatalf("the parent's place in the line = %+v, want it among the issues whose work came back", entry)
+		assertRowHolders(t, pool, spParent, spFiller, promoted)
+		afterReturn := slots(t, pool)
+		for _, holder := range holdersBeforeReturn {
+			if !slices.ContainsFunc(afterReturn, func(slot record.Slot) bool {
+				return slot.Issue == holder.Issue && slot.Index == holder.Index && slot.AdmittedAt.Equal(holder.AdmittedAt)
+			}) {
+				t.Fatalf("the return changed holder %+v: slots %+v", holder, afterReturn)
+			}
 		}
-		if got, want := pnState(t, pool, restarted).Admission.Waiting, []string{spParent, above}; !slices.Equal(got, want) {
-			t.Fatalf("admission.waiting = %v, want %v: the returned start before the root ranked above the parent's tree", got, want)
+		if entry := spEntry(spLine(t, pool), spParent); entry != nil {
+			t.Fatalf("the parent's place in the line = %+v, want none: its permit restored its row", entry)
+		}
+		if got, want := pnState(t, pool, restarted).Admission.Waiting, []string{above}; !slices.Equal(got, want) {
+			t.Fatalf("admission.waiting = %v, want %v: only the new run waits for capacity", got, want)
 		}
 		// The return counts no review round and no move back: the implementer's row, which holds
 		// the counts, is as it was, and the tester's is on a new entry raised as a move back.
@@ -820,18 +856,22 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("awaiting-children notices = %+v, want the move's one: the return tells nobody", told)
 		}
 
-		// The first slot that comes free is the parent's, and its start goes to the tester session
-		// the parent had.
-		freed := issue(t, pool, spFiller)
-		freed.Phase, freed.Status = phase.Accepting, "needs_review"
-		putIssue(t, pool, freed)
+		// Passing review does not free the filler's row: accepting still counts once, while the
+		// returned tester is already claimable above the ceiling and the new root stays held.
+		pastReview := issue(t, pool, spFiller)
+		pastReview.Phase, pastReview.Status = phase.Accepting, "needs_review"
+		putIssue(t, pool, pastReview)
 		spPass(t, pool, restarted)
-		if !holdsSlot(t, pool, spParent) || holdsSlot(t, pool, above) || issue(t, pool, above).Phase != phase.Admitted {
-			t.Fatalf("slots = %v, %s at %s; want the freed slot the parent's and %s still waiting", pnSlotted(t, pool), above, issue(t, pool, above).Phase, above)
-		}
+		assertSlots(t, pool, afterReturn)
+		unstartedAtCeiling(t, pool, above)
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || !starts[0].claimable {
-			t.Fatalf("starts of %s = %+v, want its start released by the slot", spParent, starts)
+			t.Fatalf("starts of %s = %+v, want its start still claimable above the ceiling", spParent, starts)
 		}
+		// Only an actual end frees the filler. The parent and the run promoted during its wait
+		// still fill the ceiling, so the unstarted root remains held.
+		closeTree(t, pool, restarted, "filler-ends", spFiller, spFiller)
+		assertRowHolders(t, pool, spParent, promoted)
+		unstartedAtCeiling(t, pool, above)
 		project, err := claim.ProjectToken(testProject)
 		if err != nil {
 			t.Fatalf("project token: %v", err)
@@ -1410,16 +1450,18 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The linger's hand-over of a closed tree's child in awaiting_children carries its run and the
-	// start it holds; the handed-over root is promoted as any is, and comes back as above.
+	// A linger's hand-over carries the held task into a new generation, not its old permit.
+	// The new root first waits for admission; once admitted, its child wait releases capacity
+	// and its permitted return restores it above the ceiling.
 	t.Run("a linger's hand-over carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
 		const (
-			root       = "LEGION-208"
-			child      = "LEGION-209"
-			grandchild = "LEGION-210"
-			artifact   = "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			task       = "Continue LEGION-209. Issue: LEGION-209. Phase: implementing."
-			reason     = "a review asked for changes, while these Dispatch children of LEGION-209 were open: LEGION-210 (backlog)"
+			root        = "LEGION-208"
+			child       = "LEGION-209"
+			grandchild  = "LEGION-210"
+			replacement = "LEGION-391"
+			artifact    = "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
+			task        = "Continue LEGION-209. Issue: LEGION-209. Phase: implementing."
+			reason      = "a review asked for changes, while these Dispatch children of LEGION-209 were open: LEGION-210 (backlog)"
 		)
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 1)
@@ -1457,10 +1499,23 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(waited) {
 			t.Fatalf("the handed-over child = %+v; want its own tree at generation 2, waiting still with %+v and the wait's moment", got, held)
 		}
-		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) {
-			t.Fatalf("the handed-over child = status %s, handed over from %q, slots %v; want it promoted in_progress holding no slot",
-				got.Status, got.HandedOverFrom, pnSlotted(t, pool))
+		if got.Status != "todo" || got.HandedOverFrom != root || holdsSlot(t, pool, child) || record.Continues(got) {
+			t.Fatalf("the handed-over child = status %s, handed over from %q, permit %+v, slots %v; want its new generation waiting for first admission",
+				got.Status, got.HandedOverFrom, got.RunPermit, pnSlotted(t, pool))
 		}
+		assertRowHolders(t, pool, spFiller)
+		if starts := pwWorkerStarts(t, pool, child); len(starts) != 0 || architectStarts(t, pool, child) != 0 {
+			t.Fatalf("starts of %s = %+v, want none before the new tree is admitted", child, startsOf(t, pool, child))
+		}
+
+		// End the real holder, rather than exempting the carried phase from the full ceiling.
+		closeTree(t, pool, admission, "filler-ends", spFiller, spFiller)
+		got = issue(t, pool, child)
+		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) || !record.Continues(got) ||
+			got.Generation != 2 || got.Phase != phase.AwaitingChildren || !sameHeldStart(got.ChildrenWait, &held) {
+			t.Fatalf("the admitted carried root = %+v on slots %v, want its new permit with its child wait intact and no capacity reserved", got, pnSlotted(t, pool))
+		}
+		assertSlots(t, pool, nil)
 		written := false
 		for _, effect := range effects(t, pool) {
 			written = written || (effect.issue == child && reflect.DeepEqual(effect.payload, record.OrdinaryStatusWrite("in_progress", "todo", "")))
@@ -1485,6 +1540,14 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if row := spPhaseRow(t, pool, child, claim.RoleImplementer); row.Entry != 2 || row.EntryTask != task {
 			t.Fatalf("the implementer's phases row = %+v, want it carried at entry 2", row)
 		}
+		// Its wait reserves nothing. Another run uses the only row, and creation of the admitted
+		// root's branch finishes before the worker's return is judged for claimability.
+		permit := issue(t, pool, child).RunPermit
+		seedWaiting(t, pool, replacement, "A")
+		spPass(t, pool, admission)
+		assertRowHolders(t, pool, replacement)
+		other := slots(t, pool)[0]
+		runBranchRows(t, pool, child)
 
 		spMirror(t, pool, grandchild, "done", child, 2)
 		spPass(t, pool, admission)
@@ -1493,13 +1556,22 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the carried root after its child is done = phase %s, held start %+v; want implementing", back.Phase, back.ChildrenWait)
 		}
 		starts := pwWorkerStarts(t, pool, child)
-		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !starts[0].needsSlot || starts[0].claimable ||
+		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !starts[0].needsSlot || !starts[0].claimable ||
 			!strings.HasPrefix(starts[0].task, task) {
-			t.Fatalf("starts of %s = %+v, want the implementer's on the held task, waiting for a slot under the full cap", child, starts)
+			t.Fatalf("starts of %s = %+v, want the implementer's held task claimable above the full ceiling", child, starts)
 		}
 		pnAsksNoForwardMerge(t, "the carried root's implementer task", starts[0].task)
-		if entry := spEntry(spLine(t, pool), child); entry == nil || entry.Kind != record.LineReturning {
-			t.Fatalf("the carried root's place in the line = %+v, want it among the issues whose work came back", entry)
+		assertRowHolders(t, pool, child, replacement)
+		if !slices.ContainsFunc(slots(t, pool), func(slot record.Slot) bool {
+			return slot.Issue == other.Issue && slot.Index == other.Index && slot.AdmittedAt.Equal(other.AdmittedAt)
+		}) {
+			t.Fatal("the permitted hand-over return displaced the other run")
+		}
+		if back := issue(t, pool, child); back.Generation != 2 || back.RunPermit == nil || permit == nil || *back.RunPermit != *permit {
+			t.Fatalf("the returned root = generation %d, permit %+v; want its admitted run's original permit %+v", back.Generation, back.RunPermit, permit)
+		}
+		if entry := spEntry(spLine(t, pool), child); entry != nil {
+			t.Fatalf("the carried root's place in the line = %+v, want none: its permit restored its row", entry)
 		}
 	})
 

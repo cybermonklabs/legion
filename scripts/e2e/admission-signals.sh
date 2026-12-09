@@ -2,8 +2,7 @@
 # Live proof for admission by signals: builds and runs
 # TestAdmissionSignalsLive (packages/daemon/internal/daemon/admission_signals_live_test.go, -tags
 # e2e) through lib/live-daemon-proof.sh.
-# scripts/e2e/README.md ("admission-signals.sh") states the invocation, prerequisites, nine proof
-# steps, stand-ins and ADMISSION_SIGNALS_EVIDENCE_DIR;
+# scripts/e2e/docs/admission-signals.md states the invocation and evidence directory.
 # docs/site/src/content/docs/legion/admission-signals.md states the admission-by-signals rules.
 set -euo pipefail
 
