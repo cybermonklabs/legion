@@ -66,8 +66,8 @@ var openSet = struct {
 // templateForm names each step storetest adds to Open's template outside the migrations, one a
 // line, in the order it runs them: JIT off on the build (testdb.WithoutJIT, with the build's name
 // written <template>), then each of templateSteps, then the statement of each search index
-// migrateWith builds (store.SearchIndexes). A change to one of them moves the template's name
-// (templateDigest) as a change to a migration file does, so a server never hands a binary a
+// migrateWithThisTree builds (store.SearchIndexes). A change to one of them moves the template's
+// name (templateDigest) as a change to a migration file does, so a server never hands a binary a
 // template built with other steps or other search indexes. A statement storetest runs on the
 // template after the migrations is added to templateSteps, which both runs it and names it here.
 var templateForm = strings.Join(append(append([]string{testdb.WithoutJIT("<template>")}, templateSteps...), searchIndexStatements()...), "\n")
