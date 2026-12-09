@@ -80,6 +80,13 @@ const SCHEMAS: Record<string, unknown> = contract;
  *  why one tree field is inside a count and another outside it. */
 const TREE_FIELD = /_tree$/;
 
+/** The other field of the route table's own answer that no bus payload carries: the audience a
+ *  write reached, which a write's HTTP answer adds to the shape it returns (`WriteRecipients`).
+ *  The document declares it, optional, on each shape a write answers with, and an event's
+ *  payload never holds it, so it is set aside on both sides for every pair, as the tree fields
+ *  are. */
+const WRITE_ANSWER_FIELD = "write_recipients";
+
 function declaredNameOf(name: string): string | undefined {
   if (declaredFields(name) !== undefined) return name;
   const withTrees = `${name}WithTrees`;
@@ -87,7 +94,9 @@ function declaredNameOf(name: string): string | undefined {
 }
 
 function comparedFields(fields: Iterable<string>): string[] {
-  return [...fields].filter((field) => !TREE_FIELD.test(field)).sort();
+  return [...fields]
+    .filter((field) => !TREE_FIELD.test(field) && field !== WRITE_ANSWER_FIELD)
+    .sort();
 }
 
 const SPELLED_TWICE = Object.entries(SCHEMAS)
@@ -246,13 +255,13 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * Two limits of these comparisons, which belong beside the ones above, each true of the half it
  * names rather than of the file.
  *
- * `comparedFields` drops every field matching `/_tree$/` from both sides of the **field-name**
- * comparison, so a tree field one spelling declares and the other does not, or one typed
- * differently on the two, goes unseen there. The optionality rules read the zod schema's own
- * fields and drop nothing, so a tree field the bus requires where the document declares it
- * optional, or takes as absent where the document requires it, still reds them. Measured both
- * ways: `ExternalLink.url_tree` added as optional leaves the guard green, and the same field
- * added as required reds the optionality rules.
+ * `comparedFields` drops every field matching `/_tree$/`, and `write_recipients`, from both
+ * sides of the **field-name** comparison, so a tree field one spelling declares and the other
+ * does not, or one typed differently on the two, goes unseen there. The optionality rules read
+ * the zod schema's own fields and drop nothing, so a tree field the bus requires where the
+ * document declares it optional, or takes as absent where the document requires it, still reds
+ * them. Measured both ways: `ExternalLink.url_tree` added as optional leaves the guard green, and
+ * the same field added as required reds the optionality rules.
  *
  * A union is reached by the field half no more than by the optionality half: `fieldsOf` merges a
  * union's members into one set of names, so a field moving from one member of `ActorSchema` to

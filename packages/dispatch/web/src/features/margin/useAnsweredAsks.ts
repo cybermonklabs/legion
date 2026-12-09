@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
@@ -11,7 +12,10 @@ import type { MarginOwner } from "./useMarginItems";
  */
 export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
-  const query = useQuery({
+  // The issue's rows carry more fields than the artifact's, and AskWithTrees declares the
+  // optional write_recipients of a write's answer, so neither list type is the other's subtype
+  // and the query's data type is named here as the type both lists are assignable to.
+  const query = useQuery<AskWithTrees[]>({
     enabled: owner !== undefined,
     queryFn: () => {
       if (owner === undefined) {
