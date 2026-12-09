@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,6 +58,39 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 	return status, decode[wireCreateRequestResponse](t, body), body
 }
 
+// ownCard is a request testApprover decides on ts: one for REVIEW_KEY, a human-tier key
+// testApprover owns and no judge decides, from a session of its own. It answers the request's
+// record id.
+func (ts *testServer) ownCard(t *testing.T) string {
+	t.Helper()
+	ts.Secrets.Put(policytest.Secret("REVIEW_KEY", testApprover, policy.TierHuman, "review-v1"))
+	if err := ts.machine.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh after REVIEW_KEY: %v", err)
+	}
+	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "own-card-"+t.Name(), testApprover)
+	status, card, body := ts.createFor(t, sessionKey, enrollmentID, "review the payroll export", 600, "REVIEW_KEY")
+	if status != http.StatusOK || card.State != "pending" || card.RecordID == nil || card.JudgeDeciding != nil {
+		t.Fatalf("the person's own request = %d %s; want a pending card its person decides", status, body)
+	}
+	return *card.RecordID
+}
+
+// requireListedWithout reads GET /v1/pending for testApprover, which must answer 200 and list own,
+// a record of testApprover's, so the list read is that person's list; held must not be on it.
+func (ts *testServer) requireListedWithout(t *testing.T, own, held string) {
+	t.Helper()
+	var ids []string
+	for _, row := range ts.pendingOf(t, "") {
+		ids = append(ids, row.RecordID)
+	}
+	if !slices.Contains(ids, own) {
+		t.Fatalf("GET /v1/pending lists %v; want the person's own record %s, so the read is that person's list", ids, own)
+	}
+	if slices.Contains(ids, held) {
+		t.Fatalf("GET /v1/pending lists %v; want the held record %s on nobody's list", ids, held)
+	}
+}
+
 // TestARequestTheJudgeHoldsLinksNoPage: the create answer and the status answer of a request for a
 // key the judge decides say the judge is deciding it and carry no approval page — there is nothing
 // for a person to approve — and the person's pending list does not show it. No reason cites
@@ -74,10 +108,7 @@ func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	if code != http.StatusOK || got.ApproveURL != nil || got.JudgeDeciding == nil || !*got.JudgeDeciding {
 		t.Fatalf("the status = %d %s; want judge_deciding true and no approve_url", code, body)
 	}
-	_, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
-	if strings.Contains(string(body), *held.RecordID) {
-		t.Fatalf("GET /v1/pending = %s; want the held request on nobody's list", body)
-	}
+	ts.requireListedWithout(t, ts.ownCard(t), *held.RecordID)
 
 	plain := newTestServerWith(t, withTagsAndNoJudge(t))
 	enrollmentID, sessionKey = plain.newSessionEnrollment(t, "session-"+t.Name()+"-plain", testApprover)
@@ -205,8 +236,9 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 		})
 	}
 	unjudged := newTestServer(t)
-	if _, body := unjudged.req(t, http.MethodGet, "/v1/settings", nil, nil); strings.Contains(string(body), "judge_keys") {
-		t.Fatalf("settings with no judge-tier key = %s", body)
+	code, body := unjudged.req(t, http.MethodGet, "/v1/settings", nil, nil)
+	if code != http.StatusOK || strings.Contains(string(body), "judge_keys") {
+		t.Fatalf("settings with no judge-tier key = %d %s; want 200 with no judge_keys", code, body)
 	}
 }
 

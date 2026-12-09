@@ -1,6 +1,6 @@
 // packages/envoy/internal/cipher/requests/judge_alone_test.go
 // Who decides a request is a setting of its keys: nobody for a key granted at once, the model
-// judge for a key whose judge tag gives the judge seconds of it, and a person for any other key and every
+// judge for a key served at the judge tier, and a person for any other key and every
 // administrator's. A request the judge decides is held for it (requests.judge_until): it is on no
 // list, no person may decide it, and the judge writes its verdict only while the hold lasts.
 // Anything the judge cannot decide goes to the key's person, once.

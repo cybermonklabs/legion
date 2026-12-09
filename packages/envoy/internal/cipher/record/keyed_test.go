@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,24 +313,49 @@ func TestScopedRecordsPreserveLegacyAuthority(t *testing.T) {
 		"missing-revocation-reader": func(t *testing.T, f *scopedFixture) { f.verifier.Revoked = nil },
 		"missing-key-state-reader":  func(t *testing.T, f *scopedFixture) { f.verifier.FetchKeyState = nil },
 		"wrong-parent-audience":     func(t *testing.T, f *scopedFixture) { f.verifier.Audience = "https://another-broker.test" },
+		// Each of the next three rows leaves one fault alone: every other record, row and
+		// reference agrees with the re-stored parent, so only the signed request's own coverage
+		// or lifetime refuses the chain.
 		"missing-signed-name": func(t *testing.T, f *scopedFixture) {
-			f.parent.Keys = f.parent.Keys[:2]
-			f.parentID = f.put(t, KeyedBody{Mode: "request", Request: &f.parent}, f.at)
-			f.aggregate.Parent = f.parentID
-			f.finish(t)
+			// OWNER_KEY is signed, and left out of the parent, its row and the aggregate.
+			f.parent.Keys = slices.DeleteFunc(f.parent.Keys, func(k KeyBinding) bool { return k.Name == "OWNER_KEY" })
+			f.aggregate.Keys = slices.DeleteFunc(f.aggregate.Keys, func(k ScopedReference) bool { return k.Name == "OWNER_KEY" })
+			f.state.Rows = slices.DeleteFunc(f.state.Rows, func(r KeyRow) bool { return r.Name == "OWNER_KEY" })
+			f.reparent(t)
 		},
 		"foreign-signed-name": func(t *testing.T, f *scopedFixture) {
-			f.parent.Keys[2].Name = "ZZZ_FOREIGN_KEY"
-			f.parentID = f.put(t, KeyedBody{Mode: "request", Request: &f.parent}, f.at)
-			f.aggregate.Parent = f.parentID
-			f.finish(t)
+			// OWNER_KEY's scoped record, reference, row and binding are all renamed to a name
+			// the request never signed.
+			const foreign = "ZZZ_FOREIGN_KEY"
+			f.changeKey(t, "OWNER_KEY", func(k *ScopedKey) { k.Name = foreign })
+			for i := range f.aggregate.Keys {
+				if f.aggregate.Keys[i].Name == "OWNER_KEY" {
+					f.aggregate.Keys[i].Name = foreign
+				}
+			}
+			for i := range f.state.Rows {
+				if f.state.Rows[i].Name == "OWNER_KEY" {
+					f.state.Rows[i].Name = foreign
+				}
+			}
+			f.parent.Keys[2].Name = foreign
+			f.reparent(t)
 		},
 		"accepted-lifetime-is-not-resigned": func(t *testing.T, f *scopedFixture) {
-			f.parent.LifetimeSeconds = 601
-			f.parentID = f.put(t, KeyedBody{Mode: "request", Request: &f.parent}, f.at)
-			f.aggregate.Parent = f.parentID
-			f.aggregate.LifetimeSeconds = 601
-			f.finish(t)
+			// The parent, the aggregate, every scoped key and every approval row accept 601
+			// seconds, where the request signed 600.
+			f.parent.LifetimeSeconds, f.aggregate.LifetimeSeconds = 601, 601
+			for _, binding := range f.parent.Keys {
+				if binding.Decision != "automatic" {
+					f.changeKey(t, binding.Name, func(k *ScopedKey) { k.LifetimeSeconds = 601 })
+				}
+			}
+			for i := range f.state.Rows {
+				if f.state.Rows[i].LifetimeSeconds != nil {
+					f.state.Rows[i].LifetimeSeconds = new(601)
+				}
+			}
+			f.reparent(t)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

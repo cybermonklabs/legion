@@ -92,7 +92,7 @@ func TestOneDenyingCallDeniesTheRequest(t *testing.T) {
 	close(gate)
 	testwait.Receive(t, "the refused request", done)
 	row, why := theOneRefusal(t, machine)
-	if model.asked() != 2 || row["verdict"] != judgedRefused || !strings.Contains(why, shortJudgeSecret) || !strings.Contains(why, "the reason names no release job") || machine.state != "denied" || machine.handovers != 0 {
+	if model.asked() != 2 || !strings.Contains(why, shortJudgeSecret) || !strings.Contains(why, "the reason names no release job") || machine.state != "denied" || machine.handovers != 0 {
 		t.Fatalf("refusal = %v, %q", row, why)
 	}
 }

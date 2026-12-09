@@ -74,9 +74,9 @@ func TestCreateHandsAPendingRequestToTheJudgeOnce(t *testing.T) {
 	}
 }
 
-// TestTheJudgeIsHandedAnAnyoneApproverRecord: a shared human-tier secret's record waits on
-// anyone, and that sentinel is what the hook carries, since it is who the judge decides in the
-// place of.
+// TestTheJudgeIsHandedAnAnyoneApproverRecord: a shared key's request the judge decides is a
+// per-key one, so the hook carries the aggregate approver of its record, and the shared key's own
+// row names anyone, the approver the judge decides that key in the place of.
 func TestTheJudgeIsHandedAnAnyoneApproverRecord(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)

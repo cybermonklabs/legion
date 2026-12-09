@@ -171,8 +171,8 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.judged == "granted" {
-			// A judge's approval vetoed by policy keeps its granted call, but
-			// judgedRow records the parent as refused and applied=false.
+			// A judge's approval vetoed by policy keeps its granted call, but the old writer's
+			// request.judged row records the parent as refused and applied=false.
 			detail := map[string]any{"model": "test-model", "asked": true, "verdict": "refused", "applied": false, "reason": "whole-request reasoning", "calls": []map[string]any{{"key": c.name, "verdict": "granted", "reason": "key reasoning"}}}
 			if _, err := tx.Exec(ctx, `insert into audit (kind,enrollment_id,request_id,actor,detail) values ('request.judged',$1,$2,$3,$4)`, enrollment, c.fixture.id, record.JudgeActor("test-model"), detail); err != nil {
 				t.Fatal(err)

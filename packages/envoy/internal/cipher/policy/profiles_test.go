@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -134,9 +135,20 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 			if strings.Contains(err.Error(), "profiles[0]") && c.want[0] != "profiles[0]" {
 				t.Errorf("the refusal %q names the file's first profile, which is valid", err)
 			}
-			if c.field == "tier" && strings.Contains(err.Error(), `"admin"`) ||
-				c.field == "maxGrant" && strings.Contains(err.Error(), `"a day"`) {
-				t.Errorf("the refusal %q echoes rejected policy text", err)
+			if c.field == "tier" || c.field == "maxGrant" {
+				// The row's own rejected value, as its profile writes it, is the policy text the
+				// refusal must not echo.
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(c.profile), &fields); err != nil {
+					t.Fatalf("read the row's profile: %v", err)
+				}
+				rejected, _ := fields[c.field].(string)
+				if rejected == "" {
+					t.Fatalf("the row's profile writes no %s to refuse", c.field)
+				}
+				if strings.Contains(err.Error(), fmt.Sprintf("%q", rejected)) {
+					t.Errorf("the refusal %q echoes rejected policy text %q", err, rejected)
+				}
 			}
 		})
 	}

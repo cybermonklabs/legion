@@ -902,6 +902,8 @@ func (f *fakeRequests) refused() ([]map[string]any, []string) {
 	return []map[string]any{row}, slices.Clone(f.refusals)
 }
 
+// rows is the durable key evidence of a request that is not denied: applied once it is granted,
+// else logged, labelled handed to the person only once some approval key is a person's.
 func (f *fakeRequests) rows() (applied, logged []map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -913,7 +915,13 @@ func (f *fakeRequests) rows() (applied, logged []map[string]any) {
 		row["verdict"] = judgedGranted
 		return []map[string]any{row}, nil
 	}
-	row["verdict"] = judgedHandedOver
+	row["verdict"] = judgedStillTheJudges
+	for _, k := range f.keys {
+		if k.Decision == policy.Approval && k.Controller == "person" {
+			row["verdict"] = judgedHandedOver
+			break
+		}
+	}
 	return nil, []map[string]any{row}
 }
 
@@ -1093,6 +1101,8 @@ const (
 	judgedGranted    = "granted"
 	judgedRefused    = "refused"
 	judgedHandedOver = "handed to the person"
+	// judgedStillTheJudges is a pending request no key of which has reached its person.
+	judgedStillTheJudges = "still the judge's"
 )
 
 func writeAnswer(t *testing.T, r *Runner, ctx context.Context, row verdictRow) {

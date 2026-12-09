@@ -194,7 +194,10 @@ func TestJudgeAndPersonWithheldAuthorization(t *testing.T) {
 						v, e := m.Values(t.Context(), d.GrantID, enr, ReleaseCall{})
 						_, _, airErr := m.AirlockValues(t.Context(), d.GrantID)
 						_, proxyErr := m.AirlockConnection(t.Context(), initial.Airlock.ProxyPassword)
-						erow, _ := m.readRowFacts(t.Context(), decisionKey, *r.RecordID)
+						erow, err := m.readRowFacts(t.Context(), decisionKey, *r.RecordID)
+						if err != nil || erow.holder.ID != enr {
+							t.Fatalf("read the request's holder for the reuse: %+v, %v; want enrollment %s", erow.holder, err, enr)
+						}
 						_, ok, reuseErr := m.reuseLiveGrant(t.Context(), erow.holder, []string{name}, new(600), true, m.Policy.Get(), record.Target{}, projectFacts{}, nil)
 						if allowed {
 							if e != nil || airErr != nil || proxyErr != nil || reuseErr != nil || !ok || v.Airlock == nil {

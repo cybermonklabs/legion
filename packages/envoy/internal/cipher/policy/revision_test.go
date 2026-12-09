@@ -861,7 +861,7 @@ func (r *revisionRig) recorded(m *requests.Machine, request requests.Request) {
 }
 
 // machineOf is the request machine of one broker process deciding under c, on r's database, store
-// and clock, as cmd/cipherd wires one: a chain verifier of its own reads c's judge tags.
+// and clock, as cmd/cipherd wires one: a chain verifier of its own reads c's judge tiers and caps.
 func (r *revisionRig) machineOf(c *policy.Current) *requests.Machine {
 	m := &requests.Machine{
 		Store: r.st, Policy: c, Secrets: r.secrets, Clock: r.clock, PendingTTL: 24 * time.Hour,

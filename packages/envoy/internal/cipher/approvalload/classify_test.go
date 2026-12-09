@@ -270,9 +270,9 @@ func (s *scene) revoked(template map[string]any, id, enr string, at time.Time) {
 	s.add(template, at, set)
 }
 
-// judged is the request.judged line the judge's verdict on request id writes (derived: no capture
-// holds a judge's line, so the line is the captured request.granted shape with the members
-// logGrantRow writes for the verdict's row and no others): the judge's actor and its verdict.
+// judged is a request.judged line for the judge's verdict on request id, as a broker before the
+// per-key decisions logged one (derived: no capture holds a judge's line, so the line is the
+// captured request.granted shape with the judge's actor and its verdict and no other members).
 func (s *scene) judged(id, enr string, at time.Time, verdict string) {
 	s.t.Helper()
 	s.add(s.f.granted, at, map[string]any{

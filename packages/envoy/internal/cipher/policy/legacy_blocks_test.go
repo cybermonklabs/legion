@@ -204,9 +204,9 @@ func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 // kinds is held to what the broker before the kinds held it to, each refusal naming the profile
 // by its index and name and the field: at least one host, each in a rules host's grammar; a kind
 // of "", aws or azure, or dpop; and an allow row that names no host, a field such a block never
-// had. A judge or guidance in the block is refused, naming the source's tags: a key's judge
-// seconds and guidance are its own tags now, and a block's would decide nothing. The control is
-// the rows' profiles as their constants write them, one file, served.
+// had. A judge or guidance in the block is refused, naming the source's tags: a key's judge tier,
+// max-grant and guidance are its source's tags now, and a block's would decide nothing. The
+// control is the rows' profiles as their constants write them, one file, served.
 func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 	for _, c := range []struct {
 		name, profile, field string

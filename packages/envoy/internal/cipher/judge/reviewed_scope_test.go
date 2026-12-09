@@ -20,19 +20,11 @@ import (
 
 type reviewedRequests struct {
 	*requests.Machine
-	beforeScope func()
-	// atScope runs as the run reads its scope, before the machine reads it.
+	// atScope runs as the run reads its scope, after the checks before the model and before the
+	// machine reads the scope.
 	atScope   func()
 	scopeRead atomic.Bool
 	digest    string
-}
-
-func (m *reviewedRequests) ReadKeyRequest(ctx context.Context, id string) (requests.KeyRequestState, error) {
-	state, err := m.Machine.ReadKeyRequest(ctx, id)
-	if m.beforeScope != nil && !m.scopeRead.Load() {
-		m.beforeScope()
-	}
-	return state, err
 }
 
 func (m *reviewedRequests) KeyScope(ctx context.Context, id, name string) (*policy.Set, requests.KeyScope, error) {
@@ -77,11 +69,13 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			}
 			reviewed := &reviewedRequests{Machine: m}
 			if name == "reads_scope_before_model" {
-				reviewed.beforeScope = func() {
+				// KeyScope runs on the key's own goroutine (consider), so the hook reports a
+				// failed refresh with t.Error.
+				reviewed.atScope = func() {
 					secret.Tags[policy.TagGuidance] = "guidance captured after the checks"
 					local.Put(secret)
 					if err := cur.Refresh(t.Context()); err != nil {
-						t.Fatal(err)
+						t.Error(err)
 					}
 				}
 			}

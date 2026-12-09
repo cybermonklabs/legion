@@ -166,10 +166,11 @@ func heldLegacyRequest(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateK
 	return req
 }
 
-// ownerApproverRows is the owner arm: DEEL_API_KEY handed to owner, human tier, asked for by
-// fixtureOperator's sessions, and a grant of it the model judge approved in owner's stead, which
-// records owner as its approver as one owner approved would. Every row is one an earlier release
-// wrote, whole-record: the judge's hold of each request a person is to decide has ended
+// ownerApproverRows is the owner arm: DEEL_API_KEY handed to owner at judge tier, asked for by
+// fixtureOperator's sessions as whole-record requests (pendingJudgeable writes each with no judge
+// running), and a grant of it the model judge approved in owner's stead, which records owner as
+// its approver as one owner approved would. Every row is one an earlier release wrote,
+// whole-record: the judge's hold of each request a person is to decide has ended
 // (heldLegacyRequest), so it is on the person's list.
 func ownerApproverRows(t *testing.T, owner string) approverRows {
 	t.Helper()
@@ -193,10 +194,11 @@ func ownerApproverRows(t *testing.T, owner string) approverRows {
 	return rows
 }
 
-// anyoneApproverRows is the anyone arm: requests for SHARED_KEY, shared and human tier, from
-// service pods, which name no person responsible for them, so they wait on everyone's list once
-// the judge's hold has ended (heldLegacyRequest); and a grant of it the model judge approved on
-// another such pod in anyone's stead. Every row is one an earlier release wrote, whole-record.
+// anyoneApproverRows is the anyone arm: whole-record requests for SHARED_KEY, shared and judge
+// tier, from service pods, which name no person responsible for them, so they wait on everyone's
+// list once the judge's hold has ended (heldLegacyRequest); and a grant of it the model judge
+// approved on another such pod in anyone's stead. Every row is one an earlier release wrote,
+// whole-record.
 func anyoneApproverRows(t *testing.T) approverRows {
 	t.Helper()
 	m, _, _ := newJudgeFixture(t)

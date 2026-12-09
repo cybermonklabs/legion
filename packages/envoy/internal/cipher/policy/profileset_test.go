@@ -998,9 +998,6 @@ func TestJudgeTierProfileNarrowing(t *testing.T) {
 	for _, c := range []struct {
 		name, sourceTier, fields, reason string
 	}{
-		{"inherited-guidance", "judge", "", ""},
-		{"inherited-cap", "judge", "", ""},
-		{"inherited-owner-requesters-provider-project-proxy", "judge", "", ""},
 		{"tier-agent-inherit", "agent", "", ""},
 		{"tier-judge-inherit", "judge", "", ""},
 		{"tier-human-inherit", "human", "", ""},

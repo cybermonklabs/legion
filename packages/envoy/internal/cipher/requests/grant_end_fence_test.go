@@ -261,9 +261,9 @@ func staleEndRows() []staleEndRow {
 		{"release_old_judge_tag", "machine_read.go:endJudgedGrant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
-			// The old process's judge tag gives the judge 300 seconds; the new one's 900, under
-			// which the judge granted 600. The old process's chain check refuses that grant and
-			// calls for its end (endJudgedGrant).
+			// The old process serves DEEL_API_KEY at judge tier with a max-grant of 300 seconds;
+			// the new one with 15 minutes, under which the judge granted 600. The old process's
+			// chain check refuses that grant and calls for its end (endJudgedGrant).
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
 			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "15m")) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
@@ -274,10 +274,10 @@ func staleEndRows() []staleEndRow {
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
 		}},
 		{"release_keyed_judge_tag", "machine_read.go:chainVerdict", func(t *testing.T) (*Machine, string, func(context.Context) error) {
-			// The per-key grant's twin of release_old_judge_tag: the old process's judge tag
-			// gives the judge 300 seconds, the new one's 900, under which the judge granted 600
-			// through a durable key result. The old process's aggregate chain check refuses the
-			// scoped judge, and its verdict calls for the per-key grant's end (chainVerdict).
+			// The per-key grant's twin of release_old_judge_tag: the old process's judge-tier cap
+			// is 300 seconds, the new one's 15 minutes, under which the judge granted 600 through
+			// a durable key result. The old process's aggregate chain check refuses the scoped
+			// judge, and its verdict calls for the per-key grant's end (chainVerdict).
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")

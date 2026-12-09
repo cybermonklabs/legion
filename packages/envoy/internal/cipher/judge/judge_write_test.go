@@ -224,7 +224,7 @@ func TestARefusalWhoseAnswerWasLostWritesNoSecondRow(t *testing.T) {
 	lines := capturedLog(t, func() { writeAnswer(t, runner, t.Context(), finalCheckRow()) })
 	denied, _ := machine.refused()
 	_, logged := machine.rows()
-	if len(denied) != 1 || denied[0]["verdict"] != judgedRefused || len(logged) != 0 || len(machine.results) != 1 || machine.readBacks != 1 {
+	if len(denied) != 1 || len(logged) != 0 || len(machine.results) != 1 || machine.readBacks != 1 {
 		t.Fatalf("the refusal or its readback duplicated or lost the durable row: denied=%v logged=%v", denied, logged)
 	}
 	if line := lineWith(lines, "record=record-1", "refusal committed", "its answer was lost"); !strings.Contains(line, "level=INFO") {

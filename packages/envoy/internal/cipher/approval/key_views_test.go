@@ -229,7 +229,10 @@ func TestNativePageHidesAPrivateCompanionInEveryField(t *testing.T) {
 
 // nativeOwnerDiagnosticView checks the whole serialized record, broker list and
 // rendered page, not only the key labels. This includes every hidden form field.
-func nativeOwnerDiagnosticView(t *testing.T, r *rig, p pending, login, own, hidden string) (*ciphertest.Browser, string) {
+// The list must answer 200 and, where ownPending, list the record with own as its
+// one key, so the list read is the owner's own; where own is already decided, the
+// list must leave the record out, since it asks the owner nothing.
+func nativeOwnerDiagnosticView(t *testing.T, r *rig, p pending, login, own, hidden string, ownPending bool) (*ciphertest.Browser, string) {
 	t.Helper()
 	detail, err := r.machine.ReadRecordFor(t.Context(), p.recordID, login)
 	if err != nil || !slices.Equal(detail.Identifiers, []string{own}) || len(detail.Keys) != 1 {
@@ -242,6 +245,21 @@ func nativeOwnerDiagnosticView(t *testing.T, r *rig, p pending, login, own, hidd
 	status, listed := r.call(t, http.MethodGet, "/v1/pending?approver="+login, map[string]string{"Authorization": "Bearer " + r.accountToken}, nil)
 	if status != http.StatusOK {
 		t.Fatalf("owner's pending list = %d %s", status, listed)
+	}
+	type listedRow struct {
+		RecordID    string                 `json:"record_id"`
+		Identifiers []string               `json:"identifiers"`
+		Keys        []wire.KeyDecisionResp `json:"keys"`
+	}
+	rows := decode[struct {
+		Pending []listedRow `json:"pending"`
+	}](t, listed).Pending
+	i := slices.IndexFunc(rows, func(row listedRow) bool { return row.RecordID == p.recordID })
+	switch {
+	case ownPending && (i < 0 || !slices.Equal(rows[i].Identifiers, []string{own}) || len(rows[i].Keys) != 1 || rows[i].Keys[0].Name != own):
+		t.Fatalf("%s's pending list = %s; want record %s listed with %s as its one key", login, listed, p.recordID, own)
+	case !ownPending && i >= 0:
+		t.Fatalf("%s's pending list = %s; want record %s left out, its key %s already decided", login, listed, p.recordID, own)
 	}
 	b := r.browser(t)
 	b.SignIn(t, p.recordID, person(login))
@@ -309,7 +327,7 @@ func TestNativeOwnerViewsHideRequestWideJudgeDiagnostics(t *testing.T) {
 		}
 	}
 	for _, owner := range []struct{ login, own, hidden string }{{ada, "TEST_SECRET", "SECOND_SECRET"}, {carol, "SECOND_SECRET", "TEST_SECRET"}} {
-		b, body := nativeOwnerDiagnosticView(t, r, p, owner.login, owner.own, owner.hidden)
+		b, body := nativeOwnerDiagnosticView(t, r, p, owner.login, owner.own, owner.hidden, true)
 		detail, err := r.machine.ReadRecordFor(t.Context(), p.recordID, owner.login)
 		if err != nil || detail.Keys[0].Reason != "" || detail.Keys[0].Error != "" || detail.Keys[0].HandoverReason != "" ||
 			detail.Keys[0].HandedOverAt == nil || detail.Keys[0].Model != judgeModel || decisionForm(t, body, p.recordID) == nil {
@@ -358,7 +376,7 @@ func TestNativeOwnerViewsRetainKeyLocalModelDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, owner := range []struct{ login, own, hidden string }{{ada, "TEST_SECRET", "SECOND_SECRET"}, {carol, "SECOND_SECRET", "TEST_SECRET"}} {
-		b, body := nativeOwnerDiagnosticView(t, r, p, owner.login, owner.own, owner.hidden)
+		b, body := nativeOwnerDiagnosticView(t, r, p, owner.login, owner.own, owner.hidden, true)
 		for _, fact := range []string{"model rationale for " + owner.own, "invalid model answer for " + owner.own} {
 			if !strings.Contains(ciphertest.PageText(t, body), fact) {
 				t.Fatalf("owner lost its key-local model diagnostic %q: %s", fact, body)
@@ -391,7 +409,7 @@ func TestNativeDecisionOutcomeDoesNotDiscloseACompanionVeto(t *testing.T) {
 	first.SignIn(t, p.recordID, person(ada))
 	first.Decide(t, p.recordID, true)
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierJudge, carol, "test-v1"), 900, "ordinary work"))
-	second, body := nativeOwnerDiagnosticView(t, r, p, carol, "SECOND_SECRET", "TEST_SECRET")
+	second, body := nativeOwnerDiagnosticView(t, r, p, carol, "SECOND_SECRET", "TEST_SECRET", true)
 	answer := second.FromPage(t, "/approve", decision(decisionForm(t, body, p.recordID), "approve"))
 	if answer.Status != http.StatusSeeOther {
 		t.Fatalf("last owner's decision = %d %s", answer.Status, answer.Body)
@@ -439,13 +457,13 @@ func TestNativePartialHandoverScopesRequestWideFailure(t *testing.T) {
 			t.Fatalf("the real request-wide failure was not retained: %+v", k)
 		}
 	}
-	_, completedPage := nativeOwnerDiagnosticView(t, r, p, ada, "TEST_SECRET", "SECOND_SECRET")
+	_, completedPage := nativeOwnerDiagnosticView(t, r, p, ada, "TEST_SECRET", "SECOND_SECRET", false)
 	after, err := r.machine.ReadRecordFor(t.Context(), p.recordID, ada)
 	if err != nil || len(after.Keys) != 1 || after.Keys[0].Reason != before.Keys[0].Reason || after.Keys[0].RecordID != before.Keys[0].RecordID ||
 		after.Keys[0].Actor != before.Keys[0].Actor || after.Keys[0].Actionable || decisionForm(t, completedPage, p.recordID) != nil {
 		t.Fatalf("handover hid or replaced a legitimate completed model decision: %+v,%v", after, err)
 	}
-	b, body := nativeOwnerDiagnosticView(t, r, p, carol, "SECOND_SECRET", "TEST_SECRET")
+	b, body := nativeOwnerDiagnosticView(t, r, p, carol, "SECOND_SECRET", "TEST_SECRET", true)
 	scoped, err := r.machine.ReadRecordFor(t.Context(), p.recordID, carol)
 	if err != nil || len(scoped.Keys) != 1 || scoped.Keys[0].Reason != "" || scoped.Keys[0].Error != "" ||
 		scoped.Keys[0].HandoverReason != "" || decisionForm(t, body, p.recordID) == nil {

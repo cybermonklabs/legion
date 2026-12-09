@@ -91,14 +91,14 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 
 // TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial: a judge's approval of a request
 // whose session the current policy has dropped from the secret's requesters tag is not refused
-// and not granted. applyDecisionAttempt records it as the request's own denial under
-// requests.PolicyDeniedActor, which overwrites the judge's actor on the event, and the judge's
-// event carries no login, so the page names the policy, which made that answer, and not nobody.
+// and not granted. The key's result (requests.Machine.ApplyJudgeKeyResult) records it as the
+// request's own denial under requests.PolicyDeniedActor, and that denied event carries no login,
+// so the page names the policy, which made that answer, and not nobody.
 func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
-	// TEST_SECRET lists ben, whose machine asks for it, so the request waits on ada as before, and
-	// keeps the judge tag judgeable gave it.
+	// TEST_SECRET lists ben, whose machine asks for it, so the request waits on the judge and stays
+	// judge tier, as judgeable made it.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, ben, "test-v1"), 900, "grant for the billing job"))
 	enrollmentID, key := r.benSession(t, "ben-box")
 	lifetime := 600
@@ -106,7 +106,7 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 
 	// The list drops ben while the request waits on the model: no login can approve the name
 	// now, so the approval the judge then makes is recorded as the request's denial. The judge
-	// tag stays, so it is the list and not the tag that answers.
+	// tier and cap stay, so it is the list and not the tier that answers.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, carol, "test-v1"), 900, "grant for the billing job"))
 	applied := grantJudgeKey(t, r, p.recordID)
 	want := "TEST_SECRET: " + policy.ReasonRequesterNotListed

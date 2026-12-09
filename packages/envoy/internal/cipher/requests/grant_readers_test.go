@@ -29,7 +29,10 @@ import (
 // The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
 // added to its order by), frozen as literals with their expiry tests,
 // grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
-// later edit of a helper cannot move the oracle.
+// later edit of a helper cannot move the oracle. The two grant lists that read a request's
+// decision mode beside main's columns (ProxyGrantsOfEnrollment, GrantsForApprover) have that
+// column appended here as their statements answer it, so each of main's columns is still
+// compared.
 
 // mainLiveGrantsQuery is LiveGrants' statement on main.
 const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
@@ -40,7 +43,7 @@ const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from gr
 // one grant tie, and two plans can answer them in two orders.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service, r.decision_mode='per-key'
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -51,10 +54,11 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 		order by g.id, p.name, p.slot`
 
 // mainGrantsForApproverQuery is GrantsForApprover's statement on main. grantsForApproverQuery is
-// the same text; grants_live_expiry is the index that serves its expiry test.
+// the same text but for its per-key approver arm, which no request of main's fixture takes;
+// grants_live_expiry is the index that serves its expiry test.
 const mainGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, coalesce(enr.projects, '{}')
+		coalesce(e.projects, '{}'), e.subject, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, coalesce(enr.projects, '{}'), r.decision_mode
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id

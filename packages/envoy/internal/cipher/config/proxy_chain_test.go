@@ -1,7 +1,6 @@
 // packages/envoy/internal/cipher/config/proxy_chain_test.go
 // The settings of the proxy's chain: the pool a pod asks for its intermediate, the roots every
-// release carries beside its own, and the local stack's three settings, each refused in a
-// cluster.
+// release carries beside its own, and the local stack's settings, each refused in a cluster.
 package config
 
 import (

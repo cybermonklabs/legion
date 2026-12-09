@@ -40,12 +40,13 @@ func noRetry(t *testing.T, sentence string) {
 
 // TestTheChecksBeforeTheModel is each check in turn: the model is never asked, and the run ends
 // one of two ways. A key the policy now denies, and a key withheld from the session, end it with a
-// refusal through DenyJudged: one refusal, naming the check, ending in the final words. Whether
-// that refusal commits is the request machine's to say under the policy it fences the decision
-// under, and for a withheld key it never does, so that request goes to its person (requests'
-// TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson); the fake machine here takes
-// every refusal. Every other failure hands it to its person: one row, naming the check, and no
-// refusal. The checks before the Dispatch reads stop the run before Dispatch is called at all.
+// refusal through ApplyJudgeKeyResult (requests.DeniedByCheck): one refusal, naming the check,
+// ending in the final words. Whether that refusal commits is the request machine's to say under
+// the policy it fences the decision under, and for a withheld key it never does, so that request
+// goes to its person (requests' TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson);
+// the fake machine here takes every refusal. Every other failure hands it to its person: one row,
+// naming the check, and no refusal. The checks before the Dispatch reads stop the run before
+// Dispatch is called at all.
 func TestTheChecksBeforeTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name          string
@@ -227,8 +228,8 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 
 // TestTheModelsTwoVerdicts: grant is written with the approval, in the one transaction
 // ApplyJudgeKeyResult makes, and deny is the request's final refusal, carrying the model's own
-// reason in the sentence its agent reads, which tells it nothing to try again. The row's verdict
-// is the outcome, granted or refused, and its one call says what the model answered.
+// reason in the sentence its agent reads, which tells it nothing to try again. The request's
+// outcome is granted or refused, and the row's one call says what the model answered.
 func TestTheModelsTwoVerdicts(t *testing.T) {
 	t.Run(Grant, func(t *testing.T) {
 		machine := runAgainstTheModel(t, verdictReply(Grant, "The reason meets the guidance."))
@@ -236,8 +237,8 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 		if denied, _ := machine.refused(); len(applied) != 1 || len(logged) != 0 || len(denied) != 0 {
 			t.Fatalf("the run applied %d, logged %d and refused %d; want the one grant", len(applied), len(logged), len(denied))
 		}
-		if applied[0]["verdict"] != judgedGranted || applied[0]["reason"] != "The reason meets the guidance." || applied[0]["asked"] != true || onlyCall(t, applied[0])["verdict"] != callGranted {
-			t.Errorf("the row reads %v; want verdict granted, the reason, the model asked, and its one call granted", applied[0])
+		if applied[0]["reason"] != "The reason meets the guidance." || applied[0]["asked"] != true || onlyCall(t, applied[0])["verdict"] != callGranted {
+			t.Errorf("the row reads %v; want the reason, the model asked, and its one call granted", applied[0])
 		}
 	})
 	t.Run(Deny, func(t *testing.T) {
@@ -247,8 +248,8 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 			t.Errorf("the refusal reads %q; want %q", why, want)
 		}
 		noRetry(t, why)
-		if row["verdict"] != judgedRefused || row["asked"] != true || onlyCall(t, row)["verdict"] != callDenied {
-			t.Errorf("the row reads verdict %v, asked %v, calls %v; want refused, the model asked, and its one call denied", row["verdict"], row["asked"], row["calls"])
+		if row["asked"] != true || onlyCall(t, row)["verdict"] != callDenied {
+			t.Errorf("the row reads asked %v, calls %v; want the model asked, and its one call denied", row["asked"], row["calls"])
 		}
 	})
 }
@@ -838,25 +839,21 @@ func TestARunEndsWellInsideTheJudgesHold(t *testing.T) {
 	}
 }
 
-// TestARequestThatIsNoLongerPendingIsNeverPutToTheModel: the run reads the request's state again
-// immediately before the model call, and asks nothing about a request that has gone — cancelled
-// by its session, decided, or expired while the run was reading Dispatch. The row says so and
-// names no failed check: nothing was wrong with the request, there is simply no request left to
-// decide. A state that could not be read at all is the same answer, since the model call is what
-// a run that guessed wrong would be paying for.
+// TestARequestThatIsNoLongerPendingIsNeverPutToTheModel: the run reads the request's state before
+// anything else (consider), and for a request that has gone — cancelled by its session, decided,
+// or expired — it runs no check, asks the model nothing and writes no result and no handover:
+// nothing was wrong with the request, there is simply no request left to decide. A state that
+// could not be read at all is the same answer, since the model call is what a run that guessed
+// wrong would be paying for.
 func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name, state string
 		err         error
-		want        string
 	}{
-		{name: "its session cancelled it", state: "cancelled", want: "the request is no longer pending: it is cancelled"},
-		{name: "it was decided", state: "granted", want: "the request is no longer pending: it is granted"},
-		{name: "its pending window passed", state: "expired", want: "the request is no longer pending: it is expired"},
-		{
-			name: "its state could not be read", err: errors.New("the request is gone"),
-			want: "the request's state could not be read: the request is gone",
-		},
+		{name: "its session cancelled it", state: "cancelled"},
+		{name: "it was decided", state: "granted"},
+		{name: "its pending window passed", state: "expired"},
+		{name: "its state could not be read", err: errors.New("the request is gone")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()

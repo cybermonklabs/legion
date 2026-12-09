@@ -1,5 +1,5 @@
 // Every read of Dispatch a run makes before the ask (the policy check's, the project check's and
-// the issue read's two GETs) is under the one bound of its Dispatch phase, requests.JudgeDispatchOn,
+// the issue read's GETs) is under the one bound of its Dispatch phase, requests.JudgeDispatchOn,
 // and the ask read has a dispatchBound of its own. The run's request.judged row is written on a
 // context of its own, so neither a slow Dispatch nor the run's own deadline can leave a run that
 // asked the model without its row.
@@ -97,26 +97,37 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 	}
 }
 
-// TestTheJudgedRowIsWrittenOnAContextOfItsOwn: an approval that fails because the run's time ran
-// out still leaves its row. Here the run has 500 ms left and the approval's reads take an hour,
-// so only the run's deadline ends the approval, at 500 ms; the row is then written on a context of
-// its own, which the run's deadline does not cancel, with JudgeRowReserve to write in. A row
-// written on the run's context would find that context ended, and nothing would be written.
+// TestTheJudgedRowIsWrittenOnAContextOfItsOwn: an approval whose final checks run out of time
+// still leaves its key's result. Here the run has JudgeRowReserve and 500 ms left and the
+// approval's reads take an hour, so only the bound the run's end gives those reads ends them: at
+// 500 ms, JudgeRowReserve before that end, and not at once. The run's own context is cancelled
+// before the write, as a broker stopping cancels it, and the result is still committed by its
+// own transaction, on a context of its own (rowContext) which the run's cancellation does not
+// reach, in the JudgeRowReserve the bound left. A result written on the run's context would find
+// that context ended: its reads would end at once and its transaction would commit nothing.
 func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	machine.applyTakes = time.Hour
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
+	const left = 500 * time.Millisecond
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), requests.JudgeRowReserve+left)
+	cancel()
 	writeAnswer(t, runner, ctx, ordinaryAnswer())
+	if took := time.Since(start); took < left {
+		t.Errorf("the approval's reads ended %s after the write began; want them held to the bound the run's end gives them, %s", took, left)
+	}
 
 	applied, logged := machine.rows()
-	if len(applied) != 0 || len(logged) != 1 {
-		t.Fatalf("the run applied %d approvals and logged %d rows; want the failed approval's row logged on its own", len(applied), len(logged))
+	if len(applied) != 0 || len(logged) != 1 || len(machine.results) != 1 || len(machine.evidence) != 0 {
+		t.Fatalf("the run applied %d approvals, logged %d rows, committed %d results and saved %d evidence rows; want the failed approval's result committed by its own transaction", len(applied), len(logged), len(machine.results), len(machine.evidence))
 	}
 	if logged[0]["applied"] != false {
 		t.Errorf("the row reads applied %v; want false: the approval wrote nothing", logged[0]["applied"])
+	}
+	if key := machine.keys[testSecret]; !strings.Contains(key.Error, context.DeadlineExceeded.Error()) || key.Result != "pending" {
+		t.Errorf("the key reads %+v; want it pending, its error the bound that ended the approval's reads", key)
 	}
 }
 

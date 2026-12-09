@@ -716,8 +716,8 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 		},
 		{
 			// The judge gave the grant 900 seconds, which Create's default for the judge key
-			// equals while its judge tag gives the judge 900. The tag then drops to 600, under the
-			// grant's lifetime: the default becomes 600, which the grant covers.
+			// equals while its judge-tier max-grant is 900 seconds. The cap then drops to 600,
+			// under the grant's lifetime: the default becomes 600, which the grant covers.
 			name: "judge_tag_under_the_grants_lifetime",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key := newJudgeFixture(t)

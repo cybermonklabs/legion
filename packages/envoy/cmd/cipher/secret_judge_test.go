@@ -254,8 +254,9 @@ func TestJudgeTierSecretCLI(t *testing.T) {
 		{"show-source", "EXAMPLE_JUDGED_TOKEN", "EXAMPLE_JUDGED_TOKEN", policy.TierJudge, "1.5s", "Grant the example release job"},
 		{"show-profile", "EXAMPLE_INHERITED_PROFILE", "EXAMPLE_PROFILE_SOURCE", policy.TierJudge, "15m", "Grant the example profile job"},
 		{"show-explicit-profile", "EXAMPLE_EXPLICIT_PROFILE", "EXAMPLE_PROFILE_SOURCE", policy.TierJudge, "15m", "Grant the example profile job"},
-		{"show-profiles", "EXAMPLE_PROFILE_SOURCE", "EXAMPLE_PROFILE_SOURCE", policy.TierJudge, "15m", "Grant the example profile job"},
 		{"show-agent-source", "EXAMPLE_AGENT_SOURCE", "EXAMPLE_AGENT_SOURCE", policy.TierAgent, "15m", "Grant the example agent profile job"},
+		// A source judged profiles are served from: its own cap and origin, and each profile's
+		// line, sorted.
 		{"json", "EXAMPLE_PROFILE_SOURCE", "EXAMPLE_PROFILE_SOURCE", policy.TierJudge, "15m", "Grant the example profile job"},
 		{"old-broker", "EXAMPLE_JUDGED_TOKEN", "EXAMPLE_JUDGED_TOKEN", policy.TierJudge, "1.5s", "Grant the example release job"},
 	} {

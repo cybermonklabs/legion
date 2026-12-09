@@ -349,7 +349,7 @@ func TestJudgeKeySourceMovesPreserveBoundAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.SecondSourcePrefix = ""
-	// An early removal of the second prefix fails closed (dispatch://INFRA-7994/comment/e3e893a5-da78-410c-aa5a-3b900f5b8992):
+	// An early removal of the second prefix fails closed:
 	// the fenced admission refuses the old binding as a moved source and rolls its transaction
 	// back, as every in-transaction admission refusal does. The runner's evidence recovery then
 	// keeps the paid answer unapplied and the claim spent.

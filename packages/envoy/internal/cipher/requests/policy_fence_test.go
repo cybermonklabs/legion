@@ -268,14 +268,14 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 
 // behindRows are the paths that decide or release, each written as a replica behind the head
 // drives it: a person's approval and denial on the approval page (ApplyPageDecision), the model
-// judge's (ApplyJudgeDecision, DenyJudged), Create's automatic grant and its reuse of a live grant,
-// Values and AirlockValues of a secret grant, and the github_app-narrowed request, its reuse and
-// its release (CreateNarrowed, ValuesNarrowed). AirlockValues' branch of the minted kinds hands
-// over a capability of oauthstore's tokens and no policy grant, which is no part of the fence, and
-// no row drives it. Beside the model judge's approval and denial, two rows hold the judge to the
-// checks under the set its decision is fenced under: a refusal that a final check of the judge's
-// run made under the old requesters list (judge_check_denial), and an approval the judge read
-// before the other replica committed (judge_read_before_the_revision).
+// judge's per-key grant and refusal (ApplyJudgeKeyResult), Create's automatic grant and its reuse
+// of a live grant, Values and AirlockValues of a secret grant, and the github_app-narrowed
+// request, its reuse and its release (CreateNarrowed, ValuesNarrowed). AirlockValues' branch of
+// the minted kinds hands over a capability of oauthstore's tokens and no policy grant, which is no
+// part of the fence, and no row drives it. Beside the model judge's approval and denial, two rows
+// hold the judge to the checks under the set its decision is fenced under: a refusal that a final
+// check of the judge's run made under the old requesters list (judge_check_denial), and an
+// approval the judge read before the other replica committed (judge_read_before_the_revision).
 // TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson holds a final check's refusal of
 // a name the head's set withholds from the session, and gives its owner to approve, to writing
 // nothing; TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet holds one the set denies, at the

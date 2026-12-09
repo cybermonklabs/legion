@@ -460,11 +460,6 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 			[]string{`profiles[0] "GITHUB_ADMIN_PAT"`, `proxy.kind is "gcp"`, `a proxy block's kind is "", aws, azure or dpop`},
 		},
 		{
-			"a judge in a proxy block of a file of no kinds",
-			`{"profiles": [{"name": "GITHUB_ADMIN_READ", "source": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 900}}]}`,
-			[]string{`profiles[0] "GITHUB_ADMIN_READ"`, "proxy.judge", "its own judge tag", "the source, GITHUB_ADMIN_PAT"},
-		},
-		{
 			"a judge in a dpop block",
 			`{"profiles": [{"name": "RESULTS_TOKEN", "proxy": {` + dpop + `, "judge": 600}}]}`,
 			[]string{`profiles[0] "RESULTS_TOKEN"`, "proxy.judge", "has no judge"},
