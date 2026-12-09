@@ -5,12 +5,12 @@ import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type {} from "../web/src/features/doc/editor";
 import { latestVersion } from "./api";
+import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
 import { documentViewport, openDocument, savedDocument, spec } from "./document-pages";
 import { documentEditor, placeCaret } from "./editor";
 import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
-import { syncMessage } from "./visual-guard";
 
 // The display-only corpus keeps the short row that Go's Markdown reader would pad on seed.
 const SHORT = readFileSync(
@@ -24,8 +24,6 @@ const PARAGRAPHS = fixture("paragraphs").markdown;
 const MARKDOWN = [PARAGRAPHS, fixture("table").markdown, SHORT].join("\n\n");
 const WORD = "word";
 const QUIET_MS = 1_000;
-const SYNC_STEP_2 = 1;
-const SYNC_UPDATE = 2;
 const TABLE_TEXT = [
   [
     ["Left", "Center", "Right"],
@@ -59,6 +57,10 @@ interface Frame {
   sync?: { document: string; subtype: number };
   change?: UpdateChange;
   error?: string;
+}
+interface DecodedCell {
+  alignment: unknown;
+  text: string;
 }
 
 /** The raw attribute of every cell, preserving the distinction between absent and null. */
@@ -201,12 +203,12 @@ function decodedTables(page: Page) {
     const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined)
       throw new Error("the browser check has no handle for the live editor");
-    const tables: { alignment: unknown; text: string }[][][] = [];
+    const tables: DecodedCell[][][] = [];
     handle.view.state.doc.descendants((node) => {
       if (node.type.spec.tableRole !== "table") return;
-      const rows: { alignment: unknown; text: string }[][] = [];
+      const rows: DecodedCell[][] = [];
       node.forEach((row) => {
-        const cells: { alignment: unknown; text: string }[] = [];
+        const cells: DecodedCell[] = [];
         row.forEach((cell) => {
           cells.push({ alignment: cell.attrs.alignment, text: cell.textContent });
         });
