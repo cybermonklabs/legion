@@ -26,12 +26,13 @@ const workIssue = "INFRA-945"
 // read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
 // clone with Legion's git.abandon-unreachable-commits = false, and the issue workspace added to
 // that clone. Each subtest makes one state of the workspace with the command a role runs and
-// holds the shim's answer to what spec R1 counts as work: a commit under a working copy or a
-// local bookmark that origin does not hold, or a change in the working copy, where a commit with
+// checks that the shim counts work: a commit under a working copy or a local bookmark that
+// origin does not hold, or a change in the working copy, where a commit with
 // no change and no description is no work, and a commit a fetch left visible or a side head no
 // working copy and no bookmark reaches is not counted. The read is the shim's own: Oh My Pi reads
 // nothing of it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
+	useCommandBudget(t)
 	for _, fixture := range []struct {
 		name string
 		// make leaves the workspace in the fixture's state and answers the work commits the read
@@ -219,7 +220,7 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 
 	p.sendLine(t, `{"type":"workspace-work","id":7,"issue":"INFRA-945","timeoutMs":1000}`)
 	shim.log.await(t, "refusing a malformed workspace-work frame", 1)
-	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: 1000})
+	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
 	shim.log.await(t, "refusing a workspace-work frame", 1)
 	p.send(t, shimwire.GetState{ID: "after"})
 	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
@@ -239,6 +240,7 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 // (ASVS v5.0.0-15.2.2). The connection then carries the next answer, and Oh My Pi reads nothing
 // of the read.
 func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.T) {
+	useCommandBudget(t)
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\nexit 3\n",
 		2*shimwire.MaxFrameBytes)
@@ -256,7 +258,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 	p := daemon.accept(t)
 	p.open(t)
 
-	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: 120_000})
+	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
 	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
 	if !ok || got.ID != "read-2" || got.OK {
 		t.Fatalf("the shim answered %#v, want the refusal of read-2", got)
@@ -359,7 +361,7 @@ func (f *workFixture) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	f.t.Helper()
 	var got shimwire.WorkspaceWorkResult
 	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
-		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000, MergedHeads: mergedHeads})
+		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads})
 		var ok bool
 		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
 		if !ok || got.ID != "read-1" {
