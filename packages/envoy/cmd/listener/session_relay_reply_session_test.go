@@ -1154,8 +1154,8 @@ func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
 
 // The repository-gap-sent residue (the failing-write cell of the re-mark matrix, beside
 // TestANakReMarkWhoseWriteFailsStillOwesAFreshMark):
-// frame F carried mark X; F is nak'd and its re-mark runs before the relay loop's clear of X (the
-// N7 ordering), and the re-mark's write fails, so it notes a fresh mark Y in this process alone
+// frame F carried mark X; F is nak'd and its re-mark runs before the relay loop's clear of X, and
+// the re-mark's write fails, so it notes a fresh mark Y in this process alone
 // (reMarkWithheldGap). The loop's clear then runs with the bus answering again: repositoryGapSent
 // forgets only the mark the frame carried, so Y stays owed in memory and the next frame this run
 // sends carries it, while X is cleared from the entry. The failing write is the re-mark's registry
