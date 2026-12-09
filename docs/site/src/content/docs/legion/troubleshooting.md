@@ -2830,11 +2830,12 @@ tells nothing: that completion decides the issue.
   a rollout. The limit is one acknowledgement window for each of a review's three bounded reads
   and one more for the fact's transaction and its wait on the apply lock, never below ten
   minutes, so `worker_rpc_timeout_seconds` is the key that changes it.
-- **`intake: fact stage timing`** is a temporary, bounded diagnostic of the three live intake
+- **`intake: fact stage timing`** is a temporary, bounded diagnostic of the seven live intake
   consumers, including facts that finish inside their acknowledgement window.
-  Each consumer gets its first 1,000 decoded fact handlings during the first ten minutes of intake.
+  Each consumer gets its first decoded fact handlings during the first ten minutes of intake, up to a budget of its own.
+  The budgets split 3,000 handlings in the order of the consumer table, `legion-go-<project>-` followed by `dispatch`, `project`, `github`, `wake`, `private-dispatch`, `private-project` and `private-wake`: 429 each for the first four, and 428 each for the last three.
   Separate allowances prevent a busy consumer from taking another consumer's sample.
-  There are at most 3,000 fact lines, three start lines and three end lines per daemon intake.
+  There are at most 3,000 fact lines, seven start lines and seven end lines per daemon intake.
   Replays, API and supervision facts, undecodable messages, and messages with no fact are not sampled.
   Sampling changes no consumer filter, transaction, retry or lock rule.
 
@@ -2877,7 +2878,7 @@ tells nothing: that completion decides the issue.
   `intake: stage timing sample ended` reports `sampled`, `excluded` and `reason` for each consumer.
   `excluded` counts decoded fact handlings left out by that consumer's count limit during the window.
   Facts after the window closes are neither timed nor counted.
-  Quiet consumers can therefore end with fewer than 1,000 samples, including none.
+  A quiet consumer can therefore end with fewer than its budget of samples, including none.
   Read the stage durations rather than treating filtering or a shared lock as a measured cause.
   The pull request that corrects the measured cause also removes this diagnostic.
 
@@ -2892,7 +2893,7 @@ tells nothing: that completion decides the issue.
   The sequence fields are present only when the delivery's metadata parsed.
   `delivery_seq` distinguishes separate deliveries of the same event.
   Only a selected handling has an `intake: fact stage timing` record.
-  The sample selects each consumer's first 1,000 decoded fact handlings that start during its first ten minutes.
+  The sample selects each consumer's first decoded fact handlings that start during its first ten minutes, up to that consumer's own budget (429 for each of the first four consumers in table order, 428 for each of the last three).
   A selected handling can finish after that window.
   Slow-fact logging continues after sampling stops.
   A delivery outside the sample has no stage timing record.

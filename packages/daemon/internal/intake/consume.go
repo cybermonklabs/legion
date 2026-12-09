@@ -399,13 +399,14 @@ func (s *catchUps) observe(consumer *tableConsumer, before catchUp, reading disp
 }
 
 // tableConsumer is one consumer of the project's table as Consumers keeps it: the table's row,
-// its progress (Lag), its JetStream handle once a create or an update of it went through, nil
-// before, and the error of its last create or update that did not go through. Run's opener sets a
-// private consumer's handle and error while the position and lag readings read them, so both are
-// kept under mu.
+// its progress (Lag), its share of the bounded stage-timing sample (newStageSample), its
+// JetStream handle once a create or an update of it went through, nil before, and the error of its
+// last create or update that did not go through. Run's opener sets a private consumer's handle and
+// error while the position and lag readings read them, so both are kept under mu.
 type tableConsumer struct {
 	natsgrant.DaemonConsumer
 	progress *consumerProgress
+	timing   *consumerSample
 
 	mu      sync.Mutex
 	handle  jetstream.Consumer
@@ -501,6 +502,8 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	for _, row := range rows {
 		consumers.table = append(consumers.table, &tableConsumer{DaemonConsumer: row, progress: &consumerProgress{}})
 	}
+	// Each row of the table takes its own share of the bounded timing sample.
+	consumers.stageTiming = newStageSample(consumers.table, intakeTimingFacts, spec.Logger)
 	if err := consumers.openPublic(ctx); err != nil {
 		return nil, err
 	}
@@ -511,8 +514,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		}
 	}
 	opens.Wait()
-	// The table's public dispatch, GitHub and wake rows share the bounded timing sample.
-	consumers.stageTiming = newStageSample([3]string{rows[0].Name, rows[2].Name, rows[3].Name}, spec.Logger)
 	deletePreviousConsumers(ctx, js, spec)
 	return consumers, nil
 }
@@ -1163,13 +1164,6 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	defer c.stageTiming.stop()
 	group, consumeContext := errgroup.WithContext(ctx)
 	for _, consumer := range c.table {
-		var timing *consumerSample
-		for i := range c.stageTiming.consumers {
-			if c.stageTiming.consumers[i].name == consumer.Name {
-				timing = &c.stageTiming.consumers[i]
-				break
-			}
-		}
 		group.Go(func() error {
 			handle := consumer.open()
 			if handle == nil {
@@ -1177,7 +1171,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 					return nil
 				}
 			}
-			return c.consumeConsumer(consumeContext, consumer, handle, timing, handlers)
+			return c.consumeConsumer(consumeContext, consumer, handle, handlers)
 		})
 	}
 	group.Go(func() error {
@@ -1211,7 +1205,7 @@ func (c *Consumers) retryPrivate(ctx context.Context, consumer *tableConsumer) j
 // parsed once here, for the lag watch and the handling both: the parse tokenizes the
 // acknowledgement subject and allocates. The early give-up reads the stream's age as
 // natsgrant.NotificationStreamMaxAge, since the daemon reads no stream configuration.
-func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer, handle jetstream.Consumer, timing *consumerSample, handlers []Handler) error {
+func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer, handle jetstream.Consumer, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
@@ -1222,7 +1216,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, consumer: consumer.DaemonConsumer, repositories: c.repositories(), ranked: c.rankProjects(), pool: c.pool,
-			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped, timing: timing}
+			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped, timing: consumer.timing}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			consumer.progress.handle(c.spec.Now())
 		}
