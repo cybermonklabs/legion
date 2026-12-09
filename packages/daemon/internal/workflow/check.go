@@ -909,8 +909,11 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // reaches the claim the looks ran on, the one that works the checking role's step (lookStart,
 // workerNamed). The role stays if it serves a retro or is needed by another check; if no look is
 // active, a role still needed for a check waits suspended. A new run keeps its own claims and pod.
-// A verifying issue stays in its pod, asks for a new read and tells the architect about
-// missing results. A tree past its linger can close after its last blocking check ends.
+// A verifying issue stays in its pod and asks for a new read, and its close owes the
+// close-wait-no-result judgement (record.ProductionCheck.NoResultOwedAt) to the first usable read
+// that Dispatch answers after the close (closeNoResultAtRead): the newest stored read can be older
+// than a pass recorded just before the close. A tree past its linger can close after its last
+// blocking check ends.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -948,7 +951,8 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		}
 	}
 	if issue.Phase == phase.Verifying {
-		if err := e.closeWaitNoResult(ctx, tx, issue, *check); err != nil {
+		check.NoResultOwedAt = check.ClosedAt
+		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 			return err
 		}
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {

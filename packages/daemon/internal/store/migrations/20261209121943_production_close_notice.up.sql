@@ -1,0 +1,20 @@
+-- 20261209121943_production_close_notice.up.sql — the close of a production check whose
+-- close-wait-no-result judgement is still owed.
+--
+-- production_checks.no_result_owed_at is record.ProductionCheck.NoResultOwedAt: the closed_at of a
+-- check that closed while its issue waited in verifying (workflow's checkClosed). The first usable
+-- read of the issue's checks that Dispatch answered after that close judges the close-wait-no-result
+-- notice and sets the column back to null in the same transaction (workflow's closeNoResultAtRead).
+-- The judgement is owed only while closed_at still equals the column, so a check that reopens and
+-- closes again owes nothing for its earlier close.
+--
+-- The column is null on every check the upgrade finds: the release before judged each of those
+-- closes when it closed, so none is judged again.
+--
+-- There is no down file and no way back: migrations here are forward-only. The release before
+-- names each column of the table it reads and writes (the record store's productionCheckColumns
+-- and PutProductionCheck), so it neither reads nor writes this one: its upsert of an existing row
+-- leaves the column as it stands, and a row it inserts takes null. A rollback leaves the column
+-- standing. After the roll forward, a value the rollback left is still owed only where the check
+-- still stands closed at that instant, which no read of the release before judged.
+alter table production_checks add column if not exists no_result_owed_at timestamptz;

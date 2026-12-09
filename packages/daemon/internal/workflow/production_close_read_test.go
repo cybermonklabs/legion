@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tests of the close-wait-no-result notice of a production check's close
-// (dispatch://LINUX-3318): it is judged from the first usable read that Dispatch answered after
-// the close, by the read's own time (ReadAt) and not by the time the daemon applied it, and it is
-// sent once, with the text the release before sent at the close. Each drives the waitRig of
-// close_wait_test.go with the tester as the project's production check.
+// The tests of the close-wait-no-result notice of a production check's close: it is judged from
+// the first usable read that Dispatch answered after the close, by the read's own time (ReadAt)
+// and not by the time the daemon applied it, and it is sent once, with the text the release
+// before sent at the close. Each drives the waitRig of close_wait_test.go with the tester as the
+// project's production check.
 
 // The base's text of the notice, which a judgement at a fresh read keeps: a close recorded and a
 // close not_run with c-after still without a pass, and a close not_run with every check passing.
@@ -79,10 +79,10 @@ func (r *waitRig) closedAs(outcome record.CheckOutcome, looks int) {
 	}
 }
 
-// closedBetweenReads is a rig in dispatch://INFRA-7389's order: the stored read shows c-after with
-// no result, the pass is recorded in Dispatch, whose event asks for a read, and that read has been
-// claimed and is still in flight when the tester reports the pass, which closes the check recorded.
-// The close tells nobody and queues the read that judges it, due now.
+// closedBetweenReads is a rig in which the check closes between two reads: the stored read shows
+// c-after with no result, the pass is recorded in Dispatch, whose event asks for a read, and that
+// read has been claimed and is still in flight when the tester reports the pass, which closes the
+// check recorded. The close tells nobody and queues the read that judges it, due now.
 func closedBetweenReads(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -101,13 +101,13 @@ func closedBetweenReads(t *testing.T) *waitRig {
 }
 
 // A production check that closes with a pass between two reads of Dispatch draws no false notice,
-// and the issue still closes (dispatch://LINUX-3318 R1, R3). The stored read is older than the
-// pass, so the close tells nobody and waits for the read it queued, and that read, in which each
-// check passes, closes the issue with no notice. A read Dispatch answered at or before the close,
-// which the daemon applies after the close and ahead of the read the close queued, decides nothing:
-// it tells nobody and leaves the judgement owed. The read made after the close then judges it: it
-// closes the issue with no notice where each check passes, and tells the owning architect once
-// where c-after still has no pass.
+// and the issue still closes. The stored read is older than the pass, so the close tells nobody
+// and waits for the read it queued, and that read, in which each check passes, closes the issue
+// with no notice. A read Dispatch answered at or before the close, which the daemon applies after
+// the close and ahead of the read the close queued, decides nothing: it tells nobody and leaves
+// the judgement owed. The read made after the close then judges it: it closes the issue with no
+// notice where each check passes, and tells the owning architect once where c-after still has no
+// pass.
 func TestAProductionCloseWaitsForAFreshRead(t *testing.T) {
 	t.Parallel()
 	t.Run("the read the close queued", func(t *testing.T) {
@@ -157,12 +157,12 @@ func TestAProductionCloseWaitsForAFreshRead(t *testing.T) {
 }
 
 // The notice a fresh read judges reaches the owning architect once, with the text the release
-// before sent at the close (dispatch://LINUX-3318 R2). The first usable read Dispatch answered
-// after the close sends it where a check has no pass, whatever the stored read before the close
-// showed, or where the check closed not_run. A read that fails leaves it to the next usable read,
-// and no later read, usable or failed, sends it again. After a not_run close with every check
-// passing, that read also opens the further look (lookAfterNotRunRead), and the issue waits in
-// verifying until that look reports and the read after it closes the issue.
+// before sent at the close. The first usable read Dispatch answered after the close sends it where
+// a check has no pass, whatever the stored read before the close showed, or where the check closed
+// not_run. A read that fails leaves it to the next usable read, and no later read, usable or
+// failed, sends it again. After a not_run close with every check passing, that read also opens the
+// further look (lookAfterNotRunRead), and the issue waits in verifying until that look reports and
+// the read after it closes the issue.
 func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a recorded close and a read in which a check has no pass", func(t *testing.T) {

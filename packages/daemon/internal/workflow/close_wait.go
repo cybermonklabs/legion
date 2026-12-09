@@ -483,7 +483,10 @@ func bulleted(items []string) string {
 
 // closeChecksRead applies the read of an issue's checks (intake.CloseChecksRead): it stores the
 // read as the issue's newest (record.Store.PutCheckRead), which keeps a read only where no later
-// one stands, and judges the close of an issue in verifying on it.
+// one stands, and judges the close of an issue in verifying on it. The close-wait-no-result
+// judgement a production check's close still owes comes first (closeNoResultAtRead), while the
+// check stands closed at that close: a further look after a not_run close reopens the check
+// (lookAfterNotRunRead).
 func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.CloseChecksRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -508,6 +511,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
 		}
 		return intake.Result{}, nil
+	}
+	if err := e.closeNoResultAtRead(ctx, tx, *issue, read); err != nil {
+		return intake.Result{}, err
 	}
 	if err := e.openCheckAtRead(ctx, tx, *issue); err != nil {
 		return intake.Result{}, err
@@ -717,23 +723,54 @@ func sameProductionHold(was, item record.WaitProduction) bool {
 		(was.OpenedAt == nil || (item.OpenedAt != nil && was.OpenedAt.Equal(*item.OpenedAt)))
 }
 
-// closeWaitNoResult tells the owning architect once, at the close of the production check of issue,
-// which waits in verifying, where the check closed as not run or a check still has no pass in the
-// newest read: each such check with its answer and reason, and the check's outcome (D5, D6).
-func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) error {
-	var without []string
-	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
+// closeNoResultAtRead makes, at read, the close-wait-no-result judgement that a production check
+// of issue still owes for its close (record.ProductionCheck.NoResultOwed, which
+// checkClosed records at a close in verifying): read is usable, with no failure and an answer that
+// decodes, and Dispatch answered it after that close. The read's own time (ReadAt) decides, not the
+// time the daemon applies it, since a read in flight at the close can be applied after it. The
+// judgement clears what the check owes in the write that queues its notice where one is due
+// (closeWaitNoResult), so no later read, usable or failed, judges that close again. A read that
+// failed, carried no answer or was answered at or before the close judges nothing and leaves the
+// judgement owed.
+func (e *Engine) closeNoResultAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue, read record.CheckRead) error {
+	if read.Failure != "" || len(read.Answer) == 0 {
+		return nil
+	}
+	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
-		var answer record.CheckReadAnswer
-		if err := json.Unmarshal(read.Answer, &answer); err == nil {
-			for _, block := range answer.Results.Checks {
-				if block.PassStands.Answer != dispatch.PassStandsYes {
-					without = append(without, fmt.Sprintf("%s (%s)", block.BlockID, strings.Trim(block.PassStands.Answer+", "+block.PassStands.Reason, ", ")))
-				}
+	var answer *record.CheckReadAnswer
+	for _, check := range checks {
+		if !check.NoResultOwed() || !read.ReadAt.After(*check.ClosedAt) {
+			continue
+		}
+		if answer == nil {
+			answer = new(record.CheckReadAnswer)
+			if err := json.Unmarshal(read.Answer, answer); err != nil {
+				return nil
 			}
+		}
+		check.NoResultOwedAt = nil
+		if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
+			return err
+		}
+		if err := e.closeWaitNoResult(ctx, tx, issue, check, *answer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// closeWaitNoResult tells the owning architect, from answer, the first usable read of issue's
+// checks that Dispatch answered after the close of its production check (closeNoResultAtRead),
+// where the check closed as not run or a check has no pass in answer: each such check with its
+// answer and reason, and the check's outcome (D5, D6).
+func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, answer record.CheckReadAnswer) error {
+	var without []string
+	for _, block := range answer.Results.Checks {
+		if block.PassStands.Answer != dispatch.PassStandsYes {
+			without = append(without, fmt.Sprintf("%s (%s)", block.BlockID, strings.Trim(block.PassStands.Answer+", "+block.PassStands.Reason, ", ")))
 		}
 	}
 	if check.Outcome != record.CheckNotRun && len(without) == 0 {

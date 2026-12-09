@@ -2832,10 +2832,25 @@ type ProductionCheck struct {
 	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
 	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.
 	OpenedGeneration uint64
+	// NoResultOwedAt is the close of the check that still owes its close-wait-no-result judgement:
+	// the ClosedAt of a close while the check's issue waited in verifying (workflow's checkClosed).
+	// The first usable read that Dispatch answered after that close judges it and sets this field
+	// back to nil (workflow's closeNoResultAtRead). The judgement is owed only while ClosedAt is
+	// still this instant (NoResultOwed), so a check that reopens and closes again owes nothing for
+	// its earlier close. An older binary names no such column: it judged each of its own closes
+	// when the close happened, its write of a check leaves the column as it stands, and a check it
+	// inserts has none.
+	NoResultOwedAt *time.Time
 }
 
 // Open says whether the check is still open: no look has closed it.
 func (c ProductionCheck) Open() bool { return c.ClosedAt == nil }
+
+// NoResultOwed says whether the check's close still owes its close-wait-no-result judgement:
+// NoResultOwedAt is the instant the check stands closed at.
+func (c ProductionCheck) NoResultOwed() bool {
+	return c.ClosedAt != nil && c.NoResultOwedAt != nil && c.NoResultOwedAt.Equal(*c.ClosedAt)
+}
 
 // OfMerge says whether the check is of merge. Legacy snapshots can omit the commit.
 func (c ProductionCheck) OfMerge(merge Merge) bool {
