@@ -26,9 +26,11 @@ export interface ShellWord {
   // `$?` or `$$` is; a double-quoted part, also `$"..."`, that holds one or more list expansions
   // that can give no word (VANISHING_LIST, INDIRECT_LIST) and no text, count or default with text
   // (DEFAULT_OPERATOR); or a brace expansion each of whose alternatives can vanish
-  // (#vanishingBrace). Where the text sets nullglob (NULLGLOB), a word with a glob can vanish too.
-  // An unquoted default with a literal arm can still expand to blanks that splitting removes, so
-  // it stays a part that can vanish.
+  // (#vanishingBrace). A brace that joins an unquoted `$name` before it, or an alternative that
+  // ends in `$`, makes the word able to vanish, since bash expands braces before parameters. Where
+  // the text sets nullglob (NULLGLOB), a word with a glob can vanish too. An unquoted default
+  // with a literal arm can still expand to blanks that splitting removes, so it stays a part that
+  // can vanish.
   expansionsOnly?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
@@ -122,6 +124,15 @@ export interface ShellScript {
   nullglob?: true;
 }
 
+/** A command of a fragment past the nesting bound (flatCommands): its words, the targets of its
+ * here-strings, which a shell that reads its stdin reads as commands, and whether a `|` or `|&`
+ * sends its output to the next command. */
+export interface FlatCommand {
+  words: ShellWord[];
+  inputs: ShellWord[];
+  piped: boolean;
+}
+
 interface CompoundFrame {
   close: string;
   casePhase?: "selector" | "in" | "arm" | "pattern" | "body";
@@ -131,12 +142,16 @@ interface CompoundFrame {
   outerPrefix: boolean;
 }
 
-const MAX_NESTING = 48;
-const REDIRECT = /(?:&>>?|[0-9]*(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
+export const MAX_NESTING = 48;
+// A redirection operator, after the digits of a descriptor or a `{name}`, with which bash opens a
+// new descriptor and names it.
+const REDIRECT = /(?:&>>?|(?:[0-9]*|\{[A-Za-z_]\w*\})(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
 const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
 const WORD_END = /[ \t\r\n;&|()<>]/;
 const EXPANSION_CHAR = /[\w#?*!@$-]/;
-const PARAMETER_ARM = /(?:[a-zA-Z_]\w*|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
+// A parameter, also an array element whose subscript holds no expansion (an arm with one is read
+// from the name on, so the expansion is read), and its operator, after `${`.
+const PARAMETER_ARM = /(?:[a-zA-Z_]\w*(?:\[[^\]$`]*\])?|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
 // A parameter whose expansion may be a word per element, in quotes too: `@`, `A[@]`, and each one
 // that starts with `!`, as an indirect `!x` whose x may name a list (`x='A[@]'`) and `!prefix@`
 // do. The scanner reads no value, so it takes every `!` form, `${!}` too, and a transformation
@@ -155,11 +170,16 @@ const INDIRECT_LIST = /!(?:\d+(?!\d)|[@*]|[A-Za-z_]\w*(?:\[@\]|@?(?![\w@*]|\[[@*
 // A count after `${`: `#` and a parameter, or `#` alone for `$#`, then the close. It expands to a
 // number, never to no text, whatever the parameter holds.
 const COUNT_PARAMETER = /#(?:[@*#?$!-]|\d+|[A-Za-z_]\w*(?:\[[^\]]*\])?)?\}/y;
-// A parameter and a `:-` or `:=` operator after `${`. In double quotes the expansion is the
+// A parameter, also an array element (`a[0]`, `a[@]`) whose subscript holds no expansion, and a
+// `:-`, `:=` or `:?` operator after `${`. In double quotes, a `:-` or `:=` expansion is the
 // parameter's text or, where that is empty, the operator's word, unsplit, so a word with text
-// makes an expansion that always gives text.
-const DEFAULT_OPERATOR = /(?:[a-zA-Z_]\w*|[0-9]+|[@*#?$!_-]):[-=]/y;
+// makes one that always gives text; a `:?` expansion stops the command where the parameter is
+// unset or empty, so it always gives text, whatever its word holds. A `?` without `:` can give
+// the empty value of a set parameter.
+const DEFAULT_OPERATOR = /(?:[a-zA-Z_]\w*(?:\[[^\]$`]*\])?|[0-9]+|[@*#?$!_-]):[-=?]/y;
 const GLOB_CHAR = /[*?[]/;
+// A `]` later in the word: a `[` is a pattern character only where one closes it.
+const CLOSED_BRACKET = /[^ \t\r\n;&|()<>]*\]/y;
 // A single unquoted character keeps the repeated alternatives unambiguous.
 const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]|'[^']*'|"[^"$`\\]*")+$/;
 const COMPOUNDS: Readonly<Record<string, string>> = {
@@ -353,10 +373,14 @@ interface Copy {
   spellings?: Map<number, ShellExpansion>;
 }
 
-// Whether a text sets the shell option nullglob, under which a glob that matches nothing gives
-// no word: a regex over the whole text finds the word `shopt` and, after it, `nullglob`, in
-// whichever command, comment or quote they stand.
-const NULLGLOB = /\bshopt\b[\s\S]*\bnullglob\b/;
+// Whether a text may set the shell option nullglob, under which a glob that matches nothing gives
+// no word, read by a regex over the whole text with its quotes and backslashes taken out, so that
+// `null'glob'` reads as `nullglob`: the name `nullglob` anywhere, also after `bash -O` or in
+// `BASHOPTS=`, and a `shopt` whose words hold an expansion or a backtick, which may name it. It
+// takes the option as set too often (after `shopt -u nullglob`, before the `shopt`, in a subshell
+// or a comment), and misses a name the text never spells out, as one that an ANSI-C escape
+// (`$'null\x67lob'`) or an expansion outside a word `shopt` builds (`$s -s null$g`).
+const NULLGLOB = /nullglob|\bshopt\b[^\n;&|]*[$`]/;
 
 // Where the quote or backtick span that opens at `at` closes: at the next `'`, or the next
 // unescaped `"` or backtick, also the next unescaped `'` where `escapes` is set, as in `$'...'`;
@@ -385,40 +409,9 @@ function closingParen(source: string, from: number): number {
   return source.length;
 }
 
-// The top-level commas and the `}` of the brace expansion whose `{` is at `at`, found as bash's
-// brace_gobbler finds them (braces.c, read for 5.2.37): past quotes, escapes, backtick spans and
-// substitutions, with a `${` and each nested `{` opening a level, and a `}` at the top level
-// closing only after a comma or a sequence's `..`, within the word. None where that `{` opens no
-// alternatives: no top-level comma (a `{a}` or a sequence `{1..3}`), or no `}` that closes it.
-function braceAlternatives(
-  source: string,
-  at: number
-): { commas: number[]; close: number } | undefined {
-  const commas: number[] = [];
-  let level = 0;
-  let sequence = false;
-  for (let i = at + 1; i < source.length; i++) {
-    const char = source.charAt(i);
-    const next = source.charAt(i + 1);
-    if (char === "\\") i++;
-    else if (char === "$" && next === "{") {
-      level++;
-      i++;
-    } else if (char === "'" || char === '"' || char === "`") i = quoteEnd(source, i);
-    else if (char === "$" && next === "'") i = quoteEnd(source, i + 1, true);
-    else if ((char === "$" || char === "<" || char === ">") && next === "(")
-      i = closingParen(source, i + 2);
-    else if (WORD_END.test(char)) return undefined;
-    else if (char === "}" && level === 0 && (commas.length > 0 || sequence))
-      return commas.length > 0 ? { commas, close: i } : undefined;
-    else if (char === "{") level++;
-    else if (char === "}" && level > 0) level--;
-    else if (char === "," && level === 0) commas.push(i);
-    else if (char === "." && next === "." && level === 0 && source.charAt(i + 2) !== "}")
-      sequence = true;
-  }
-  return undefined;
-}
+// A substitution's text that closingParen may end at the wrong `)`: one with a `#`, the word
+// `case`, a `<<`, a `$'` or a quote that holds a `$(` or a backtick (#braceAlternatives).
+const MISREAD_SUBSTITUTION = /#|\bcase\b|<<|\$'|"[^"]*(?:\$\(|`)|'[^']*(?:\$\(|`)/;
 
 // What the scanners that read one text share. `readings` holds, for each `$((` body decided so
 // far, keyed `body:close`, whether bash may run it as commands (#commandReading), and for each
@@ -427,18 +420,23 @@ function braceAlternatives(
 // read forgets the ones it decided. `copy` marks a text that is a copy with backslashes taken off
 // (#unescaped): its offsets are none of the scanned source's, so its words carry no `start`.
 // `nullglob` is whether the shell that reads the text has that option set (scanState), under
-// which a word with a glob can vanish.
+// which a word with a glob can vanish. `braces` holds, for each `{` that #vanishingBrace decided
+// in this text, by its place, what it decided, and `vanishing`, for each text that #vanishingText
+// read as a word of its own, whether it can vanish. The scanners and readers of one text share
+// them, so each is decided once.
 interface ScanState {
   readings: Map<string, boolean>;
   order: string[];
   copy?: true;
   nullglob?: true;
+  braces?: Map<number, number | "word" | undefined>;
+  vanishing?: Map<string, boolean>;
 }
 
 // The state of a scan of `source`. Its shell has nullglob set where the text around it sets the
-// option (`nullglob`), or where `source` itself does (NULLGLOB).
+// option (`nullglob`), or where `source` itself may (NULLGLOB).
 function scanState(source: string, nullglob = false): ScanState {
-  const sets = nullglob || NULLGLOB.test(source);
+  const sets = nullglob || NULLGLOB.test(source.replace(/['"\\]/g, ""));
   return { readings: new Map(), order: [], ...(sets && { nullglob: true }) };
 }
 
@@ -715,30 +713,106 @@ class Scanner {
     return taken ? { text, spellings } : undefined;
   }
 
-  // Where the brace expansion whose `{` is at `at` closes, where each of its alternatives
-  // (braceAlternatives) is empty or can vanish as a word of its own, read one level deeper
-  // (#vanishingText); past the nesting bound an alternative is taken to vanish. None otherwise.
-  #vanishingBrace(at: number, depth: number): number | undefined {
-    const brace = braceAlternatives(this.source, at);
-    if (brace === undefined) return undefined;
-    let from = at;
-    for (const to of [...brace.commas, brace.close]) {
-      const text = this.source.slice(from + 1, to);
-      if (text !== "" && depth + 1 < MAX_NESTING && !this.#vanishingText(text, depth + 1))
-        return undefined;
-      from = to;
+  // The top-level commas and the `}` of the brace expansion whose `{` is at `at`: past quotes,
+  // escapes and backtick spans, and past a `$(`, `<(` or `>(` to its close as this scanner's
+  // reader reads it (#substitutionEnd), with a `${` and each nested `{` opening a level, and a
+  // `}` at the top level closing only after a comma or a sequence's `..`, within the word. A flat
+  // reading, or one past the nesting bound, steps over a substitution to the `)` that balances
+  // its parentheses (closingParen) instead, and gives "word", so that the word is taken to be
+  // able to vanish, where the substitution's text is one it may misread (MISREAD_SUBSTITUTION).
+  // None where that `{` opens no alternatives: no top-level comma (a `{a}` or a sequence
+  // `{1..3}`), or no `}` that closes it.
+  #braceAlternatives(
+    at: number,
+    depth: number
+  ): { commas: number[]; close: number } | "word" | undefined {
+    const { source } = this;
+    const flat = this.#flatTexts !== undefined || depth + 1 > MAX_NESTING;
+    const commas: number[] = [];
+    let level = 0;
+    let sequence = false;
+    for (let i = at + 1; i < source.length; i++) {
+      const char = source.charAt(i);
+      const next = source.charAt(i + 1);
+      if (char === "\\") i++;
+      else if (char === "$" && next === "{") {
+        level++;
+        i++;
+      } else if (char === "'" || char === '"' || char === "`") i = quoteEnd(source, i);
+      else if (char === "$" && next === "'") i = quoteEnd(source, i + 1, true);
+      else if ((char === "$" || char === "<" || char === ">") && next === "(") {
+        if (!flat) i = this.#substitutionEnd(i + 2, depth) - 1;
+        else {
+          const end = closingParen(source, i + 2);
+          if (MISREAD_SUBSTITUTION.test(source.slice(i + 2, end))) return "word";
+          i = end;
+        }
+      } else if (WORD_END.test(char)) return undefined;
+      else if (char === "}" && level === 0 && (commas.length > 0 || sequence))
+        return commas.length > 0 ? { commas, close: i } : undefined;
+      else if (char === "{") level++;
+      else if (char === "}" && level > 0) level--;
+      else if (char === "," && level === 0) commas.push(i);
+      else if (char === "." && next === "." && level === 0 && source.charAt(i + 2) !== "}")
+        sequence = true;
     }
-    return brace.close;
+    return undefined;
   }
 
-  // Whether `text`, read alone as a command word in this scan's shell, can expand to no word. Its
-  // substitutions are stepped over, as a flat reading (flatCommands) steps over them, not read.
+  // Where the substitution whose text starts at `from` ends, past its `)`, as this scanner's
+  // reader reads it (read), in a state of its own, so that its readings join none of this scan's,
+  // and with this scan's brace and word decisions (ScanState's braces and vanishing).
+  #substitutionEnd(from: number, depth: number): number {
+    this.state.vanishing ??= new Map();
+    const { nullglob, braces, vanishing } = this.state;
+    const state: ScanState = { readings: new Map(), order: [], nullglob, braces, vanishing };
+    const reader = new Scanner(this.source, this.expandedSpellings, state);
+    reader.#at = from;
+    reader.read(depth + 1, ")");
+    return reader.#at;
+  }
+
+  // How the brace expansion whose `{` is at `at` can vanish (#braceAlternatives), decided once per
+  // text (ScanState's braces): its close, where each of its alternatives is empty or can vanish
+  // as a word of its own, read one level deeper (#vanishingText; past the nesting bound an
+  // alternative is taken to vanish); "word", so that the word is taken to be able to vanish,
+  // where the brace joins an expansion around it, since bash expands braces before parameters:
+  // an alternative ends in `$`, or `joined` says an unquoted `$name` or special parameter ends
+  // right before it (`$x{a,b}` gives `$xa` and `$xb`); and none otherwise.
+  #vanishingBrace(at: number, depth: number, joined: boolean): number | "word" | undefined {
+    const braces = this.state.braces ?? new Map<number, number | "word" | undefined>();
+    this.state.braces = braces;
+    if (braces.has(at)) return braces.get(at);
+    const brace = this.#braceAlternatives(at, depth);
+    let decided: number | "word" | undefined = brace === "word" ? brace : undefined;
+    if (typeof brace === "object") {
+      const bounds = [at, ...brace.commas, brace.close];
+      const texts = bounds.slice(1).map((to, i) => this.source.slice((bounds[i] ?? at) + 1, to));
+      const vanishes = (text: string) =>
+        text === "" || depth + 1 >= MAX_NESTING || this.#vanishingText(text, depth + 1);
+      if (joined || texts.some((text) => text.endsWith("$"))) decided = "word";
+      else if (texts.every(vanishes)) decided = brace.close;
+    }
+    braces.set(at, decided);
+    return decided;
+  }
+
+  // Whether `text`, read alone as a command word in this scan's shell, can expand to no word,
+  // decided once per scan (ScanState's vanishing). A flat reading steps over its substitutions,
+  // as it does over its own (flatCommands), and reads none of them.
   #vanishingText(text: string, depth: number): boolean {
+    const vanishing = this.state.vanishing ?? new Map<string, boolean>();
+    this.state.vanishing = vanishing;
+    const decided = vanishing.get(text);
+    if (decided !== undefined) return decided;
     const { nullglob } = this.state;
-    const scanner = new Scanner(text, undefined, { readings: new Map(), order: [], nullglob });
-    scanner.#flatTexts = [];
+    const state: ScanState = { readings: new Map(), order: [], nullglob, vanishing };
+    const scanner = new Scanner(text, undefined, state);
+    if (this.#flatTexts !== undefined) scanner.#flatTexts = [];
     const word = scanner.commandWord(depth);
-    return word.expansionsOnly === true && word.raw === text;
+    const vanishes = word.expansionsOnly === true && word.raw === text;
+    vanishing.set(text, vanishes);
+    return vanishes;
   }
 
   #word(
@@ -766,13 +840,17 @@ class Scanner {
     // `partLists` counts those list expansions, and `partOther` is whether it holds any of the
     // others. `paired` is whether the reading is in a pair of single quotes of an operand
     // (pairedQuotes), `pairEscapes` whether a backslash escapes in that pair, and `braceEnd` where
-    // the last brace expansion that can vanish closes.
+    // the last brace expansion that can vanish closes. `joined` is whether the word can vanish
+    // for a brace that joins an expansion (#vanishingBrace), and `parameterEnd` where the last
+    // unquoted `$name` or special parameter ends.
     let vanishes = true;
     let partLists = 0;
     let partOther = false;
     let paired = false;
     let pairEscapes = false;
     let braceEnd = -1;
+    let joined = false;
+    let parameterEnd = -1;
     let alternatives: WordAlternative[] | undefined;
     let expansions: ShellExpansion[] | undefined;
     const parameterArm = end === "}" || end === "/";
@@ -1015,12 +1093,13 @@ class Scanner {
           this.#operator(VANISHING_LIST) !== undefined ||
           this.#operator(INDIRECT_LIST) !== undefined;
         const count = this.#operator(COUNT_PARAMETER) !== undefined;
-        const defaults = quote === '"' && this.#operator(DEFAULT_OPERATOR) !== undefined;
+        const defaults = quote === '"' ? this.#operator(DEFAULT_OPERATOR) : undefined;
         const arms = this.#parameter(script, depth + 1, globQuoted || quote === '"', value.length);
         split ||= list || fieldSplit() || arms.some(({ word }) => word.split === true);
-        // A default in double quotes whose word holds text always gives text.
+        // A default in double quotes whose word holds text, or a `:?` one, always gives text.
         const armText = arms[0]?.word.value.replaceAll(UNKNOWN_WORD, "") ?? "";
-        part(vanishing ? "list" : count || (defaults && armText !== "") ? "filled" : "expansion");
+        const filled = defaults !== undefined && (defaults.endsWith("?") || armText !== "");
+        part(vanishing ? "list" : count || filled ? "filled" : "expansion");
         alternatives ??= [];
         alternatives.push(...arms);
         expansions ??= [];
@@ -1048,11 +1127,13 @@ class Scanner {
         split ||= next === "@" || fieldSplit();
         part(next === "@" ? "list" : /[#?$]/.test(next) ? "filled" : "expansion");
         value += UNKNOWN_WORD;
+        if (quote === undefined) parameterEnd = this.#at;
       } else {
         const at = this.#at - 1;
         if (!delimiter && fieldSplit() && /[*?[{}~]/.test(char)) {
           dynamic = true;
-          glob ||= GLOB_CHAR.test(char);
+          CLOSED_BRACKET.lastIndex = this.#at;
+          glob ||= char === "[" ? CLOSED_BRACKET.test(source) : GLOB_CHAR.test(char);
           split ||= char !== "~";
         }
         if (
@@ -1063,8 +1144,11 @@ class Scanner {
           !arithmetic &&
           !parameterArm &&
           fieldSplit()
-        )
-          braceEnd = this.#vanishingBrace(at, depth) ?? braceEnd;
+        ) {
+          const brace = this.#vanishingBrace(at, depth, at === parameterEnd);
+          if (brace === "word") joined = true;
+          else if (brace !== undefined) braceEnd = brace;
+        }
         // A `$` before a double quote opens a `$"..."` part, read as a double-quoted one. In a
         // brace expansion that can vanish, each unquoted `{`, comma or `}` is a mark of it or of
         // a brace expansion in one of its alternatives, which can all vanish, and no text.
@@ -1078,7 +1162,7 @@ class Scanner {
     const vanishingParts = vanishes && (expansions !== undefined || braceEnd >= 0);
     // Where the text sets nullglob, a word with a glob that matches nothing gives no word.
     const nullGlob = glob && this.state.nullglob === true;
-    const expansionsOnly = quote === undefined && (vanishingParts || nullGlob);
+    const expansionsOnly = quote === undefined && (vanishingParts || nullGlob || joined);
     const word: ShellWord & { delimiterQuoted?: boolean } = {
       value,
       raw,
@@ -1205,7 +1289,7 @@ class Scanner {
       if (redirect !== undefined) {
         this.#at += redirect.length;
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
-        const [, fd = "", op = ""] = /^(\d*)(.*)$/.exec(redirect) ?? [];
+        const [, fd = "", op = ""] = /^(\d*|\{[A-Za-z_]\w*\})(.*)$/.exec(redirect) ?? [];
         const doc = op === "<<" || op === "<<-";
         const word = this.#word(currentScript(), depth, undefined, doc);
         let input: HereInput | undefined;
@@ -1239,7 +1323,8 @@ class Scanner {
             // A dynamic >& operand can still expand to a filename.
             writes: stdout && (!descriptor || word.dynamic === true) && op.includes(">"),
             descriptor,
-            fd: fd === "" ? (op.startsWith("<") ? 0 : 1) : Number(fd),
+            // A `{name}` descriptor is a new one, which bash takes at 10 or above.
+            fd: fd.startsWith("{") ? 10 : fd === "" ? (op.startsWith("<") ? 0 : 1) : Number(fd),
             stdout,
             // `>&file` sends stderr to the file as well, as `&>file` does.
             stderr:
@@ -1370,10 +1455,11 @@ class Scanner {
   // a substitution), each word read by #word, so a quoted word or a `${...}` stays one word. A
   // substitution inside a word is stepped over to its close, and its text is read the same way
   // after the fragment (#flatTexts, which grows as the reading goes). A redirection's operator
-  // and target are no words of a command, and a `#` starts no comment.
-  flatCommands(): ShellWord[][] {
+  // and target are no words of a command, but a here-string's target is the command's input, and
+  // a `#` starts no comment.
+  flatCommands(): FlatCommand[] {
     const texts: [number, number][] = [[this.#at, this.source.length]];
-    const commands: ShellWord[][] = [];
+    const commands: FlatCommand[] = [];
     for (const [from, to] of texts) {
       const scanner = new Scanner(this.source.slice(0, to), undefined, this.state);
       scanner.#flatTexts = texts;
@@ -1383,10 +1469,14 @@ class Scanner {
     return commands;
   }
 
-  #flatRead(commands: ShellWord[][]): void {
+  #flatRead(commands: FlatCommand[]): void {
     const { source } = this;
     const script = emptyScript();
-    let words: ShellWord[] = [];
+    let command: FlatCommand = { words: [], inputs: [], piped: false };
+    const finish = (piped: boolean) => {
+      if (command.words.length > 0) commands.push({ ...command, piped });
+      command = { words: [], inputs: [], piped: false };
+    };
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
@@ -1397,21 +1487,21 @@ class Scanner {
       if (char === " " || char === "\t" || char === "\r") this.#at++;
       else if (char === "\\" && next === "\n") this.#at += 2;
       else if (opens || separator !== undefined) {
-        if (words.length > 0) commands.push(words);
-        words = [];
+        finish(separator === "|" || separator === "|&");
         this.#at += separator?.length ?? (char === "`" ? 1 : 2);
       } else if (redirect !== undefined) {
         this.#at += redirect.length;
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
-        this.#word(script, 0);
+        const target = this.#word(script, 0);
+        if (redirect.endsWith("<<<")) command.inputs.push(target);
       } else {
         const before = this.#at;
         const word = this.#word(script, 0);
         if (this.#at === before) this.#at++;
-        else words.push(word);
+        else command.words.push(word);
       }
     }
-    if (words.length > 0) commands.push(words);
+    finish(false);
   }
 
   // The word at the start of the text, read as a command word is.
@@ -1496,9 +1586,14 @@ export function canExpandToNoWord(spelling: string): boolean {
 }
 
 /** The commands of a fragment past the scanner's nesting bound (flatCommands), in a shell with
- * nullglob set where `text`, the whole shell text the fragment came from, sets it. */
-export function scanFlatCommands(fragment: string, text = fragment): ShellWord[][] {
-  return new Scanner(fragment, undefined, scanState(text)).flatCommands();
+ * nullglob set where `text`, the whole shell text the fragment came from, sets it, or where the
+ * shell had it set before that text (`nullglob`). */
+export function scanFlatCommands(
+  fragment: string,
+  text = fragment,
+  nullglob = false
+): FlatCommand[] {
+  return new Scanner(fragment, undefined, scanState(text, nullglob)).flatCommands();
 }
 
 export function scanHereExpansions(
