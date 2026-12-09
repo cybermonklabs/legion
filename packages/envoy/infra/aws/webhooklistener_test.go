@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -127,58 +128,35 @@ func runListener(t *testing.T, args *envoyaws.WebhookListenerArgs, withProvider 
 	return m, out, err
 }
 
-// listenerSignals are the listener's log signals as the reference writes them: each alarm and the
-// filters counting into its metric, by the part of their logical names after the component's name,
-// and each alarm's description for a log group named /ecs/envoy-listener.
+// listenerSignals are the listener's alarms and the filters counting into each alarm's metric,
+// by the part of their logical names after the component's name.
 var listenerSignals = []struct {
 	alarm, metric string
-	filters       [][2]string // name suffix, pattern
-	description   string
+	filters       []string
 }{
 	{
 		alarm: "publish-failure", metric: "PublishFailures",
-		filters: [][2]string{
-			{"publish-failure-filter", `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`},
-			{"webhook-publish-failure-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=failed*, ...]`},
-		},
-		description: "Envoy listener could not publish to JetStream (`listener exception publish failed` or `<webhook> publish failed`, e.g. `nats: no response from stream`) — a delivery from the Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is retried by Slack three times with backoff and lost only if every attempt fails, any other GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub delivery is counted at its first failure in each listener task; a later failure of it is logged `redelivery <delivery>: github publish failed` and not counted. Read /ecs/envoy-listener for the nats error.",
+		filters: []string{"publish-failure-filter", "webhook-publish-failure-filter"},
 	},
 	{
 		alarm: "webhook-refused", metric: "WebhookRefusals",
-		filters: [][2]string{
-			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]`},
-			{"ci-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=record, result=refused*, ...]`},
-			{"ci-head-suite-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=head||w2=suite, w3=record, result=refused*, ...]`},
-		},
-		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, and each later refusal of it is logged `redelivery <delivery>: <action> refused` and not counted. A delivery refused before a fix deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/envoy-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+		filters: []string{"webhook-publish-refused-filter", "ci-record-refused-filter"},
 	},
 	{
 		alarm: "reconnect-hooks-stalled", metric: "ReconnectHooksStalled",
-		filters: [][2]string{
-			{"reconnect-hooks-stalled-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]`},
-		},
-		description: "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, session and CI caches no longer follow their buckets and serve what they last held, and `/healthz` reports this as 200 `degraded` naming `KV watch rebuild` — deliberately not a 503, which would replace the only task into the same failing rebuild with empty caches. The bus keeps retrying the rebuild with backoff. Read the line's `error` in /ecs/envoy-listener for the failing bucket read: typically a JetStream that refuses or does not answer consumer creation for the KV streams.",
+		filters: []string{"reconnect-hooks-stalled-filter"},
 	},
 	{
 		alarm: "stream-subject-dropped", metric: "StreamSubjectsDropped",
-		filters: [][2]string{
-			{"stream-subject-dropped-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, level=WARN, w1=envoy, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one, ...]`},
-		},
-		description: "An Envoy listener start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read /ecs/envoy-listener for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
+		filters: []string{"stream-subject-dropped-filter"},
 	},
 	{
 		alarm: "durable-refused", metric: "DurableRefusals",
-		filters: [][2]string{
-			{"durable-refused-filter", `{ $.level = "ERROR" && $.msg = "subscribe refused, shutting down" }`},
-		},
-		description: "An Envoy listener start refused its durable consumer (`subscribe refused, shutting down`), so every replacement task exits 1 while the old task keeps serving, until the circuit breaker rolls the deployment back and the apply fails. Read the line's `error` in /ecs/envoy-listener: a durable carrying an idle heartbeat or an ack policy other than explicit, which NATS cannot change in place, is recreated by the recipe in cybermonklabs/legion packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor; `bus: NATS denied the publish to \"<subject>\"` is the listener's NATS grant refusing the durable's read, create or update, which the grant must allow.",
+		filters: []string{"durable-refused-filter"},
 	},
 	{
 		alarm: "subscribe-exhausted", metric: "SubscribesExhausted",
-		filters: [][2]string{
-			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "subscribe failed after max attempts, shutting down" }`},
-		},
-		description: "An Envoy listener start gave up setting up its durable subscription 135 s after its first attempt (`subscribe failed after max attempts, shutting down`). ECS had already stopped the old task, so every replacement exits 1 the same way once its own bind gives up. Read the line's `error` in /ecs/envoy-listener: `consumer is already bound to a subscription` means something still holds the durable's push binding (find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>`, push_bound, and stop it); any other error is JetStream failing the consumer lookup, create or update.",
+		filters: []string{"subscribe-exhausted-filter"},
 	},
 }
 
@@ -260,16 +238,14 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 	}
 	for _, s := range listenerSignals {
 		for _, f := range s.filters {
-			children["example-listener-"+f[0]] = child{metricFilterType, map[string]any{
+			children["example-listener-"+f] = child{metricFilterType, map[string]any{
 				"logGroupName": "/ecs/envoy-listener",
-				"pattern":      f[1],
 				"metricTransformation": map[string]any{
 					"name": s.metric, "namespace": "example/EnvoyListener", "value": "1", "defaultValue": "0",
 				},
 			}}
 		}
 		children["example-listener-"+s.alarm] = child{metricAlarmType, map[string]any{
-			"alarmDescription":   s.description,
 			"namespace":          "example/EnvoyListener",
 			"metricName":         s.metric,
 			"statistic":          "Sum",
@@ -282,6 +258,29 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 			"okActions":          []any{alarmTopicArn},
 			"tags":               tags("example-listener"),
 		}}
+	}
+	return children
+}
+
+// listenerRegistrationChildren omits pattern spelling and alarm prose from the reference
+// comparison. The render tests check pattern forwarding, the CI corpus checks its matches, and
+// TestWebhookListenerAlarmsNameItsLogGroup checks the descriptions' log-group substitution.
+func listenerRegistrationChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
+	t.Helper()
+	children := childrenOf(t, m)
+	for name, c := range children {
+		var text resource.PropertyKey
+		switch c.Type {
+		case metricFilterType:
+			text = "pattern"
+		case metricAlarmType:
+			text = "alarmDescription"
+		default:
+			continue
+		}
+		c.Inputs = maps.Clone(c.Inputs)
+		delete(c.Inputs, text)
+		children[name] = c
 	}
 	return children
 }
@@ -303,7 +302,7 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Equal(t, "example-listener", m.One(t, webhookListenerType).Name)
-			children := childrenOf(t, m)
+			children := listenerRegistrationChildren(t, m)
 			requireChildren(t, listenerChildren(t, row.golden, row.seed), children)
 			for name, c := range children {
 				require.Equal(t, listenerURN, c.RPC.GetParent(), "%s's parent is the component", name)
@@ -427,6 +426,118 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 		}
 	}
 	require.Equal(t, 6, alarms)
+}
+
+// regexTerm is a regular expression term of a CloudWatch Logs filter pattern: text between two `%`.
+var regexTerm = regexp.MustCompile(`%[^%]+%`)
+
+// CloudWatch Logs takes at most five metric filters whose patterns hold a regular expression on
+// one log group, and refuses the sixth with LimitExceededException, so a listener whose log group
+// would carry six never applies. Each log group the listener declares carries at most five.
+func TestEachWebhookListenerLogGroupHasAtMostFiveRegexFilters(t *testing.T) {
+	m, _, err := runListener(t, exampleListenerArgs(), true)
+	require.NoError(t, err)
+
+	regexFilters := map[string][]string{} // each declared log group's name: its filters that hold a regex
+	var filters []pulumitest.Registration
+	for _, c := range childrenOf(t, m) {
+		switch c.Type {
+		case logGroupType:
+			regexFilters[c.Inputs["name"].StringValue()] = nil
+		case metricFilterType:
+			filters = append(filters, c)
+		}
+	}
+	require.NotEmpty(t, regexFilters, "the listener declares a log group")
+	require.NotEmpty(t, filters, "the listener declares metric filters")
+	for _, f := range filters {
+		group := f.Inputs["logGroupName"].StringValue()
+		held, declared := regexFilters[group]
+		require.True(t, declared, "%s is on %s, a log group the listener declares", f.Name, group)
+		if regexTerm.MatchString(f.Inputs["pattern"].StringValue()) {
+			regexFilters[group] = append(held, f.Name)
+		}
+	}
+	for group, names := range regexFilters {
+		slices.Sort(names)
+		require.LessOrEqual(t, len(names), 5, "the metric filters on %s whose patterns hold a regex: %s", group, strings.Join(names, ", "))
+	}
+}
+
+// The CI filter is a standalone RE2-compatible expression between CloudWatch's % delimiters.
+// Check its matches on log messages, not its spelling; this is not a CloudWatch filter parser.
+func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
+	m, _, err := runListener(t, exampleListenerArgs(), true)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	filter, ok := children["example-listener-ci-record-refused-filter"]
+	require.True(t, ok, "the listener registers the merged CI refusal filter")
+	pattern := filter.Inputs["pattern"].StringValue()
+	require.True(t, strings.HasPrefix(pattern, "%") && strings.HasSuffix(pattern, "%"), "the CI filter is a standalone regex")
+	require.Equal(t, 2, strings.Count(pattern, "%"), "the CI filter holds one regex term")
+	re, err := regexp.Compile(pattern[1 : len(pattern)-1])
+	require.NoError(t, err)
+
+	for _, row := range []struct {
+		name, line string
+		match      bool
+	}{
+		{"P1 ci record refused", "2026/12/09 18:00:00 github ci record refused: nats: maximum payload exceeded", true},
+		{"P2 ci head record refused", "2026/12/09 18:00:00 github ci head record refused: nats: maximum payload exceeded", true},
+		{"P3 ci suite record refused", "2026/12/09 18:00:00 github ci suite record refused: nats: maximum payload exceeded", true},
+		{"P4 ci record refused, no reason", "2026/12/09 18:00:00 github ci record refused", true},
+		{"P5 ci head record refused, no reason", "2026/12/09 18:00:00 github ci head record refused", true},
+		{"P6 ci suite record refused, no reason", "2026/12/09 18:00:00 github ci suite record refused", true},
+		{"P7 ci record refused*, longer word", "2026/12/09 18:00:00 github ci record refusedX: y", true},
+		{"P8 ci suite record refused, no space after colon", "2026/12/09 18:00:00 github ci suite record refused:x", true},
+		{"N1 INFO slog JSON quoting ci record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"github ci record refused: quoted"}`, false},
+		{"N2 INFO slog JSON quoting ci suite record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"forwarded","text":"2026/12/09 18:00:00 github ci suite record refused: x"}`, false},
+		{"N3 plain INFO quoting ci record refused", "2026/12/09 18:00:00 INFO github ci record refused: quoted", false},
+		{"N4 plain INFO quoting ci head record refused", `2026/12/09 18:00:00 INFO quoted "github ci head record refused: x"`, false},
+		{"N5 wrong word: ci other record refused", "2026/12/09 18:00:00 github ci other record refused: x", false},
+		{"N6 wrong word: ci records refused", "2026/12/09 18:00:00 github ci records refused: x", false},
+		{"N7 wrong word: ci suite records refused", "2026/12/09 18:00:00 github ci suite records refused: x", false},
+		{"N8 crossed shape: ci head refused", "2026/12/09 18:00:00 github ci head refused: x", false},
+		{"N9 crossed shape: ci record record refused", "2026/12/09 18:00:00 github ci record record refused: x", false},
+		{"N10 crossed shape: ci head suite record refused", "2026/12/09 18:00:00 github ci head suite record refused: x", false},
+		{"N11 crossed shape: ci suite refused", "2026/12/09 18:00:00 github ci suite refused: x", false},
+		{"N12 failed, not refused: ci record failed", "2026/12/09 18:00:00 github ci record failed: x", false},
+		{"N13 failed, not refused: ci suite record failed", "2026/12/09 18:00:00 github ci suite record failed: x", false},
+		{"N14 in process: ci record in process", "2026/12/09 18:00:00 github ci record in process: x", false},
+		{"N15 other source: slack ci record refused", "2026/12/09 18:00:00 slack ci record refused: x", false},
+		{"N16 redelivery prefix", "2026/12/09 18:00:00 redelivery 1234: github ci record refused: x", false},
+		{"N17 other filter's line: github publish refused", "2026/12/09 18:00:00 github publish refused: x", false},
+		{"N18 bad date", "2026/12/9 18:00:00 github ci record refused: x", false},
+		{"N19 bad time", "2026/12/09 18:00 github ci record refused: x", false},
+		{"N20 five-digit year", "12026/12/09 18:00:00 github ci record refused: x", false},
+		{"N21 word before the date", "x 2026/12/09 18:00:00 github ci record refused: x", false},
+		{"N22 truncated: ci record", "2026/12/09 18:00:00 github ci record", false},
+		{"N23 joined: recordrefused", "2026/12/09 18:00:00 github ci recordrefused: x", false},
+		{"N24 longer source: githubx", "2026/12/09 18:00:00 githubx ci record refused: x", false},
+		{"N25 shorter result: refuse", "2026/12/09 18:00:00 github ci record refuse: x", false},
+		{"N26 case: GitHub", "2026/12/09 18:00:00 GitHub ci record refused: x", false},
+		{"N27 case: Refused", "2026/12/09 18:00:00 github ci suite record Refused: x", false},
+		{"E1 leading space", " 2026/12/09 18:00:00 github ci record refused: x", true},
+		{"E2 double space after the date", "2026/12/09  18:00:00 github ci record refused: x", true},
+		{"E3 tabs between the fields", "2026/12/09\t18:00:00\tgithub\tci\trecord\trefused: x", true},
+		// E4-E6 matched the old space-delimited filters, but the listener never emits quoted or
+		// bracketed fields. They intentionally do not match the merged regex.
+		{"E4 quoted result field", `2026/12/09 18:00:00 github ci record "refused x"`, false},
+		{"E5 quoted record field", `2026/12/09 18:00:00 github ci "record" refused: x`, false},
+		{"E6 bracketed record field", "2026/12/09 18:00:00 github ci [record] refused: x", false},
+		{"E7 double space before refused", "2026/12/09 18:00:00 github ci suite record  refused: x", true},
+		{"E8 trailing space only", "2026/12/09 18:00:00 github ci record refused ", true},
+		{"E9 leading tab", "\t2026/12/09 18:00:00 github ci record refused: x", true},
+		{"E10 newline between time and source", "2026/12/09 18:00:00\ngithub ci record refused: x", true},
+		{"E11 newline after refused", "2026/12/09 18:00:00 github ci suite record refused\nmore", true},
+		{"E12 leading newline", "\n2026/12/09 18:00:00 github ci head record refused: x", true},
+		{"E13 carriage return between ci and record", "2026/12/09 18:00:00 github ci\rrecord refused: x", true},
+		{"E14 tab before refused, suite shape", "2026/12/09 18:00:00 github ci suite record\trefused: x", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.match, re.MatchString(row.line), "%q", row.line)
+		})
+	}
 }
 
 // natsUrls may be known only in the apply, so core.ListenerConfig.Env refuses a bad one there and
@@ -713,7 +824,7 @@ func TestWebhookListenerConstructTakesEveryInputFieldFromAnotherResource(t *test
 	m, _, err := construct(t, webhookListenerType, "example-listener", listenerInputs(t, fromUpstream), false)
 	require.NoError(t, err)
 
-	children := childrenOf(t, m)
+	children := listenerRegistrationChildren(t, m)
 	requireChildren(t, exampleListenerChildren(t, true), children)
 	for name, c := range children {
 		require.Equal(t, constructedListenerURN, c.RPC.GetParent(), "%s's parent is the component", name)
@@ -755,7 +866,7 @@ func TestWebhookListenerConstructTakesUnknownInputFieldsUnderPreview(t *testing.
 	m, _, err := construct(t, webhookListenerType, "example-listener", inputs(t, exampleListenerArgs(), unknownFromUpstream), true)
 	require.NoError(t, err)
 
-	children := childrenOf(t, m)
+	children := listenerRegistrationChildren(t, m)
 	want := exampleListenerChildren(t, true)
 	require.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(children)), "children's names")
 	for name, c := range children {
@@ -794,7 +905,7 @@ func TestWebhookListenerConstructTakesSecretArnsWithNoDependency(t *testing.T) {
 	}
 	m, _, err := construct(t, webhookListenerType, "example-listener", in, false)
 	require.NoError(t, err)
-	requireChildren(t, exampleListenerChildren(t, true), childrenOf(t, m))
+	requireChildren(t, exampleListenerChildren(t, true), listenerRegistrationChildren(t, m))
 }
 
 // A consumer's `webhooks: []` reaches the component through Construct as an empty list, not as a
@@ -815,7 +926,7 @@ func TestWebhookListenerConstructTakesAnEmptyWebhooksListButNotAnOmittedOne(t *t
 		require.True(t, in["webhooks"].IsArray())
 		m, _, err := construct(t, webhookListenerType, "example-listener", in, false)
 		require.NoError(t, err)
-		requireChildren(t, listenerChildren(t, "listener-no-webhooks-seed.golden", true), childrenOf(t, m))
+		requireChildren(t, listenerChildren(t, "listener-no-webhooks-seed.golden", true), listenerRegistrationChildren(t, m))
 	})
 	t.Run("webhooks omitted", func(t *testing.T) {
 		in := withoutWebhookInputs()

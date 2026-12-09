@@ -54,6 +54,9 @@ type LogSignal struct {
 //
 // The JSON lines are matched by field selectors and the plain lines are anchored on their date and
 // time: a quoted or unanchored term would also match an INFO line whose payload quotes the phrase.
+// CloudWatch Logs takes at most five filters whose patterns hold a regular expression (`%…%`) on
+// one log group and refuses a sixth, and the listener's filters share one log group, so at most
+// five of them hold one.
 var ListenerLogSignals = []LogSignal{
 	{
 		// A JetStream publish that did not complete: the delivery path's slog JSON line
@@ -77,15 +80,21 @@ var ListenerLogSignals = []LogSignal{
 	},
 	{
 		// A delivery NATS can never take, answered 422 (internal/webhook/webhook.go's refusal
-		// branch): one filter for each length of the action that logs it, matching `refused*` where
-		// a failure says `failed`. A GitHub delivery's refusals after its first in a listener task
-		// are logged `redelivery <delivery>: …`, which no filter matches.
+		// branch), matching `refused*` where a failure says `failed`: `<source> publish refused`
+		// by its fields, and the CI record's refusals, `github ci record refused`, `github ci head
+		// record refused` and `github ci suite record refused`, by one regular expression with a
+		// branch for each, each anchored on the line's date and time. CloudWatch's regular
+		// expressions have no parentheses, so the union repeats the anchor in each branch, and \s+
+		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
+		// refusals after its first in a listener task are logged `redelivery <delivery>: …`, which
+		// no filter matches.
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
 			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]`},
-			{"ci-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=record, result=refused*, ...]`},
-			{"ci-head-suite-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=head||w2=suite, w3=record, result=refused*, ...]`},
+			{"ci-record-refused-filter", `%^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+head\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused%`},
 		},
 		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
 			"or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the " +
