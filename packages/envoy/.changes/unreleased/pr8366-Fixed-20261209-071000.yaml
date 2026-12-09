@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
   `RowText` now renders through one `DrawnText` component whether drawing from the client parse or
-  a server `DisplayTree`, preventing full markdown DOM and portal remounts when server trees arrive
-  after initial render.
+  a server `DisplayTree`, keeping the `DrawnText` component, its hooks, and its outer
+  `.dispatch-markdown` container mounted when a server `DisplayTree` arrives instead of unmounting
+  `ParsedText` and mounting `DrawnText` anew.
 time: 2026-12-09T07:10:00Z
 custom:
     Issue: pr8366

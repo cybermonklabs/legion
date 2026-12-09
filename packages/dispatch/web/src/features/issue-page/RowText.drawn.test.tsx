@@ -189,9 +189,9 @@ test("a row's marked reference link is one stop of the f key", async () => {
 });
 
 // A text whose read sent no reading is drawn from the page's parse, and the server's reading of
-// it can come after, in a later read of the same row. Both are drawn by one component, so the
-// reading redraws the words in the body already drawn: drawn anew, the row would lose every
-// element of its body, each reference's portal among them, on each reading that came in.
+// it can come after, in a later read of the same row. Both render through one `DrawnText`
+// component, so the component and its outer `.dispatch-markdown` container stay mounted across
+// the transition instead of unmounting `ParsedText` and mounting `DrawnText` anew.
 test("a row drawn from the page's parse keeps its body when the server's reading comes", async () => {
   const markdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
   const tree = displayTree(markdown);
