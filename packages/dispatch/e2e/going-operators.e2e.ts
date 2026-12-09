@@ -125,12 +125,16 @@ test("the operator forms are offered as the words are typed, and each narrows th
       );
     await expect.soft(inUse("phrase")).toHaveCount(1);
 
-    // `OR` narrows it again: of those three, the two that also name a sextant or a theodolite,
-    // the theodolite first, since one issue names it and two name a sextant.
+    // `OR` narrows it again: of those three, the two that also name a sextant or a theodolite.
+    // Their order is not asserted: the rarer `theodolite` stands in the longer title, and which of
+    // the two BM25 weighs more depends on the average length of every item in the database, which
+    // the other specs of the run change.
     await search.fill('"brass astrolabe" sextant OR theodolite');
     await expect
-      .poll(rows)
-      .toEqual(rowsOf("Brass astrolabe theodolite steel mount", "Brass astrolabe sextant case"));
+      .poll(async () => [...(await rows())].sort())
+      .toEqual(
+        rowsOf("Brass astrolabe theodolite steel mount", "Brass astrolabe sextant case").sort()
+      );
     await expect.soft(inUse("or")).toHaveCount(1);
     await expect.soft(inUse("phrase")).toHaveCount(1);
 

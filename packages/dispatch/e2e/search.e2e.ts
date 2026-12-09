@@ -53,12 +53,17 @@ test("Ctrl+K opens the palette, grouped results navigate a document to its highl
     await search.fill(searchTerm);
 
     const options = dialog.getByRole("option");
-    // Three rows, in the server's order: the comment, whose short text holds the term (BM25 weighs
-    // a short text that holds a word above a longer one), then the issue whose spec holds the term
-    // (an issue's keyword vector carries its primary document's text), and that document, which
-    // stands just below its own issue. The palette groups them by owner in that order.
+    // Three rows, grouped by owner: the comment, under its own issue, and the issue whose spec
+    // holds the term (an issue's keyword vector carries its primary document's text), with that
+    // document just below it. Which group comes first is not asserted: the comment's short text
+    // holds the term once and the issue's longer one twice, and which of the two BM25 scores
+    // higher depends on the average length of every item in the database, which the other specs
+    // of the run change.
     await expect(options).toHaveCount(3);
-    await expect(options.first()).toHaveAttribute("id", /^search-option-comment-/);
+    const rowIDs = await options.evaluateAll((all) => all.map((option) => option.id));
+    expect(rowIDs.filter((id) => id.startsWith("search-option-comment-"))).toHaveLength(1);
+    const issueAt = rowIDs.indexOf(`search-option-issue-${fixture.firstIssueKey}`);
+    expect(issueAt).toBeGreaterThanOrEqual(0);
     const issueResult = dialog.locator(`#search-option-issue-${fixture.firstIssueKey}`);
     await expect(issueResult).toBeVisible();
     const documentResult = dialog.getByRole("option", { name: /^doc spec\.md / });
@@ -74,9 +79,11 @@ test("Ctrl+K opens the palette, grouped results navigate a document to its highl
 
     const documentID = await documentResult.getAttribute("id");
     expect(documentID).not.toBeNull();
-    // Down to the document, the last of the three, up to the issue and back down to the document.
-    await search.press("ArrowDown");
-    await search.press("ArrowDown");
+    expect(rowIDs[issueAt + 1], "the document stands just below its own issue").toBe(documentID);
+    // Down from the first row to the document, up to its issue and back down to the document.
+    for (let row = 0; row < issueAt + 1; row++) {
+      await search.press("ArrowDown");
+    }
     await expect(search).toHaveAttribute("aria-activedescendant", documentID as string);
     await search.press("ArrowUp");
     await expect(search).toHaveAttribute(
