@@ -34,8 +34,6 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 		}
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
-	// holds ends a stand-in's script: it writes its pid to pidFile whole, by a rename, and becomes
-	// `sleep <seconds>` under that pid. Each path is one literal shell word.
 	holds := func(pidFile, seconds string) string {
 		return "echo $$ >" + shellprefix.Literal(pidFile+".new") + "\nmv " + shellprefix.Literal(pidFile+".new") + " " + shellprefix.Literal(pidFile) + "\nexec sleep " + seconds + "\n"
 	}
@@ -45,8 +43,6 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
 		return err == nil && strings.ReplaceAll(strings.TrimRight(string(raw), "\x00"), "\x00", " ") == "sleep "+seconds
 	}
-	// recorded is the pid a stand-in wrote to pidFile, and whether that pid is still its sleep. A
-	// file not written yet is no stand-in.
 	recorded := func(pidFile, seconds string) (int, bool) {
 		raw, err := os.ReadFile(pidFile)
 		if err != nil {

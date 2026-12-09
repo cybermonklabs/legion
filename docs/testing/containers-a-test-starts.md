@@ -15,8 +15,6 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   It publishes and dials on the machine of the daemon the docker CLI itself resolves (`docker context inspect`), so the order in which `DOCKER_HOST`, `DOCKER_CONTEXT` and the current context win is the CLI's, not a copy of it.
   Pass the caller's test-deadline context (`testwait.Context(t)`) through the Docker startup commands and ready-log wait.
   Keep removal after a failed startup independent of that context, so caller cancellation cannot prevent removal.
-  The ready-log `startupTimeout` and JetStream `readinessTimeout` bound their own waits.
-  After successful startup, `testnats.Main` removes pool containers, and the test's cleanup removes test-owned containers.
   `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion`, `internal/daemon` and `internal/testnats` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
   `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:

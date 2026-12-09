@@ -803,7 +803,7 @@ func TestTheNkeyReadinessWaitRefusesAServerThatAdmitsAnyone(t *testing.T) {
 // name that client carries. The names come from the server's own account rather than from the
 // failing test, which is what lets one report tell apart the several clients a test can leave:
 // this row leaves one client the fixture named after the test and one its caller named itself,
-// and requires the report to carry both names (dispatch://INFRA-1964).
+// and requires the report to carry both names.
 func TestAFixtureClientLeftOpenFailsTheCheckNamingIt(t *testing.T) {
 	ownName := "a-client-named-by-its-caller-" + rand.Text()
 	recorder, listed := clientsLeftOpen(t, ownName)
@@ -904,7 +904,7 @@ func TestAConnectionTheFixtureDidNotOpenFailsTheNextTakeAtOnce(t *testing.T) {
 // A read of the server that fails after the check has closed the fixture's own clients leaves
 // the record of what the read before that close found standing. Without it the next test's drain
 // finds connections nothing recorded, waits its whole thirty seconds out and fails naming
-// nobody, which is the fault this check exists to end (dispatch://INFRA-1964). Nothing here
+// nobody, which is the fault this check exists to end. Nothing here
 // waits on timing: the fixture holds one client no cleanup of this row will close, and the
 // reader fails from the moment closeFixtureConnections inside the check closes it, so the check's
 // first wait reads the server with that client open and every read of its second fails. Neither
@@ -944,9 +944,9 @@ func TestAFailedReadAfterTheCloseKeepsTheRecord(t *testing.T) {
 // A check whose every read of the server fails leaves no record at all, the one an earlier
 // test's check wrote included: the record names the test whose check ran last, whatever that
 // check managed to read, so the next test's drain can never fail in the name of a test that is
-// not the leaker — a wrong name in the very message this check exists to make right
-// (dispatch://INFRA-1964). What that drain gets instead is nothing: it waits its bound out and
-// names nobody, which is this issue's old behaviour and no accusation of the wrong test.
+// not the leaker — a wrong name in the very message this check exists to make right. What that
+// drain gets instead is nothing: it waits its bound out and names nobody, which is no accusation
+// of the wrong test.
 // Nothing here waits on timing: the reader fails from before the check runs, so both of the
 // check's reads fail, neither of its waits would end on its own, so each reads once
 // (leakWaitsEndAtOnce), and the record put in place by hand carries a connection id no server

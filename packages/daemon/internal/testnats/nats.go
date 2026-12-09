@@ -228,7 +228,7 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// just as often after the purge, so a sequence check would bring the random failures back
 		// by another door.
 		//
-		// Measured in an issue pod on 2026-11-10 (dispatch://INFRA-2583), against nats-server
+		// Measured in an issue pod on 2026-11-10, against nats-server
 		// 2.10.22, of the 2.10 line this package's image is (the image reports v2.10.29 now), one
 		// round being create, publish 12, delete, create again, read. Under a load of four busy
 		// loops on its two CPUs, 9 of 10,000 rounds of delete-then-create came back holding all 12
