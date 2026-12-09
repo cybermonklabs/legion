@@ -1,10 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_coverage_query.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_statement.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_settings.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped reads it as the source oracle
-
 import (
 	"context"
 	"encoding/json"
@@ -294,7 +289,7 @@ func coverageAge(seconds *int64) string {
 
 func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {
 	t.Helper()
-	leases := storetest.Leases(t, database.Pool)
+	leases := storetest.RawLeases(t, database.Pool)
 	hold, err := duty.TryHold(t.Context(), leases, upkeep.HoldName, uuid.New(), duty.HoldOptions{
 		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
 	})

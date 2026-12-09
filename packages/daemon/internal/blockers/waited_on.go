@@ -48,9 +48,11 @@ const ReadFanout = 25
 // awaiting_children, and every parent held before its retro, which an open Dispatch child holds
 // as well: the keys of record.LineFacts.RetroHolds, which holds an entry for each such parent
 // (record.RetroHeldParents) whatever holds it. A child filed under such an issue is in no mirror
-// row until a listing shows it, and the admission pass holds the issue's next start, stops the
-// phase under way, or holds its retro, the moment the mirror does, so the tick reads the children
-// of each of them whatever the number of keys (ReadPlan).
+// row until a read of Dispatch shows it, and the admission pass holds the issue's next start,
+// stops the phase under way, or holds its retro, the moment the mirror does, so the tick reads the
+// children of each of them whatever the number of keys (ReadPlan). parents also holds every issue
+// whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
+// children that rule reads too, and comes out sorted.
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
@@ -58,23 +60,7 @@ const ReadFanout = 25
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) (keys, parents []string, err error) {
-	issues, err := store.LiveIssues(ctx, tx, project)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list the issues of %s: %w", project, err)
-	}
-	slots, err := store.Slots(ctx, tx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list the admission slots: %w", err)
-	}
-	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
-	if err != nil {
-		return nil, nil, err
-	}
-	// Judged through the one judgement admission itself promotes from (JudgeLine): the rows of
-	// every issue a blocker can hold come before the line, which leaves such an issue out and
-	// cannot judge that itself (record.LineFacts.Held); the issues the line names are read after
-	// it, since only the line says which they are.
-	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, slots, facts, nil, now)
+	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -102,7 +88,36 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(child)
 		}
 	}
+	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
+	slices.Sort(parents)
+	parents = slices.Compact(parents)
 	return keys, parents, nil
+}
+
+// waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in
+// tx, and the mirror rows, the facts and the line JudgeLine answers over those records and the
+// project's own slots (record.OwnSlots).
+func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
+	now time.Time,
+) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, error) {
+	issues, err := store.LiveIssues(ctx, tx, project)
+	if err != nil {
+		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the issues of %s: %w", project, err)
+	}
+	slots, err := store.Slots(ctx, tx)
+	if err != nil {
+		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the admission slots: %w", err)
+	}
+	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
+	if err != nil {
+		return nil, nil, record.LineFacts{}, nil, err
+	}
+	// Judged through the one judgement admission itself promotes from (JudgeLine): the rows of
+	// every issue a blocker can hold come before the line, which leaves such an issue out and
+	// cannot judge that itself (record.LineFacts.Held); the issues the line names are read after
+	// it, since only the line says which they are.
+	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, record.OwnSlots(issues, slots), facts, nil, now)
+	return issues, rows, facts, line, err
 }
 
 // ReadPlan is how a tick reads keys and the children of parents, as WaitedOn names them, for

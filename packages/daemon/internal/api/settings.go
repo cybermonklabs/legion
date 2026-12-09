@@ -62,6 +62,8 @@ type Settings struct {
 	ProviderKeys []string `json:"provider_keys"`
 	// Instructions is the deployment instructions' path, absent while the file sets none.
 	Instructions string `json:"instructions,omitempty"`
+	// PlanGuidance is the path of the owners' plan guidance, absent while the file sets none.
+	PlanGuidance string `json:"plan_guidance,omitempty"`
 	// PrivateNameRulesFile is the deployment's private-name rule file's path, from
 	// `private_name_rules_file` or else LEGION_PRIVATE_NAME_RULES_FILE in the daemon's environment,
 	// absent while neither names one. It is the path alone, as `instructions` is, and never the
@@ -149,6 +151,9 @@ type Settings struct {
 	// RoleConfigFiles is `role_config_files`, the Oh My Pi overlays one role names and no other
 	// does, by role, `{}` while the file names none.
 	RoleConfigFiles map[string][]string `json:"role_config_files"`
+	// RolePromptFiles lists the configured built-in step role prompt paths, never their contents.
+	// It is absent while the file names none.
+	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
 	// 0 being the backstop off for that role. It is absent while the file names no role's
@@ -605,6 +610,7 @@ func SettingsOf(cfg config.Config) Settings {
 		OmpLaunchPrefix:                         stringsOf(omplaunch.PrefixShown(cfg.OmpLaunchPrefix)),
 		ProviderKeys:                            make([]string, len(cfg.ProviderKeys)),
 		Instructions:                            cfg.InstructionsPath,
+		PlanGuidance:                            cfg.PlanGuidancePath,
 		PrivateNameRulesFile:                    cfg.PrivateNameRulesFile,
 		WorkerBootTimeoutSeconds:                seconds(cfg.WorkerBootTimeout),
 		WorkerRPCTimeoutSeconds:                 seconds(cfg.WorkerRPCTimeout),
@@ -678,6 +684,12 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
+	}
+	if len(cfg.RolePromptFiles) > 0 {
+		settings.RolePromptFiles = make(map[string]string, len(cfg.RolePromptFiles))
+		for role, file := range cfg.RolePromptFiles {
+			settings.RolePromptFiles[string(role)] = file.PathShown(role)
+		}
 	}
 	for role, bound := range cfg.WorkerStallBackstops {
 		if settings.WorkerStallBackstopHours == nil {

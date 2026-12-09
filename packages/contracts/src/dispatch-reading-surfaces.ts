@@ -60,6 +60,7 @@ export type DispatchReadingSurface =
   | "resolved-ask"
   | "ask-option-text"
   | "ask-thread-reply"
+  | "define-agent-answer"
   | "inbox-ask-row"
   | "inbox-control-name"
   | "approval-ask-question"
@@ -72,7 +73,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -85,6 +85,7 @@ export type DispatchReadingSurface =
   | "margin-thread-preview"
   | "anchor-quote"
   | "kept-draft"
+  | "compose-earlier-send"
   | "document-body"
   | "document-version-body"
   | "document-open-decision"
@@ -788,6 +789,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "ask-thread-reply",
   },
+  // Define's popover, beside the words a reader selected on an ask card: what the asking session
+  // answered to Dispatch's side question about them.
+  {
+    files: ["packages/dispatch/web/src/features/inbox/DefinePopover.tsx"],
+    reach: '/, an ask card\'s question, Define on words of it, `[data-define-agent="answered"]`',
+    reason:
+      "The asking session's answer to Define's side question is no record of the reference graph: a definition is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), it is its reader's alone, and Dispatch keeps the answer on the definition's own row and indexes nothing from it - so a `#id` in it declares nothing and names nothing. The popover draws the meaning the model gave and this answer as plain paragraphs of its one muted text, so the answer goes in as the characters the session gave.",
+    record: false,
+    rendered: false,
+    surface: "define-agent-answer",
+  },
   {
     files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
     reach: "/, an ask row's one-line question",
@@ -848,10 +860,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "inbox-thread-title",
   },
-  // The issue's Decisions panel, which names the decisions document by its artifact id: a
-  // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
-  // shaped is the decision card's statement line (`decision-statement-line`), which reads the
-  // block's own text and no stored text of the decisions read.
+  // The issue's Decisions panel reads each decision's heading and paragraphs in that decision's
+  // document, and the open questions. A link to a spec block a decision shaped is the decision
+  // card's statement line (`decision-statement-line`), which reads the block's own text and no
+  // stored text of the decisions read.
   {
     files: ["packages/dispatch/web/src/features/issue/DecisionsPanel.tsx"],
     reach: "/issues/<ISSUE>/decisions, a decision's heading and paragraphs",
@@ -935,20 +947,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-statement-line",
   },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
-  },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
-    reach: "/issues/<ISSUE>/spec, the version picker's options",
+    reach: "/issues/<ISSUE>/spec, the options of the version pick (`components/MultiSelect.tsx`)",
     reason: `A version's summary names the version it was given to. ${ONE_LINE_FIELD_REASON}`,
     record: false,
     rendered: false,
@@ -1001,8 +1003,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   // A document's margin: the decision card and the pinned conversations, which an issue's page
   // shows beside its spec, a suggestion's two sides and a thread's comments. The decision card's
-  // text is a passage of the issue's `decisions.md`, named by that document's artifact id as the
-  // Decisions panel names it (`issue-decision`).
+  // text is a passage of the decision's document, which the Decisions read names by artifact id.
   {
     files: ["packages/dispatch/web/src/features/margin/DecisionCard.tsx"],
     reach: "/issues/<ISSUE>/spec, a margin decision card's heading and passage",
@@ -1077,6 +1078,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "kept-draft",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/inbox/ComposeDialog.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx",
+      test: "two stopped issue comments at one address show their own text beside the current refusal",
+    },
+    reach: "/inbox, New message, an earlier unconfirmed send below the editor",
+    reason:
+      "The dialog shows the text it kept from the editor, not a record read from Dispatch. It preserves the exact characters, including Markdown and delivery commands, so the reader can send the same text again.",
+    record: false,
+    rendered: false,
+    surface: "compose-earlier-send",
   },
   {
     files: [
@@ -1329,11 +1343,13 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "ref-picker-row-label",
   },
-  // The five places a record's text is still written into an element that can hold no markup.
+  // The places a record's text is still written as the characters it is: four into an element that
+  // can hold no markup, and the shared pick's own option, which takes its label as a string.
   {
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    reach: "/agents, a row composer's issue `<option>`",
-    reason: `${NO_MARKUP_REASON} An \`<option>\` can hold no markup, and an issue's key and title are that one line; the plain-text projection (\`PlainText\`) is for a record's own markdown, which a title is not.`,
+    reach: "/agents, the options of a row composer's issue pick (`components/MultiSelect.tsx`)",
+    reason:
+      "The shared pick takes each option's label as a string (`optionLabel`) and draws it as the characters it is, so an issue's key and title are that one line; the plain-text projection (`PlainText`) is for a record's own markdown, which a title is not.",
     record: false,
     rendered: false,
     surface: "agent-message-issue-option",

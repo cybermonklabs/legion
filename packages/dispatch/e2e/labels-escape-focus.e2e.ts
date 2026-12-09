@@ -1,3 +1,5 @@
+/** @stack real the close commits a label write and the row waits for the server's answer to reach
+ *  the header before it reads focus again */
 import { createIssue, createProject } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";

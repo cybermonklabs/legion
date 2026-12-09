@@ -1491,7 +1491,7 @@ func runQueueUntil(t *testing.T, ctx context.Context, cancel context.CancelFunc,
 		deps = legacyQueueDeps(t, deps)
 		clearFixtureIssueMarks(t, deps.Store)
 		if deps.Leases == nil {
-			deps.Leases = storetest.Leases(t, deps.Store.Pool)
+			deps.Leases = storetest.RawLeases(t, deps.Store.Pool)
 		}
 	}
 	done := make(chan struct{})
@@ -1911,7 +1911,7 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 	loop.start(t, context.Background(), Deps{
 		Store:    counted,
 		Embedder: newSyncEmbedder(configuredIdentity),
-		Leases:   storetest.Leases(t, database.Pool),
+		Leases:   storetest.RawLeases(t, database.Pool),
 		coverageParked: func(awaitingAnswer bool) {
 			parkReports.Add(1)
 			settle(awaitingAnswer)

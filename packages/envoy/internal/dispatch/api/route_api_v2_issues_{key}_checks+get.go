@@ -8,8 +8,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/issues/{key}/results"),
-		Description: "The checks of the issue's Verification document in document order, each with its attributes, " +
-			"serves (the references of the statements its " +
+		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
+			"(ci_repo, the repository, owner/repo, whose CI runs the check's ci_check, served as written and absent " +
+			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
@@ -50,17 +51,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
 			"read from that check run at the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
-			"newest merged one: ci is the read of the open pull request of the highest number, each subject carries " +
+			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
+			"that repository alone, compared without case: the head of each open one there, or with none open " +
+			"there the final head of the one that merged last there; those heads alone are what it is compared " +
+			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
+			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. at=<commit> compares the " +
+			"the head it was read at. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
+			"where it carries one (the case no_head), ci names no " +
+			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
-			"an open or a merged pull request of the issue, and carries as ci the read at the first head that commit is " +
+			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
+			"carries as ci the read at the first head that commit is " +
 			"(pass_stands, not ci, is the verdict at that commit), " +
-			"or where the commit heads no open or merged pull request of the issue no_result for the case " +
-			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at, " +
-			"and where the issue holds no open or merged pull request head at all no_result for the case no_head: " +
-			"either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
+			"or where the commit is none of its heads no_result for the case " +
+			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at " +
+			"and no other, and where the check's pull requests hold no open or merged head at all no_result for the " +
+			"case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +

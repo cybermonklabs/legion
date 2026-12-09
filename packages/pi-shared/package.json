@@ -117,17 +117,13 @@
       "types": "./src/provider-refusal.ts",
       "bun": "./src/provider-refusal.ts"
     },
-    "./fallback-cooldown": {
-      "types": "./src/fallback-cooldown.ts",
-      "bun": "./src/fallback-cooldown.ts"
-    },
-    "./fallback-chain": {
-      "types": "./src/fallback-chain.ts",
-      "bun": "./src/fallback-chain.ts"
-    },
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
+    },
+    "./update-answered": {
+      "types": "./src/update-answered.ts",
+      "bun": "./src/update-answered.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",

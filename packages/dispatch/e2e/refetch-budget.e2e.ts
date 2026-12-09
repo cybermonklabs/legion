@@ -1,3 +1,4 @@
+/** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";

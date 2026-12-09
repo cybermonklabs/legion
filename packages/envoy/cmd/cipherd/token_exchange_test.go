@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -673,6 +674,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	if takes := recordsWith(paired.Log(), exchangeTookName, nil); len(takes) != 1 {
 		t.Fatalf("the paired broker logged %d %q lines, want the one take: %v", len(takes), exchangeTookName, takes)
 	}
+	awaitLogCaughtUp(t, unpaired)
 	if takes := recordsWith(unpaired.Log(), exchangeTookName, nil); len(takes) != 0 {
 		t.Fatalf("the unpaired broker logged %v, want no take: its refusal took nothing", takes)
 	}
@@ -769,6 +771,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the paired account's refusal the name %s is held by %q (the configuration's hold: %t), want %q still, an ordinary claim", readerSession, holder, fixed, held)
 	}
+	awaitLogCaughtUp(t, paired.broker)
 	if takes := recordsWith(paired.broker.Log(), enrollmentTookName, nil); len(takes) != 0 {
 		t.Fatalf("the broker logged %v, want no take: its refusal took nothing", takes)
 	}
@@ -1620,7 +1623,10 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	dispatch := projectAccessStandIn(t)
-	broker := startBroker(t, brokerOptions{Env: projectAccessEnv(t, databaseURL, cluster, github, dispatch)})
+	broker := startBroker(t, brokerOptions{
+		Binary: buildBrokerWithTestTimeUnit(t),
+		Env:    append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"),
+	})
 	broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	trade := func(t *testing.T, who, host, session, projects string) (*liveBroker, int, map[string]any) {
 		t.Helper()
@@ -1673,47 +1679,39 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	})
 	t.Run("the same trade while Dispatch cannot be reached is refused, for the client to trade again", func(t *testing.T) {
 		// The device-code grant of erin's machine login asks the hold gate about her. With Dispatch
-		// down it caches that failed person read for two seconds, which MemberKind now shares. An
-		// exchange inside that window is correctly refused from the failure but cannot prove an
+		// down it caches that failed person read for the broker's failure window (50 ms here via
+		// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production), which MemberKind now shares.
+		// An exchange inside that window is correctly refused from the failure but cannot prove an
 		// exchange read Dispatch. Keep Dispatch down and retry until the exchange itself reaches
 		// the stand-in; that attempt proves the outage refusal below.
 		dispatch.SetDown(true)
 		t.Cleanup(func() { dispatch.SetDown(false) })
 		live, access := devBoxSession(t, broker.Addr, apiToken, fullMember, "example-host-erin-1")
 		before := dispatch.Calls()
-		outageDeadline := time.Now().Add(10 * time.Second)
-		var status int
-		var body map[string]any
-		for {
-			status, body = live.exchange(t, machineTrade(access, "erin-box-1", ""))
-			if dispatch.Calls() > before {
-				break
-			}
-			if time.Now().After(outageDeadline) {
-				t.Fatalf("the trade asked the stand-in nothing while it was down, so this case proves nothing about an outage")
-			}
-			time.Sleep(250 * time.Millisecond)
+		type tradeAnswer struct {
+			status int
+			body   map[string]any
 		}
-		description, _ := body["error_description"].(string)
-		if status != http.StatusServiceUnavailable || body["error"] != "temporarily_unavailable" || body["access_token"] != nil ||
+		outage := testwait.Until(t, "the trade to ask the stand-in while Dispatch is down", func() (tradeAnswer, bool) {
+			status, body := live.exchange(t, machineTrade(access, "erin-box-1", ""))
+			return tradeAnswer{status, body}, dispatch.Calls() > before
+		})
+		description, _ := outage.body["error_description"].(string)
+		if outage.status != http.StatusServiceUnavailable || outage.body["error"] != "temporarily_unavailable" || outage.body["access_token"] != nil ||
 			!strings.Contains(description, "Dispatch could not be asked what kind of member") {
 			t.Fatalf("%s's trade naming no project while Dispatch was down = %d %v %q, want 503 temporarily_unavailable saying Dispatch could not be asked what kind of member the approver is",
-				fullMember, status, body["error"], description)
+				fullMember, outage.status, outage.body["error"], description)
 		}
 		dispatch.SetDown(false)
-		// The broker answers a person's member-kind read that failed from that failure for two
-		// seconds after it came back (projectaccess's failureTTL), so the client's next trade is
-		// answered 503 inside that window and minted after it. The broker is its own process, so
-		// the window is waited out, bounded at five times its length.
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			status, body = live.exchange(t, machineTrade(access, "erin-box-1", ""))
-			if status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-		if got := projectsOf(t, introspected(t, live, body, fullMember)); got != nil {
+		// The broker answers a person's member-kind read that failed from that failure for its
+		// failure window (50 ms here via BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production)
+		// after it came back, so the client's next trade is answered 503 inside that window and
+		// minted once it passes.
+		recovered := testwait.Until(t, "the trade to stop being refused 503 once Dispatch answers", func() (tradeAnswer, bool) {
+			status, body := live.exchange(t, machineTrade(access, "erin-box-1", ""))
+			return tradeAnswer{status, body}, status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests
+		})
+		if got := projectsOf(t, introspected(t, live, recovered.body, fullMember)); got != nil {
 			t.Fatalf("%s's token minted once Dispatch answers again names %v, want none", fullMember, got)
 		}
 	})
@@ -2037,10 +2035,18 @@ type brokerCall struct {
 }
 
 // send sends one request to the broker, reads its answer and logs both halves as the live run's
-// transcript. The answer is handed back as the bytes the broker sent, because what a route's
-// answer has to be is its caller's to hold it to: JSON for most of them, and RFC 7009's empty
-// body for a revocation that worked.
+// transcript, the answer's Retry-After beside its status when it carries one. The answer is handed
+// back as the bytes the broker sent, because what a route's answer has to be is its caller's to
+// hold it to: JSON for most of them, and RFC 7009's empty body for a revocation that worked.
 func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (int, []byte) {
+	t.Helper()
+	status, _, answer := l.sendWithHeader(t, client, call)
+	return status, answer
+}
+
+// sendWithHeader is send answering the headers of the broker's answer too, for a caller that
+// holds the answer to one of them, such as the Retry-After of a 503.
+func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brokerCall) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
@@ -2064,17 +2070,19 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("> %s %s %s\n< %d %s", call.method, call.path, call.shown, response.StatusCode, shownAnswer(answer))
-	return response.StatusCode, answer
+	status := strconv.Itoa(response.StatusCode)
+	if after := response.Header.Get("Retry-After"); after != "" {
+		status += " (Retry-After: " + after + ")"
+	}
+	t.Logf("> %s %s %s\n< %s %s", call.method, call.path, call.shown, status, shownAnswer(answer))
+	return response.StatusCode, response.Header, answer
 }
 
-// post sends one form to the broker and answers the status and the JSON body it gave.
+// post sends one form to the broker and answers the status and the JSON body it gave, with
+// header's fields on the request where one is given.
 func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	call := brokerCall{
-		method: http.MethodPost, path: path, contentType: formContentType,
-		body: form.Encode(), bearer: bearer, shown: shownForm(form),
-	}
+	call := formCall(path, form, bearer)
 	if len(header) != 0 {
 		call.header = header[0]
 	}
@@ -2086,9 +2094,35 @@ func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form u
 	return status, body
 }
 
+// formCall is the brokerCall that posts form to path, every credential in it named in the
+// transcript rather than repeated.
+func formCall(path string, form url.Values, bearer string) brokerCall {
+	return brokerCall{
+		method: http.MethodPost, path: path, contentType: formContentType,
+		body: form.Encode(), bearer: bearer, shown: shownForm(form),
+	}
+}
+
 // postJSON sends one JSON body to the broker, with no DPoP proof, every credential in the body
-// named in the transcript rather than repeated.
+// named in the transcript rather than repeated, with header's fields on the request where one is
+// given.
 func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
+	t.Helper()
+	call := jsonCall(t, path, fields, bearer)
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, l.plain, call)
+	var body map[string]any
+	if err := json.Unmarshal(answer, &body); err != nil {
+		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
+	}
+	return status, body
+}
+
+// jsonCall is the brokerCall that posts fields to path as one JSON body, every credential in it
+// named in the transcript rather than repeated.
+func jsonCall(t *testing.T, path string, fields map[string]any, bearer string) brokerCall {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
 	if err != nil {
@@ -2102,19 +2136,10 @@ func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, 
 		}
 		shown[name] = value
 	}
-	call := brokerCall{
+	return brokerCall{
 		method: http.MethodPost, path: path, contentType: "application/json",
 		body: string(encoded), bearer: bearer, shown: fmt.Sprint(shown),
 	}
-	if len(header) != 0 {
-		call.header = header[0]
-	}
-	status, answer := l.send(t, l.plain, call)
-	var body map[string]any
-	if err := json.Unmarshal(answer, &body); err != nil {
-		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
-	}
-	return status, body
 }
 
 // formContentType is what an OAuth request's form body is sent as (RFC 6749 Section 3.2).

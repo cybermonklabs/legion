@@ -1,3 +1,5 @@
+/** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
+ *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
@@ -20,7 +22,10 @@ import {
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
+import {
+  priorityTriggerName,
+  savingPriorityTriggerName,
+} from "../web/src/features/priorities/IssuePriorityLine";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
@@ -76,6 +81,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -1507,6 +1513,13 @@ function priorityPicker(page: Page): Locator {
   return page.getByRole("listbox", { name: "Priorities options" });
 }
 
+/** The line's picker trigger in `scope` while a write of the line and the reads after it hold it:
+ *  it then says "Saving priorities…" in place of its words, and is named by them, in either place
+ *  the line stands (`savingPriorityTriggerName`). */
+function heldPriorityTrigger(scope: Locator, key: string): Locator {
+  return scope.getByRole("button", { name: savingPriorityTriggerName(key, CONTROL_NAME_WORDS) });
+}
+
 /**
  * Ticks the priority `title` in the priorities' picker whose trigger is `trigger`, or unticks it,
  * by the keyboard, and leaves it so where `ticks` says: Enter on the trigger opens the picker with
@@ -1741,7 +1754,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       await issue.landed;
       await readHeld(page, issue);
       await expect(
-        trigger,
+        heldPriorityTrigger(advances, one),
         "the picker's trigger lost the focus as its write landed"
       ).toBeFocused();
       await page.keyboard.press("Enter");
@@ -1753,7 +1766,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       );
       await expectPressRefused(
         page,
-        trigger,
+        heldPriorityTrigger(advances, one),
         "after a second Enter between the added priority landing and the new read"
       );
       await issue.releaseReads();
@@ -1871,11 +1884,14 @@ test("Details' Add a priority on an issue that advances none keeps the focus in 
     await togglePriority(page, addPriority, PRIORITY_TITLE, true);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(addPriority, "the add control lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), three),
+      "the add control lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      addPriority,
+      heldPriorityTrigger(priorityLine(page), three),
       "after a second Enter between the added priority landing and the new read"
     );
     await issue.releaseReads();
@@ -1912,11 +1928,14 @@ test("Details' priority picker's removal of an issue's last priority keeps the f
     await togglePriority(page, trigger, PRIORITY_TITLE, false);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(trigger, "the picker's trigger lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), one),
+      "the picker's trigger lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      trigger,
+      heldPriorityTrigger(priorityLine(page), one),
       "after a second Enter between the removal landing and the new read"
     );
     await issue.releaseReads();
@@ -2335,6 +2354,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
+    /** The round trip over the page's routed sockets that ends each absence window, routed before
+     *  the page opens, as `live` is. */
+    const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
@@ -2343,12 +2365,27 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+    /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
+     *  once every frame the page sent before the round-trip socket opened has reached `live`
+     *  (`routeSocketRoundTrips`). */
+    const spendAbsenceWindow = async (): Promise<void> => {
+      await spendPageClock(
+        page,
+        2_000,
+        () => traffic.settled(),
+        true,
+        "a read the page sent in the window never ended"
+      );
+      await socketRoundTrip();
+    };
+    await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect
       .poll(() => traffic.settled(), { message: "the load's reads never ended" })
       .toBe(true);
-    // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
-    await page.waitForTimeout(2_000);
+    // An absence window: the claim is that nothing subscribes in it, so it is spent on the page's
+    // clock, not polled for a subscription.
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
     expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
 
@@ -2374,7 +2411,7 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       })
       .toBe(1);
     // An absence window after the close: nothing may subscribe again while Details stays shut.
-    await page.waitForTimeout(2_000);
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
     expect(legionReads).toEqual([]);
   });

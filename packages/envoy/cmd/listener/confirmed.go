@@ -20,10 +20,11 @@ import (
 )
 
 // publishDeliveryWindow bounds a confirmed send through POST /v1/messages/publish, counted from the
-// request's arrival: every read, forward and pause of the send happens inside it. It keeps the
-// answer inside envoy-client's 5 s attempt, the Legion daemon's 10 s client and the listener's 10 s
-// write timeout, and leaves room for two forwards of roleForwardTimeout, so a forward the stream
-// did not acknowledge storing is made again.
+// request's arrival on the route's clock (listenerDeps.clk, publishHandler), which a test may hold
+// still: every read, forward and pause of the send happens inside it. It keeps the answer inside
+// envoy-client's 5 s attempt, the Legion daemon's 10 s client and the listener's 10 s write
+// timeout, and leaves room for two forwards of roleForwardTimeout, so a forward the stream did not
+// acknowledge storing is made again.
 const publishDeliveryWindow = 4 * time.Second
 
 // publishRetryPause is the wait between one failed attempt of a confirmed send and the next, so a
@@ -48,8 +49,8 @@ const (
 	sendSkipped sendOutcome = "skipped"
 	// sendUnclaimed and sendHolderLapsed are a role send with no live holder that kept nothing -
 	// keep: false, a role token no claim can name, a keep that would tell nobody (keepTellsNobody),
-	// or a keep that failed other than one the bus refused before it sent anything (keepNotSent) -
-	// answered 404 (roleSend.noHolder).
+	// or a keep that failed other than one the bus refused before it sent anything or one no
+	// JetStream answered (keepNotSent) - answered 404 (roleSend.noHolder).
 	sendUnclaimed    sendOutcome = sendOutcome(roles.Unclaimed)
 	sendHolderLapsed sendOutcome = sendOutcome(roles.Lapsed)
 	// sendDeliveryFailed is a recipient the stream stored no forward for: none live to forward to,
@@ -61,9 +62,9 @@ const (
 	// kept lane instead of refusing it, answered 202 (roleSend.kept).
 	sendKept sendOutcome = sendOutcome(roleKeptDeliveryStatus)
 	// sendFailed is a send refused as requestRecord.refuseBusUnavailable maps it (a forward or
-	// publish NATS refuses or the grant denies, or a keep the bus refused before it sent anything,
-	// keepNotSent), or a role send whose first resolution of the holder failed, answered as GET
-	// /v1/roles/<role> answers it.
+	// publish NATS refuses or the grant denies, or a keep the bus refused before it sent anything
+	// or no JetStream answered, keepNotSent), or a role send whose first resolution of the holder
+	// failed, answered as GET /v1/roles/<role> answers it.
 	sendFailed sendOutcome = "failed"
 	// sendHandedOff is a role send with no live holder that the daemon of the role's newest Legion
 	// session took (roleSend.noHolder, handOffToLegion), answered 200 with that session as
@@ -88,11 +89,25 @@ func (o sendOutcome) deliveryStatus() string {
 	}
 }
 
-// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it:
-// roleForwardTimeout, or what is left of the send when that is less.
-func forwardWindow(ctx context.Context) time.Duration {
+// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it, read
+// from ctx, the send's window on the routes' clock as publishHandler shows it
+// (clock.WithShownDeadline): roleForwardTimeout, or what is left of the send when that is less. On
+// the real clock ctx reports the send's deadline. A fake's window context keeps its deadline to
+// itself and is shown one that bounds nothing, so the window is roleForwardTimeout, and the send
+// ends when ctx does: when a test moves the routes' clock past the send's window. The window is
+// the forward's bound: the forward (startRoleForward, through listenerDeliveryHandlerConfig's
+// forwardRole) is made with bus.Client.StartRequestStoredWithin under a context of that window on
+// the clock startRoleForward was built on (clock.Real in production; the held clock of a rig that
+// holds the configuration's bounds, holdDeliveryBounds), and its publish and its read of the
+// stream's acknowledgement end when that context does. A client with a request wait of its own
+// (bus.Client.RequestWait, which only a test sets: the time left to its shared give-up, or a test
+// build's storeRequestWaitBuild or listenerRequestWaitOptions) waits that in place of
+// roleForwardTimeout, so a forward the server answers late is not ended at 2 s of a loaded
+// machine: on the real clock one it never answers ends at that wait, and on a held clock the row
+// fails at its own wait.
+func forwardWindow(ctx context.Context, client *bus.Client) time.Duration {
 	deadline, _ := ctx.Deadline()
-	return min(roleForwardTimeout, time.Until(deadline))
+	return min(cmp.Or(client.RequestWait(), roleForwardTimeout), time.Until(deadline))
 }
 
 // pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
@@ -160,10 +175,10 @@ func forwardRequest(item contracts.Envelope) string {
 // which the stream may have stored for the holder it went to, and a window that ended cost one.
 // The mark of a forward that may have been stored stands whatever the send answers next
 // (senderCharge.stored): a forward refused, an echo, a repeat the route's own record or the kept
-// lane answers, and a 403. A repeat the kept lane answers is forgiven, which cancels the wake's
-// mark alone, and so is a keep whose own publish the bus refused before it sent anything
-// (senderCharge.published); every other answer marks nothing, so where no forward may have been
-// stored the route's deferred settle gives the take back.
+// lane answers, a 403, and a keep that failed. A repeat the kept lane answers is forgiven, which
+// cancels the wake's mark alone, and so is a keep whose own publish the bus refused before it sent
+// anything or no JetStream answered (senderCharge.keepFailed); every other answer marks nothing,
+// so where no forward may have been stored the route's deferred settle gives the take back.
 type roleSend struct {
 	w      http.ResponseWriter
 	record *requestRecord
@@ -439,14 +454,27 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // and a sender that publishes again after the 404 gives the role's next holder the message once
 // more, which at-least-once delivery allows.
 //
-// The one keep that fails without that 404 is a keep the bus refuses before it sends anything,
-// because the deployed stream, as the listener's client last read its subjects, does not capture
-// the role's kept lane (bus.ErrSubjectNotDeployed), as during a hub move's quiesce. It is asked
-// before the wake (keptLaneRefusal) and answered the not-sent 503 recorded subject_not_deployed,
-// with no wake, no refusal exception and no charge (keepNotSent). A keep whose own publish
-// (bus.Client.PublishStoredAck) the bus refuses so, after a narrowing the client read since that
-// question, is answered the same 503 and costs nothing, though its wake has gone out
-// (senderCharge.published).
+// Two failed keeps are not that 404, since the message was not refused for the role and the same
+// message sent again is kept once the stream captures the role's kept lane. One is a keep the bus
+// refuses before it sends anything, because the deployed stream does not capture that lane
+// (bus.ErrSubjectNotDeployed), as during a hub move's quiesce, as a read of its subjects that
+// started after the question asked confirms. It is asked before the wake (keptLaneRefusal) and
+// answered the not-sent 503 recorded subject_not_deployed, with no wake and no refusal exception
+// (keepNotSent). A keep whose own publish (bus.Client.PublishStoredAck) the bus refuses so, on a
+// read of its own after a narrowing since that question, is answered the same 503, though its wake
+// has gone out. The other is a keep whose publish reaches JetStream, where no stream answers it
+// (keepUnanswered): the listener holds its NATS connection, or gets it back within the keep's
+// window (roleKeepPublishWindow), and no read made for the request confirms that the stream does
+// not capture the lane, since the subjects the client holds still capture it or the read could
+// not be made. It is answered the bus-unavailable 503 with Retry-After: 1, recorded
+// bus_unavailable, whose text does not say that the stream does not capture the lane, since only
+// such a read may say that, and it raises no refusal exception (keepNotSent). Neither costs the
+// sender anything, a wake reported before the keep included (senderCharge.keepFailed), unless an
+// earlier forward of the same send failed with no refusal, which may have stored the message for
+// the holder it went to and marked the charge so (sendToRole): such a send costs one. A keep made
+// while the listener has no NATS connection for the whole of the keep's window is neither: its
+// publish waits for a reconnect and fails having sent nothing, and it is answered as a keep that
+// failed is, the 404 above with its refusal exception, and its wake costs the sender one.
 //
 // By default, a send whose keep would tell nobody (keepTellsNobody: no source session, and no
 // Dispatch post delivered) keeps nothing and gets that same 404, with the same reason, holder
@@ -496,14 +524,14 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	if keepable && !refuseNoSourceSession {
-		if refusal := keptLaneRefusal(*s.d.delivery, s.role); refusal != nil {
+		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role); refusal != nil {
 			s.keepNotSent(refusal)
 			return
 		}
 	}
 	reportRoleWake(s.d, s.d.delivery.logger, s.role)
 	// The wake is what this message costs its sender, whether it is kept or answered 404 below,
-	// but for a keep the bus refused before it sent anything.
+	// but for a keep that the bus refused before it sent anything or that no JetStream answered.
 	s.record.charge.woke()
 	refuse := s.record.refuseRoleHolder
 	if keepable {
@@ -512,10 +540,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
 			s.kept(result, kept)
 			return
-		} else if notSent(err) {
-			// A narrowing the client read after keptLaneRefusal: the keep sent nothing, so it
-			// costs nothing, its wake included.
-			s.record.charge.published(bus.StoredAck{}, err)
+		} else if notSent(err) || keepUnanswered(err) {
+			// The keep stored nothing: it costs nothing, its wake included, unless an earlier
+			// forward may have stored the message (senderCharge.keepFailed).
+			s.record.charge.keepFailed(err)
 			s.keepNotSent(err)
 			return
 		}
@@ -530,13 +558,16 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	s.settle(outcome)
 }
 
-// keepNotSent answers a send whose keep the bus refused before it sent anything, because the
-// deployed stream, as the listener's client last read its subjects, does not capture the role's
-// kept lane (keptLaneRefusal, or the keep's own publish, bus.Client.PublishStoredAck): the not-sent
-// 503 with Retry-After: 1, recorded subject_not_deployed (requestRecord.refuseBusUnavailable,
-// notSent), counted and logged failed. Nothing was refused for the role and nothing was kept, so no
-// refusal exception goes out; the same message sent again is kept once the stream captures the
-// lane again and the listener has read that.
+// keepNotSent answers a send whose keep stored nothing, counted and logged failed. Nothing was
+// refused for the role and nothing was kept, so no refusal exception goes out, and the same
+// message sent again is kept once the stream captures the role's kept lane again. A keep the bus
+// refused before it sent anything, because the deployed stream does not capture that lane, as a
+// read of its subjects made for the question confirms (keptLaneRefusal, or the keep's own publish,
+// bus.Client.PublishStoredAck), is the not-sent 503 with Retry-After: 1, recorded
+// subject_not_deployed (requestRecord.refuseBusUnavailable, notSent). A keep whose publish went
+// through JetStream and no stream answered, as no such read confirmed that the stream does not
+// capture the lane (keepUnanswered), is the bus-unavailable 503 with Retry-After: 1 under
+// busUnansweredPrefix, recorded bus_unavailable.
 func (s *roleSend) keepNotSent(err error) {
 	s.record.refuseBusUnavailable(s.w, err)
 	s.settle(sendFailed)
@@ -818,9 +849,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // keeps nothing.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
 // the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
-// (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout, for the
-// stream's acknowledgement that it stored it; that acknowledgement is the send's 200, since the
-// holder answers nothing and reads the stored copy from its session consumer (startRoleForward).
+// (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout or the
+// client's request wait a test sets (forwardWindow), for the stream's acknowledgement that it
+// stored it; that acknowledgement is the send's 200, since the holder answers nothing and reads
+// the stored copy from its session consumer (startRoleForward).
 // The stream, which captures agent subjects, therefore keeps one copy of the forward however many
 // attempts there are. Every read takes ctx, the send's window, so none outlasts it: a send whose
 // window ends is answered 504, unless its last forward ended while an earlier forward under its
@@ -898,7 +930,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					return
 				}
 			}
-			window := forwardWindow(ctx)
+			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
 				send.windowEnded(inProcess)
 				return

@@ -91,10 +91,11 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 }
 
 // TestThePrioritiesReadWalksIssuesOnceOnTheCorpus holds the walk over the members that the full
-// read's statement (priorityReadQuery) takes, main's walk with its step taken through the
-// children term (priorityMemberWalk) seeded from the relations the statement reads itself, on the
-// corpus of production's counts (seedPrioritiesReadCorpus), with no project named and with the
-// largest project named, under the generic plan a prepared statement settles on and under the
+// read's walking statement (priorityReadWalkQuery) takes, which the read sends until the fill of
+// priority_members has recorded itself done and at a cut: main's walk with its step taken through
+// the children term (priorityMemberWalk) seeded from the relations the statement reads itself,
+// on the corpus of production's counts (seedPrioritiesReadCorpus), with no project named and with
+// the largest project named, under the generic plan a prepared statement settles on and under the
 // plan made for its values, each run at the planner's default settings:
 //
 //   - one read of issues for the walk, which runs once (requireWalkReadsIssuesOnce): the walk
@@ -164,9 +165,9 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 			arguments       []any
 		}{
 			mains:     {"main's newest event", mainPriorityNewestEventQuery, seeded},
-			statement: {"the priorities read's statement", priorityReadQuery, []any{ids, scope.projects}},
+			statement: {"the priorities read's walking statement", priorityReadWalkQuery, []any{ids, scope.projects}},
 			keyed:     {"the newest event with its walk keyed", priorityNewestEventKeyedWalkQuery, seeded},
-			probed:    {"the statement with member_issue probed", probedQuery, []any{ids, scope.projects}},
+			probed:    {"the walking statement with member_issue probed", probedQuery, []any{ids, scope.projects}},
 		}
 		plans := []struct {
 			name  string

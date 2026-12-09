@@ -176,15 +176,9 @@ state="$work/state"
 omp_home="$work/omp-home"
 profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo="sjawhar/legion-smoke"
-# The model the Claude Code implementer runs, set in its claim directory's settings.json.
 claude_model=claude-sonnet-5
 pg_container="legion-e2ecc-pg-$$"
 nats_container="legion-e2ecc-nats-$$"
-# What start_postgres and start_nats started, whichever of their two ways ran: pg_url is the
-# Postgres server's URL with no database, the one place both DSNs the run writes are built from
-# (write_legion_config, start_dispatch); testpg_dir is legion-testpg's data directory and nats_pid
-# the `go run` of nats-server, each set only when this run started it; rig_postgres and rig_nats
-# say in the rig's note which ran.
 pg_url=
 testpg_dir=
 nats_pid=
@@ -256,10 +250,6 @@ collect_transcripts() {
   done
 }
 
-# remove_run_branch closes any pull request of the run's project on the smoke repository and deletes
-# the issue's branch, which the implementer pushed: the pull request the implementer opens for its
-# completion is closed here, so neither outlives the run. It makes no gh call before the proof human
-# is established.
 remove_run_branch() {
   [ -n "$proof_human" ] && [ -n "$issue" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
@@ -331,7 +321,7 @@ start_postgres() {
   if command -v docker >/dev/null; then
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
       -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
-      -p "127.0.0.1::5432" mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 >/dev/null
+      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
     until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
@@ -388,8 +378,6 @@ start_nats() {
   rig_nats="go run of nats-server $nats_version"
 }
 
-# stop_rig_services is the teardown's stop of what start_postgres and start_nats started, best
-# effort as the rest of cleanup is.
 stop_rig_services() {
   if command -v docker >/dev/null; then
     docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
@@ -1035,7 +1023,7 @@ implementer_start_read() {
     "$evidence/logs/daemon.log"
 }
 # write_step_models_agents DIR writes DIR/agents.json, the agents file step-models-check.sh reads
-# (its README section, and stepModelsAgent in
+# (scripts/e2e/docs/step-models-check.md, and stepModelsAgent in
 # packages/daemon/internal/daemon/step_models_live_test.go): a JSON object keyed by claim token,
 # each {"harness", "transcript", "setModel"}, for every claim `legion claims list` records with a
 # session file. Each transcript is copied into DIR as transcript-<token>.jsonl, which the file names
@@ -1077,7 +1065,7 @@ write_step_models_agents() {
 }
 
 # read_step_models DIR reads the issue's step records as an operator does by hand
-# (scripts/e2e/step-models-check.sh, its README section), with DIR/agents.json and the daemon's
+# (scripts/e2e/step-models-check.sh, scripts/e2e/docs/step-models-check.md), with DIR/agents.json and the daemon's
 # log, twice: as it is, into $evidence/step-models-check.txt, and with --lower-one, its negative
 # control, into $evidence/step-models-check-lower-one.txt. Its Dispatch is the run's own, in the
 # shape the Go live proofs run the comparator in (handoff_records_live_test.go's cliShell and
@@ -1429,8 +1417,6 @@ note "the implementer started a background Bash job and a background subagent an
 # which only an agent_start the bridge sent for a turn the daemon never prompted can make.
 until_true 600 "a turn the daemon handed no task, which the first background result started" unprompted_turn
 note "the daemon has the implementer working on no delivery of its own: the turn a background result started, reported by the bridge as agent_start…agent_end"
-# Each result is read in the turn it starts: the reply naming it is written after the turn that
-# started the work ended, so neither line can be the first turn's own prose.
 until_true 900 "the bash job's result to reach the implementer in a turn of its own" \
   resumed_reply_names "$turn_ended_offset" "BASH-RESULT $bash_marker"
 until_true 900 "the subagent's result to reach the implementer in a turn of its own" \
@@ -1531,9 +1517,6 @@ until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
 note "$(wc -l <"$evidence/pane-endpoints-checked.txt") launched panes endpoint-checked before registration"
 pass
 
-# The run's own reading of its Claude Code step's record, before the teardown: the agents file from
-# the run's claims, transcripts and settings (write_step_models_agents), then step-models-check.sh
-# and its negative control against the run's own Dispatch (read_step_models).
 begin step-models-c-real
 timeout_hook=
 write_step_models_agents "$evidence/step-models"

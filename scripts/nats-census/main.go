@@ -47,7 +47,6 @@ const (
 // consumer that nats.go creates (jetstream/kv.go:1335-1360), so a stop deletes it and waits
 // (jetstream/kv.go:1236-1241, 1495-1497).
 var local = map[string]bool{
-	// *nats.Conn
 	"Conn.NewInbox": true, "Conn.IsConnected": true, "Conn.IsClosed": true, "Conn.IsReconnecting": true,
 	"Conn.IsDraining": true, "Conn.Status": true, "Conn.Stats": true, "Conn.LastError": true,
 	"Conn.ConnectedServerVersion": true, "Conn.ConnectedUrl": true, "Conn.ConnectedServerId": true,
@@ -61,13 +60,11 @@ var local = map[string]bool{
 	"Conn.SetClosedHandler": true, "Conn.SetErrorHandler": true, "Conn.RTT": true, "Conn.ForceReconnect": true,
 	"Conn.HeadersSupported": true, "Conn.AuthRequired": true, "Conn.TLSRequired": true, "Conn.GetClientID": true,
 	"Conn.GetClientIP": true, "Conn.Opts": true, "Conn.NumSubscriptions": true, "Conn.RemoveStatusListener": true,
-	// *nats.Subscription
 	"Subscription.Unsubscribe": true, "Subscription.Drain": true, "Subscription.IsValid": true,
 	"Subscription.AutoUnsubscribe": true, "Subscription.SetPendingLimits": true, "Subscription.Pending": true,
 	"Subscription.Delivered": true, "Subscription.Dropped": true, "Subscription.Type": true,
 	"Subscription.QueuedMsgs": true, "Subscription.PendingLimits": true, "Subscription.StatusChanged": true,
 	"Subscription.SetClosedHandler": true, "Subscription.MaxPending": true, "Subscription.ClearMaxPending": true,
-	// *nats.Msg
 	"Msg.Respond": true, "Msg.RespondMsg": true, "Msg.Ack": true, "Msg.Nak": true, "Msg.NakWithDelay": true,
 	"Msg.Term": true, "Msg.InProgress": true, "Msg.Metadata": true, "Msg.Equal": true, "Msg.Size": true,
 	// jetstream.Msg. DoubleAck is not listed: it sends the ack as a request and waits for the reply
@@ -142,8 +139,6 @@ func main() {
 				return true
 			})
 			ast.Inspect(file, func(n ast.Node) bool {
-				// A method value, a method named but not called here (passed as a function), is
-				// listed where it is named.
 				if sel, ok := n.(*ast.SelectorExpr); ok && !called[sel.Sel] {
 					if f, ok := pkg.TypesInfo.Uses[sel.Sel].(*types.Func); ok && f.Pkg() != nil && (f.Pkg().Path() == natsPkg || f.Pkg().Path() == jsPkg) {
 						if sig, ok := f.Type().(*types.Signature); ok && sig.Recv() != nil {
@@ -195,7 +190,6 @@ func main() {
 					pkgName = "jetstream"
 				}
 				if recv == "" {
-					// A package-level function: an option, a constructor or Connect.
 					funcs = append(funcs, row{pos: pos, callee: pkgName + "." + f.Name()})
 					return true
 				}
@@ -268,9 +262,6 @@ func passesAckOpt(sig *types.Signature, call *ast.CallExpr) bool {
 	return len(call.Args) >= params.Len()
 }
 
-// testOnly is the set of the loaded packages left out of the scan, by package path: every package
-// whose non-test files import "testing", or import a package of the set, found by adding importers
-// until none is added.
 func testOnly(pkgs []*packages.Package) map[string]bool {
 	set := map[string]bool{}
 	for changed := true; changed; {

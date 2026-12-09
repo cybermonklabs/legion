@@ -61,7 +61,6 @@ type issueResponse struct {
 	Labels                 []string        `json:"labels"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
-	DecisionsArtifactID    string          `json:"decisions_artifact_id"`
 	LastSeq                int64           `json:"last_seq"`
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
@@ -86,7 +85,6 @@ func (r issueResponse) issue() Issue {
 		HandedOver:             CarriesLegionLabel(r.Labels),
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
-		DecisionsArtifactID:    r.DecisionsArtifactID,
 		LastSeq:                r.LastSeq,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
@@ -261,20 +259,39 @@ type actor struct {
 }
 
 type daemonWrite struct {
-	Status           string   `json:"status,omitempty"`
-	Labels           []string `json:"labels,omitempty"`
-	LabelsAdd        []string `json:"labels_add,omitempty"`
-	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Body             string   `json:"body,omitempty"`
-	Actor            actor    `json:"actor"`
+	Status                    string   `json:"status,omitempty"`
+	Labels                    []string `json:"labels,omitempty"`
+	LabelsAdd                 []string `json:"labels_add,omitempty"`
+	ExpectedSequence          int64    `json:"expected_sequence,omitempty"`
+	RefuseOpenForeignChildren bool     `json:"refuse_open_foreign_children,omitempty"`
+	Body                      string   `json:"body,omitempty"`
+	Actor                     actor    `json:"actor"`
 }
 
-// artifactUpload is the body of a document upload: its name, its markdown and the daemon's actor,
-// all fields Dispatch's JSON upload reads.
+// markedStatusWrite is the body of the marked status write (HTTPClient.SetStatusMarked). Each
+// member is sent whatever its value, since the route requires status, expected_sequence and
+// write_id: daemonWrite leaves out a zero expected_sequence.
+type markedStatusWrite struct {
+	Status           string `json:"status"`
+	ExpectedSequence int64  `json:"expected_sequence"`
+	WriteID          string `json:"write_id"`
+	Actor            actor  `json:"actor"`
+}
+
+// artifactUpload is the body of a document upload: its name, its markdown, the daemon's actor and,
+// where the upload replaces a version it read, the token of that version, all fields Dispatch's
+// JSON upload reads.
 type artifactUpload struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Actor   actor  `json:"actor"`
+	Name         string              `json:"name"`
+	Content      string              `json:"content"`
+	Actor        actor               `json:"actor"`
+	Precondition *uploadPrecondition `json:"precondition,omitempty"`
+}
+
+// uploadPrecondition is the precondition of an upload that replaces a version it read: that
+// version's whole-document token.
+type uploadPrecondition struct {
+	Document string `json:"document"`
 }
 
 type gatedStepsWrite struct {
@@ -308,6 +325,14 @@ type stepRatingWrite struct {
 type stepExperimentWrite struct {
 	StepWrite
 	StepExperiment
+	Actor actor `json:"actor"`
+}
+
+// stepCommitsWrite is the body of a run's commits write: the run's identity, its commits and the
+// daemon's actor.
+type stepCommitsWrite struct {
+	StepWrite
+	StepCommits
 	Actor actor `json:"actor"`
 }
 

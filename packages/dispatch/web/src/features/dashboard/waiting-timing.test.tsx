@@ -5,11 +5,13 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { myRepliesKey } from "../../api/queries";
+import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import type {
   Comment,
+  HandoffSummary,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
@@ -17,23 +19,28 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
-import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor";
+import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
+import { EVENT_FRESH } from "../refs/reference-target";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
 import decisionsBody from "./fixtures/decisions.json";
+import handoffsBody from "./fixtures/handoffs.json";
 import issueBody from "./fixtures/issue.json";
+import planningBody from "./fixtures/legion-issue/planning.json";
 import myRepliesBody from "./fixtures/my-replies.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
 
-// The timing table of the plan (dispatch://INFRA-5702/spec#b-r-waiting, #b-r-in-place): what
+// The timing table of the plan: what
 // waits leaves the list and the count as each write lands and the event refreshes the read it
 // changed, with no reload, and the header's count, read from the same hook beside the list, is
 // the list's length on every render. One `QueryClient`, and a fake client over a store each row
@@ -85,7 +92,7 @@ function questions(count: number): Store {
     id: `q-${index}`,
     last_reply: null,
   })) as IssueAskRow[];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   store.issue = {
     ...store.issue,
@@ -151,7 +158,7 @@ function Harness({ store }: { store: Store }): ReactNode {
     settled: false,
     texts: items.flatMap((item) =>
       item.kind === "decision"
-        ? [item.decision.heading, item.decision.text]
+        ? [decisionHeading(item.decision), item.decision.text]
         : item.kind === "question" || item.kind === "approval"
           ? [item.ask.question]
           : []
@@ -167,7 +174,6 @@ function Harness({ store }: { store: Store }): ReactNode {
     <PublishedReferenceNames published={names.published}>
       <HeaderCount />
       <WaitingList
-        decisionsDocument={decisionsDocumentId(store.issue.artifacts, store.decisions)}
         drawn={drawn}
         issue={store.issue}
         items={items}
@@ -236,7 +242,7 @@ test("K1: a question leaves the list and the count once its answer lands and the
 test("K2 and K3: a question stays while its answer is out, and stays with the refusal's words", async () => {
   const store = questions(1);
   const answer = Promise.withResolvers<never>();
-  spies.push(spyOn(api, "answerAsk").mockImplementation(() => answer.promise));
+  const answerAsk = answerAskAnswers().mockImplementation(() => answer.promise);
   const { view } = draw(store);
   try {
     await expectCount(1);
@@ -246,7 +252,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
     if (field === null) throw new Error("the question draws no answer box");
     await user.type(field, "Newest first.");
     await user.click(within(item).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(api.answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0")).toBeTruthy();
     await act(async () => {
@@ -270,14 +276,23 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
     await expectCount(before.length);
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     if (decision === undefined) throw new Error("the decisions fixture holds none to review");
-    const kept = { block_id: decision.block_id, kept_at: "2026-11-25T12:00:00Z", kept_by: READER };
+    const blockId = decisionBlockId(decision) ?? decision.node.id;
+    const kept = {
+      artifact_id: store.issue.primary_artifact_id,
+      block_id: blockId,
+      changed_version: decision.changed_version,
+      kept_at: "2026-11-25T12:00:00Z",
+      kept_by: READER,
+    };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
         // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
-          decisions: (store.decisions.decisions ?? []).map((one) =>
-            one.block_id === decision.block_id ? { ...one, kept, waiting_review: false } : one
+          entries: (store.decisions.entries ?? []).map((one) =>
+            one.ref === decision.ref
+              ? { ...one, kept, kept_by: READER, waiting_review: false }
+              : one
           ),
         } as IssueDecisions;
         return kept as never;
@@ -292,13 +307,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${decision.block_id}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${decision.block_id}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -308,7 +323,7 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
 test("K5: a thread leaves once the reply lands and the event refreshes the replies read", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   const { client, view } = draw(store);
   try {
     const rows = (store.replies.rows ?? []).filter(
@@ -333,13 +348,13 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"
   );
   if (stale === undefined) throw new Error("the issue fixture holds no stale approval");
-  spies.push(spyOn(api, "createArtifactReview").mockImplementation(async () => ({}) as never));
+  spies.push(answerArtifactReviews().mockImplementation(async () => ({}) as never));
   const { client, view } = draw(store);
   try {
     await expectCount(1);
@@ -452,7 +467,7 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   client.setQueryData(legionIssueQuery(KEY).queryKey, state("planning"));
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
-    return <PhaseTrack handoffs={[]} legion={legion} />;
+    return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
   const view = render(
     <AppProviders client={client}>
@@ -468,6 +483,80 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
     });
     expect(reload).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Testing");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The state table's S5 and S6 (S4 is P1 of `PhaseTrack.test.tsx`): in planning, with the captured
+// handoffs drawn, a newer `implement` round lands in `["handoffs", KEY]` as the `handoff.recorded`
+// event's refresh writes it (`api/event-refresh.ts`), with the fake client answering the list the
+// server would; then a live delta moves the phase to testing.
+test("L2: a newer handoff moves its step's link and count with no reload, and a move to testing keeps the links", async () => {
+  const store: { handoffs: HandoffSummary[] } = { handoffs: structuredClone(handoffsBody) };
+  spies.push(spyOn(api, "listHandoffs").mockImplementation(async () => store.handoffs));
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  spies.push(reload);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const inPlanning: LegionIssueResponse = planningBody;
+  client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
+  // The two reads as Dashboard reads them (`DashboardTab.tsx`).
+  function Track(): ReactNode {
+    const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
+    const handoffs = useQuery({ ...handoffsQuery(KEY), ...EVENT_FRESH }).data;
+    return <PhaseTrack handoffs={handoffs} issueKey={KEY} legion={legion} />;
+  }
+  const handoffPath = (id: string) => buildIssuePath({ handoffId: id, key: KEY, kind: "handoff" });
+  const links = () =>
+    screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
+  // The captured list's newest row of each phase, and the next `implement` round Legion writes:
+  // the captured newest `implement` row (version 27) with the version after it and an id of its own.
+  const implement27 = store.handoffs.find(
+    (handoff) => handoff.id === "2dda7916-dbc7-47af-8481-ff6f38e4cfeb"
+  );
+  if (implement27 === undefined) throw new Error("the captured list holds no implement version 27");
+  expect([implement27.phase, implement27.version]).toEqual(["implement", 27]);
+  const newer: HandoffSummary = {
+    ...implement27,
+    id: "7c0b9e5e-3f6a-4d21-9b8e-5a1f2c4d6e70",
+    version: implement27.version + 1,
+  };
+  const drawnBefore = [
+    ["Planning 2", handoffPath("ed43a395-0a8f-4775-8464-b7c699f8a813")],
+    ["Implementing 3", handoffPath(implement27.id)],
+    ["Testing 3", handoffPath("8a4cdddb-aeb5-4a9b-9c26-0a5812eba30f")],
+    ["Reviewing 2", handoffPath("aab45e67-5596-4da8-af57-59e41e262cb7")],
+  ];
+  const drawnAfter = drawnBefore.map(([name, href]) =>
+    name === "Implementing 3" ? ["Implementing 4", handoffPath(newer.id)] : [name, href]
+  );
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Track />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(links()).toEqual(drawnBefore));
+    // S5: the server lists the newer round first, as it lists every phase's newest first.
+    store.handoffs = [newer, ...store.handoffs];
+    await refresh(client, ["handoffs", KEY]);
+    await waitFor(() => expect(links()).toEqual(drawnAfter));
+    expect(reload).not.toHaveBeenCalled();
+    // S6: the live delta moves the phase; the track marks Testing and keeps every link.
+    const inTesting: LegionIssueResponse = {
+      ...planningBody,
+      state: { ...planningBody.state, phase: "testing" },
+    };
+    act(() => {
+      client.setQueryData(legionIssueQuery(KEY).queryKey, inTesting);
+    });
+    expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Testing 3");
+    expect(links()).toEqual(drawnAfter);
+    expect(reload).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

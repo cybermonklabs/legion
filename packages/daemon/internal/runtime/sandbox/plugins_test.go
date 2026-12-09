@@ -101,8 +101,7 @@ func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 }
 
 // A plain launch (spec.Plugins nil) carries no install wrapper: the agent command starts with the
-// agent's own path, naming the image's two extension roots, byte for byte what a fresh planner's
-// argv names today (stage4b-sandbox-tree.sh).
+// agent's own path, naming the image's two extension roots.
 func TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

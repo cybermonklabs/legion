@@ -21,14 +21,16 @@
 #      open for step 10.
 #   4. backlog-then-closed: a third child run into implementing, parked in backlog (no retro task),
 #      then closed done -> implementer resumed in its kept session, retro completes.
-#   5. retro-had: a fourth child completes its retro and closes by merge -> no retro after close.
+#   5. retro-had: a fourth child completes its retro, merges and closes on its checks -> no retro
+#      after close.
 #   6. never-started: a fifth child closed before its first phase -> none.
 #   7. parent-closed: parent P held short of its first phase (blocked_by an open issue) while its
 #      child PC starts, closed done -> one retro task to P's implementer (Spawn), retro completes.
 #   8. closed-in-retro: a sixth child closed done while its retro turn runs -> completion taken
 #      200 with rating, claim and session kept with no suspend/resume/spawn, no second retro task.
 #   9. merged-early: a seventh child whose PR merges before merging -> open retro task names T's
-#      architect and the pending-sibling clause, completes, then merges closed with no second retro.
+#      architect and the pending-sibling clause, completes, then closes on its checks after its
+#      merge with no second retro.
 #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row
 #      ends failed, no rating), then closed done -> no retro after close.
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer

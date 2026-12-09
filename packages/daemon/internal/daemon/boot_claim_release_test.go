@@ -118,6 +118,12 @@ func (d *bootClaimDispatch) ListIssues(context.Context, string, []string) ([]dis
 	return slices.Clone(d.listing), nil
 }
 
+func (d *bootClaimDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return childrenIn(d.listing, parent), nil
+}
+
 func (d *bootClaimDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -377,7 +383,7 @@ func testTheRecoveryStartsNoClaimReleasePass(t *testing.T) {
 	fixtures := bootClaimListing()
 	rig := newBootClaimRig(t, fixtures, nil)
 	keep := func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }
-	if _, err := rig.w.reconcileListing(context.Background(), rig.client.listing, keep, false); err != nil {
+	if _, _, err := rig.w.reconcileListing(context.Background(), rig.client.listing, keep, false); err != nil {
 		t.Fatalf("recovery reconcile: %v", err)
 	}
 	if got := rig.queued(); len(got) != 0 {

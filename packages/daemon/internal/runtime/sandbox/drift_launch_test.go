@@ -446,55 +446,79 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 // issue's next pod is built in the microVM.
 func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *testing.T) {
 	t.Parallel()
-	spec := workerSpec(t)
-	// resumed is a resume of the tester at generation 2 into its issue pod, built under no sandbox
-	// block, by a daemon restarted with move: what PodDrift read of the pod first, the start
-	// command the resume sent, the writes it made, and the Sandbox it left.
-	resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, writes []action, s *sandbox) {
-		t.Helper()
-		g := newRig(t, nil)
-		loc := g.spawn(spec)
-		r2 := restartedOver(t, g, loc, move)
-		drifted = driftOf(t, g, r2, loc)
-		g.clearActions()
-		next := spec
-		next.Generation, next.BootToken, next.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-		kept, err := r2.Resume(g.ctx, &loc, next)
-		if err != nil {
-			t.Fatalf("Resume: %v", err)
-		}
-		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
-			t.Fatalf("Resume replaced the tester's pod %s with %s, want it kept", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
-		}
-		return drifted, startSent(t, g, 2), g.writes(), g.sandbox(loc.Sandbox.Name)
-	}
-	_, built, _, unmoved := resumed(func(*Options) {})
-	drifted, start, writes, s := resumed(sandboxBlock(SandboxGVisor, testTree))
-	if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
-		t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
-	}
-	// The time left when the daemon builds each start varies. Compare the two credentials
-	// without that number, after checking each launch supplied a positive wait.
-	for _, sent := range []*shimwire.LauncherStart{&start, &built} {
-		if sent.GitHubCredential == nil {
-			t.Fatal("the start into a kept pod named no credential")
-		}
-		if wait := time.Duration(sent.GitHubCredential.WaitMs) * time.Millisecond; wait <= 0 || wait > time.Hour {
-			t.Fatalf("the start's credential wait is %s, want a positive bound within its launch", wait)
-		}
-		credential := *sent.GitHubCredential
-		credential.WaitMs = 0
-		sent.GitHubCredential = &credential
-	}
-	if !reflect.DeepEqual(start, built) {
-		t.Errorf("the start into the kept gVisor pod is\n%+v\nwant the one a configuration naming no canary sends\n%+v", start, built)
-	}
-	for _, write := range writes {
-		if write.resource == "sandboxes" && strings.Contains(write.patch, "/spec/podTemplate") {
-			t.Errorf("the launch into the kept pod patched its Sandbox's template: %s", write.patch)
-		}
-	}
-	if !reflect.DeepEqual(s.Spec.PodTemplate, unmoved.Spec.PodTemplate) {
-		t.Errorf("the kept pod's Sandbox records the template\n%+v\nwant the gVisor one it was built from\n%+v", s.Spec.PodTemplate, unmoved.Spec.PodTemplate)
+	// Each start's credential wait follows the runtime's boot timeout (below), so the case runs
+	// under the rig's own, what is left of the binary's deadline, and under a fixed one above an
+	// hour, which no -timeout the binary runs under changes.
+	for name, options := range map[string][]rigOption{
+		"under the rig's boot timeout":       nil,
+		"under a boot timeout above an hour": {withOptions(func(o *Options) { o.BootTimeout = 2 * time.Hour })},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := workerSpec(t)
+			// resumed is a resume of the tester at generation 2 into its issue pod, built under no
+			// sandbox block, by a daemon restarted with move: what PodDrift read of the pod first,
+			// the start command the resume sent, the start bound its launch gave the role launcher
+			// (startBound of that Sandbox), the writes it made, and the Sandbox it left.
+			resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, bound time.Duration, writes []action, s *sandbox) {
+				t.Helper()
+				g := newRig(t, nil, options...)
+				loc := g.spawn(spec)
+				r2 := restartedOver(t, g, loc, move)
+				drifted = driftOf(t, g, r2, loc)
+				g.clearActions()
+				next := spec
+				next.Generation, next.BootToken, next.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+				kept, err := r2.Resume(g.ctx, &loc, next)
+				if err != nil {
+					t.Fatalf("Resume: %v", err)
+				}
+				if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatalf("Resume replaced the tester's pod %s with %s, want it kept", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+				}
+				s = g.sandbox(loc.Sandbox.Name)
+				return drifted, startSent(t, g, 2), r2.startBound(s), g.writes(), s
+			}
+			_, built, builtBound, _, unmoved := resumed(func(*Options) {})
+			drifted, start, movedBound, writes, s := resumed(sandboxBlock(SandboxGVisor, testTree))
+			if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
+				t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
+			}
+			// The time left when the daemon builds each start varies. Compare the two credentials
+			// without that number, after checking each launch supplied a positive wait within its
+			// start bound. The wait is the time left to the deadline the wait for the role launcher
+			// stopped at (awaitRoleLauncher, passed to writeLaunchCredential): the start bound after
+			// that wait began until it first saw the pod provisioning, then no later than the boot
+			// timeout after it last saw it (launcherDeadline). Both moments come before the start is
+			// built, and the start bound is never below the boot timeout (startBound), so the wait is
+			// at most the start bound. A fixed span such as an hour bounds nothing of the launch's:
+			// the rig's boot timeout is what is left of the binary's deadline
+			// (withWaitsToTheDeadline), above an hour under a longer -timeout and a day under
+			// -timeout 0, and the row with a fixed boot timeout puts it at two hours at every run.
+			for _, sent := range []struct {
+				start *shimwire.LauncherStart
+				bound time.Duration
+			}{{&start, movedBound}, {&built, builtBound}} {
+				if sent.start.GitHubCredential == nil {
+					t.Fatal("the start into a kept pod named no credential")
+				}
+				if wait := time.Duration(sent.start.GitHubCredential.WaitMs) * time.Millisecond; wait <= 0 || wait > sent.bound {
+					t.Fatalf("the start's credential wait is %s, want a positive wait within its launch's start bound of %s", wait, sent.bound)
+				}
+				credential := *sent.start.GitHubCredential
+				credential.WaitMs = 0
+				sent.start.GitHubCredential = &credential
+			}
+			if !reflect.DeepEqual(start, built) {
+				t.Errorf("the start into the kept gVisor pod is\n%+v\nwant the one a configuration naming no canary sends\n%+v", start, built)
+			}
+			for _, write := range writes {
+				if write.resource == "sandboxes" && strings.Contains(write.patch, "/spec/podTemplate") {
+					t.Errorf("the launch into the kept pod patched its Sandbox's template: %s", write.patch)
+				}
+			}
+			if !reflect.DeepEqual(s.Spec.PodTemplate, unmoved.Spec.PodTemplate) {
+				t.Errorf("the kept pod's Sandbox records the template\n%+v\nwant the gVisor one it was built from\n%+v", s.Spec.PodTemplate, unmoved.Spec.PodTemplate)
+			}
+		})
 	}
 }

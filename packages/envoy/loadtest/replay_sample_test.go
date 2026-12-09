@@ -255,7 +255,7 @@ func TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue(t *testing.T) {
 				t.Fatalf("worker stopped with %d text marks, want %d", marks, writeCount)
 			}
 			check("worker stopped", tc.want)
-			leases := storetest.Leases(t, db.Pool)
+			leases := storetest.RawLeases(t, db.Pool)
 			workerCtx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() {

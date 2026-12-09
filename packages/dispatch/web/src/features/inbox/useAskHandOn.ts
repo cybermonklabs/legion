@@ -1,10 +1,27 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useMemo } from "react";
 
-import { api } from "../../api/client";
+import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
-import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import type { KeptNote } from "../writes/KeptWriteNotice";
+import {
+  type KeptSurfaceWrite,
+  type KeyedWriteOptions,
+  keptNote,
+  type SubjectWrites,
+  stoppedNote,
+  useKeyedWrite,
+} from "../writes/useKeyedWrite";
+import {
+  type AskPress,
+  type AskRetryRefusals,
+  NO_INBOX,
+  pressAsk,
+  useAskWrites,
+  useInboxSubject,
+} from "./ask-writes";
 import { invalidateOwnerReads } from "./owner-reads";
 
 export interface AskHandOnWrite {
@@ -13,10 +30,13 @@ export interface AskHandOnWrite {
   error: string | undefined;
   /** True after a hand-on failed until the next attempt starts. */
   failed: boolean;
-  /** The ask the newest hand-on is of while that write is in flight or failed, which the list
-   *  around the card holds (`hand-on-live.ts`, `useLiveRegistration`); `undefined` while none
-   *  is. */
-  liveAskId: string | undefined;
+  /** A hand-on of this ask a reload ended without Dispatch's verdict, which the control drawn
+   *  for the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`):
+   *  what it says - not sent, not confirmed, or Dispatch's refusal of a control's own Retry of it
+   *  - and its Retry and Discard; `undefined` while none is kept. */
+  kept: KeptNote | undefined;
+  /** True while a hand-on of this ask is out: the card's own, or one it did not press
+   *  (`KeyedWriteResult.keptPending`). */
   pending: boolean;
   /** Repeats the failed hand-on. */
   retry: () => void;
@@ -24,12 +44,48 @@ export interface AskHandOnWrite {
   submit: (askedOf: string) => void;
 }
 
+/** What a hand-on that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
+ *  what it is, and what it does once it lands. Said of the hand-on, since the error's own words
+ *  are a composer's, of a message. */
+export const HAND_ON_STOPPED_WORDS = {
+  made: "made",
+  what: "the hand-on of this question",
+} as const;
+
+/** The subject a hand-on of the ask `askId` is of (`WriteSpec.subject`), which the control drawn
+ *  for that ask takes a kept one up by. */
+function handOnSubject(askId: string): string {
+  return `hand-on:${askId}`;
+}
+
+/** What the control drawn for an ask says of a hand-on of it that it took up (`kept`): the note
+ *  of the kept write, with its Retry and Discard. */
+function keptHandOn(kept: KeptSurfaceWrite | undefined): AskHandOnWrite["kept"] {
+  return kept === undefined
+    ? undefined
+    : {
+        alert: kept.alert,
+        discard: kept.discard,
+        note: keptNote(kept, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made),
+        retry: kept.retry,
+      };
+}
+
+/** One press of a hand-on: the ask it hands on (`AskPress`), and the email of the person it goes
+ *  to. */
+interface HandOnPress extends AskPress {
+  readonly askedOf: string;
+}
+
+/** A hand-on is a `PUT`. */
+const HAND_ON_METHOD: WriteMethod = "PUT";
+
 /**
- * The one way the SPA hands an ask to a person. The new person lands on every inbox cache at
- * once, so the row leaves the list it was in and joins theirs on the press, rolls back if the
- * server refuses, and every read carrying the ask - the Inbox and its owner's lists
- * (`invalidateOwnerReads`), and the ask's own thread - refetches once the hand-on settles, the
- * same shape as `useAskSnooze`, over `PUT /api/v1/asks/{id}/asked-of`.
+ * What every hand-on is written with, by a card's own write (`useAskHandOn`) and by an Inbox's
+ * (`useAskHandOnWrites`) alike, over `PUT /api/v1/asks/{id}/asked-of`. The new person lands on
+ * every inbox cache at once, so the row leaves the list it was in and joins theirs on the press,
+ * rolls back if the server refuses, and every read carrying the ask - the Inbox and its owner's
+ * lists (`invalidateOwnerReads`), and the ask's own thread - refetches once the hand-on settles.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
  * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
@@ -39,25 +95,28 @@ export interface AskHandOnWrite {
  * any card can be pressed, and a hand-on made without it leaves the pair unnamed until the
  * refetch answers.
  *
- * Each press carries the ask it hands on: `retry()` runs the newest render's `write` and
+ * Each press carries the ask it hands on: a Retry runs the newest render's `request` and
  * callbacks with the press's own values (`useKeyedWrite`), and a host may draw one card for one
  * ask after another, so a Retry hands the stopped press's ask to the person picked for it, and
- * what it patches, reads again and holds in the list while it is live (`liveAskId`) are that
- * ask's, whichever ask the hook is rendered for by then.
+ * what it patches and reads again are that ask's, whichever ask the card is drawn for by then.
+ *
+ * The hand-on is made from its request alone, so the store keeps it from the press, and the
+ * ask's (`hand-on:<ask id>`): after a reload that ended it without Dispatch's verdict, the control
+ * drawn for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and
+ * Discard (`kept`), and Pending changes names the same write too, with no alert of its own.
  */
-export function useAskHandOn(ask: Ask): AskHandOnWrite {
-  const queryClient = useQueryClient();
+function handOnWrite(
+  queryClient: QueryClient
+): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
   const inboxKey = inboxQuery().queryKey;
   // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
-  const mutation = useKeyedWrite({
-    method: "PUT",
-    write: (press: { ask: Ask; askedOf: string }, bounds) =>
-      api.handAskTo(press.ask.id, press.askedOf, bounds),
+  return {
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
+    made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
@@ -99,15 +158,178 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
       // moves it, and whose own subject is the reads that carry an ask besides its own thread.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
     },
+    request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
+    subject: (press) => handOnSubject(press.ask.id),
+    target: () => undefined,
+  };
+}
+
+/**
+ * The hand-on of a card drawn outside an Inbox - the issue page's Conversation, a document's
+ * margin and its ask block, the Answers page - as the card's own write (`handOnWrite`), which
+ * lives as long as the card. Nothing on those surfaces takes the ask out from under the card, so
+ * nothing has to outlive it. Inside an Inbox the card shows the Inbox's write instead
+ * (`useAskHandOnWrites`, `useInboxAskHandOn`). `drawn` is whether the card shows this write's
+ * outcome now: a card's menu runs this hook inside an Inbox too, and over a settled ask's record
+ * (`useCardAskHandOn`), drawn for no subject there, so it takes up no kept hand-on of the ask.
+ */
+export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
+  const mutation = useKeyedWrite({
+    ...handOnWrite(useQueryClient()),
+    drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
   return {
-    // A hand-on the reader stopped may have been made, and Retry makes it again (`retry`): the
-    // error's own words are a composer's, of a message.
-    error: stoppedNote(mutation, "the hand-on of this question", "made") ?? mutation.error?.message,
+    // A hand-on the reader stopped may have been made, and Retry makes it again (`retry`).
+    error:
+      stoppedNote(mutation, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made) ??
+      mutation.error?.message,
     failed: mutation.isError,
-    liveAskId: livePress(mutation)?.ask.id,
-    pending: mutation.isPending,
+    kept: keptHandOn(mutation.kept),
+    pending: mutation.isPending || mutation.keptPending,
     retry: mutation.retry,
     submit: (askedOf) => mutation.mutate({ ask, askedOf }),
   };
 }
+
+/** What every card drawn for one ask in an Inbox shows of the Inbox's hand-on of it
+ *  (`AskHandOnWrites.of`): the card's own reads of the ask's subject beside it are the card's
+ *  (`useInboxAskHandOn`). */
+export type AskHandOnShown = Omit<AskHandOnWrite, "kept">;
+
+/** Every card's hand-on in one Inbox (`useAskHandOnWrites`). */
+export interface AskHandOnWrites {
+  /** The asks whose hand-on is out or failed, which the Inbox marks as the reader's own writes
+   *  (`AskWrites.live`). */
+  readonly live: ReadonlySet<string>;
+  /** The asks whose hand-on is out. The Inbox keeps each one's row where the reader saw it, if
+   *  it drew one, until the write lands (`heldRow`). A refused or stopped hand-on is not out, so
+   *  the next read of the Inbox places its row. */
+  readonly out: ReadonlySet<string>;
+  /** The hand-on of `ask`. Every card drawn for that ask shows this one write. */
+  readonly of: (ask: Ask) => AskHandOnShown;
+  /** Whether the write pressed under `key` is a hand-on of this Inbox's (`AskWrites.owns`). */
+  readonly owns: (key: string) => boolean;
+  /** Dispatch's refusals of a card's own Retry of a kept hand-on, held by ask
+   *  (`AskWrites.retries`). */
+  readonly retries: AskRetryRefusals;
+}
+
+/**
+ * Every card's hand-on in one Inbox (`handOnWrite`), held by ask in the Inbox's own state
+ * (`useAskWrites`), as each row's snooze is. The optimistic `waiting_on_person` takes the row out
+ * of the reader's own list the moment the write starts (`isMine`, `inAssigneeFilter`), and the
+ * card that pressed can go before the server answers: the reading column's card goes whenever
+ * the reader moves the selection. So the Inbox keeps the row where the reader saw it while the
+ * write is out, and the write and its refusal outlive the card: every card drawn for the ask,
+ * and the ask's short row beside the column, shows that one write, with its Retry.
+ */
+export function useAskHandOnWrites(): AskHandOnWrites {
+  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient()));
+  return useMemo(
+    () => ({
+      live: writes.live,
+      of: (ask: Ask): AskHandOnShown => {
+        const entry = writes.newest.get(ask.id);
+        return {
+          error:
+            entry?.state !== "failed"
+              ? undefined
+              : (stoppedNote(
+                  { error: entry.failure, method: HAND_ON_METHOD },
+                  HAND_ON_STOPPED_WORDS.what,
+                  HAND_ON_STOPPED_WORDS.made
+                ) ?? entry.failure.message),
+          failed: entry?.state === "failed",
+          pending: entry?.state === "out",
+          retry: () => writes.retry(ask.id),
+          submit: (askedOf) => writes.press({ ask, askedOf }),
+        };
+      },
+      out: writes.out,
+      owns: writes.owns,
+      retries: writes.retries,
+    }),
+    [writes]
+  );
+}
+
+/**
+ * The Inbox's hand-on of `ask` (`writes`) as a card drawn for the ask shows it, with what the card
+ * reads of the ask's hand-ons beside it (`useInboxSubject`): one a reload kept, which it says
+ * with Retry and Discard, with Dispatch's refusal of a card's own Retry of it where the Inbox
+ * holds one for the ask (`AskRetryRefusals`), and one it did not press that is out, which holds
+ * it as its own does. No hand-on control draws a late state (the shell's Pending changes says a
+ * late hand-on), so no card takes the Inbox's hand-on as its own live one.
+ */
+export function useInboxAskHandOn(writes: AskHandOnWrites, ask: Ask): AskHandOnWrite {
+  const subject = useInboxSubject(writes, ask.id, { drawnFor: handOnSubject(ask.id) }, false);
+  return inboxHandOn(writes.of(ask), subject);
+}
+
+/** The Inbox's hand-on of an ask with what a card reads of the ask's hand-ons beside it
+ *  (`useInboxAskHandOn`). */
+function inboxHandOn(write: AskHandOnShown, subject: SubjectWrites): AskHandOnWrite {
+  return {
+    ...write,
+    kept: keptHandOn(subject.kept),
+    pending: write.pending || subject.keptPending,
+  };
+}
+
+/**
+ * The hand-on a card's menu makes and its turn line shows (`ask-body/useAskCardMenu.tsx`), by the
+ * rule `AskHandOn` draws by: inside an Inbox the Inbox's write of the ask, with the card's reads
+ * of its subject beside it (`useInboxAskHandOn`), and outside one the card's own
+ * (`useAskHandOn`). A hook runs on every render, so both run. `drawn` is whether the card draws
+ * the hand-on's outcome now, which a card that draws its ask's settled record does not: only
+ * while it is, and only in the one of the two the card shows, is the card drawn for the ask's
+ * subject. So a kept hand-on is taken up there alone, and a refusal of a card's own Retry of it
+ * is said by a surface that draws it (`AskRetryRefusals`).
+ */
+export function useCardAskHandOn(ask: Ask, drawn: boolean): AskHandOnWrite {
+  const inbox = useContext(AskHandOnWritesContext);
+  const own = useAskHandOn(ask, drawn && inbox === undefined);
+  const subject = useInboxSubject(
+    inbox ?? NO_INBOX,
+    ask.id,
+    { drawnFor: drawn && inbox !== undefined ? handOnSubject(ask.id) : undefined },
+    false
+  );
+  return inbox === undefined ? own : inboxHandOn(inbox.of(ask), subject);
+}
+
+/**
+ * The hand-on writes of the Inbox around a card (`useAskHandOnWrites`), as a context rather than
+ * a prop.
+ *
+ * The hand-on's optimistic `waiting_on_person` takes the row out of the Inbox's own list the
+ * moment the write starts (`isMine`, `inAssigneeFilter`), and the card that pressed can go before
+ * the server answers: the reading column's card goes whenever the reader moves the selection. So
+ * the Inbox holds every card's hand-on itself, by ask, and keeps the ask's row where the reader
+ * saw it while that write is out (`heldRow`). The write and its refusal outlive the card: the
+ * card drawn for the ask again, and the ask's short row beside the column, show that one write,
+ * with its Retry. A refused or stopped hand-on holds no row: the rollback has put the person back,
+ * and the next read of the Inbox places the row.
+ *
+ * It is a context because the card the reader pressed need not be one the Inbox rendered itself.
+ * A question written as a decision block is drawn in the reading column by the document page's
+ * own components - `ReadingPane` -> `DocumentPane` (which lives in `PaneDocument.tsx`) ->
+ * `ProofDocument` -> `AskBlockCard` - which carry no prop of the Inbox's, and threading one
+ * through them would leave the next host free to omit it exactly as that path did. The card's
+ * menu (`ask-body/useAskCardMenu.tsx`) and `AskHandOn` read the writes from here instead, so
+ * every card under an Inbox has them and no host can be written without them. The reader's
+ * answer, decline, question back and reply reach the Inbox's writes the same way
+ * (`outstanding-answers.ts`), and so does every row's snooze (`useAskSnoozeWrites`) and every
+ * Assign to me (`AskAssignWritesProvider`).
+ *
+ * Reaching every card is also why the Inbox holds only rows it drew. Many cards under it speak
+ * for an ask it draws no row for: the card of a Reply row's thread, whose ask can be one the
+ * reader's filters hide, and every ask block of a document open in the column beside the
+ * selected one. The Inbox keeps a row for a hand-on out only where the row is among those it
+ * last drew (`Inbox.tsx`, `heldRow`), so none of those can pull a hidden question into the list.
+ *
+ * Each Inbox provides its own - the page's and the drawer's are separate. With no provider a card
+ * makes its own write and holds nothing (`useAskHandOn`), which is what a card drawn outside a
+ * list does: the issue page's Conversation, a document's margin, its ask block, the Answers page.
+ */
+export const AskHandOnWritesContext = createContext<AskHandOnWrites | undefined>(undefined);

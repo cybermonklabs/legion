@@ -529,9 +529,10 @@ type driftedFacet struct {
 //
 // The exchange identity's kind is decided here, for role: it breaks
 // (runtime.DriftExchangeIdentity) only where a launch of role into the pod is refused until a
-// round replaces it — the deployment sets dispatch_token_broker, names no
-// dispatch_token_transition_file, and the pod carries no identity the exchange trades for role
-// (awaitsPodRound over tradesIn, the condition dispatchCredential refuses on) — since a round
+// round replaces it — the pod carries no identity the exchange trades for role, and the
+// deployment sets dispatch_token_broker and names no dispatch_token_transition_file, or the daemon
+// holds no Envoy bearer (awaitsPodRound over tradesIn, the condition dispatchCredential and
+// listenerCredential refuse on) — since a round
 // that kept such a pod would leave a claim that waits on it, where it is the issue's only claim,
 // with no way to run again (runtime.ErrAwaitingPodRound). A launch of a role the pod lacks is
 // refused before that condition is read (relaunch's lacksRole), and its wait is the pod's roles
@@ -1204,11 +1205,9 @@ func volumeFillName(volumes []corev1.Volume, name string) string {
 // would carry, so no pod outlives a change of store; ok is whether they differ. A generation
 // started under a database store names a URL file no pod created under another store has: the
 // providers volume's projection of the Secret key under postgres, the proxy the pod's launcher
-// serves under cloudsql-iam. A pod created under another store or key is drift (driftedInPod): an
-// issue pod is replaced by its update round, and a launch into it before that keeps the pod and
-// tells its generation the store the pod itself carries (keptPod), so no generation starts against
-// a URL file its Oh My Pi cannot read; the controller's pod, which no round covers (roundCovers),
-// is replaced at the next launch into it. Under
+// serves under cloudsql-iam. A pod created under another store or key is drift (driftedInPod).
+// A role waits for its issue pod's update round instead of starting on the old store (relaunch).
+// The controller's pod has no update round and its next launch replaces it. Under
 // cloudsql-iam the instance, the database, the login, the service account the launcher
 // impersonates and the writer audience it impersonates that account with are all compared — an
 // account or an audience named where the pod has none, none where it has one, or another one —

@@ -575,6 +575,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 		tip := h.publishParentMain(t)
 		work := filepath.Join(t.TempDir(), "parent-work")
 		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.parent, work)
+		noAutoMaintenance(h.fixture, h.git, work)
 		if err := os.WriteFile(filepath.Join(work, "tagged-blob"), []byte("a blob outside the commit history\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -611,6 +612,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 		h.commit(t, h.clone, "push-base.md", line)
 		work := filepath.Join(t.TempDir(), "tag-work")
 		h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.clone, work)
+		noAutoMaintenance(h.fixture, h.git, work)
 		tip := h.commit(t, work, "tag-tip.md", "a clean line on the tag's commit\n")
 		h.run(work, "tag", "--annotate", "--message", "a parent release", "tag-only")
 		tag := h.run(work, "rev-parse", "refs/tags/tag-only")

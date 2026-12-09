@@ -28,15 +28,10 @@ proof_unguarded=''
 # wait_impossible is what a wait's COMMAND sets when it finds that the fact can no longer happen,
 # such as the process that would answer having exited.
 wait_impossible=''
-# wait_gave_up is the line the last wait_held that did not hold ended on, and empty after one
-# that held; wait_ended_by is how it ended: `impossible`, or `deadline`.
 wait_gave_up=''
 wait_ended_by=''
-# wait_depth is how many waits are running, one inside another's COMMAND.
 wait_depth=0
 
-# proof_now_ms prints the wall clock in epoch milliseconds, the unit LEGION_PROOF_DEADLINE_MS
-# carries.
 proof_now_ms() {
   local now=${EPOCHREALTIME/[.,]/}
   printf '%s\n' "$((10#$now / 1000))"
@@ -124,9 +119,6 @@ wait_held() {
   return 1
 }
 
-# wait_for WHAT COMMAND... is wait_held failing the run where the wait does not hold: at once,
-# naming why, where COMMAND set wait_impossible, and otherwise at the deadline, after
-# timeout_hook has run.
 wait_for() {
   wait_held "$@" && return 0
   if [ "$wait_ended_by" = deadline ] && [ -n "${timeout_hook:-}" ]; then "$timeout_hook" || true; fi

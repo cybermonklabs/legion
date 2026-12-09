@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # the sourcing script uses these variables
 # The POSIX sh programs a live proof runs in an issue pod's `roles` container to reach one role.
-# Sourced by stage4b-sandbox-tree.sh, share-volumes-kind.sh, shared-clone-kind.sh,
-# issue-pod-start-kind.sh and claude-backend-sandbox.sh.
+# Sourced by share-volumes-kind.sh, shared-clone-kind.sh, issue-pod-start-kind.sh and
+# multi-repo-acceptance.sh.
 #
 # These programs are for a gVisor issue pod's roles alone: role_shim_sh finds a role's shim as a
 # child of its PID namespace's PID 1 (PPid 1), and role_enter_sh enters role-init's PID namespace.
@@ -78,25 +78,3 @@ if [ -z "$init" ]; then
 fi
 exec nsenter -t "$init" -U -m -p -i --preserve-credentials -- sh -c '"'$role_shim_sh'"' role-shim "$role" "$@"
 '
-# role_kill_sh, run in the `roles` container as `sh -c "$role_kill_sh" role-kill INIT`, sends
-# SIGKILL to the worker-shim role-init INIT runs, and to no other process: the shim is the child of
-# role-init whose argv[1] is worker-shim (as role_enter_sh finds it; role-init reaps every orphan
-# of its namespace, so a process the agent detached is a child of it too and is skipped). The shim
-# runs in role-init's own process group (internal/launcher/roleinit_linux.go runRoleShim), so a
-# kill of that group would end role-init too, and the launcher would never read the shim's status.
-# Killed alone, the shim's SIGKILL is what role-init reports to the launcher; role-init then sends
-# SIGTERM to every other process of the role, Oh My Pi among them, waits up to 2 s for them to go
-# (roleNamespaceDrain), kills what is left and ends its namespaces. The container's user owns the
-# role's user namespaces, so it may signal them. No shim, or two of them, is refused rather than
-# signalled.
-# shellcheck disable=SC2016  # expanded by the pod's shell
-role_kill_sh='
-init=$1 shim= proc=${proc_root:-/proc}
-for d in "$proc"/[0-9]*; do
-  [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = "$init" ] || continue
-  [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue
-  [ -z "$shim" ] || { echo "role-init $init runs two worker-shims: $shim and ${d##*/}" >&2; exit 1; }
-  shim=${d##*/}
-done
-[ -n "$shim" ] || { echo "role-init $init runs no worker-shim" >&2; exit 1; }
-kill -s KILL -- "$shim"'

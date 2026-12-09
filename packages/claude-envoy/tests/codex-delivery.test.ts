@@ -22,14 +22,12 @@ const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy }
 
 const root = temporaryDirectory("codex-delivery")
 let count = 0
-/** A fresh inbox directory for one test. */
 function inbox(): string {
   const directory = codexInboxDirectory(join(root, String(count++)), "session/1")
   mkdirSync(directory, { recursive: true })
   return directory
 }
 
-/** How many lines wait in `directory`'s inbox; none before the first one is written. */
 function waitingLines(directory: string): number {
   try {
     return readdirSync(join(directory, "waiting")).length
@@ -78,7 +76,6 @@ describe("the Codex inbox", () => {
     expect(Buffer.byteLength(inboxContext(hook.map(({ item }) => item)))).toBeLessThanOrEqual(
       HOOK_CONTEXT_MAX_BYTES,
     )
-    // The long message and the one behind it stay for `codex queue`, which takes any length.
     expect(await takenBy(directory, long)).toBeUndefined()
     expect(await takenBy(directory, after)).toBeUndefined()
     const server = await takeInbox(directory, "server")
@@ -271,7 +268,6 @@ describe("createCodexDelivery", () => {
     delivery.turnStarted()
     const written = delivery.deliver({ content: "late" })
     await untilWaiting(directory)
-    // The first sweep finds a file where the server's directory should be and fails.
     const blocker = join(directory, "queued")
     await Bun.write(blocker, "not a directory")
     await delivery.turnEnded()
@@ -293,7 +289,6 @@ describe("createCodexDelivery", () => {
     await delivery.rebind()
     await delivery.deliver({ content: "to the next session" })
     expect(queued).toEqual(["to the next session"])
-    // A rebind to a session that has already ended stays refused, and a resume takes writes again.
     await delivery.rebind(true)
     await expect(delivery.deliver({ content: "into an ended session" })).rejects.toThrow("ended")
     await delivery.sessionResumed()
@@ -322,14 +317,11 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)
     delivery.turnStarted()
-    // The turn ends, and its sweep queues the line, between the line landing and its write
-    // returning.
     const ran = duringPut(true, () => delivery.turnEnded())
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
     await ran
     await settled()
-    // The sweep that took the line has run: a write it did not settle never settles.
     expect(outcomes[0]).toBe("first resolved")
     await frames
     expect(outcomes).toEqual(["first resolved", "next resolved"])
@@ -376,8 +368,6 @@ describe("createCodexDelivery", () => {
       await ran
       await stopping
       await settled()
-      // stop() is done with every line it saw: a write it did not settle never settles. Both
-      // frames are refused, so neither is answered as delivered.
       expect(outcomes).toEqual([
         "first refused: Error: the Codex session's delivery stopped before the message was taken",
         "next refused: Error: the Codex session's delivery has stopped",
@@ -392,7 +382,6 @@ describe("createCodexDelivery", () => {
     const { delivery } = harness(directory, true)
     delivery.turnStarted()
     let stopping: Promise<void> | undefined
-    // stop() comes once the turn's sweep has taken the line, before the sweep calls codex queue.
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       const taken = await realTakeInbox(...args)
       if (args[1] === "server" && taken.length > 0) stopping ??= delivery.stop()
@@ -404,7 +393,6 @@ describe("createCodexDelivery", () => {
     await delivery.turnEnded()
     await stopping
     await settled()
-    // The line never reached the session, so its write is refused, not answered as delivered.
     expect(outcomes).toEqual([
       "first refused: Error: codex queue exited 1",
       "next refused: Error: the Codex session's delivery has stopped",
@@ -450,7 +438,6 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery } = harness(directory)
     delivery.turnStarted()
-    // A file where the inbox's waiting directory goes: the line cannot be written.
     await Bun.write(join(directory, "waiting"), "not a directory")
     let stopping: Promise<void> | undefined
     duringPut(false, () => {
@@ -461,7 +448,6 @@ describe("createCodexDelivery", () => {
       (error: unknown) => error,
     )
     expect((failure as NodeJS.ErrnoException).code).toBe("EEXIST")
-    // stop() waited for the write to fail, then had nothing of it to withdraw.
     await stopping
   })
 
@@ -479,7 +465,6 @@ describe("createCodexDelivery", () => {
     const frames = twoFrames(delivery, outcomes)
     await ran
     await settled()
-    // Nothing swept the line into the ended session: it waits, and so does its write.
     expect(swept).toEqual([])
     expect(outcomes).toEqual([])
     await delivery.sessionResumed()
@@ -493,7 +478,6 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery, taken } = harness(directory)
     delivery.turnStarted()
-    // A file where the inbox's waiting directory goes: the line cannot be written.
     const blocker = join(directory, "waiting")
     await Bun.write(blocker, "not a directory")
     const failure = await delivery.deliver({ content: "lost" }).then(

@@ -127,9 +127,10 @@ export interface MarginSheetModel {
     showResolved: boolean;
   };
   sheet: {
-    /** Back and Escape: refused while the thread's reply is out, until the send's deadline. Past
-     *  it they close the thread and the reply keeps its send; otherwise they drop the reply, its
-     *  draft and a refusal with it, as a Conversation phone thread's do. */
+    /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
+     *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
+     *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
+     *  brings back what its reply kept. */
     closeThread: () => void;
     expanded: boolean;
     /** That reply is out: Back holds. */
@@ -300,7 +301,7 @@ export function MarginSheet({
         className={
           drawer
             ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_rgba(15,23,42,0.08)] ${card} ${
+            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined
                   ? "hidden"
                   : sheet.expanded
@@ -309,6 +310,7 @@ export function MarginSheet({
               } xl:sticky xl:top-0 xl:block xl:h-dvh xl:max-h-dvh xl:w-full xl:overflow-y-auto xl:border-t-0 xl:border-l xl:p-4 xl:shadow-none`
         }
         data-expanded={sheet.expanded ? "true" : "false"}
+        data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
         ref={(element) => {

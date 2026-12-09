@@ -22,7 +22,7 @@ func activateTestQueue(t *testing.T, db *store.Store) {
 func takeTestQueue(t *testing.T, deps Deps) (Deps, *duty.Hold) {
 	t.Helper()
 	if deps.Leases == nil {
-		deps.Leases = storetest.Leases(t, deps.Store.Pool)
+		deps.Leases = storetest.RawLeases(t, deps.Store.Pool)
 	}
 	deps.Holder = uuid.New()
 	hold, err := duty.TryHold(t.Context(), deps.Leases, HoldName, deps.Holder, duty.HoldOptions{

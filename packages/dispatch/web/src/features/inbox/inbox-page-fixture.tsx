@@ -7,20 +7,20 @@ import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
-import type { InboxRoute } from "../refs/page-routes";
-import { parseInboxSearch } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 export function inboxIssue(
   id: string,
@@ -76,12 +76,12 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
 
 /** The address the Inbox is on, and a way back through the history it has written. */
 export function RouteProbe() {
-  const location = useLocation();
-  const navigate = useNavigate();
+  const { pathname, search } = usePageAddress();
+  const { back } = useHistoryEntry();
   return (
     <>
-      <output data-testid="location">{`${location.pathname}${location.search}`}</output>
-      <button onClick={() => navigate(-1)} type="button">
+      <output data-testid="location">{`${pathname}${search}`}</output>
+      <button onClick={back} type="button">
         History back
       </button>
     </>
@@ -95,7 +95,7 @@ type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntr
  *  itself, starting from the address the test opens on and never written back to it, every
  *  narrowing reported to that host, and the keys on the dialog's scope. */
 function DrawerHostedInbox(): ReactNode {
-  const { search } = useLocation();
+  const { search } = usePageAddress();
   const [filter, setFilter] = useState<InboxRoute>(() => parseInboxSearch(search));
   return (
     <Inbox filter={filter} keymapScope={DIALOG_SCOPE} onFilterChange={setFilter} pane={false} />
@@ -112,23 +112,48 @@ function DrawerHostedInbox(): ReactNode {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. */
+ *  rows that drive a card in its row drive that list. `client` is the client the page draws
+ *  over, for a row whose store already holds a write (`reloadWith`), and `beside` what the shell
+ *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
+ *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
+ *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
+ *  where it lands in the page; every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
+    beside,
+    client,
     commits,
+    main = false,
     pane = true,
     runtime,
-  }: { commits?: Commits<null>; pane?: boolean; runtime?: DocumentRuntimeValue } = {}
+  }: {
+    beside?: ReactNode;
+    client?: QueryClient;
+    commits?: Commits<null>;
+    main?: boolean;
+    pane?: boolean;
+    runtime?: DocumentRuntimeValue;
+  } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const list = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const queryClient =
+    client ??
+    new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const list = main ? (
+    <main id="main-content" tabIndex={-1}>
+      {page}
+    </main>
+  ) : (
+    page
+  );
   const inbox = (
     <KeymapProvider>
       <RouteProbe />
+      {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );
@@ -162,6 +187,22 @@ export function rowIds(): string[] {
 /** An hour from now, as the server stores it: inside any snooze window the reader can pick. */
 export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
+/** happy-dom answers `matchMedia` from the dimensions of its window. */
+export function setInboxViewport(size: { width: number; height?: number }): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
+    innerWidth: number;
+  };
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+/** The reading column is drawn from 1280 px. */
+export function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
 }
 
 /** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
@@ -204,6 +245,12 @@ export function movableReadingPaneWidth(width: number): {
       for (const listener of changeListeners) listener(new Event("change"));
     },
   };
+}
+
+/** Every element of the render with role alert that says `words`. */
+export function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
 }
 
 /** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */

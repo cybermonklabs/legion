@@ -20,6 +20,7 @@ import {
   listComments,
   markThreadRead,
 } from "./api";
+import { hidePhoneOptions } from "./inbox-filter";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { chooseView } from "./inbox-view";
@@ -215,8 +216,11 @@ export async function expand(card: Locator): Promise<void> {
 export async function setThreadOrder(page: Page, value: "newest" | "oldest"): Promise<void> {
   if (!page.url().endsWith("/")) await page.goto("/");
   await chooseView(page, "Thread order", value);
-  await page.locator("[data-inbox-view]").click();
-  await expect(page.getByRole("menu", { name: "View" })).toHaveCount(0);
+  // Shut again by its own trigger, so the portalled panel covers nothing the row drives next, and
+  // on a phone the panel of Inbox options it stands in as well (`hidePhoneOptions`).
+  await page.getByRole("button", { exact: true, name: "View" }).click();
+  await expect(page.getByRole("dialog", { name: "View" })).toHaveCount(0);
+  await hidePhoneOptions(page);
 }
 
 /** Selects a thread row and hands back the pane's thread body. */

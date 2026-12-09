@@ -11,7 +11,7 @@ The measurement scripts harvest and measure the server through its read API, wit
 
 ## The scripts
 
-`dispatch_read.py` is the read-only client the others share: `DISPATCH_URL` and the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
+`dispatch_read.py` is the read-only client the others share: `DISPATCH_URL`, read through the `dispatch proxy` socket `DISPATCH_PROXY_SOCKET` names or with the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
 
 `pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
 
@@ -20,6 +20,7 @@ The measurement scripts harvest and measure the server through its read API, wit
 `harvest.py` writes a corpus into a directory under `$TMPDIR`.
 
 - It reads every project, every issue of every project, every document of every project and every issue's primary document, each document's latest markdown, and every issue's comments, asks and messages.
+  It reads each project's issues in one unpaged `GET /api/v1/issues?project=`, so a write during the harvest cannot move an issue across a page and skip or repeat it.
 
 - An issue's primary document is read from the issue's own artifact list, because `GET /api/v1/projects/{key}/artifacts` answers `and not is_primary` and leaves every spec out.
 
@@ -255,6 +256,25 @@ If the answer is still malformed, or no read gives the item text, the pair stays
 It stays at its rank with grade 0 in all scores and can be retried in a later run.
 The run counts and names unjudged pairs under the same rules as refused pairs.
 
+## Candidates for part (c)
+
+`quality_candidates.py` reads people's command bar searches from `GET /api/v2/search-records`, requesting each UTC day as one 24-hour window.
+Each day is read page by page from the last item read (`after`), as the route asks a reader of a day to.
+It keeps a record only when `caller_kind` is `user`, `source` is a search route rather than `answerer`, and `opened_hits` names at least one item (`kind` and `id`), in either the keystroke or full tier.
+Hits that name only a rank give no item, duplicate opened items are dropped in first-open order, and records whose opened hits name no item are counted apart and left out.
+Each kept record becomes a row in the query set's query format: `id` is the search record's id, `part` is `"c"`, `text` is `words` as written, `cut` is `words_cut`, `class` comes from the newest frozen set's `class_rule`, `caller` is `"person"`, `held_out` comes from the set's fixed hash, `unreadable` is `[]`, and `opened` lists the opened item keys.
+Candidate rows carry no `pool` and no grade.
+In `filters`, `number_project` stays only on a search whose words are a bare issue number above 0 and that names no project filter, because there it picks the project whose issue of that number leads the results; on every other search it narrows nothing and is removed.
+When the remaining filters name one project (`projects` with one key and `project_count` equal to 1), those two members become `"project": <key>`, and every other member stays as recorded.
+`score_set.py`'s runner accepts only `project` in `filters` today (`check_search_query` in `quality_run.py`) and refuses a query with any other filter, so a row carrying `number_project`, several `projects`, `status`, `author`, `since`, `until`, `kinds` or `as_of` is handled or dropped when a set version takes it.
+Before any read, the command refuses `--to` earlier than `--from` and refuses a last day whose end plus two minutes is later than now (UTC), so searches that take up to 30 seconds to store their records are not missed.
+Each run writes a new version of `set-part-c-candidates.jsonl` on the set's issue holding only that run's days, or uploads nothing and exits 0 when no row is kept.
+The set reader never reads `set-part-c-candidates.jsonl` as a set: its name is no `set-v<N>.jsonl.gz`, and its rows carry no `pool`.
+
+```bash
+python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026-12-02
+```
+
 ## A run, end to end
 
 ```bash
@@ -298,6 +318,10 @@ A case whose sentence its document no longer holds is refused by the runner and 
 ## A run against a deployment
 
 Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
+Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
+`score_set.py run` still needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
+A command given an explicit `--url` with a token keeps the bearer, and so does one given a `--url` other than `DISPATCH_URL`, since the proxy sends only to the session's Dispatch.
 Use one worker and leave at least one second between search starts to limit load on the deployment's shared database.
 Each run is serial, so pass its output as both the main and serial input to `analyze.py`.
 

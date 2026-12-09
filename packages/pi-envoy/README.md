@@ -25,8 +25,9 @@ hour: the next session to hold the role live in that hour is handed it once, and
 answers 202 with `kept_until`, the end of that hour. If no session takes it, the listener drops
 it and sends a dead letter, an Envoy card that names it, to the session the publish named as its
 source, unless it drops it more than an hour late. A `notifications.team.<name>` topic is stored
-like any other followed topic; every other `notifications.` topic the stream does not capture is
-refused by name, at publish and at subscribe, because no session would ever be delivered it.
+like any other followed topic. The listener refuses, by name, a publish to any other
+`notifications.` topic that the stream does not capture, because no session would ever be
+delivered it.
 
 This extension claims the role for the session the host has open, and every automatic claim but
 the launch role's (below) is soft: it names the session it continues, which is a fork's or
@@ -217,7 +218,9 @@ and drops a connection that leaves two pings unanswered, so a connection that st
 without closing is left within 30 seconds and redialed, and the listener restarts the relay at
 the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
-runs nothing. What the consumer does not hold: anything older than 72 hours, anything published
+runs nothing. If the relay already received a side question but closed before it could start,
+the original session posts one refusal instead. That question does not return as a card.
+What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
 fails to show three times is replaced by one card naming it and saying how to read it. The
@@ -257,10 +260,31 @@ Envoy inbound is unavailable nor that it is restored.
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`
 (`@legion/pi-shared/accept-user-turn`), which claude-envoy runs too. Only Dispatch's 200 to the
 accept makes a turn, and the turn runs the stored body that answer carries, never the frame's own
-text; every other frame, and every accept that fails, times out or is refused, stays a card. The
-record of handled attempts keys on the attempt a frame names, so a client on the bus that reads
-the `message.created` event and names that attempt first spends it, and the person's own frame
-then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
+text. Other messages stay cards unless the recipient check stops an accept for a command
+candidate. The attempt record keys on the attempt a frame names. A client on the bus that
+reads the `message.created` event and names that attempt first can prevent the person's turn.
+
+If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
+from the original session. The message can still appear as a card when that session resumes,
+without a second accept.
+
+If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
+clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
+not returned at the deadline and Pi is still running, the original session replies that the
+command did not run. A later return neither runs it nor posts another reply.
+
+When the relay closes before a confirmed `/` reaches the host, the original session replies
+that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
+after the relay closes, Pi replies as soon as the accept succeeds. Pi still refuses a command
+on return if the recipient check stopped its first accept POST. When a `!` accept answers after
+the host has left, Pi replies that it did not run and never runs it on return. A host without
+`sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
+
+If Pi stops during or after shell launch without delivering a result, it does not run the
+command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+stored a reply, that reply stands. A reply still in flight across a session switch can finish
+before Pi settles the returned frame. The agent does not receive the raw line of a command
+Pi handles as a command on return.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
@@ -274,6 +298,48 @@ the session handled that Dispatch message (`handledMessages` in
 `@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
+
+## Stop a turn from Dispatch
+
+Select **Stop** in the live view to end the running turn without closing Oh My Pi or changing
+sessions. The request names that turn, so a late request cannot stop the next one. Dispatch
+confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
+that Stop is unavailable.
+
+On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
+and Asides, then aborts the turn without awaiting anything between those steps.
+This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
+started.
+The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+Cards and inputs the host already wrote or sent to the model stay untouched.
+Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
+so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
+with the turn id, message ids and time. That entry reaches neither the model nor a card.
+If abort throws synchronously, the frames are released for redelivery without either record,
+as after Escape. Their canceled preparation cannot later hand them to the host.
+A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
+the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
+warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
+Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
+returned by abort.
+Automatic reference context also excludes those message ids, including fresh reads, cached lists
+and lists rebuilt after a restart.
+A subagent's inherited list uses its parent's withdrawal records.
+Other messages, answers and comments remain available.
+The filter changes no Dispatch history or stored message, and a later tagged delivery can run.
+
+These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
+At the bound, a new input gets a delivery error asking the person to resend later, without being
+accepted or queued.
+Writing, withdrawing or refusing an input frees its slot.
+Shell commands and cards use no slot.
+Before exempting a shell-looking frame, the plugin reads the message from Dispatch.
+Direct-message bodies cannot be edited, so that stored classification stays valid through
+acceptance; the frame's text alone never exempts model input from the bound.
+You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
+
+On a host without the withdrawal operation, Stop only aborts, as before.
+Its queued Send can start another turn, and its queued follow-up waits for the next turn.
 
 ## The live view after a restart
 
@@ -355,15 +421,30 @@ blocks: the list, then the sentence "This list replaces every earlier list of pe
 in this conversation, and every earlier line saying the list could not be read: read only the
 newest one as current." The line saying the list could not be read is a message of one block,
 with no sentence. The session file records each answers message a request sends, with its exact
-text and the message it followed. Every later request of the session, in the same process or
-in one that resumed the session, carries each of them again right after that message, with the
-same bytes. So a request changes no byte that an earlier request sent, with two exceptions: a
-request made while a compaction runs (below), and a message the session file did not record,
-because the host moved to another session while the read waited or the write failed. The
-session's next request does not carry such a message again, and adds the list anew after its own
+text, structured items, the kind/id identities actually printed and the message it followed.
+Every later request of the session, in the same process or in one that resumed the session,
+carries each of them again right after that
+message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
+items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
+no byte that an earlier request sent, with two exceptions: a request made while a compaction
+runs (below), and a message the session file did not record, because the host moved to another
+session while the read waited or the write failed. The session's next request does not carry such
+a message again, and adds the list anew after its own
 last message when its read still shows it. A request whose read shows nothing new adds nothing
 and ends with its own last message, so the model does not take a list with nothing new in it
 for a new turn.
+
+After Stop, each affected historical list is rebuilt without the withdrawn message items.
+The stored snapshots and transcript remain unchanged.
+The current filtered list, or the list with no item, is still appended once when it shows a change.
+Unchanged historical lists keep their exact bytes.
+A withdrawn item that the character cap never showed does not rewrite the old list.
+A list Dispatch explicitly left out at a cut records an empty snapshot and keeps its omission notice byte for byte after Stop.
+The shared envoy-client helpers own window filtering and comparison-word decoding.
+An affected legacy list without structured items uses the current fresh or cached structured source.
+An explicit omission at a cut is no such source.
+If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
+The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read
@@ -422,10 +503,64 @@ carries the stopped request's list where it went, and the two never both add the
 ## The run-end self-check
 
 A run that a person's input armed (a typed prompt, or a Dispatch card from a person) ends with
-one side turn over the conversation, which answers WAITING or PROCEEDING. Only a reply whose first
-word is WAITING steers the agent to open a question in Dispatch. The parse is strict because a
-false WAITING has the agent page a person for nothing, while a false PROCEEDING is only silence.
-A Legion-driven session, a `task` subagent and a run with no UI context are never checked.
+one side turn over the conversation, which answers WAITING or PROCEEDING. The self-check prompt
+lists up to five of the session's open asks, each with its formatted age before its first line.
+Only a reply whose first word is WAITING steers the agent to open a question in Dispatch. The
+parse is strict because a false WAITING has the agent page a person for nothing, while a false
+PROCEEDING is only silence. A Legion-driven session, a `task` subagent and a run with no UI
+context are never checked.
+
+The self-check is on by default.
+Either switch turns it off:
+
+- Set `ENVOY_ASK_NUDGE=off` in the session's environment.
+- Set `"askNudge": { "enabled": false }` in the session's own `envoy.json`.
+  A checkout's `.envoy/envoy.json` cannot set this switch.
+
+Either form turns the check off, even if the other setting enables it.
+Disabled sessions make no open-asks query for this check, start no hidden side turn, and send no reminder.
+Dispatch, Envoy and AskGate keep their own settings.
+The plugin reads both settings once at startup.
+A change takes effect after Oh My Pi restarts.
+An unset, empty or `on` environment value and a missing file or section leave the check on.
+The environment value is trimmed.
+An unknown value produces a startup warning naming the variable, value and accepted values.
+An invalid file setting produces a startup warning naming the file and `askNudge.enabled`.
+Each warning says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
+A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
+
+## The turn-end stale-ask check
+
+When a main agent's turn settles, the plugin's `session_stop` handler reads the session's open
+asks from Dispatch (`GET /api/v1/asks/open?author_session=<id>`, bounded at 3 seconds). When at
+least one open ask is at least 24 hours old and no reminder has named it within that same span,
+the handler continues the turn once with a reminder listing the session's open asks with their
+ages, links and per-case instructions (whether a person replied, an approval moved, or a question
+or approval is waiting). `ENVOY_STALE_ASK_HOURS` sets the threshold and cooldown in hours, and
+`0` turns the check off. The run-end self-check's switches (`ENVOY_ASK_NUDGE`,
+`askNudge.enabled`) do not turn this check off.
+
+The cooldown is written to the session transcript (`envoy-stale-asks-prompted`, keyed by session
+id) only when the continuation's run starts (`agent_start`), after an `agent_end` said the host
+goes on with it (`willContinue`). An `agent_end` without `willContinue` drops it. A cancellation
+of the continuation before its run starts drops it too: Esc, `/new`, a switch to another session,
+a session reset and `/btw` abort the signal the host handed the `session_stop` pass, and a move
+along the session tree, which aborts nothing and keeps the session id, emits `session_tree`. A
+`/fork` or a branch into a new session needs neither: it moves to a new session id, whose runs
+never write the old id's cooldown, and the way back to the old id is a session switch, which
+aborts first. So neither a mandatory stop that discards continuations, nor a continuation the host
+drops after announcing it (it then publishes the same `agent_end` again without `willContinue`),
+nor one cancelled before it runs silences asks the agent did not see. Reading across every branch
+of the session file preserves the cooldown across resume and branch navigation, while a `/fork`
+mints a new session id and inherits no cooldown. Multiple loaded copies of the plugin coordinate
+in-process so one stop makes at most one read and one continuation. The check runs in Legion
+sessions as well, stays quiet after a session answers `ready_for_update` until its next run
+starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops
+(`stop_hook_active`). It continues only a turn that settled normally (the last reply's
+`stopReason` is `stop`): a stop after a provider refusal or other error, a truncation, an abort,
+a reply ending on a tool call, or no reply at all makes no read, and its asks stay due for the
+next normal stop.
 
 ## Development install
 
@@ -614,8 +749,9 @@ A command that writes to an owner names either an issue (`--issue`, a native `KE
 session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue number there is read
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
-`dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
-identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+`dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask` and
+`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
+comment with `--comment`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
@@ -701,6 +837,8 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
 
 - `dispatch ask`, `dispatch message`, `dispatch edit-ask`, `dispatch comment`, `dispatch doc-edit`
   and `dispatch request-approval`
+- `dispatch answer`, which records a person's answer to an ask in their name: its options and its
+  text are under review
 - the four corrections of a post the gate already reviewed: `dispatch edit-comment`,
   `dispatch delete-comment`, `dispatch edit-message` and `dispatch delete-message`. An edit's new
   body is the text under review, as the `comment` or `message` that posted it was; a delete

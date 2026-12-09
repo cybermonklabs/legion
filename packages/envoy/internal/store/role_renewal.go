@@ -17,7 +17,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -162,7 +161,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 // claim reaper keeps an unmarked claim of a live holder), so the caller refuses the
 // registration rather than serve a session that still holds another project's role. A claim of
 // another session and a role no record claims are none of its business, and neither is an error.
-// Each bucket call waits no longer than ctx (bus.Bounded).
+// Each bucket call waits no longer than ctx (bus.BoundedOn; bus.Bounded for the fallback scan).
 func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) ([]string, error) {
 	if holds == nil {
 		return nil, nil
@@ -396,7 +395,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
 			renewed.RenewedAt = r.now().UnixMilli()
-			data, err := json.Marshal(renewed)
+			data, err := encodeRoleClaim(renewed)
 			if err != nil {
 				return 0, err
 			}

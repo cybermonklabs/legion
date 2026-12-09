@@ -174,7 +174,7 @@ func (f *fixture) named(t *testing.T, issue model.Issue) {
 
 func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {
 	t.Helper()
-	leases := storetest.Leases(t, f.Pool)
+	leases := storetest.RawLeases(t, f.Pool)
 	id := uuid.New()
 	hold, err := duty.TryHold(t.Context(), leases, upkeep.HoldName, id, duty.HoldOptions{
 		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,

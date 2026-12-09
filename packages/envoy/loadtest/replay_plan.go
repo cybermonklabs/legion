@@ -89,7 +89,7 @@ var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 // replayDerived are the event types the server derives from another write: never sent.
 var replayDerived = map[string]bool{
 	evChildStatus: true, evCommentAnchorRefreshed: true, evCommentReopened: true,
-	evMessageDelivery: true, evMessageAccepted: true,
+	evMessageDelivery: true, evMessageAccepted: true, evMessageWithdrawn: true,
 }
 
 // --- inputs ----------------------------------------------------------------------------------------
@@ -1284,8 +1284,8 @@ const replayedFileSuffix = " (replayed file)"
 // except where that name's slug (model.ArtifactSlug) is the slug of an issue's role document
 // (model.RoleOfDocumentSlug), where replayedFileSuffix follows it: plan.md is sent as
 // "plan.md (replayed file)", slug plan-md-replayed-file, which names no role. Dispatch refuses a
-// file or an image under the name or the slug of an issue's plan, Verification document or
-// decisions document (400 ARTIFACT_ROLE_NAME, R15 of dispatch://INFRA-4071/spec), and production
+// file or an image under the name or the slug of an issue's plan or Verification document (400
+// ARTIFACT_ROLE_NAME, R15 of dispatch://INFRA-4071/spec), and production
 // holds such files from before that refusal (dispatch://BET-1328's plan-md was stored as a file),
 // so under its recorded name such a file would stop the seed (ensureFile) and fail the run's
 // file-create and file-version actions.

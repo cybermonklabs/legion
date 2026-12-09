@@ -42,7 +42,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			_, err := db.Pool.Exec(ctx, `insert into search_upkeep_marks (source, key) values ('keyword', 'untouched')`)
 			seedRequire(t, err)
 			var output bytes.Buffer
-			run, err := seed(ctx, db, 0.001, &output)
+			run, err := seed(ctx, db, newSizes(0.001), &output)
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
 			var notDue int

@@ -199,16 +199,54 @@ var recordIssueSources = `
 	on conflict (key) do update set source = excluded.source
 	where embedding_issue_sources.source is distinct from excluded.source`
 
-// foreignRows tells whether any row of the covered kinds ($1) holds what coverForeignVectors
-// or coverForeignDead would change for the configured identity ($2): a vector another identity
-// made, or a row dead under another identity. Each exists stops at the first such row, so a
-// database that holds some answers quickly; one that holds none reads every row once.
-const foreignRows = `
-	select exists (
-		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
-	) or exists (
-		select 1 from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2
-	)`
+// foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
+// coverForeignVectors or coverForeignDead would change for the configured identity ($1): a vector
+// another identity made (`embedding is not null and model is distinct from $1`, a row of
+// embeddings), or an item dead under another identity (`dead and dead_model is distinct from $1`,
+// a row of embedding_queue). It reads a few blocks of two indexes to answer it, however many rows
+// the covered kinds hold.
+//
+// No index reads `is distinct from`, so a statement that tests it reads every row of the covered
+// kinds when no row of another identity exists, which is what the pass finds on every run but those
+// after an embedder change. The identity is never null, being a Go string, and for text under a
+// deterministic collation, as the database's default is, a <> b holds exactly where a < b or a >
+// b does. So a column is distinct from the identity exactly where it sorts below it, sorts above
+// it or is null, and each arm asks those three: the first entry below the identity, the first
+// above it and the first null, of migration 20261204071104_embeddings_vector_model's index (model,
+// over the covered kinds' rows of embeddings with a vector) for the vector arm and of
+// embedding_queue_dead_model (dead_model, over the covered kinds' dead rows of embedding_queue)
+// for the dead arm. coalesce answers its first argument that is not null and evaluates none after
+// it, so the statement stops at the first probe that finds a row.
+//
+// Each probe orders by its index's key and stops at its first row, and is a scalar subquery.
+// Postgres prices an exists, and an unordered limit 1, for the first row it expects to meet, and
+// under the generic plan it takes `model < $1` to keep a third of the rows, so a sequential scan
+// looks as cheap as the index: written as the three tests in exists arms, the statement still read
+// embeddings by a Seq Scan there (66,630 blocks). A sequential scan must read and sort every
+// matching row to answer an ordered probe, so the ordered read of the index is the plan whatever
+// the statistics say, and each probe reads one descent of its index. An exists would not keep the
+// order: simplify_EXISTS_query strips the order by and the limit inside one.
+//
+// The kinds are literals (coverageKindsIn), not a parameter: the planner reads a partial index only
+// where it proves the index's predicate from the statement's conditions, and under the generic plan
+// `kind = any($1)` has no value to prove one from. The list is the two indexes' kind test word for
+// word, so a change to coverageKinds is a change to both indexes too, and owes a migration that
+// builds them again with it; without one the answer stays right and each probe reads its table by a
+// scan again.
+var foreignRows = func() string {
+	probe := func(table, rows, test, order string) string {
+		return `(select true from ` + table + ` where ` + coverageKindsIn + ` and ` + rows + ` and ` + test + ` order by ` + order + ` limit 1)`
+	}
+	return `
+	select coalesce(
+	       ` + probe("embeddings", "embedding is not null", "model < $1", "model") + `,
+	       ` + probe("embeddings", "embedding is not null", "model > $1", "model desc") + `,
+	       ` + probe("embeddings", "embedding is not null", "model is null", "model") + `,
+	       ` + probe("embedding_queue", "dead", "dead_model < $1", "dead_model") + `,
+	       ` + probe("embedding_queue", "dead", "dead_model > $1", "dead_model desc") + `,
+	       ` + probe("embedding_queue", "dead", "dead_model is null", "dead_model") + `,
+	       false)`
+}()
 
 // foreignRowsLeft counts the rows foreignRows looks for, the vectors and the dead rows apart, for
 // the warning Cover logs when it leaves them in place.
@@ -217,15 +255,23 @@ const foreignRowsLeft = `
 	       (select count(*) from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2)`
 
 // coverageKinds is every kind meaning search covers, the one this pass builds (issueKind)
-// and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRows and
-// foreignRowsLeft take.
+// and the window kinds the indexers own (windowCoverageKinds), and the argument foreignRowsLeft
+// takes. foreignRows names them as literals instead (coverageKindsIn).
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
+
+// coverageKindsIn is the test a row meets to be of a covered kind (coverageKinds), each kind a
+// literal, as foreignRows' probes name it: `kind in ('issue', 'document_block', …)`, in
+// coverageKinds' order. It is, word for word, the kind test of the predicates of the indexes those
+// probes read (migrations 20261204071104_embeddings_vector_model on embeddings, and
+// embedding_queue_dead_model on embedding_queue), so the planner proves each index's predicate
+// from it under any plan; foreignRows says why the kinds are no parameter there.
+var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
 // identity other than identity: a vector another model or place made, or a row dead under one.
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
 	var foreign bool
-	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, coverageKinds, identity).Scan(&foreign); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, identity).Scan(&foreign); err != nil {
 		return false, fmt.Errorf("coverage pass: find other identities' rows: %w", err)
 	}
 	return foreign, nil

@@ -256,7 +256,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 		t.Helper()
 		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, key, phase.Merging, claims))
+			must(t, FillIdleClaims(ctx, records, tx, Issue{Key: key, Phase: phase.Merging}, claims))
 		})
 		return claims[0].MergedInMerging
 	}

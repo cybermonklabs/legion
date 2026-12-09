@@ -39,6 +39,33 @@ const NOW = Date.parse("2026-09-10T12:00:00.000Z");
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
+test.each([
+  [0, "just now", "just now"],
+  [59_000, "just now", "just now"],
+  [90 * MINUTE, "1 hour ago", "1h ago"],
+  [47 * 60 * MINUTE, "2 days ago", "2d ago"],
+  [49 * 60 * MINUTE, "2 days ago", "2d ago"],
+  [400 * DAY, "last year", "1y ago"],
+  [-3 * DAY, "in 3 days", "in 3d"],
+])("Timestamp at elapsed %d ms draws %s and %s", (elapsed, long, short) => {
+  const at = new Date(NOW - elapsed).toISOString();
+  const view = render(<Timestamp at={at} now={NOW} />);
+  try {
+    expect(view.container.querySelector("time")?.textContent).toBe(long);
+    view.rerender(<Timestamp at={at} now={NOW} shortUnder="ask-body" />);
+    const time = view.container.querySelector("time");
+    if (long === short) {
+      expect(time?.textContent).toBe(short);
+      expect(time?.querySelector("[data-time-form]")).toBeNull();
+    } else {
+      expect(time?.querySelector('[data-time-form="long"]')?.textContent).toBe(long);
+      expect(time?.querySelector('[data-time-form="short"]')?.textContent).toBe(short);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 /** The ages the forms are read at, each with the value and unit `Intl.RelativeTimeFormat` says
  *  it in: two-digit minutes and hours, one day back (25 hours, which rounds to a day), one week
  *  back and one month back - the three the long form says as a word ("yesterday", "last week",
@@ -74,6 +101,12 @@ test("relativeTimeLabel says 'just now' in both forms under a minute", () => {
   expect(relativeTimeLabel(at, NOW, "long")).toBe("just now");
 });
 
+test("relativeTimeLabel leaves an unreadable timestamp without a label", () => {
+  const at = new Date("not a date");
+  expect(relativeTimeLabel(at, NOW)).toBeUndefined();
+  expect(relativeTimeLabel(at, NOW, "short")).toBeUndefined();
+});
+
 test("Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant", () => {
   const at = new Date(NOW - 45 * MINUTE).toISOString();
   const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
@@ -87,8 +120,8 @@ test("Timestamp with shortUnder draws both forms in one time, each keyed to the 
     expect(time?.getAttribute("title")).toBe(new Date(at).toLocaleString());
     const long = time?.querySelector('[data-time-form="long"]');
     const short = time?.querySelector('[data-time-form="short"]');
-    expect(long?.textContent).toBe(relativeTimeLabel(new Date(at), NOW, "long"));
-    expect(short?.textContent).toBe(relativeTimeLabel(new Date(at), NOW, "short"));
+    expect(long?.textContent).toBe("45 minutes ago");
+    expect(short?.textContent).toBe("45m ago");
     // `hidden` is `display: none`, which takes the form out of the accessibility tree.
     expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
     expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");

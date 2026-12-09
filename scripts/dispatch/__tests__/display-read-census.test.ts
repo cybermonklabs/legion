@@ -22,7 +22,6 @@ import {
 } from "../display-read-census.ts";
 import { holdDeadlines } from "./held-deadlines.ts";
 
-/** One fixture case: the two readings of one text and the class the census puts it in. */
 interface FixtureCase {
   readonly id: string;
   readonly group: Group;
@@ -133,8 +132,6 @@ describe("the comparison the classes rest on", () => {
         },
       ],
     });
-    // The padded cell takes its header cell's alignment, which is `right` here, so a row padded
-    // with a `left` cell would not compare equal.
     expect(canonicalTree(table([cell("left")]))).toBe(
       canonicalTree(table([cell("left"), cell("right")]))
     );

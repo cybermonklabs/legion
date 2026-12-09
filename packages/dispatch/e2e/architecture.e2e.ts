@@ -1,3 +1,5 @@
+/** @stack real a status write must move the server-computed bar; the server's import refusal is the
+ *  assertion */
 import { createHash } from "node:crypto";
 
 import {

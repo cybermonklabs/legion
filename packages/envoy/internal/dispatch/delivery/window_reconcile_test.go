@@ -21,7 +21,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,7 +32,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestCI is a fake of the listener's CI record: every head answers the same.
+// windowTestCI is a fake of the listener's CI record: every head answers the same, state where a
+// test gives one, and otherwise windowGreenRecord, so a head the window reads from the record
+// alone has each check its repository requires passed there.
 type windowTestCI struct {
 	mu      sync.Mutex
 	state   cistore.State
@@ -41,6 +45,9 @@ type windowTestCI struct {
 func (c *windowTestCI) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state.Checks == nil {
+		return windowGreenRecord, c.present, c.err
+	}
 	return c.state, c.present, c.err
 }
 
@@ -50,10 +57,33 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 	c.state, c.present, c.err = state, present, err
 }
 
+// windowGreenRecord is a CI record in which each check the window's repository requires passed:
+// ci-ok, which seedWindowRepository and windowTestGitHub's rules require, run 1, and CodeQL, the
+// code scanning tool those rules require too, run 2, at generation 1.
+var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	"CodeQL": {Name: "CodeQL", CheckRunID: 2, Status: "completed", Conclusion: "success"},
+	"ci-ok":  {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
+
+// recordGreenSettlement records the settlement of acme/widgets#number at head that
+// windowGreenRecord renders (cistore.SummaryOf), so each required check passed there and a later
+// read of that record is the same observation again.
+func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
+	t.Helper()
+	s := cistore.SummaryOf(windowGreenRecord)
+	s.Repo, s.Number, s.SHA = "acme/widgets", strconv.Itoa(number), head
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
+		t.Fatalf("record the settlement %s: %v", raw, err)
+	}
+}
+
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
-// the approval search, which answers pulls, and the direct read, which answers direct by number
+// the open pull request list, which answers pulls, and the direct read, which answers direct by number
 // and null with a NOT_FOUND error for a number it lacks, as GitHub answers a pull request it
-// refuses, or refuses as a whole while directRefused. The queue and direct reads answer the
+// refuses, or refuses as a whole while directRefused. The queue, list and direct reads answer the
 // repository's nameWithOwner as spelling, the setting's spelling where it is empty. A REST read of
 // a pull request, which only the repair of a missing head row makes, answers rest by number and
 // 404 for a number it lacks. It fails the test on a query that asks for a check rollup, and on a
@@ -62,31 +92,45 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 // It answers reviews as GitHub does (windowWritersOnly): a read of reviews with writersOnly:true
 // leaves out every review of an account in readers, which cannot write to the repository. A
 // further page of a pull request's reviews answers nextReviews by number, as the last page.
+// beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
+// lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu            sync.Mutex
-	requests      atomic.Int64
-	rulesETag     string
-	restRetry     bool // answer 502 once per pull request, then serve its payload
-	pulls         []map[string]any
-	direct        map[int]map[string]any
-	rest          map[int]map[string]any
-	readers       map[string]bool
-	nextReviews   map[int][]any
-	spelling      string
-	failSearchOf  string // a repository whose search GitHub refuses as a whole
-	stackRefused  bool   // the search refuses its first node's stack fields
-	directRefused bool   // GitHub refuses every direct read as a whole
-	beforeQueue   func()
-	beforeDirect  func() // called before the fake answers a direct read, outside its lock
-	beforeREST    func() // called before the fake answers a head read, outside its lock
-	queue         []any  // the merge queue's entries; none when nil
-	directReads   int
-	queueReads    int  // reads of the merge queue
-	queueRefused  bool // GitHub refuses every read of the merge queue
+	mu                sync.Mutex
+	requests          atomic.Int64
+	rulesETag         string
+	restRetry         bool             // answer 502 once per pull request, then serve its payload
+	pulls             []map[string]any // The repository's open pull requests, in list order.
+	direct            map[int]map[string]any
+	rest              map[int]map[string]any
+	readers           map[string]bool
+	nextReviews       map[int][]any
+	nextHistory       map[int][]any
+	historyPages      int
+	endlessHistory    bool
+	dismissals        map[int][]any
+	dismissalsRefused bool
+	timelineReads     int // reads of a pull request's dismissal events
+	spelling          string
+	failListOf        string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused      bool   // The list refuses its first node's stack fields.
+	directRefused     bool   // GitHub refuses every direct read as a whole
+	beforeQuery       func()
+	beforeQueue       func()
+	beforeDirect      func() // called before the fake answers a direct read, outside its lock
+	beforeREST        func() // called before the fake answers a head read, outside its lock
+	queue             []any  // the merge queue's entries; none when nil
+	directReads       int
+	queueReads        int  // reads of the merge queue
+	queueRefused      bool // GitHub refuses every read of the merge queue
 	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
 	restRateLimited bool
+	// limitedInstallation, when set, is the installation (installationIDFromToken) whose every
+	// query GitHub answers with its spent GraphQL budget, or, with limitRules, whose every read of
+	// a branch's rules it answers with its spent REST budget.
+	limitedInstallation int64
+	limitRules          bool
 	// restRefused answers every REST read of a pull request with GitHub's 500.
 	restRefused bool
 	// restForbidden answers every REST read of a pull request with GitHub's 403 for a resource the
@@ -97,9 +141,15 @@ type windowTestGitHub struct {
 	// app is the fake App behind the reconcile's client, whose installation lookup a test can
 	// answer 404 (fakeGitHub.answerInstallation).
 	app *fakeGitHub
-	// endlessReviews answers every further page of a pull request's reviews with one more page.
-	endlessReviews bool
+	// reviewsPastBound answers each further page of a pull request's reviews with one more page,
+	// up to the first page past windowReviewPages pages in all, which it answers as the last.
+	reviewsPastBound bool
+	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
+	reviewsRefused bool
 	reviewPages    int
+	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
+	// the fake's lock, and the page then answers nothing until its request ends.
+	holdReviews func()
 }
 
 // restReadCount sums the requests recorded by the fake. The caller holds mu.
@@ -128,9 +178,28 @@ func windowTestPull(number int, base string) map[string]any {
 		}}}
 }
 
+// windowTestStart is where a window reconcile's fake clock stands as a row begins
+// (newWindowTestReconcile, startWindowRun, windowPace): a minute into one of the reconcile's
+// periods, which duty.Exclusive aligns to WindowReconcileInterval from the Unix epoch, so Run's
+// first due, that moment, falls in the period a row's sibling serves at it.
+var windowTestStart = time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
+
+// windowTestSecondDue is Run's second due on the fake clock (startWindowRun): a period after its
+// first, windowTestStart.
+var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
+
 // newWindowTestReconcile is a reconcile of repos (acme/widgets when none is named) against a
-// fake GitHub whose search answers #7, approved at its head, whose head row is seeded as the
-// pull request's events would have written it. It paces nothing.
+// fake GitHub whose list answers #7, approved at its head, whose head row is seeded as the
+// pull request's events would have written it. It paces nothing: its clock is a fake that stands
+// at windowTestStart and that no query moves, so each query takes no time and is followed by a
+// wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
+// GitHub client is built through newAppClient, on a spec that counts each request the fake answers
+// (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
+// give-up (githubapptest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
+// fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
+// beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
+// client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
+// reconcile takes for GitHub's own failure.
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {
@@ -156,18 +225,32 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
-		beforeQueue, beforeDirect := state.beforeQueue, state.beforeDirect
+		beforeQuery, beforeQueue, beforeDirect, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeDirect, state.holdReviews
 		state.mu.Unlock()
+		if beforeQuery != nil {
+			beforeQuery()
+		}
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
 		}
+		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
+			holdReviews()
+			<-req.Context().Done()
+			return
+		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		var errs []any
+		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "RATE_LIMITED", "message": "API rate limit exceeded for installation"}}})
+			return
+		}
 		switch {
 		case strings.Contains(body.Query, "mergeQueue") && state.queueRateLimited:
 			state.queueReads++
@@ -184,34 +267,77 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.endlessReviews:
+		case strings.Contains(body.Query, "timelineItems("):
+			state.timelineReads++
+			if state.dismissalsRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "dismissals refused"}}})
+				return
+			}
+			number, _ := body.Variables["number"].(float64)
+			nodes := []any{}
+			for _, item := range state.dismissals[int(number)] {
+				event := maps.Clone(item.(map[string]any))
+				if !strings.Contains(body.Query, "previousReviewState") {
+					delete(event, "previousReviewState")
+				}
+				if !strings.Contains(body.Query, "review{databaseId}") {
+					delete(event, "review")
+				}
+				nodes = append(nodes, event)
+			}
+			data["repository"] = map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && strings.Contains(body.Query, "reviews(first:"):
+			state.historyPages++
+			number, _ := body.Variables["number"].(float64)
+			nodes, explicit := state.nextHistory[int(number)]
+			if !explicit {
+				nodes = state.nextReviews[int(number)]
+			}
+			page := map[string]any{"hasNextPage": state.endlessHistory, "endCursor": fmt.Sprintf("history-%d", state.historyPages)}
+			cursor, _ := body.Variables["cursor"].(string)
+			pull := map[string]any{"reviews": map[string]any{"pageInfo": page, "nodes": nodes}}
+			if strings.HasPrefix(cursor, "review-") {
+				pull = state.direct[int(number)]
+			}
+			pull = windowWritersPull(body.Query, pull, state.readers, cursor)
+			data["repository"] = map[string]any{"pullRequest": pull}
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
+			state.reviewPages++
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
+			return
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsPastBound:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": true, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
+				"pageInfo": map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
-		case strings.Contains(body.Query, "search("):
+		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			if !strings.Contains(body.Query, "stack{") {
-				t.Error("the search does not ask for the pull request's stack")
+				t.Error("the list does not ask for the pull request's stack")
 			}
-			if strings.Contains(fmt.Sprint(body.Variables["query"]), "repo:"+state.failSearchOf+" ") {
+			if fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]) == state.failListOf {
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
 				return
 			}
-			nodes := make([]any, len(state.pulls))
-			for i, pull := range state.pulls {
-				nodes[i] = windowWritersPull(body.Query, pull, state.readers)
+			cursor, _ := body.Variables["cursor"].(string)
+			start, _ := strconv.Atoi(cursor)
+			end := min(start+100, len(state.pulls))
+			nodes := make([]any, end-start)
+			for i, pull := range state.pulls[start:end] {
+				nodes[i] = windowWritersPull(body.Query, pull, state.readers, "")
 			}
 			if state.stackRefused && len(nodes) > 0 {
 				refused := maps.Clone(nodes[0].(map[string]any))
 				refused["stack"] = nil
 				nodes[0] = refused
-				errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": []any{"search", "nodes", 0, "stack"}})
+				errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": []any{"repository", "pullRequests", "nodes", 0, "stack"}})
 			}
-			data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 		case state.directRefused:
 			state.directReads++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
@@ -222,7 +348,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
 				if pull, found := state.direct[n]; found {
-					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
+					repository[alias] = windowWritersPull(body.Query, pull, state.readers, "")
 					continue
 				}
 				repository[alias] = nil
@@ -239,7 +365,15 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
+		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		state.mu.Unlock()
+		if limited {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "API rate limit exceeded for installation"})
+			return
+		}
 		if etag != "" {
 			w.Header().Set("ETag", etag)
 			if req.Header.Get("If-None-Match") == etag {
@@ -300,10 +434,33 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	client := newAppClient(t, githubtest.Spec{
 		Handle: fake.mux.ServeHTTP,
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool)))
+	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
-	r.wait = func(context.Context, time.Duration) error { return nil }
+	r.clock = clocktest.New(windowTestStart)
 	return r, state
+}
+
+// callPastPageRetries runs call, a Pass or a Refresh of r, on a goroutine of its own, and moves
+// r's fake clock (newWindowTestReconcile) past each wait a page read of the call makes before it
+// asks GitHub again (waitBeforeRetry), in order: spans are those waits, each githubPageRetryWait
+// times the try it follows. It moves the fake past a wait only once the read has armed it, and
+// returns what call returned; with no spans it only waits for call. A read that arms no such wait,
+// or a call that never returns, fails the row at the shared wait's give-up, naming what it waited
+// for.
+func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, spans ...time.Duration) error {
+	t.Helper()
+	waits, ok := r.clock.(*clocktest.Fake)
+	if !ok {
+		t.Fatalf("the reconcile's clock is %T, want the fake newWindowTestReconcile gives it", r.clock)
+	}
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	for i, span := range spans {
+		at := waits.Now().Add(span)
+		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again (waitBeforeRetry)", i+1, len(spans), span), at)
+		waits.Set(at)
+	}
+	return testwait.Receive(t, "the call past its page reads' waits", done)
 }
 
 // seedWindowHead writes an open pull request's head row, head-<n> on branch-<n>, as its events
@@ -350,7 +507,7 @@ func factsRow(t *testing.T, r *WindowReconcile, n int) string {
 	return row
 }
 
-// An approval whose review event never arrived is found by the next pass: the search answers #7
+// An approval whose review event never arrived is found by the next pass: the list answers #7
 // approved at its head, the pass records the review, and the write notifies the window's channel.
 // The pass also records the repository's required checks, the code-scanning tool among them.
 func TestWindowReconcileRecordsALostApproval(t *testing.T) {
@@ -420,8 +577,8 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 			}
 			p := windowFactsOf(t, r, 7)
 			ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA,
-				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7"}},
-				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"})
+				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7", Proof: mergewindow.Readiness{Ready: true}}},
+				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 			if ready.Ready || (mode == "present") != (ready.Unread == "") {
 				t.Fatalf("Ready(#7) = %+v; want not ready, with something unread unless the record was read", ready)
 			}
@@ -449,7 +606,7 @@ func windowAliasNumbers(variables map[string]any) []int {
 	}
 }
 
-// A stacked pull request whose events never said so: #9's base is #8's branch, and the search
+// A stacked pull request whose events never said so: #9's base is #8's branch, and the list
 // answers #9's stack, 3 of trunk main, in the GraphQL fields themselves. The pass records it at
 // #9's head and base, and ReadWindow answers #9 and, through its chain, #8. No pass reads a pull
 // request over REST, though the head rows of #7, #8 and #9 are unread: no link asked for their
@@ -514,14 +671,14 @@ func TestAFailedReconcileMarksNothingUnread(t *testing.T) {
 	}
 	widgets, other := readAt("acme/widgets"), readAt("acme/other")
 	fake.mu.Lock()
-	fake.failSearchOf = "acme/widgets"
+	fake.failListOf = "acme/widgets"
 	fake.mu.Unlock()
 	err := r.Pass(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "acme/widgets") || strings.Contains(err.Error(), "acme/other") {
-		t.Fatalf("the pass whose search of acme/widgets failed = %v, want an error naming acme/widgets alone", err)
+		t.Fatalf("the pass whose list of acme/widgets failed = %v, want an error naming acme/widgets alone", err)
 	}
 	if got, want := factsRow(t, r, 7), "head=head-7 queued=false failed=[] checks=head-7 unread=[]"; got != want {
-		t.Fatalf("#7's facts after a failed search = %s, want %s as the first pass left them", got, want)
+		t.Fatalf("#7's facts after a failed list = %s, want %s as the first pass left them", got, want)
 	}
 	if got := readAt("acme/widgets"); !got.Equal(widgets) {
 		t.Fatalf("acme/widgets' read_at = %v after a failed read, want %v", got, widgets)
@@ -529,6 +686,151 @@ func TestAFailedReconcileMarksNothingUnread(t *testing.T) {
 	if got := readAt("acme/other"); !got.After(other) {
 		t.Fatalf("acme/other's read_at = %v, want it after %v: the failure of acme/widgets stopped its read", got, other)
 	}
+}
+
+// onInstallationTwo puts acme/other on installation 2 of the fake App, apart from acme/widgets'
+// installation 1, with #7 open there as on acme/widgets and a read of its issue link that found
+// none, so its rank is read.
+func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+	t.Helper()
+	checked := time.Now()
+	if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/other", Number: 7, HeadSHA: "head-7", HeadRef: "branch-7",
+		BaseRef: "main", State: "open", CheckedAt: &checked, AttributionComplete: true}); err != nil {
+		t.Fatalf("seed acme/other#7's head row: %v", err)
+	}
+	fake.app.handle("GET /repos/acme/other/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.app.permissions})
+	})
+}
+
+// requireOnlyLimit fails the test unless the shared ledger holds a limit in force under scope and
+// none under the other scopes of the App and its two installations.
+func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
+	t.Helper()
+	limits := ratelimit.New(r.pool)
+	for _, held := range []string{githubapp.AppScope, githubapp.GraphQLScope, githubapp.InstallationScope(1), githubapp.InstallationScope(2), "graphql:installation:1", "graphql:installation:2"} {
+		_, found, err := limits.InForce(t.Context(), held)
+		if err != nil {
+			t.Fatalf("read the limit under %s: %v", held, err)
+		}
+		if found != (held == scope) {
+			t.Errorf("a limit in force under %s: %v; want one under %s alone", held, found, scope)
+		}
+	}
+}
+
+// A rate limit met while a complete pass reads one repository ends that repository's read alone.
+// GitHub budgets each installation of the App apart, GraphQL points as well as REST calls, so
+// acme/other, on installation 2, is read whole while acme/widgets' installation 1 is limited: its
+// queue, rules, approvals and pull requests, and its last complete read, from which the evaluator
+// judges it as read. acme/widgets keeps no complete read, and the pass's error names it alone, as
+// a rate limit. The limit is held under installation 1's scope alone, for a GraphQL limit
+// installation 1's GraphQL scope. Negative control: a pass that breaks off at the rate limit reads
+// nothing of acme/other, and the row fails.
+func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// rules is whether installation 1's rules read meets the limit, a REST one, rather than
+		// its first query, the queue read, a GraphQL one.
+		rules bool
+		scope string
+	}{
+		{"a GraphQL limit at the queue read", false, "graphql:installation:1"},
+		{"a REST limit at the rules read", true, githubapp.InstallationScope(1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+			onInstallationTwo(t, r, fake)
+			fake.mu.Lock()
+			fake.limitedInstallation, fake.limitRules = 1, row.rules
+			fake.mu.Unlock()
+
+			err := r.Pass(t.Context())
+			if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "merge window acme/widgets: ") || strings.Contains(err.Error(), "acme/other") {
+				t.Fatalf("the pass = %v, want a rate limit naming acme/widgets alone", err)
+			}
+			var read []string
+			if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(repo order by repo), '{}') from merge_window_repositories`).Scan(&read); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(read, []string{"acme/other"}) {
+				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
+			}
+			other, err := ReadWindow(t.Context(), r.pool, "acme/other")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" || !slices.Equal(other.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
+				t.Fatalf("acme/other's queue and rules read = %+v, want main at base requiring CodeQL and ci-ok", other.Repository)
+			}
+			if len(other.PullRequests) != 1 || len(other.PullRequests[0].Reviews) != 1 || other.PullRequests[0].Reviews[0].Reviewer != "alice" || other.PullRequests[0].Facts == nil {
+				t.Fatalf("acme/other's pull requests = %+v, want #7 with its facts and alice's approval, which ReadWindow answers once a writers-only read returned it", other.PullRequests)
+			}
+			snapshot := func(repo string) mergewindow.Snapshot {
+				t.Helper()
+				s, err := r.attributor.LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+				if err != nil {
+					t.Fatalf("load %s's snapshot: %v", repo, err)
+				}
+				return s
+			}
+			if s := snapshot("acme/widgets"); s.Unread != "GitHub not read yet" {
+				t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
+			}
+			s := snapshot("acme/other")
+			if verdicts := mergewindow.Evaluate(s, nil).Heads; s.Unread != "" || len(verdicts) != 1 || verdicts[0].Head != "head-7" || verdicts[0].PullRequests[0].Kind != mergewindow.Free {
+				t.Fatalf("acme/other's snapshot reads GitHub as %q, its verdicts %+v; want it read and #7 judged free from that read", s.Unread, verdicts)
+			}
+			requireOnlyLimit(t, r, row.scope)
+		})
+	}
+}
+
+// A rate limit met while a refresh reads one repository ends that repository's part of the
+// refresh alone: acme/other, on installation 2, has the approval its review event recorded read
+// writers-only, so it counts, while acme/widgets' approval, whose read installation 1's GraphQL
+// limit stopped, reads as unknown. The refresh's error names acme/widgets alone. Negative control:
+// a refresh that breaks off at the rate limit leaves acme/other's approval unread, and the test
+// fails.
+func TestWindowReconcileRefreshReadsAnotherInstallationPastARateLimit(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repos...)
+	onInstallationTwo(t, r, fake)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	for _, repo := range repos {
+		payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":%q,"number":"7","head_sha":"head-7","author":"bob","review_id":"77","state":"approved","commit_id":"head-7","submitted_at":"2026-01-01T00:07:00Z"}`, repo)
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, repos, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.direct[7]["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
+		map[string]any{"databaseId": 77, "state": "APPROVED", "submittedAt": "2026-01-01T00:07:00Z", "author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
+	}
+	fake.limitedInstallation = 1
+	fake.mu.Unlock()
+
+	err := r.Refresh(t.Context())
+	if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "acme/widgets") || strings.Contains(err.Error(), "acme/other") {
+		t.Fatalf("the refresh = %v, want a rate limit naming acme/widgets alone", err)
+	}
+	var counted bool
+	if err := r.pool.QueryRow(t.Context(), `select write_access from pull_request_reviews where repo = 'acme/other' and number = 7 and reviewer = 'bob'`).Scan(&counted); err != nil || !counted {
+		t.Fatalf("bob's approval of acme/other#7: write access %t (%v), want it read writers-only past installation 1's limit", counted, err)
+	}
+	if windowReviewsUnread(t, r, "acme/other", 7) {
+		t.Fatal("acme/other#7's reviews are unread after the refresh read them")
+	}
+	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+		t.Fatal("acme/widgets#7's approval, whose read the limit stopped, is not unread")
+	}
+	requireOnlyLimit(t, r, "graphql:installation:1")
 }
 
 // A direct read GitHub answers null for one pull request marks that pull request's state and
@@ -592,7 +894,7 @@ func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 // Each writer of pull_request_reviews keys a reviewer by one spelling, GraphQL's: GitHub's webhooks
 // and REST name an App's account `name[bot]`, and GraphQL's Bot.login names it `name`. A row for
 // each writer, each with a bot and a person: the intake's review envelope, and the reconcile's
-// search. The rows are read from the table, since an approval the intake recorded counts for
+// list. The rows are read from the table, since an approval the intake recorded counts for
 // nothing until a writers-only read answers it, and ReadWindow answers none such.
 func TestBothWritersKeyAReviewerByOneSpelling(t *testing.T) {
 	t.Parallel()
@@ -737,7 +1039,13 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	}
 	for i, want := range want {
 		before := fake.requests.Load()
-		if err := r.Pass(t.Context()); err != nil {
+		// The first pass reads #11's head over REST, which GitHub answers 502 once (restRetry), so
+		// the read asks again githubPageRetryWait later on the reconcile's clock (waitBeforeRetry).
+		var retries []time.Duration
+		if i == 0 {
+			retries = []time.Duration{githubPageRetryWait}
+		}
+		if err := callPastPageRetries(t, r, func() error { return r.Pass(t.Context()) }, retries...); err != nil {
 			t.Fatalf("pass %d: %v", i+1, err)
 		}
 		lines := strings.Split(strings.TrimSpace(logs.Lines(message)), "\n")
@@ -745,10 +1053,14 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			t.Fatalf("pass %d: got %d log entries, want %d: %s", i+1, len(lines), i+1, lines)
 		}
 		var logged struct {
-			Requests []githubapp.RequestCount `json:"requests"`
+			Requests  []githubapp.RequestCount `json:"requests"`
+			OpenPages int                      `json:"open_pages"`
 		}
 		if err := json.Unmarshal([]byte(lines[i]), &logged); err != nil {
 			t.Fatal(err)
+		}
+		if logged.OpenPages != 1 {
+			t.Errorf("pass %d logged %d open pull request pages, want 1", i+1, logged.OpenPages)
 		}
 		var total int64
 		for _, entry := range logged.Requests {
@@ -804,13 +1116,13 @@ func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 	}{
 		{"a readable record that leaves out the red check", red,
 			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"lint": {Name: "lint", CheckRunID: 950, Status: "completed", Conclusion: "success"}}},
-			"checks=head-7 failed=[ci-ok] unread=false"},
+			"checks=head-7 failed=[ci-ok] passed=[lint] running=[] unread=false"},
 		{"a record of the same run at an older generation", windowSettlement("head-7", 5, []windowSettledRun{{"ci-ok", 900, "failure"}}),
 			cistore.State{Generation: 4, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 900, Status: "in_progress"}}},
-			"checks=head-7 failed=[ci-ok] unread=false"},
+			"checks=head-7 failed=[ci-ok] passed=[] running=[] unread=false"},
 		{"a later green run of the red check", red,
 			cistore.State{Generation: 6, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 901, Status: "completed", Conclusion: "success"}}},
-			"checks=head-7 failed=[] unread=false"},
+			"checks=head-7 failed=[] passed=[ci-ok] running=[] unread=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -862,9 +1174,76 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	}
 }
 
+// Every row keeps group-7, the built entry's live group older than an hour, and young, recorded
+// within the hour, open.
+//
+// Five negative controls must fail: blocking pruning for every headless entry fails both
+// positive rows. Exempting only QUEUED fails the UNMERGEABLE positive row. Exempting every state
+// except AWAITING_CHECKS, MERGEABLE and LOCKED, while retaining the pull-request gate, fails the
+// unknown-state row. Exempting UNMERGEABLE with an unread pull request fails the unread-UNMERGEABLE
+// row. Removing the SQL head exclusion destroys group-7 and fails the positive rows.
+func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
+	t.Parallel()
+	checksRequested := func(head string) string {
+		return fmt.Sprintf(`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":%q,"head_ref":"queue","base_sha":"base"}`, head)
+	}
+	entry := func(group any, number int, head, state string, position int) map[string]any {
+		pull := any(nil)
+		if number != 0 {
+			pull = map[string]any{"number": number, "headRefOid": head}
+		}
+		return map[string]any{"headCommit": group, "pullRequest": pull, "state": state, "position": position}
+	}
+	for _, row := range []struct {
+		name   string
+		second any // the queue's second entry, behind #7's built one
+		want   []string
+	}{
+		{"a QUEUED entry whose pull request the read names", entry(nil, 8, "head-8", "QUEUED", 2), []string{"group-7", "young"}},
+		{"an UNMERGEABLE entry whose pull request the read names", entry(nil, 8, "head-8", "UNMERGEABLE", 2), []string{"group-7", "young"}},
+		{"an AWAITING_CHECKS entry with no head commit", entry(nil, 8, "head-8", "AWAITING_CHECKS", 2), []string{"group-7", "stale", "young"}},
+		{"an unknown-state entry with no head commit", entry(nil, 8, "head-8", "A_STATE_GITHUB_ADDS_LATER", 2), []string{"group-7", "stale", "young"}},
+		{"a QUEUED entry the read could not read", entry(nil, 0, "", "QUEUED", 2), []string{"group-7", "stale", "young"}},
+		{"an UNMERGEABLE entry the read could not read", entry(nil, 0, "", "UNMERGEABLE", 2), []string{"group-7", "stale", "young"}},
+		{"a null entry", nil, []string{"group-7", "stale", "young"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+			for _, head := range []string{"stale", "group-7", "young"} {
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, checksRequested(head)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.pool.Exec(t.Context(), `
+				update merge_window_merge_groups set received_at = now() - interval '2 hours' where head_sha <> 'young'`); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+			fake.queue = []any{entry(map[string]any{"oid": "group-7"}, 7, "head-7", "AWAITING_CHECKS", 1), row.second}
+			fake.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			if err != nil {
+				t.Fatalf("ReadWindow: %v", err)
+			}
+			if !slices.Equal(read.MergeGroups, row.want) {
+				t.Fatalf("the open merge groups after the queue read = %v, want %v", read.MergeGroups, row.want)
+			}
+		})
+	}
+}
+
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
-// end: its reviews are marked unread after that many pages, and the pass reads the rest of the
-// repository. #7's review event came before the pass, so #7 has the facts row the pass marks.
+// end: its reviews are marked unread after that many pages, the review row #7's event wrote stays,
+// and the pass reads the rest of the repository. The fake answers the first page past the bound as
+// #7's last (reviewsPastBound), so a read that went past the bound ends there and writes #7's
+// reviews as read, which fails the row at once. The pass runs on the shared wait's context: its
+// queries move no time on the reconcile's fake clock, so its own deadline ends no read.
 func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -874,15 +1253,22 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	pull := windowTestPull(7, "main")
 	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
 	fake.mu.Lock()
-	fake.pulls, fake.endlessReviews = []map[string]any{pull}, true
+	fake.pulls, fake.reviewsPastBound = []map[string]any{pull}, true
 	fake.mu.Unlock()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("Pass over a pull request with endless review pages: %v", err)
+	if err := r.Pass(testwait.Context(t)); err != nil {
+		t.Fatalf("Pass over a pull request with review pages past the bound: %v", err)
 	}
-	if got := factsRow(t, r, 7); !strings.Contains(got, " reviews ") {
-		t.Fatalf("#7's facts after endless review pages = %s, want its reviews unread", got)
+	// Bob's approval came by an event and no writers-only read has returned it, so ReadWindow answers
+	// #7's reviews unread even without the pass's mark; the facts row holds that mark.
+	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+		t.Fatalf("#7's facts row after review pages past the bound = %q, want its reviews unread", factsRow(t, r, 7))
+	}
+	if p := windowFactsOf(t, r, 7); p.Facts == nil || !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 after review pages past the bound = %+v, want its reviews unread", p.Facts)
+	}
+	var kept int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where number = 7 and reviewer = 'bob'`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("bob's review row of #7 after review pages past the bound: %d rows (%v), want it kept", kept, err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -891,8 +1277,100 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	}
 }
 
-// windowCapture is one of testdata/window_*.json, an answer of GitHub's that TestWindowReconcileLive
-// captured from cybermonklabs/legion: the request's variables, and GitHub's response.
+// A further page of a pull request's reviews that GitHub refuses fails the pass, and the pull
+// request is still recorded with its reviews unread. #7, which no event has reached, gets its head
+// row from the read of the pull request (headRow) and its facts from the list, so it is a subject
+// of the window, judged unknown, rather than absent from it.
+func TestARefusedReviewPageRecordsANewSubjectWithItsReviewsUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if _, err := r.pool.Exec(t.Context(), `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	pull := windowTestPull(7, "main")
+	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
+	fake.mu.Lock()
+	fake.pulls, fake.reviewsRefused = []map[string]any{pull}, true
+	fake.rest[7] = map[string]any{"number": 7, "title": "seven", "html_url": "https://github.com/acme/widgets/pull/7", "state": "open", "updated_at": "2026-03-01T00:00:00Z",
+		"head": map[string]any{"ref": "branch-7", "sha": "head-7", "repo": map[string]any{"full_name": "acme/widgets"}}, "base": map[string]any{"ref": "main"}}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose review page GitHub refused answered no error")
+	}
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+	if i < 0 || read.PullRequests[i].Head.HeadSHA != "head-7" || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 after a refused review page = %+v, facts %q; want it at head-7 with its reviews unread", read.PullRequests, factsRow(t, r, 7))
+	}
+}
+
+// A read of a listed pull request's reviews that stops before their end keeps every subject the
+// list named. A further page of #7's reviews that the pass's deadline cuts short, a deadline the
+// test passes while GitHub holds the page, still records #7 with its reviews unread, since that
+// write has a bound of its own. A further page of #7's reviews that GitHub refuses records #7 with
+// its reviews unread, and the list goes on to #8 after it, approved at its head with its reviews
+// complete, whose approval is written; the pass still fails. Negative controls: a write of #7 on
+// the read's own context leaves #7 absent after the deadline, and a list that returns at #7's
+// failure leaves #8 unread and absent.
+func TestAnIncompleteReviewReadKeepsEveryListedSubject(t *testing.T) {
+	t.Parallel()
+	t.Run("deadline", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		pull := windowTestPull(7, "main")
+		pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
+		passClock := clocktest.New(time.Now())
+		ctx, cancel := passClock.WithTimeout(t.Context(), windowPassTimeout)
+		defer cancel()
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{pull}
+		fake.holdReviews = func() { passClock.Advance(windowPassTimeout) }
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the pass whose deadline passed during a page of #7's reviews answered %v, want its deadline", err)
+		}
+		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+		if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#7 after a page of its reviews met the pass's deadline = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
+		}
+	})
+	t.Run("a later subject", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+		pull := windowTestPull(7, "main")
+		pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
+		fake.mu.Lock()
+		fake.pulls, fake.reviewsRefused = []map[string]any{pull, windowTestPull(8, "main")}, true
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err == nil {
+			t.Fatal("the pass whose page of #7's reviews GitHub refused answered no error")
+		}
+		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seven := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+		if seven < 0 || read.PullRequests[seven].Facts == nil || !slices.Contains(read.PullRequests[seven].Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#7 after GitHub refused a page of its reviews = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
+		}
+		eight := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 8 })
+		if eight < 0 || read.PullRequests[eight].Facts == nil || slices.Contains(read.PullRequests[eight].Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#8, listed after #7, after a page of #7's reviews failed = %+v, facts %q; want its approval written and its reviews read", read.PullRequests, factsRow(t, r, 8))
+		}
+	})
+}
+
+// windowCapture is one of testdata/window_*.json, an answer of GitHub's captured from
+// cybermonklabs/legion, by TestWindowReconcileLive or, for the queue (window_queue.json), by hand
+// through `gh api graphql --input -`: the request's variables, and GitHub's response.
 func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "window_"+kind+".json"))
@@ -911,45 +1389,44 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 	return capture.Request.Variables, capture.Response
 }
 
-// The reconcile reads GitHub's own answers as TestWindowReconcileLive captured them from
-// cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its approval
-// search, served as the last, a direct read of a merged pull request, and its branch rules. Each
-// searched pull request is recorded at its head with each of its opinionated reviews, each queue
-// entry is queued and its head a merge group, the rules give ci-ok, pr-title and the CodeQL tool,
+// The reconcile reads GitHub's own answers as they were captured from cybermonklabs/legion
+// (testdata/window_*.json), the queue by hand through `gh api graphql --input -` and the rest by
+// TestWindowReconcileLive: its merge queue, the first page of its open pull request list served
+// as the last page, a direct read of a merged pull request, and its branch rules. Each listed pull
+// request with an approval at any commit is recorded at its head with each of its opinionated
+// reviews; one with none gets no facts row unless queued. Each queue entry is queued, its head
+// commit, where GitHub builds it a merge group, a merge group, and the queue is recorded whole,
+// each entry with its place and its state; the rules give ci-ok, pr-title and the CodeQL tool,
 // and the merged pull request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	_, queue := windowCapture(t, "queue")
-	_, searched := windowCapture(t, "search")
+	_, open := windowCapture(t, "open")
 	directVariables, direct := windowCapture(t, "direct")
 	_, rules := windowCapture(t, "rules")
-	var page struct {
-		Data struct {
-			Search struct {
-				PageInfo map[string]any `json:"pageInfo"`
-				Nodes    []struct {
-					Number  int    `json:"number"`
-					Head    string `json:"headRefOid"`
-					Reviews struct {
-						PageInfo windowPage `json:"pageInfo"`
-						Nodes    []struct {
-							State string `json:"state"`
-						} `json:"nodes"`
-					} `json:"latestOpinionatedReviews"`
-				} `json:"nodes"`
-			} `json:"search"`
-			RateLimit any `json:"rateLimit"`
-		} `json:"data"`
+	var listed struct {
+		Data windowOpenRead `json:"data"`
 	}
-	if err := json.Unmarshal(searched, &page); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(open, &listed); err != nil || listed.Data.Repository == nil || listed.Data.Repository.PullRequests == nil {
+		t.Fatalf("decode the captured open pull request list: %v", err)
 	}
+	pulls := listed.Data.Repository.PullRequests.Nodes
+	// The capture is the list's first page, which GitHub said has more. The page served is the
+	// capture with only hasNextPage false, so the reconcile reads it as the last page.
 	var lastPage map[string]any
-	if err := json.Unmarshal(searched, &lastPage); err != nil {
+	if err := json.Unmarshal(open, &lastPage); err != nil {
 		t.Fatal(err)
 	}
-	lastPage["data"].(map[string]any)["search"].(map[string]any)["pageInfo"].(map[string]any)["hasNextPage"] = false
+	object := lastPage
+	for _, key := range []string{"data", "repository", "pullRequests", "pageInfo"} {
+		next, ok := object[key].(map[string]any)
+		if !ok {
+			t.Fatalf("the captured open pull request list has no %s object", key)
+		}
+		object = next
+	}
+	object["hasNextPage"] = false
 	var queued struct {
 		Data struct {
 			Repository struct {
@@ -959,7 +1436,9 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 							Head struct {
 								OID string `json:"oid"`
 							} `json:"headCommit"`
-							Pull struct {
+							Position int    `json:"position"`
+							State    string `json:"state"`
+							Pull     struct {
 								Number int `json:"number"`
 							} `json:"pullRequest"`
 						} `json:"nodes"`
@@ -971,6 +1450,10 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := json.Unmarshal(queue, &queued); err != nil {
 		t.Fatal(err)
 	}
+	queuedNumbers := map[int]bool{}
+	for _, entry := range queued.Data.Repository.Queue.Entries.Nodes {
+		queuedNumbers[entry.Pull.Number] = true
+	}
 	merged := int(directVariables["n0"].(float64))
 	var directAnswer struct {
 		Data struct {
@@ -980,8 +1463,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := json.Unmarshal(direct, &directAnswer); err != nil || directAnswer.Data.Repository["p0"] == nil {
 		t.Fatalf("decode the captured direct read: %v", err)
 	}
-	if len(page.Data.Search.Nodes) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
-		t.Fatalf("the captures hold %d searched and %d queued pull requests, want some of each", len(page.Data.Search.Nodes), len(queued.Data.Repository.Queue.Entries.Nodes))
+	if len(pulls) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
+		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(pulls), len(queued.Data.Repository.Queue.Entries.Nodes))
 	}
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
@@ -995,11 +1478,22 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
 			_, _ = w.Write(queue)
-		case strings.Contains(body.Query, "search("):
-			mustEncode(t, w, lastPage)
+		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			// The captures predate historical review selection. Treat their single
+			// opinions as this fixture's full history and project the requested authority.
+			data := maps.Clone(lastPage["data"].(map[string]any))
+			repository := maps.Clone(data["repository"].(map[string]any))
+			list := maps.Clone(repository["pullRequests"].(map[string]any))
+			source := list["nodes"].([]any)
+			nodes := make([]any, len(source))
+			for i, node := range source {
+				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil, "")
+			}
+			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
+			mustEncode(t, w, map[string]any{"data": data})
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			// The captured merged pull request where the batch asks for it; a queued pull request
-			// beyond the captured search page, which no capture answers, null as a refusal.
+			// beyond the captured list page, which no capture answers, null as a refusal.
 			repository := map[string]any{}
 			var errs []any
 			for i, n := range windowAliasNumbers(body.Variables) {
@@ -1036,23 +1530,37 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"cybermonklabs/legion"}, nil)
-	r.wait = func(context.Context, time.Duration) error { return nil }
+	// It paces nothing, as newWindowTestReconcile's reconcile does: no query moves its clock.
+	r.clock = clocktest.New(windowTestStart)
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over the captured answers: %v", err)
 	}
-	for _, pull := range page.Data.Search.Nodes {
+	for _, pull := range pulls {
 		if pull.Reviews.PageInfo.HasNextPage {
 			t.Fatalf("the captured #%d has a second page of reviews, which this test does not serve", pull.Number)
 		}
-		var head string
+		opinions := 0
+		for _, review := range pull.Reviews.Nodes {
+			if review.opinion() {
+				opinions++
+			}
+		}
+		var head *string
 		var reviews int
 		if err := pool.QueryRow(ctx, `
-			select f.head_sha, (select count(*) from pull_request_reviews r where r.repo = f.repo and r.number = f.number)
-			from pull_request_window_facts f where f.repo = 'cybermonklabs/legion' and f.number = $1`, pull.Number).Scan(&head, &reviews); err != nil {
-			t.Fatalf("the facts of the searched #%d: %v", pull.Number, err)
+			select (select head_sha from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1),
+				(select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1)`,
+			pull.Number).Scan(&head, &reviews); err != nil {
+			t.Fatalf("the facts of the listed #%d: %v", pull.Number, err)
 		}
-		if head != pull.Head || reviews != len(pull.Reviews.Nodes) {
-			t.Fatalf("the searched #%d is recorded at %s with %d reviews, want %s with %d", pull.Number, head, reviews, pull.Head, len(pull.Reviews.Nodes))
+		if !pull.approved() {
+			if (head != nil && !queuedNumbers[pull.Number]) || reviews != 0 {
+				t.Fatalf("the unapproved listed #%d: head %v, %d reviews, queued %t; want no facts unless queued and no reviews", pull.Number, head, reviews, queuedNumbers[pull.Number])
+			}
+			continue
+		}
+		if head == nil || *head != pull.Head || reviews != opinions {
+			t.Fatalf("the approved listed #%d is recorded at %v with %d reviews, want %s with %d", pull.Number, head, reviews, pull.Head, opinions)
 		}
 	}
 	for _, entry := range queued.Data.Repository.Queue.Entries.Nodes {
@@ -1060,13 +1568,21 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		if err := pool.QueryRow(ctx, `
 			select coalesce((select queued from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1), false),
 				exists (select 1 from merge_window_merge_groups where repo = 'cybermonklabs/legion' and head_sha = $2)`,
-			entry.Pull.Number, entry.Head.OID).Scan(&isQueued, &isGroup); err != nil || !isQueued || !isGroup {
-			t.Fatalf("the queue entry #%d at %s: queued %t, a merge group %t (%v); want both", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
+			entry.Pull.Number, entry.Head.OID).Scan(&isQueued, &isGroup); err != nil || !isQueued || isGroup != (entry.Head.OID != "") {
+			t.Fatalf("the queue entry #%d at %q: queued %t, a merge group %t (%v); want queued, and a merge group where it has a head commit", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
 		}
 	}
-	read, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
-	if err != nil || read.Repository == nil || !slices.Equal(read.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("the repository = %+v, %v; want the required CodeQL, ci-ok and pr-title", read.Repository, err)
+	recorded, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
+	if err != nil || len(recorded.Queue) != len(queued.Data.Repository.Queue.Entries.Nodes) {
+		t.Fatalf("the recorded queue = %+v, %v; want the %d captured entries", recorded.Queue, err, len(queued.Data.Repository.Queue.Entries.Nodes))
+	}
+	for k, entry := range queued.Data.Repository.Queue.Entries.Nodes {
+		if got := recorded.Queue[k]; got.Number != entry.Pull.Number || got.Position != entry.Position || got.State != entry.State || got.Group != entry.Head.OID {
+			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
+		}
+	}
+	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
+		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&left); err != nil || left != 0 {

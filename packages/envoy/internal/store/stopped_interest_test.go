@@ -48,25 +48,31 @@ func requireNoInterest(t *testing.T, kv natsgo.KeyValue, id string) {
 	}
 }
 
-// A stopped row keeps the session's own subscriptions, not its agent subjects, role lane,
-// controller notice lane, or a topic the stream does not capture. A row with no subscription
-// to keep is deleted, and a stopped row is not stopped again on the next pass.
+// A stopped row keeps the session's own subscriptions, one no stream subject captures yet among
+// them, and not its agent subjects, role lane or controller notice lane. A row with no
+// subscription to keep is deleted, and a stopped row is not stopped again on the next pass.
 func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 	t.Parallel()
 	clock := &manualClock{at: time.Now()}
 	reg, kv := clockedRegistry(t, clock)
-	const issue = "notifications.dispatch.issue.ACME.ACME-7.>"
-	live := upsertOrFail(t, reg, "ses_follower", "notifications.agent.ses_follower", "notifications.agent.ACME.ses_follower", stoppedTestTopic, issue)
+	const (
+		issue      = "notifications.dispatch.issue.ACME.ACME-7.>"
+		uncaptured = "notifications.uncaptured"
+	)
+	if bus.StreamCaptures(uncaptured) {
+		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream subject captures", uncaptured)
+	}
+	live := upsertOrFail(t, reg, "ses_follower", "notifications.agent.ses_follower", "notifications.agent.ACME.ses_follower", stoppedTestTopic, issue, uncaptured)
 	if _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
 		t.Fatalf("claim a role: %v", err)
 	}
 	putInterest(t, kv, Interest{SessionID: "ses_inbox_only", MachineID: "m1", UpdatedAt: live.UpdatedAt, Topics: []string{
-		"notifications.agent.ses_inbox_only", "notifications.role.acme-worker-2", "notifications.legion.ACME.controller", "notifications.uncaptured",
+		"notifications.agent.ses_inbox_only", "notifications.role.acme-worker-2", "notifications.legion.ACME.controller",
 	}})
 	testwait.Eventually(t, "the copy to hold the inbox-only row", func() bool { _, ok := reg.Cached("ses_inbox_only"); return ok })
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
 	reapGone(t, reg, InterestSweep{Stopped: 1, Reaped: 1})
-	requireStoppedInterest(t, reg, "ses_follower", live.UpdatedAt, live.Dir, issue, stoppedTestTopic)
+	requireStoppedInterest(t, reg, "ses_follower", live.UpdatedAt, live.Dir, issue, stoppedTestTopic, uncaptured)
 	requireNoInterest(t, kv, "ses_inbox_only")
 	reapGone(t, reg, InterestSweep{})
 }

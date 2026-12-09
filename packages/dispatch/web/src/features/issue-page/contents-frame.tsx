@@ -87,7 +87,14 @@ export function OutlineSheet({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => setOpen(true)}
+        onClick={(event) => {
+          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
+          // a pointer presses, and a press here that closed the view chooser's menu took the
+          // focus off the menu to the body: so the control takes it first, and Escape and Close
+          // come back to it.
+          event.currentTarget.focus();
+          setOpen(true);
+        }}
         type="button"
         {...pageChrome}
       >
@@ -102,7 +109,7 @@ export function OutlineSheet({
             <div
               aria-label={CONTROL_LABELS.contents}
               aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_rgba(0,0,0,0.2)] ${pagePaneBg} ${pageInkText}`}
+              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
               data-testid="issue-outline-sheet"
               ref={dialog.containerRef}
               role="dialog"

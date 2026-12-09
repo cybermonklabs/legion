@@ -28,7 +28,7 @@
 /** The characters `printable` writes as an escape: each control character (Cc: C0, DEL and C1),
  *  each format character (Cf), the line separator (Zl), the paragraph separator (Zp), and each
  *  lone surrogate (Cs). */
-const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+export const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
 
 /** The characters JSON.stringify writes as they are that `printable` escapes: DEL, the C1
  *  controls, each format character and the two separators. It writes C0 and a lone surrogate as
@@ -46,7 +46,8 @@ const SHORT_ESCAPES: Readonly<Partial<Record<string, string>>> = {
   "\v": "\\v",
 };
 
-function hex(value: number, digits: number): string {
+/** `value` in hexadecimal, padded with zeros to `digits` digits. */
+export function hex(value: number, digits: number): string {
   return value.toString(16).padStart(digits, "0");
 }
 
@@ -79,6 +80,23 @@ export function printable(text: string): string {
  */
 export function printableLine(text: string): string {
   return printable(text).replace(/^(\s*):(?=:)/u, "$1\\x3a");
+}
+
+/**
+ * `value`, JSON data such as an answer of Dispatch, with each string in it, at any depth, as
+ * `printable` writes it, and every other value as it is. A command that prints the strings of an
+ * answer inside lines of its own reads them from this, so no line break of the answer starts a
+ * line and no line holds a "##[": the command's own line breaks are the only ones it prints.
+ */
+export function printableStrings<T>(value: T): T {
+  if (typeof value === "string") return printable(value) as T;
+  if (Array.isArray(value)) return value.map(printableStrings) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, member]) => [name, printableStrings(member)])
+    ) as T;
+  }
+  return value;
 }
 
 /**

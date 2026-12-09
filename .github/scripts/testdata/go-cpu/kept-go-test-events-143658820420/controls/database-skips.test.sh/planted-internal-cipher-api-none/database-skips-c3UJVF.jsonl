@@ -1,0 +1,14 @@
+{"Time":"2026-12-02T18:19:52.305681632Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/cipher/api"}
+{"Time":"2026-12-02T18:19:52.345687732Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Time":"2026-12-02T18:19:52.345748408Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"=== RUN   TestHealthzIsPublic\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:52.345780982Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"=== PAUSE TestHealthzIsPublic\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:52.34578323Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Time":"2026-12-02T18:19:52.34578623Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Time":"2026-12-02T18:19:52.345788366Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"=== CONT  TestHealthzIsPublic\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:52.382469145Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"2026/12/02 18:19:52 INFO broker: profiles applied served=0 refused=0 file_digest=\"\"\n"}
+{"Time":"2026-12-02T18:19:52.430451294Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"2026/12/02 18:19:52 INFO token exchange state=on kubernetes=true accounts=4 read_accounts=0 job_accounts=0 machines=0 job_machines=0 github=true workflows=1 job_workflows=0 result_workflows=0\n"}
+{"Time":"2026-12-02T18:19:52.444737711Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Output":"--- PASS: TestHealthzIsPublic (0.10s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:52.444768237Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic","Elapsed":0.1}
+{"Time":"2026-12-02T18:19:52.444780612Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:19:52.448360342Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/cipher/api","Output":"ok  \tgithub.com/sjawhar/envoy/internal/cipher/api\t0.142s\n"}
+{"Time":"2026-12-02T18:19:52.448384557Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Elapsed":0.143}

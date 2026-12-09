@@ -95,7 +95,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 			requireItemState(t, f, wantWindows)
 
 			dev := badVectorEmbedder{Embedder: embed.NewDev()}
-			leases := storetest.Leases(t, f.Pool)
+			leases := storetest.RawLeases(t, f.Pool)
 			id := uuid.New()
 			hold, err := duty.TryHold(t.Context(), leases, embedqueue.HoldName, id, duty.HoldOptions{
 				TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
@@ -176,7 +176,9 @@ func (f *fixture) insertedComment(t *testing.T, prefix string, issue model.Issue
 	const markID = "inventory-insert"
 	_, err := f.documents.MarkQuote(ctx, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: markID,
-		Attrs: pmdoc.Attrs{"id": markID, "by": "user:alice", "kind": "insert"},
+		Attrs: &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+			ID: pmdoc.Some(markID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some("insert"),
+		}},
 	}, words, nil)
 	must(t, err)
 	must(t, ledger.Commit(t.Context()))

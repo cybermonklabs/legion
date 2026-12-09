@@ -21,6 +21,7 @@
  */
 import { expect, test } from "bun:test";
 
+import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/reference-lane";
 import {
   type ListedRow,
   pullRequestLaneProjects,
@@ -28,7 +29,6 @@ import {
   stubProjectNames,
   tagged,
 } from "../configurations";
-import { laneArm, laneProjects, laneValue } from "../reference-lane";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
@@ -96,7 +96,7 @@ test(
       `${realStack.length} rows of the pull-request lane drive the real stack, and the budget ` +
         `is ${realStackBudget}: a real-stack row pays a Go server, a Postgres, three fakes, a ` +
         "sign-in and a database reset. Move the row to the stubbed layer " +
-        '(packages/dispatch/README.md, "The stubbed layer") or take its `@pr` tag off.'
+        '(packages/dispatch/e2e/stub/README.md, "The stubbed layer") or take its `@pr` tag off.'
     ).toBeLessThanOrEqual(realStackBudget);
   },
   rowLimit("listing")

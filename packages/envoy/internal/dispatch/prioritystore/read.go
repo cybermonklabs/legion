@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -42,6 +43,30 @@ func AdvancesTupleRead(columns, narrow string) string {
 			and t.to_kind = '` + KindPriority + `'
 			` + narrow + `
 		order by t.from_id, t.to_id, t.seq desc`
+}
+
+// AdvancesMemberWalk is the one descent the `advances` membership is answered by: the recursive
+// term `members_spread` of a `with recursive`, which starts at each (key, priority) row of the
+// statement's term `members_seed`, the issues whose own newest tuple asserts the relation
+// (AdvancesTupleRead), and steps from an issue to each of its children through the statement's
+// term children, (parent_key, key) pairs of issues, at most depthCap links down. Each of its rows
+// is (key, priority, depth): depth 0 where the issue states the priority itself, and the links
+// from the stating issue otherwise. It is SQL text for the reason AdvancesTupleRead is: the
+// priorities read walks it on every request until the stored membership is filled
+// (api/priority_queries.go), and the census of the stored membership compares
+// `priority_members` with it (graphcensus.CensusPriorityMembers), so the two hold one rule.
+//
+// depthCap bounds the descent so that a raced reparent that committed a cycle still terminates;
+// every caller passes the server's one bound on issue walks (refs.IssueDepthCap). The caller
+// writes children from its own text and never from a value a request carried.
+func AdvancesMemberWalk(children string, depthCap int) string {
+	return `members_spread as (
+		select s.key, s.priority, 0 as depth from members_seed s
+		union all
+		select c.key, m.priority, m.depth + 1
+		from members_spread m join ` + children + ` c on c.parent_key = m.key
+		where m.depth < ` + strconv.Itoa(depthCap) + `
+	)`
 }
 
 // AdvancesLiveJoin joins the priority a relation names (cu.to_id) to the priority live now.

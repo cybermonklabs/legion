@@ -125,8 +125,6 @@ for input in RUNS CI_OK; do
     fail "$input is not a JSON array of what was read at the push's head: ${!input}"
 done
 
-# One row per line, tab-separated: `out` and the token for stdout, or `log` and a line of the
-# reasoning for stderr, in the order the caller must act on them.
 read -r -d '' program <<'JQ' || true
 def markers: ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
 

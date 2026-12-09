@@ -1,9 +1,10 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
+import { StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
@@ -18,7 +19,7 @@ const stripTitleWidth = "w-0 min-w-full!";
 
 /** A strip label's floor: its first three characters and "…" ("INF…"). */
 function stripPrefix(label: string): string {
-  return `${label.slice(0, 3)}…`;
+  return `${label.slice(0, stepCharacters(label, 0, 3))}…`;
 }
 
 /** Two invisible copies size the title's grid cell. The minimum, the floor's first character
@@ -71,6 +72,7 @@ export function AskOwnerLink({
   fitStrip = false,
   inboxOwner = false,
   owner,
+  sizedByKey = false,
 }: {
   askId?: string;
   /** Flex sizing from the host's line, e.g. `grow`. */
@@ -80,6 +82,8 @@ export function AskOwnerLink({
   /** Marks the link an Inbox row's `o` binding follows; a group header's link is never one. */
   inboxOwner?: boolean;
   owner: OpenAskOwner;
+  /** In a wrapping line, only the issue key counts toward the link's preferred width. */
+  sizedByKey?: boolean;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
@@ -104,7 +108,7 @@ export function AskOwnerLink({
         ) : (
           <>
             <span className="shrink-0 font-semibold">{key}</span>
-            <TruncatedText>{title}</TruncatedText>
+            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
           </>
         )}
       </Link>
@@ -121,7 +125,7 @@ export function AskOwnerLink({
   const label = `${project} · ${name}`;
   const link = (
     <Link
-      className={`${minWidth} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
       title={fitStrip ? label : undefined}
       to={buildProjectPath({
@@ -145,10 +149,12 @@ export function InboxOwnerLink({
   ask,
   fitStrip,
   rowOwner,
+  sizedByKey = false,
 }: {
   ask: InboxRow;
   fitStrip?: boolean;
   rowOwner: boolean;
+  sizedByKey?: boolean;
 }): ReactNode {
   const key = askIssueKey(ask);
   const owner: OpenAskOwner | null =
@@ -176,6 +182,7 @@ export function InboxOwnerLink({
       fitStrip={fitStrip}
       inboxOwner={rowOwner}
       owner={owner}
+      sizedByKey={sizedByKey}
     />
   );
 }
@@ -188,10 +195,12 @@ export function InboxOwnerLink({
  *  way. */
 export function ThreadOwnerLine({
   className,
+  sizedByKey = false,
   thread,
 }: {
   /** The classes the host's line gives the session's name. */
   className: string;
+  sizedByKey?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
   const row = inboxThreadRow(thread);
@@ -204,5 +213,7 @@ export function ThreadOwnerLine({
     );
   }
   const owner = threadOwner(thread);
-  return owner === null ? null : <AskOwnerLink className="grow" owner={owner} />;
+  return owner === null ? null : (
+    <AskOwnerLink className="grow" owner={owner} sizedByKey={sizedByKey} />
+  );
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -45,7 +46,8 @@ const (
 	// whose launch is not yet known.
 	IdleHoldInTurn
 	// IdleHoldDelivery: a task, notice, message or start waits for delivery to a role of the pod;
-	// a start that waits for its pod, built before its role, is none (pods.StartWaitsForPodSQL).
+	// a start that waits for its pod, built before its role or unable to adopt its task's branch,
+	// is none (pods.StartWaitsForPodSQL).
 	IdleHoldDelivery
 	// IdleHoldBackgroundWork: a live role's session reported background work of its own running.
 	IdleHoldBackgroundWork
@@ -243,12 +245,18 @@ func (h IdleHold) String() string {
 type IdleDecision struct {
 	Release bool
 	// Close is LeftPodClose's decision to finish the close of an issue the workflow has taken
-	// out: each live claim of its pod, named in Roles, is suspended for the daemon, as the
+	// out: each live claim of its pod, named in Claims, is suspended for the daemon, as the
 	// issue's departure suspended it, and the issue's Sandbox goes with its pod and its disk
 	// (record.IssueSuspend). It is never set with Release.
 	Close bool
 	Hold  IdleHold
-	Roles []claim.Role
+	// Claims is the live claims a release or a close suspends, each by its token beside the role it
+	// holds (store.ReleasedClaim), in the order the view read them: the claim token a release or a
+	// close stops, so a role that holds two claims — a numbered agent `<role>-<n>` of it beside the
+	// role's own claim (record.WorkerClaim) — has an entry for each, and each stop and release row
+	// names its own claim (record.SuperviseClaimNamed) rather than the role's own token alone. A pod
+	// no claim owns has none, as it has no role.
+	Claims []store.ReleasedClaim
 	// Read is a release by UnownedPodRelease, or a close by LeftPodClose, of a pod in which no role
 	// process runs, whose disk the release or the close deletes and no read has shown clean: the
 	// daemon has the pod's launcher read the workspace first (runtime.PodWorkspaceReader,
@@ -263,13 +271,23 @@ type IdleDecision struct {
 	HoldKinds []string
 }
 
+// Roles is the role each of the decision's suspended claims holds (Claims), in the view's order,
+// which the workspace check reads to find the claim it tells (checkOf, checkClaim) and the close
+// records as its CloseRoles.
+func (d IdleDecision) Roles() []claim.Role {
+	roles := make([]claim.Role, len(d.Claims))
+	for i, c := range d.Claims {
+		roles[i] = c.Role
+	}
+	return roles
+}
+
 // TurnsOnKeptVolume is whether a decision UnownedPodRelease made with pods.IdleView.KeptVolume
 // false is one the kept volume changes, so the daemon asks the runtime whether the issue's Sandbox
-// keeps one and decides again (internal/daemon's releaseUnownedPod): a release that reads the disk
-// it deletes (Read), and a pod held because the read of that disk failed
-// (IdleHoldUnownedWorkspaceUnread). A kept volume the issue's next pod mounts is not deleted, so
-// the release owes it no read and a failed read holds nothing (noRoleDiskHold). No other decision
-// turns on it.
+// keeps one and decides again: a release that reads the disk it deletes (Read), and a pod held
+// because the read of that disk failed (IdleHoldUnownedWorkspaceUnread). A kept volume the
+// issue's next pod mounts is not deleted, so the release owes it no read and a failed read holds
+// nothing (NoRoleDiskHold). No other decision turns on it.
 func (d IdleDecision) TurnsOnKeptVolume() bool {
 	return d.Read || d.Hold == IdleHoldUnownedWorkspaceUnread
 }
@@ -387,14 +405,14 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	if view.IsRoot() && view.Root.AwaitingPerson && !view.Root.Answered {
 		return IdleDecision{Hold: IdleHoldAwaitingPerson}
 	}
-	var roles []claim.Role
+	var claims []store.ReleasedClaim
 	for _, c := range view.Claims {
 		if !c.Live() {
 			continue
 		}
-		roles = append(roles, c.Role)
+		claims = append(claims, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 	}
-	if len(roles) == 0 {
+	if len(claims) == 0 {
 		return IdleDecision{Hold: IdleHoldNoLiveClaim}
 	}
 	if image == runtime.PodImageUnread {
@@ -454,7 +472,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 		}
 		return IdleDecision{Hold: IdleHoldUnpushedWork}
 	}
-	return IdleDecision{Release: true, Roles: roles}
+	return IdleDecision{Release: true, Claims: claims}
 }
 
 // LeftPodClose decides the pod of an issue the workflow has taken out: one whose issue or tree
@@ -518,7 +536,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 //     that work, and its claim then stopped, or the pod's launcher read it. The pod is kept as the
 //     release of a pod no claim owns keeps such a pod (IdleHoldUnownedUnpushedWork), and so is a
 //     pod whose launcher could not read its disk while that decline stands
-//     (IdleHoldUnownedWorkspaceUnread, noRoleDiskHold).
+//     (IdleHoldUnownedWorkspaceUnread, NoRoleDiskHold).
 //
 // A close deletes a disk, so it reads that disk first, as the idle release does. With a live claim
 // the decision names the live roles, and the daemon queues the workspace check alone
@@ -546,7 +564,7 @@ func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDec
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldNotIdle}
 	}
-	if len(decision.Roles) > 0 {
+	if len(decision.Claims) > 0 {
 		if view.Declined.Stands(view, now) {
 			if view.Declined.Reason == pods.DeclineWorkspaceUnread {
 				return IdleDecision{Hold: IdleHoldWorkspaceUnread}
@@ -555,14 +573,14 @@ func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDec
 		}
 		return decision
 	}
-	if hold := noRoleDiskHold(view, now); hold != IdleHoldNone {
+	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}
 	}
 	decision.Read = true
 	return decision
 }
 
-// noRoleDiskHold is the hold the decline on record puts on a pod in which no role process runs,
+// NoRoleDiskHold is the hold the decline on record puts on a pod in which no role process runs,
 // and IdleHoldNone where it puts none: the release of a pod no claim owns and the close of a left
 // pod with no live claim read it before they ask the pod's launcher for a read of their own. A
 // decline that says this pod's disk holds work keeps the pod (pods.IdleDecline.HoldsUnpushedWork,
@@ -573,7 +591,7 @@ func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDec
 // unless the issue's Sandbox keeps a volume the issue's next pod mounts (pods.IdleView.KeptVolume),
 // which only the release of a pod no claim owns keeps and reads: a close deletes the Sandbox with
 // any volume it holds, and its view never carries it.
-func noRoleDiskHold(view pods.IdleView, now time.Time) IdleHold {
+func NoRoleDiskHold(view pods.IdleView, now time.Time) IdleHold {
 	if view.Declined.HoldsUnpushedWork(view) {
 		return IdleHoldUnownedUnpushedWork
 	}
@@ -618,13 +636,13 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	if !leftUnderRunningTree(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
-	var roles []claim.Role
+	var claims []store.ReleasedClaim
 	for _, c := range view.Claims {
 		if c.Live() {
-			roles = append(roles, c.Role)
+			claims = append(claims, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 		}
 	}
-	if len(roles) == 0 && view.IssueSuspendQueued {
+	if len(claims) == 0 && view.IssueSuspendQueued {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	if view.Paused {
@@ -662,7 +680,7 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 			return IdleDecision{Hold: IdleHoldBackgroundWork, HoldKinds: c.ActivityKinds}
 		}
 	}
-	return IdleDecision{Close: true, Roles: roles}
+	return IdleDecision{Close: true, Claims: claims}
 }
 
 // leftUnderRunningTree is whether the pod's issue is a child that left the workflow while its tree
@@ -759,7 +777,7 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     the release then reads the disk again before it deletes it (Read);
 //
 //   - where the release deletes the disk, no decline whose read failed stands
-//     (IdleHoldUnownedWorkspaceUnread, noRoleDiskHold): the pod's launcher could not read the disk,
+//     (IdleHoldUnownedWorkspaceUnread, NoRoleDiskHold): the pod's launcher could not read the disk,
 //     so nothing shows it clean, and it is asked again only after a start, another pod or
 //     pods.DeclineUnreadRetry;
 //
@@ -818,7 +836,7 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
 	}
-	if hold := noRoleDiskHold(view, now); hold != IdleHoldNone {
+	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}
 	}
 	if view.Paused {

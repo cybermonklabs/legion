@@ -1,3 +1,6 @@
+/** @stack real each row writes the header's issue, its questions and its approval requests through
+ *  the server and reads back what the header's controls write: the title, the status, the priority,
+ *  the pin and an approval */
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
@@ -11,11 +14,13 @@ import {
   getArtifactVersion,
   getAsk,
   getIssue,
+  getIssueDecisions,
   patchIssue,
   requestApproval,
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
@@ -25,7 +30,7 @@ import {
   approvalChip,
   approvalEntry,
   asAgent,
-  badgeValue,
+  assigneeTrigger,
   closeOpenChildren,
   DESKTOP,
   details,
@@ -43,16 +48,15 @@ import {
   holdReviewReads,
   IPHONE_13,
   identityBand,
-  issueDecisions,
   issueHeader,
-  LABELS_READING,
-  type LabelsAgainstTheCount,
   LONGEST_LABEL,
   labelFillingTheRoom,
   labelsAgainstTheCount,
   labelsLeft,
+  labelsReading,
   lineOrder,
   MEASURED_TITLE,
+  priorityTrigger,
   propertiesLine,
   seedHeader,
   shortControls,
@@ -68,6 +72,7 @@ import {
   waitingCount,
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
+import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -204,9 +209,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // An approval request that waits on the reader.
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
     // The header's list, each part of the header by what it is: nothing else may be drawn there.
-    // Its one link is the parent's, named exactly. The words it draws outside a control are in it:
-    // the project, the crumbs' separators, the key, the priority and the assignee each drawn under
-    // its select, and the one chip's "Not requested". The status's shape is an svg with no words.
+    // Its one link is the parent's, named exactly. The priority and the assignee are each the
+    // shared list's single pick, a button named for its list and then the value it draws. The
+    // words it draws outside a control are in it: the project, the crumbs' separators, the key,
+    // and the one chip's "Not requested". The status's shape is an svg with no words.
     const named = [
       new RegExp(`^a ${seeded.parentKey}$`),
       /^button Open navigation$/,
@@ -216,8 +222,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       /^h1 /,
       exactly(`button ${CONTROL_LABELS.edit_title}`),
       /^select Status$/,
-      new RegExp(`^select Priority of ${seeded.key}$`),
-      new RegExp(`^select Assignee of ${seeded.key}$`),
+      new RegExp(`^button Priority of ${seeded.key} P1$`),
+      new RegExp(`^button Assignee of ${seeded.key} alice$`),
       /^issue-header$/,
       /^issue-details-control$/,
       /^issue-state-actions$/,
@@ -232,8 +238,6 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       exactly(`text ${HEADER_PROJECT}`),
       exactly("text ›"),
       exactly(`text ${seeded.key}`),
-      exactly("text P1"),
-      exactly("text alice"),
       exactly(`text ${CONTROL_LABELS.not_requested}`),
     ];
 
@@ -259,8 +263,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ],
         ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
-        ["the priority", badgeValue(page, `Priority of ${seeded.key}`), "P1"],
-        ["the assignee", badgeValue(page, `Assignee of ${seeded.key}`), "alice"],
+        ["the priority", priorityTrigger(page, seeded.key), "P1"],
+        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),
@@ -359,8 +363,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       ).toEqual([]);
       const order = [
         "select Status",
-        `select Priority of ${seeded.key}`,
-        `select Assignee of ${seeded.key}`,
+        `button Priority of ${seeded.key} P1`,
+        `button Assignee of ${seeded.key} alice`,
         "issue-progress-children",
         "issue-whose-turn",
         "issue-header-labels",
@@ -626,17 +630,12 @@ test("the approval entries stay in the header and read the document each step ap
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page) => {
     await createProject({ key: "GATED", name: "Gated" });
-    await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
+    await setGatedSteps("GATED", ["criteria", "spec"]);
     await createProject({ key: "PLAIN", name: "Plain" });
 
     // A root of a project that gates steps: one entry per step, in the project's order, each
     // reading its own document.
     const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
-    const decisions = await createIssueArtifact(root.key, {
-      content: "# Decisions\n\nHTTP it is.\n",
-      name: "decisions.md",
-    });
-    await reviewArtifact(decisions.artifact.id, { state: "approved" });
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
@@ -649,10 +648,7 @@ test("the approval entries stay in the header and read the document each step ap
             entries.map((entry) => entry.getAttribute("data-approval-step"))
           )
       )
-      .toEqual(["decisions", "criteria", "spec"]);
-    await expect(
-      approvalEntry(page, "decisions").getByRole("button", { name: "Approved v1" })
-    ).toBeVisible();
+      .toEqual(["criteria", "spec"]);
     await expect(approvalEntry(page, "criteria")).toContainText(CONTROL_LABELS.not_requested);
     await expect(
       approvalEntry(page, "spec").getByRole("button", { name: "Awaiting approval" })
@@ -722,7 +718,7 @@ test("the approval entries stay in the header and read the document each step ap
     // issues it opens next it opens within the app, as a link does: so each draws what its gate
     // makes of it, not what a read of the projects still pending would. A root of a project that
     // gates nothing carries the one chip, "Not requested".
-    await expect(steps.locator("[data-approval-step]")).toHaveCount(3);
+    await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
     const openInApp = async (key: string) => {
       await navigateInApp(page, `/issues/${key}`);
       await expect(
@@ -1012,8 +1008,8 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       })
       .toMatch(/^dashboard-item-approval-/);
 
-    // A decision on the review list is all that waits: the issue's decisions document holds an
-    // agent's decision that names the requirement its spec holds, which the server reads as
+    // A decision on the review list is all that waits: the issue's spec holds an agent's
+    // `decision` block that names the requirement the spec holds, which the server reads as
     // waiting for review, and no ask of the issue is open. The count counts it, and its press
     // opens Dashboard on that decision's item.
     const decided = await createIssue({
@@ -1022,15 +1018,29 @@ test("the count of what waits is a control that opens Dashboard @phone", async (
       spec: ":::requirement{#r1}\nThe header counts a decision that waits.\n:::\n",
       title: "Decided",
     });
-    await createIssueArtifact(decided.key, {
-      content: `## The count reads the decisions\n\nThe header counts what the Decisions filter lists for review. It shapes dispatch://${decided.key}/spec#b-r1.\n`,
-      name: "decisions.md",
-    });
+    const requirement = `dispatch://${decided.key}/spec#b-r1`;
+    await editArtifact(
+      decided.primary_artifact_id ?? "",
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `## Decisions\n\n:::decision{#d1 shaped="${requirement}"}\n### The count reads the decisions\n\nThe header counts what the Decisions filter lists for review. It shapes ${requirement}.\n:::\n`,
+            op: "insert",
+          },
+        ],
+      },
+      asAgent
+    );
+    // The read's entries for the issue's `decision` blocks - an entry that names no document is
+    // an ask's - each with the blocks its `shaped` attribute names.
     expect(
-      ((await issueDecisions(decided.key)).decisions ?? []).map((decision) => ({
-        names: (decision.links ?? []).map((link) => link.to.block_id),
-        waiting: decision.waiting_review,
-      })),
+      ((await getIssueDecisions(decided.key)).entries ?? [])
+        .filter((entry) => entry.document !== null)
+        .map((decision) => ({
+          names: (decision.shaped ?? []).map((link) => link.to.block_id),
+          waiting: decision.waiting_review,
+        })),
       "the server does not read the agent's decision as waiting for review"
     ).toEqual([{ names: ["r1"], waiting: true }]);
     expect((await getIssue(decided.key)).open_asks ?? [], "an ask of the issue is open").toEqual(
@@ -1080,7 +1090,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(waitingCount(alice)).toHaveText("Waiting on you (1)");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(badgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
+      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "a question waiting on alice counts for bob").toHaveCount(0);
 
       // Bob's own question waits on alice too: it raises her count and not his.
@@ -1092,7 +1102,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       expect(await waitingOnPersonOf(bobsQuestion.id)).toBe("alice");
       await gotoIssue(bob, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(bob);
-      await expect(badgeValue(bob, `Assignee of ${issue.key}`)).toHaveText("alice");
+      await expect(assigneeTrigger(bob, issue.key)).toHaveText("alice");
       await expect(waitingCount(bob), "bob's own question raised bob's count").toHaveCount(0);
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expect(waitingCount(alice)).toHaveText("Waiting on you (2)");
@@ -1104,7 +1114,7 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
       await expect(waitingCount(bob)).toHaveText("Waiting on you (2)");
       await gotoIssue(alice, `/issues/${issue.key}/conversation`);
       await expectHeaderDrawn(alice);
-      await expect(badgeValue(alice, `Assignee of ${issue.key}`)).toHaveText("bob");
+      await expect(assigneeTrigger(alice, issue.key)).toHaveText("bob");
       await expect(
         waitingCount(alice),
         "the count stayed with alice after the issue went to bob"
@@ -1399,7 +1409,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expectOpeningLanded(page);
     await focusThePage(page);
     const header = issueHeader(page);
-    const priority = header.getByRole("combobox", { name: `Priority of ${key}` });
+    const priority = priorityTrigger(page, key);
     const status = header.getByRole("combobox", { name: "Status" });
     const patched: string[] = [];
     page.on("request", (request) => {
@@ -1445,7 +1455,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
         new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
         response.status() === 400
     );
-    await priority.selectOption("3");
+    await pickFromList(priority, "P3");
     await pickerRefused;
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
@@ -1464,7 +1474,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     );
     await page.keyboard.press("2");
     expect((await write).postDataJSON()).toEqual({ priority: 2 });
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
     const pinned = page.waitForResponse(
@@ -1480,7 +1490,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     expect((await pinned).ok()).toBe(true);
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -1544,7 +1554,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     ).toBe("The header's issue");
 
     // The palette offers Close issue and Set priority P2, and not Reopen issue.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -1572,7 +1582,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
     await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(
       actions.getByRole("option", { name: "Set priority P2" }),
       "the palette hides Set priority while the priority takes input"
@@ -1592,14 +1602,14 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     // gives the issue back to the backlog. The rows are taken when the palette opens, so it
     // opens once the page has taken in the close and has no write in flight.
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await actions.getByRole("option", { name: "Close issue" }).click();
     await expect(palette, "Close issue did not close the palette").toHaveCount(0);
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
     await expect(priority, "the closed issue's priority takes input").toBeDisabled();
     await expect(header.getByRole("status"), "the close is still being saved").toHaveCount(0);
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const reopen = actions.getByRole("option", { name: "Reopen issue" });
     await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
@@ -1872,22 +1882,20 @@ test("the header holds its limits on a large gated root @phone", async ({ browse
   );
 });
 
-// R3 at 1440 px on a project that gates two or three steps, where the header draws one approval
-// entry for each step (R6): at most 4 lines and 130 px, with no request waiting and with one on
-// every gated document, so each entry carries Approve and Request changes (decision 213). The
-// root has the large root's shape above - the measured title, 20 labels, 24 children with 3 done
-// and the 16-character login as its assignee - so the properties line is as long as R3's cases.
-// SLOW(>=2s): 3,199 to 3,779 ms in three one-worker runs (Job e2e-rows-klnz7 at 4788afaa): two
-// roots written with 24 children and their gated documents each, a second context signed in as
-// the long login, and four loads, the header's limit measured after each.
-test("the header holds its 1440 px limit on a root whose project gates two or three steps", async ({
+// R3 at 1440 px on a project that gates two steps, where the header draws one approval entry for
+// each step (R6): at most 4 lines and 130 px, with no request waiting and with one on every gated
+// document, so each entry carries Approve and Request changes (decision 213). The root has the
+// large root's shape above - the measured title, 20 labels, 24 children with 3 done and the
+// 16-character login as its assignee - so the properties line is as long as R3's cases.
+// SLOW(>=2s): 3,199 to 3,779 ms in three one-worker runs (Job e2e-rows-klnz7 at 4788afaa), when the
+// row also wrote a root whose project gated three steps, and 8.1 s on one worker in a pod with the
+// one root: a root written with 24 children and its gated documents, a second context signed in
+// as the long login, and two loads, the header's limit measured after each.
+test("the header holds its 1440 px limit on a root whose project gates two steps", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
-  const projects = [
-    { key: "TWO", steps: ["criteria", "spec"] },
-    { key: "THREE", steps: ["decisions", "criteria", "spec"] },
-  ] as const;
+  const projects = [{ key: "TWO", steps: ["criteria", "spec"] }] as const;
   await phase(
     browser,
     async () => {
@@ -1901,12 +1909,15 @@ test("the header holds its 1440 px limit on a root whose project gates two or th
           spec: "The plan.",
           title: MEASURED_TITLE,
         });
-        // The spec is the root's own document; each other gated step gets the document it gates.
+        // The spec is the root's own document; the criteria step gets the Verification document it
+        // gates.
         const documents = [root.primary_artifact_id ?? ""];
         for (const step of steps) {
           if (step === "spec") continue;
-          const name = step === "criteria" ? "verification.md" : "decisions.md";
-          const made = await createIssueArtifact(root.key, { content: `# ${name}\n`, name });
+          const made = await createIssueArtifact(root.key, {
+            content: "# verification.md\n",
+            name: "verification.md",
+          });
           documents.push(made.artifact.id);
         }
         for (let at = 0; at < 24; at += 1) {
@@ -2006,12 +2017,11 @@ test("the labels' count names every label the line leaves out, at every width of
       await expect(labelsLeft(page)).toBeVisible();
       // The whole walk is one page function, so a step costs its four frames and no round trip of
       // the row's: each width is set, drawn and read in the page, with the reading
-      // `labelsAgainstTheCount` makes (`LABELS_READING`), and only what is wrong comes back.
+      // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after this
+      // load, and only what is wrong comes back.
+      const read = await labelsReading(page);
       const wrong = await propertiesLine(page).evaluate(
-        async (line, { labels, reading }) => {
-          const read = new Function(`return ${reading}`)() as (
-            line: Element
-          ) => LabelsAgainstTheCount;
+        async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
           for (let by = 0; by <= 260; by += 1) {
@@ -2033,7 +2043,7 @@ test("the labels' count names every label the line leaves out, at every width of
           line.style.maxWidth = "";
           return wrong;
         },
-        { labels: TWENTY_LABELS.length, reading: LABELS_READING }
+        { labels: TWENTY_LABELS.length, read }
       );
       expect
         .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)
@@ -2688,7 +2698,7 @@ test("Details closed after a write removed the labels' count while the palette w
     await page.keyboard.press("Enter");
     await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
     await expectFocusInDetails(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const palette = page.getByRole("dialog", { name: "Search" });
     await expect(palette, "Control+k in Details did not open the palette").toBeVisible();
     await expect
@@ -2914,7 +2924,7 @@ test("an approval entry's a approves that entry's document and no other", async 
     browser,
     async () => {
       await createProject({ key: "GATED", name: "Gated" });
-      await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
+      await setGatedSteps("GATED", ["criteria", "spec"]);
       const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
       const verification = await createIssueArtifact(root.key, {
         content: "# Verification\n\nOne check.\n",
@@ -3040,7 +3050,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     const palette = page.getByRole("dialog", { name: "Search" });
     const actions = palette.getByRole("group", { name: "Actions" });
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(palette, "Control+k did not open the palette").toBeVisible();
     for (const [label] of lines) {
       await expect(
@@ -3052,7 +3062,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await chip.focus();
     await expect(chip).toBeFocused();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     for (const [label] of lines) {
       await expect(
         actions.getByRole("option", { name: label }),
@@ -3106,8 +3116,8 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
     const header = issueHeader(page);
     for (const [name, control] of [
       ["the status", header.getByRole("combobox", { name: "Status" })],
-      ["the priority", header.getByRole("combobox", { name: `Priority of ${key}` })],
-      ["the assignee", header.getByRole("combobox", { name: `Assignee of ${key}` })],
+      ["the priority", priorityTrigger(page, key)],
+      ["the assignee", assigneeTrigger(page, key)],
     ] as const) {
       await patchIssue(key, { status: "in_progress" });
       await gotoIssue(page, `/issues/${key}/conversation`);
@@ -3115,7 +3125,7 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
       await expectHeaderDrawn(page);
       await control.focus();
       await expect(control).toBeFocused();
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press(`${await modKey(page)}+k`);
       const palette = page.getByRole("dialog", { name: "Search" });
       await expect(palette, "Control+k did not open the palette").toBeVisible();
       await palette
@@ -3820,7 +3830,7 @@ test("an approval entry's a approves its own document when an earlier entry also
     browser,
     async () => {
       await createProject({ key: "LAST", name: "Last entry" });
-      await setGatedSteps("LAST", ["decisions", "criteria", "spec"]);
+      await setGatedSteps("LAST", ["criteria", "spec"]);
       const root = await createIssue({ project: "LAST", spec: "The plan.", title: "Gated root" });
       const verification = await createIssueArtifact(root.key, {
         content: "# Verification\n\nOne check.\n",

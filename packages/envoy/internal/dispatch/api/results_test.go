@@ -108,9 +108,14 @@ type issueResults struct {
 	Checks                 []model.CheckBlock `json:"checks"`
 }
 
-// resultBody is a well-formed record body with the given check and verdict.
+// resultBody is a well-formed record body with the given check and verdict. It states a negative
+// control, since a pass of a before_merge check that states none is refused (recordCheckResult); a
+// test of a body without one deletes the field or sets it in fields.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
-	body := map[string]any{"check": check, "role": "implementer", "verdict": verdict, "commit": commit}
+	body := map[string]any{
+		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"negative_control": "Broke what the check proves and the run failed.",
+	}
 	for name, value := range fields {
 		body[name] = value
 	}
@@ -157,6 +162,31 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("give %s the role %s on %s: status=%d body=%s", session, role, issue, response.Code, response.Body.String())
+	}
+}
+
+// resultRoleOf reads issue_role_session_holders, so a result the second session of a role records —
+// the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
+// per role, so a reader of the fold would store "" for the dropped session.
+func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	tok := claimTokenOf(issue, "tester")
+	// Two sessions hold the tester: ses-keyed works the step, the fold's winner; ses-own does not,
+	// the session the fold drops.
+	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
+		{Role: "tester", Session: "ses-keyed", Claim: tok, WorksStep: true},
+		{Role: "tester", Session: "ses-own"},
+	})
+	for _, session := range []string{"ses-own", "ses-keyed"} {
+		role, err := resultRoleOf(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		if err != nil {
+			t.Fatalf("resultRoleOf for %s: %v", session, err)
+		}
+		if role.role != "tester" {
+			t.Fatalf("a result of %s stores role %q, want tester", session, role.role)
+		}
 	}
 }
 

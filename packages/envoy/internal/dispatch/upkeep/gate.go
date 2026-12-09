@@ -1,4 +1,3 @@
-// Package upkeep applies committed search marks and prepares the search state for a new fleet.
 package upkeep
 
 import (

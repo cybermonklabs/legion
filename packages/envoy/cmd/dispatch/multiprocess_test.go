@@ -1,21 +1,22 @@
 //go:build multiprocess
 
-// Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs
-// and what INFRA-66 made correct. Every row here starts real binaries and drives the real surface
-// - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because each
-// mechanism the issue added is a property of two processes together and of nothing one process
-// can show on its own.
+// Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs.
+// Every row here starts real binaries and drives the real surface
+// - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because these
+// mechanisms must work across processes, which one process cannot show on its own.
 //
 // Its own build tag, and its own CI job (dispatch-multiprocess), for the reason the memory tests
 // have theirs: a row here waits for a durable hand-over or for a maintenance loop's tick, tens of
 // seconds each, and go test's default ten-minute deadline is one package's whole run.
 //
-// Every row runs beside the others: it calls t.Parallel first and reserves the Dispatch processes
-// it runs at once (dispatchSlots.reserve) before its first start. Each row already has a database
+// Rows normally run beside the others: they call t.Parallel first and reserve the Dispatch processes
+// they run at once (dispatchSlots.reserve) before their first start. Each row already has a database
 // cloned for it (storetest.Open) and a NATS server of its own (multiprocessNATS), and spends its
 // run waiting rather than computing: run one after another, the rows kept 0.13 of one core of CI's
-// four busy over 13 minutes (2026-11-27). A row that runs one process at a time reserves nothing,
-// since its next start waits for a slot only once its last process has exited.
+// four busy over 13 minutes. A row that runs one process at a time reserves nothing,
+// since its next start waits for a slot only once its last process has exited. A row with a
+// documented wall-clock bound may instead run alone (no t.Parallel in it or above it).
+// It can take free slots directly without a reservation.
 
 package main
 
@@ -62,7 +63,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -70,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -980,9 +982,6 @@ type outboxLine struct {
 	text      string
 }
 
-// logAttribute is one key=value of a slog text line, its value quoted or bare.
-var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
-
 // outboxLines is every line the process's outbox has logged, in order.
 func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 	t.Helper()
@@ -1006,16 +1005,7 @@ func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 		if !whole || !strings.Contains(text, `msg="`+outboxLogPrefix) {
 			continue
 		}
-		attributes := map[string]string{}
-		for _, match := range logAttribute.FindAllStringSubmatch(text, -1) {
-			value := match[2]
-			if unquoted, err := strconv.Unquote(value); err == nil {
-				value = unquoted
-			}
-			if _, ok := attributes[match[1]]; !ok {
-				attributes[match[1]] = value
-			}
-		}
+		attributes := logAttributes(text)
 		at, err := time.Parse(time.RFC3339Nano, attributes["time"])
 		if err != nil {
 			t.Fatalf("read the time of the line %q: %v", text, err)
@@ -1504,7 +1494,7 @@ func (p *dispatchPair) requireRunning(t *testing.T) {
 // readBracket is when one read of /healthz was issued and when it was answered. The field
 // outbox_publisher describes an instant somewhere in there and nowhere narrower: healthzHandler
 // evaluates Publishing() in the response's encode, after a probe of the database bounded at
-// store.healthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
+// store.HealthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
 // compared with the publishing periods as a span, and one that straddles an edge of them decides
 // nothing. A fixed tolerance in its place would be twenty times too small under the load this row
 // is soaked at, and would fail at random, which is the kind of assertion this row was rid of.
@@ -4050,18 +4040,11 @@ func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) 
 // pass served (duty.Exclusive).
 func leasePeriodOf(t *testing.T, line string) string {
 	t.Helper()
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		if match[1] != "period" {
-			continue
-		}
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		return value
+	period, ok := logAttributes(line)["period"]
+	if !ok {
+		t.Fatalf("a leased pass line carries no period=: %s", line)
 	}
-	t.Fatalf("a leased pass line carries no period=: %s", line)
-	return ""
+	return period
 }
 
 // lockTables holds every table named in mode (`exclusive`, or `access exclusive`) in a transaction
@@ -4129,11 +4112,14 @@ func waitForPassBehind(
 }
 
 // The first statement of each pass this test waits for, as pg_stat_activity shows it: the
-// reference-excerpt pass's write (refs.MarkStaleExcerpts) and the block-index pass's read of the
+// reference-excerpt pass's read of documents whose freshness is behind their latest version
+// (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
+// mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
+// which no other statement either process sends carries; and the block-index pass's read of the
 // documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
 // branch of its own and holds this text in both.
 const (
-	referenceExcerptPassStatement = "update refs r set excerpt_version = null"
+	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
 	blockIndexPassStatement       = "select artifact_id from document_block_versions"
 )
 
@@ -4156,8 +4142,9 @@ const (
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
-// pretending: refs-forms is a timer loop whose passes, on a database owing nothing, are one read
-// of refs_forms_owed and one count, so whether the two processes' passes meet is luck;
+// pretending: refs-forms-store is a timer loop whose passes, on a database owing nothing, are
+// a read of each of its three live queues and a count of each, and one pass of its bootstrap queue,
+// which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
@@ -4184,6 +4171,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
+	// Four passes are held inside their leases at once, each on a lease connection of whichever
+	// process took it, and the other process's tries for the same leases, and both processes'
+	// intakes, need lease connections beside them: production's lease pool has one per caller
+	// (store.LeasePoolSize), and one scaled below that can leave a try waiting for a connection
+	// rather than finding the lease held.
+	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
+		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
 	// The term-statistics refresh writes nothing for a database with no project, so one exists
@@ -4191,11 +4185,15 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
 	}
-	// refs is where the reference-excerpt reconciliation's first statement writes
-	// (refs.MarkStaleExcerpts), and search_term_totals where the term-statistics refresh's first
-	// write for a project goes (its first statement only reads projects, which an exclusive lock
-	// does not hold).
-	gate := lockTables(t, pair.database, "exclusive", "refs", "search_term_totals")
+	// search_term_totals is where the term-statistics refresh's first write for a project goes
+	// (its first statement only reads projects, which an exclusive lock does not hold).
+	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
+	// The reference-excerpt reconciliation's first statement (refs.MarkStaleExcerpts,
+	// staleExcerptDocumentsQuery) is a select that reads reference_excerpt_freshness, which takes
+	// access share and so only access exclusive holds back. Only excerpt writers read or write
+	// reference_excerpt_freshness, so holding it holds that pass without holding the block-index
+	// pass or the term-statistics refresh.
+	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
 	// The block-index reconciliation's first statements read document_block_versions and
 	// block_grammar_owed, which only access exclusive mode holds back. They are held in a gate of
 	// their own, released as soon as the other process has found the lease held: that pass's
@@ -4205,13 +4203,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
-	if !waitForPassBehind(t, pair.database, gate, referenceExcerptPassStatement, 60*time.Second) {
-		t.Fatalf("no reference-excerpt pass reached the refs lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
+	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatement, 60*time.Second) {
+		t.Fatalf("no reference-excerpt pass reached the reference_excerpt_freshness lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}
 	waitForLease(t, pair, leaseSkipped, "reference-excerpts", 60*time.Second)
 	if ran := countLease(pair.a, leaseRan, "reference-excerpts") + countLease(pair.b, leaseRan, "reference-excerpts"); ran != 0 {
-		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the refs lock", ran)
+		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the reference_excerpt_freshness lock", ran)
 	}
 	waitForLease(t, pair, leaseSkipped, "search-term-stats", 60*time.Second)
 	if ran := countLease(pair.a, leaseRan, "search-term-stats") + countLease(pair.b, leaseRan, "search-term-stats"); ran != 0 {
@@ -4236,7 +4234,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// lists the App webhook's failed deliveries before it writes anything. What the release below
 	// needs is that pass to be inside that call, and the proof of that is the fake's own count:
 	// the fake counts the listing and only then holds it, so a counted listing means a pass is in
-	// the call or about to block in it. The pass's own log line is not that proof - main.go writes
+	// the call or about to block in it. The pass's own log line is not that proof - startup_github_loops.go writes
 	// it at boot, before the sweeper goroutine starts, so it is there before any GitHub call is
 	// made. The other process's skip is no proof either, since a tick that lands in the next
 	// period passes rather than skipping, and waiting for a skip here failed for exactly that
@@ -4251,8 +4249,11 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "webhook-redelivery", 60*time.Second)
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
+	if err := excerptGate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
+	}
 	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the table the passes are waiting on: %v", err)
+		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
 	}
 	// The process that skipped retries a little over two seconds after each skip; a minute is
 	// room for the held pass to finish and for that retry to run a pass of its own.
@@ -4264,7 +4265,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms", "a timer loop whose passes, on a database owing nothing, are one read of refs_forms_owed and one count, so whether the two processes' passes meet is luck"},
+		{"refs-forms-store", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed and refs_store_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -5524,8 +5525,10 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 			return
 		}
 		markErr = pmdoc.MarkRange(txn, fragment, quoted, pmdoc.Mark{
-			Type:  string(docs.MarkComment),
-			Attrs: pmdoc.Attrs{"id": id, "by": "user:" + login},
+			Type: string(docs.MarkComment),
+			Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+				ID: pmdoc.Some(id), By: pmdoc.Some("user:" + login),
+			}},
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)
@@ -5551,7 +5554,7 @@ func roomRendering(editor *docstest.Peer, within time.Duration) (string, error) 
 	}
 	select {
 	case answer := <-editor.Answers:
-		doc, err := docstest.AnswerDoc(answer)
+		doc, err := docspeer.AnswerDoc(answer)
 		if err != nil {
 			return "", fmt.Errorf("apply the room's document: %w", err)
 		}
@@ -7078,9 +7081,12 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 }
 
 // processEnv is what a Dispatch process delivering through this listener is started with: the
-// listener's URL. Nothing here shortens the delivery sweep's period: it is a pass of the
-// maintenance loop and runs at production's api.MaintenanceSweepInterval (a minute). A row that
-// waits for that pass takes quickSweepEnv instead.
+// listener's URL. Its identity of Dispatch's own there, without which Dispatch refuses every send
+// (envoy.ErrNoListenerIdentity), is startDispatchProcessWith's default: a process naming ENVOY_URL
+// and no identity is given an ENVOY_ACCOUNT_TOKEN_FILE. Nothing here shortens the delivery sweep's
+// period: it is a pass of the maintenance loop and runs at production's
+// api.MaintenanceSweepInterval (a minute). A row that waits for that pass takes quickSweepEnv
+// instead.
 func (f *fakeListener) processEnv() map[string]string {
 	return map[string]string{"ENVOY_URL": f.server.URL}
 }
@@ -8495,7 +8501,7 @@ const hookViewerSession = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 // startHookPair starts both processes as the browser harness starts its server: with the test
 // hooks, as every process here runs, and without NATS, so the agent conversation relay each
-// serves is the in-process source the publish hook feeds (main.go), one per process.
+// serves is the in-process source the publish hook feeds (startup_message_bus.go), one per process.
 func startHookPair(t *testing.T) *dispatchPair {
 	t.Helper()
 	pair := &dispatchPair{database: storetest.Open(t)}
