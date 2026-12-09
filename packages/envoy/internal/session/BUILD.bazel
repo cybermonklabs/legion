@@ -23,6 +23,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/kvchunk",
@@ -54,6 +55,7 @@ go_test(
         "known_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
+        "parallel_rule_test.go",
         "read_test.go",
         "reaper_forms_test.go",
         "reaper_test.go",
@@ -74,6 +76,8 @@ go_test(
     embed = [":session"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
@@ -83,6 +87,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
