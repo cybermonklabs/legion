@@ -145,15 +145,20 @@ def _postgresql_impl(rctx):
     if rctx.attr.pg_textsearch_url:
         data = _deb_data(rctx, "pg_textsearch.deb", rctx.attr.pg_textsearch_url, rctx.attr.pg_textsearch_sha256)
 
-        # The library, the control file and the versioned SQL files go to the tree's own lib/ and
-        # share/extension/, where `pg_config --pkglibdir` and `--sharedir` point. The package's
-        # bitcode for JIT is not used: the servers run with JIT off.
+        # The library, control file and versioned SQL files go to the tree's own lib/ and
+        # share/extension/, where its relocated pg_config points. Keep the package's extension
+        # files and license together.
         rctx.extract(data, output = "lib", stripPrefix = "usr/lib/postgresql/18/lib")
         rctx.extract(data, output = "share/extension", stripPrefix = "usr/share/postgresql/18/extension")
         rctx.extract(data, output = "share/licenses/pg_textsearch", stripPrefix = "usr/share/doc/postgresql-18-pg-textsearch")
         rctx.delete("pg_textsearch.deb")
-        rctx.delete("lib/bitcode")
-        required += ["lib/pg_textsearch.so", "share/extension/pg_textsearch.control", "share/licenses/pg_textsearch/copyright"]
+        required += [
+            "bin/pg_config",
+            "lib/pg_textsearch.so",
+            "share/extension/pg_textsearch.control",
+            "share/extension/pg_textsearch--1.5.1.sql",
+            "share/licenses/pg_textsearch/copyright",
+        ]
     for path in required:
         if not rctx.path(path).exists:
             fail("%s: the merged tree holds no %s" % (rctx.name, path))

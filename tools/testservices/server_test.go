@@ -35,7 +35,7 @@ func TestTheServerAcceptsBeforeTheTestStarts(t *testing.T) {
 	for _, name := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_PG_STAT_DATABASE_URL"} {
 		conn, err := pgx.Connect(t.Context(), serverURL(t, name))
 		if err != nil {
-			t.Fatalf("the first connect to the server %s names, with no retry: %v", name, err)
+			t.Fatalf("the first connect to the server %s names failed, with no retry", name)
 		}
 		var one int
 		err = conn.QueryRow(t.Context(), "select 1").Scan(&one)
@@ -134,15 +134,18 @@ func TestTheURLNamesTheAssignedPort(t *testing.T) {
 
 // Each extension a migration or a test of the repository creates or loads is in the merged tree:
 // vector from conda-forge's pgvector, pg_textsearch from PGDG's package, and btree_gin, pgcrypto,
-// pg_stat_statements and auto_explain from the archive. Every statement runs in a transaction that
-// is rolled back, so the server is left as it was.
+// pg_stat_statements and auto_explain from the archive. Each test owns a fresh database copied
+// from template0, so CREATE EXTENSION proves installation without inheriting template1's extensions.
 func TestTheServerHasItsExtensions(t *testing.T) {
-	conn := connect(t, "LEGION_TEST_PG_DSN")
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	conn := freshDatabase(t, "LEGION_TEST_PG_DSN")
+	var availableVersion string
+	if err := conn.QueryRow(t.Context(),
+		"select default_version from pg_available_extensions where name = 'pg_textsearch'").Scan(&availableVersion); err != nil {
+		t.Fatalf("discover pg_textsearch: %v", err)
 	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
+	if availableVersion != "1.5.1" {
+		t.Errorf("pg_available_extensions holds pg_textsearch at version %q, want 1.5.1", availableVersion)
+	}
 	for _, statement := range []string{
 		"create extension vector",
 		// The form of btree_gin_migration_test.go: 1.0 is the extension's first version.
@@ -151,12 +154,12 @@ func TestTheServerHasItsExtensions(t *testing.T) {
 		"create extension pg_stat_statements",
 		"create extension pg_textsearch",
 	} {
-		if _, err := tx.Exec(t.Context(), statement); err != nil {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	versions := map[string]string{}
-	rows, err := tx.Query(t.Context(), "select extname, extversion from pg_extension")
+	rows, err := conn.Query(t.Context(), "select extname, extversion from pg_extension")
 	if err != nil {
 		t.Fatalf("read pg_extension: %v", err)
 	}
@@ -180,7 +183,7 @@ func TestTheServerHasItsExtensions(t *testing.T) {
 	}
 	// vector.so itself answers: the distance of two vectors one apart.
 	var distance float64
-	if err := tx.QueryRow(t.Context(), "select '[1,2,3]'::vector <-> '[1,2,4]'::vector").Scan(&distance); err != nil {
+	if err := conn.QueryRow(t.Context(), "select '[1,2,3]'::vector <-> '[1,2,4]'::vector").Scan(&distance); err != nil {
 		t.Fatalf("the distance of two vectors: %v", err)
 	}
 	if distance != 1 {
@@ -196,19 +199,19 @@ func TestTheServerHasItsExtensions(t *testing.T) {
 		"insert into testservices_bm25 values ('a database'), ('a storm')",
 		"create index testservices_bm25_idx on testservices_bm25 using bm25 (body) with (text_config = 'english')",
 	} {
-		if _, err := tx.Exec(t.Context(), statement); err != nil {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	var ranked string
-	if err := tx.QueryRow(t.Context(),
+	if err := conn.QueryRow(t.Context(),
 		"select body from testservices_bm25 order by body <@> to_bm25query('database', 'testservices_bm25_idx') limit 1").Scan(&ranked); err != nil {
 		t.Fatalf("rank by bm25: %v", err)
 	}
 	if ranked != "a database" {
 		t.Errorf("the bm25 rank of the term \"database\" puts %q first, want \"a database\"", ranked)
 	}
-	if _, err := tx.Exec(t.Context(), "load 'auto_explain'"); err != nil {
+	if _, err := conn.Exec(t.Context(), "load 'auto_explain'"); err != nil {
 		t.Errorf("load 'auto_explain': %v", err)
 	}
 }
@@ -290,31 +293,52 @@ func TestTheServerHasTheJobServicesSettings(t *testing.T) {
 // job service of ci-job-envoy-go.yaml's pg_stat steps starts: pg_stat_statements' view answers only
 // where the library was preloaded, and an explicit preload list replaces the default one.
 func TestThePgStatServerPreloadsPgStatStatements(t *testing.T) {
-	conn := connect(t, "DISPATCH_PG_STAT_DATABASE_URL")
+	conn := freshDatabase(t, "DISPATCH_PG_STAT_DATABASE_URL")
 	var preload, connections string
 	if err := conn.QueryRow(t.Context(),
 		"select current_setting('shared_preload_libraries'), current_setting('max_connections')").
 		Scan(&preload, &connections); err != nil {
 		t.Fatalf("read shared_preload_libraries and max_connections: %v", err)
 	}
+	members := strings.Split(preload, ",")
 	for _, library := range []string{"pg_stat_statements", "pg_textsearch"} {
-		if !strings.Contains(preload, library) {
+		found := false
+		for _, member := range members {
+			if strings.TrimSpace(member) == library {
+				found = true
+				break
+			}
+		}
+		if !found {
 			t.Errorf("shared_preload_libraries is %q, want it to hold %s", preload, library)
 		}
 	}
 	if connections != "200" {
 		t.Errorf("max_connections is %q, want 200", connections)
 	}
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	var availableVersion string
+	if err := conn.QueryRow(t.Context(),
+		"select default_version from pg_available_extensions where name = 'pg_textsearch'").Scan(&availableVersion); err != nil {
+		t.Fatalf("discover pg_textsearch: %v", err)
 	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if _, err := tx.Exec(t.Context(), "create extension pg_stat_statements"); err != nil {
-		t.Fatalf("create extension pg_stat_statements: %v", err)
+	if availableVersion != "1.5.1" {
+		t.Errorf("pg_available_extensions holds pg_textsearch at version %q, want 1.5.1", availableVersion)
+	}
+	for _, statement := range []string{"create extension pg_stat_statements", "create extension pg_textsearch"} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var installedVersion string
+	if err := conn.QueryRow(t.Context(),
+		"select extversion from pg_extension where extname = 'pg_textsearch'").Scan(&installedVersion); err != nil {
+		t.Fatalf("read pg_textsearch's installed version: %v", err)
+	}
+	if installedVersion != "1.5.1" {
+		t.Errorf("pg_extension holds pg_textsearch at version %q, want 1.5.1", installedVersion)
 	}
 	var statements int
-	if err := tx.QueryRow(t.Context(), "select count(*) from pg_stat_statements").Scan(&statements); err != nil {
+	if err := conn.QueryRow(t.Context(), "select count(*) from pg_stat_statements").Scan(&statements); err != nil {
 		t.Errorf("read pg_stat_statements: %v", err)
 	}
 }
@@ -350,13 +374,13 @@ func scramLogin(t *testing.T, admin *pgx.Conn) {
 	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "28P01" {
-		t.Fatalf("the role %s with a wrong password = %v, want invalid_password (28P01)", role, err)
+		t.Fatalf("the role %s with a wrong password was not refused with invalid_password (28P01)", role)
 	}
 
 	parsed.User = url.UserPassword(role, secret)
 	conn, err := pgx.Connect(t.Context(), parsed.String())
 	if err != nil {
-		t.Fatalf("the role %s signs in over TCP with its password: %v", role, err)
+		t.Fatalf("the role %s could not sign in over TCP with its password", role)
 	}
 	defer func() { _ = conn.Close(t.Context()) }()
 	// system_user is the method and the identity the server authenticated the session by.
@@ -369,12 +393,58 @@ func scramLogin(t *testing.T, admin *pgx.Conn) {
 	}
 }
 
+// freshDatabase opens a database copied from template0 on the named server, with JIT off.
+// Cleanup closes its connection, drops only that database, then closes the admin connection.
+func freshDatabase(t *testing.T, name string) *pgx.Conn {
+	t.Helper()
+	config, err := pgx.ParseConfig(serverURL(t, name))
+	if err != nil {
+		// Parse and connect errors can contain URL credentials, so neither is printed.
+		t.Fatalf("%s does not parse as a PostgreSQL connection configuration", name)
+	}
+	config.Database = "postgres"
+	admin, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("connect to the admin database on the server %s names", name)
+	}
+	t.Cleanup(func() {
+		if err := admin.Close(context.Background()); err != nil {
+			t.Errorf("close the admin connection to the server %s names: %v", name, err)
+		}
+	})
+	database := "testservices_" + rand.Text()
+	quoted := pgx.Identifier{database}.Sanitize()
+	if _, err := admin.Exec(t.Context(), "create database "+quoted+" template template0 strategy file_copy"); err != nil {
+		t.Fatalf("create the fresh database %s: %v", database, err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "drop database "+quoted); err != nil {
+			t.Errorf("drop the fresh database %s: %v", database, err)
+		}
+	})
+	if _, err := admin.Exec(t.Context(), "alter database "+quoted+" set jit = off"); err != nil {
+		t.Fatalf("disable JIT in the fresh database %s: %v", database, err)
+	}
+	config = config.Copy()
+	config.Database = database
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("connect to the fresh database %s on the server %s names", database, name)
+	}
+	t.Cleanup(func() {
+		if err := conn.Close(context.Background()); err != nil {
+			t.Errorf("close the fresh database %s: %v", database, err)
+		}
+	})
+	return conn
+}
+
 // connect opens a connection to the server the variable name names, closed when the test ends.
 func connect(t *testing.T, name string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), serverURL(t, name))
 	if err != nil {
-		t.Fatalf("connect to the server %s names: %v", name, err)
+		t.Fatalf("connect to the server %s names failed", name)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
