@@ -246,16 +246,58 @@ test("a row drawn from the page's parse keeps its body when the server's reading
   }
 });
 
-// A large row (>500 nodes) already drawn from the client parse does not trigger a redundant
-// synchronous `replaceChildren` repaint when the server's reading of the same markdown arrives,
-// while a changed markdown with a new server reading still updates the drawn body.
-test("a large row drawn from the page's parse avoids synchronous replaceChildren when the server's reading arrives", async () => {
+// A row may first parse an excerpt (`node.text`) and later receive the richer stored server tree
+// (`node.tree`) while `markdown` stays unchanged. Keeping one `DrawnText` component keeps the
+// outer `.dispatch-markdown` container mounted and renders the server's richer tree authoritatively.
+test("unchanged excerpt markdown receiving a richer server tree draws the server tree in place", async () => {
+  const excerpt = "Read the plan";
+  const serverMarkdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
+  const serverTree = displayTree(serverMarkdown);
+  expect(serverTree, "the engine refused the server words").toBeDefined();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const draw = (row: ReactNode) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>
+          <PublishedReferenceNames published={NOTHING_PUBLISHED}>{row}</PublishedReferenceNames>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(draw(<RowText markdown={excerpt} tabStops />));
+  let parses: EngineParses | undefined;
+  try {
+    const body = await waitFor(() => {
+      const drawn = view.container.querySelector<HTMLElement>(".dispatch-markdown");
+      expect(drawn?.textContent).toBe("Read the plan");
+      return drawn as HTMLElement;
+    });
+    expect(body.querySelector("a[href]")).toBeNull();
+
+    parses = countEngineParses();
+    await act(async () => {
+      view.rerender(draw(<RowText markdown={excerpt} tabStops tree={serverTree} />));
+    });
+    expect(view.container.querySelector(".dispatch-markdown")).toBe(body);
+    expect(parses.count(), "the row parsed when given a server tree").toBe(0);
+    expect(body.querySelector("strong")?.textContent).toBe("every word");
+    expect(body.querySelector("a[href]")?.getAttribute("href")).toBe("https://example.com/plan");
+  } finally {
+    parses?.restore();
+    view.unmount();
+    client.clear();
+  }
+});
+
+// A large row (>500 nodes) transitioning from a client parse to a supplied server tree with the
+// same `markdown` still uses the bounded sliced paint path rather than blocking one task with a
+// synchronous full-body replace.
+test("a large row transitioning from client parse to server tree on unchanged markdown paints in slices", async () => {
   const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n");
-  const tree = displayTree(markdown);
-  expect(tree, "the engine refused the large row's words").toBeDefined();
-  const updatedMarkdown = "Updated words after edit.";
-  const updatedTree = displayTree(updatedMarkdown);
-  expect(updatedTree, "the engine refused the updated words").toBeDefined();
+  const serverTree = displayTree(markdown);
+  expect(serverTree, "the engine refused the large row's words").toBeDefined();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -269,31 +311,38 @@ test("a large row drawn from the page's parse avoids synchronous replaceChildren
     </QueryClientProvider>
   );
   const view = render(draw(<RowText markdown={markdown} tabStops />));
-  let replaceSpy: ReturnType<typeof spyOn> | undefined;
   try {
     const body = await waitFor(() => {
       const drawn = view.container.querySelector<HTMLElement>(".dispatch-markdown");
       expect(drawn?.querySelectorAll("p").length).toBe(520);
       return drawn as HTMLElement;
     });
-    const firstParagraph = body.querySelector("p");
-    replaceSpy = spyOn(Element.prototype, "replaceChildren");
-    await act(async () => {
-      view.rerender(draw(<RowText markdown={markdown} tabStops tree={tree} />));
-    });
-    expect(view.container.querySelector(".dispatch-markdown")).toBe(body);
-    expect(body.querySelector("p")).toBe(firstParagraph);
-    expect(
-      replaceSpy,
-      "the server's reading of the same markdown repainted the large body synchronously"
-    ).not.toHaveBeenCalled();
 
-    await act(async () => {
-      view.rerender(draw(<RowText markdown={updatedMarkdown} tabStops tree={updatedTree} />));
-    });
-    await waitFor(() => expect(body.textContent).toBe("Updated words after edit."));
+    // Count macrotask yields scheduled by `paintAcrossTasks` during the tree transition.
+    const realSetTimeout = globalThis.setTimeout;
+    let yields = 0;
+    const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (ms === 0) yields += 1;
+      return realSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await act(async () => {
+        view.rerender(draw(<RowText markdown={markdown} tabStops tree={serverTree} />));
+      });
+      await waitFor(() => expect(body.querySelectorAll("p").length).toBe(520));
+      expect(view.container.querySelector(".dispatch-markdown")).toBe(body);
+      expect(
+        yields,
+        "a large row transitioning to a server tree bypassed sliced painting"
+      ).toBeGreaterThan(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   } finally {
-    replaceSpy?.mockRestore();
     view.unmount();
     client.clear();
   }

@@ -134,30 +134,12 @@ export function RowText({
   // by nothing, and the engine asked for here is the one the renderer draws that reading with, so
   // asking for it loads nothing more.
   const { engine, failed } = useLoadedEngine();
-  // Once a row has drawn `markdown` from a real client parse (never the fallback reading), keep
-  // that exact reading object if the server's reading of the same `markdown` arrives later: both
-  // produce the same document, and handing MarkdownBody a new `tree` reference for the same
-  // `markdown` would trigger an unnecessary synchronous full-body `replaceChildren` repaint (since
-  // `painted.current === markdown` bypasses sliced painting). A changed `markdown`, or a server
-  // reading arriving over a fallback reading, always paints the incoming `tree`.
-  const parsedFor = useRef<{ readonly markdown: string; readonly tree: DisplayTree } | undefined>(
-    undefined
-  );
-  if (parsedFor.current !== undefined && parsedFor.current.markdown !== markdown) {
-    parsedFor.current = undefined;
-  }
   const parsed = useMemo(() => {
     if (tree !== undefined) return undefined;
     if (engine === undefined) return failed ? titleReading(markdown) : undefined;
-    const real = engine.parse(markdown)?.toJSON() as DisplayTree | undefined;
-    if (real !== undefined) {
-      parsedFor.current = { markdown, tree: real };
-      return real;
-    }
-    return titleReading(markdown);
+    return (engine.parse(markdown)?.toJSON() as DisplayTree | undefined) ?? titleReading(markdown);
   }, [engine, failed, markdown, tree]);
-  const reading =
-    parsedFor.current?.markdown === markdown ? parsedFor.current.tree : (tree ?? parsed);
+  const reading = tree ?? parsed;
   return reading === undefined ? null : (
     <DrawnText
       focused={focused}
