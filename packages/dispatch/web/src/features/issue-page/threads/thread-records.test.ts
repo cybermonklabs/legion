@@ -20,10 +20,15 @@ import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import changedBody from "./fixtures/comments-orphaned-changed.json";
 import deletedBody from "./fixtures/comments-orphaned-deleted.json";
 import resolvedBody from "./fixtures/comments-resolved.json";
+import eventsBody from "./fixtures/events.json";
+import meStateBody from "./fixtures/me-state.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import noteBody from "./fixtures/messages-note.json";
+import repliesUnreadBody from "./fixtures/replies-unread.json";
+import { messageRecordPage } from "./message-record-page";
 import { orphanedRow } from "./thread-fixtures";
+import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
 // The pages the server answered at the stack base (fixtures/README.md).
@@ -384,4 +389,71 @@ test("the captured resolved thread keeps its resolver, and a note keeps every re
     note.message.id,
     ...(note.replies ?? []).map((reply) => reply.id),
   ]);
+});
+
+test("cached message membership projects only requested ids and the addressed entry, keeping per-record metadata and page copies", () => {
+  const source = messageRow("2dc5b959");
+  const [first, second, third, fourth] = source.replies ?? [];
+  if (first === undefined || second === undefined || third === undefined || fourth === undefined) {
+    throw new Error("The captured message thread holds fewer than four replies.");
+  }
+  const block = messageRow("0d7bfef6").replies?.[0]?.reply_block;
+  if (block === null || block === undefined) throw new Error("The captured reply has no quote.");
+  const quoted = { ...first, reply_block: block };
+  const conversation: MessageRead = {
+    message: source.message,
+    replies: [quoted, second, third, fourth],
+  };
+  const changed = { ...fourth, body: "The page's current words.", deleted_at: fourth.created_at };
+  const page = {
+    message: source.message,
+    replies: [third, changed],
+    replies_before: third.id,
+    replies_remaining: 2,
+  };
+  const projected = messageRecordPage(page, [conversation], quoted.id);
+  const quote = projected.records.find((record) => record.id === quoted.id);
+  const post = projected.records.find((record) => record.id === source.message.id);
+  const complete = threadRecords({ ...conversation, replies: [quoted, second, third, changed] });
+  expect(projected.thread).toEqual(complete);
+  expect(quote?.root).toBe(quoted);
+  expect(quote?.replies.map((reply) => reply.id)).toEqual([third.id, fourth.id]);
+  expect(quote?.replies[1]).toBe(changed);
+  expect(quote?.earlier).toBe(1);
+  expect(post?.replies).toEqual([]);
+  expect(post?.earlier).toBe(0);
+  const whole = complete.find((record) => record.id === quoted.id);
+  expect(quote?.authors).toEqual(whole?.authors);
+  expect(quote?.threadWriters).toEqual(whole?.threadWriters);
+  expect(quote?.writes).toEqual(whole?.writes);
+  expect(quote?.node).toEqual(whole?.node);
+  expect(projected.parents[second.id]).toEqual(second.author);
+  const marks: MarkReads = {
+    events: {
+      pageParams: [null],
+      pages: [eventsBody as unknown as MarkReads["events"]["pages"][number]],
+    },
+    issueKey: source.message.issue_key ?? "",
+    issueOpen: true,
+    reader: "alice",
+    replies: repliesUnreadBody as unknown as MarkReads["replies"],
+    state: meStateBody as unknown as MarkReads["state"],
+  };
+  if (quote === undefined || whole === undefined || post === undefined) {
+    throw new Error("The projection lost one of the message records.");
+  }
+  expect(recordUnread(quote, marks)).toEqual(recordUnread(whole, marks));
+  expect(recordUnread(quote, marks)).toEqual(new Set([third.id, fourth.id]));
+  expect(recordUnread(post, marks)).not.toContain(third.id);
+  const supplemented = messageRecordPage(page, [conversation], second.id);
+  const addressed = supplemented.records.find((record) => record.id === quoted.id);
+  expect(addressed?.replies.map((reply) => reply.id)).toEqual([second.id, third.id, fourth.id]);
+  expect(addressed?.earlier).toBe(0);
+  const paged = messageRecordPage(
+    { ...page, replies: [quoted, second, third, changed], replies_remaining: 0 },
+    [conversation],
+    second.id
+  ).records.find((record) => record.id === quoted.id);
+  expect(paged?.replies.map((reply) => reply.id)).toEqual([second.id, third.id, fourth.id]);
+  expect(paged?.earlier).toBe(0);
 });

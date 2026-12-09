@@ -294,12 +294,17 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   useLayoutEffect(() => {
     lastDrawn.current = opened === undefined ? undefined : { record: opened, thread };
   });
-  if (placing !== undefined && opened !== undefined) {
+  // A quoted record inherits its conversation's choice, not its quoting reply's target.
+  const choiceRecord =
+    opened?.kind === "message"
+      ? (thread.find((one) => one.id === opened.thread) ?? opened)
+      : opened;
+  if (placing !== undefined && opened !== undefined && choiceRecord !== undefined) {
     setPlacing(undefined);
     // A row the reader pressed opens its record under the choice that drew it, and a choice the
     // address names stays.
     const drawn = lists.view.rows?.some((one) => one.id === opened.id) === true;
-    const under = recordChoice(opened, issue.project);
+    const under = recordChoice(choiceRecord, issue.project);
     if (threads.choice === undefined && !drawn && under !== picked) setPicked(under);
   }
   // A person's reply takes an open thread between agents out of Agents and into All, and the
@@ -308,7 +313,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // names All. A record an address opens under Agents that was never one stays under the choice
   // the address names (content CH-2).
   const between =
-    opened === undefined ? undefined : recordChoice(opened, issue.project) === "agents";
+    choiceRecord === undefined ? undefined : recordChoice(choiceRecord, issue.project) === "agents";
   const wasBetween = useRef<{ readonly between: boolean; readonly id: string } | undefined>(
     undefined
   );
@@ -339,6 +344,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const focus = focusedEntry(state);
   const openedId = opened?.id;
   const recordColumn = useRef<HTMLDivElement>(null);
+  const [focusNotice, setFocusNotice] = useState(0);
   const placedFocus = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const placing =
@@ -354,7 +360,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     if (column === null || entry === null || entry === undefined) return;
     placedFocus.current = placing;
     moveTheBox(column, nearestScroll(entry.getBoundingClientRect(), placingPort(column)));
-  }, [focus, openedId, split, splitHeight]);
+  }, [focus, focusNotice, openedId, split, splitHeight]);
   // The list's width beside a record: the reader's, else the default for the column. The reader's
   // is kept under Threads' own preference, as `useListWidth` keeps the Inbox's under its own; it is
   // read here, because the default follows the column's width while nothing is kept.
@@ -603,6 +609,11 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
             }
             data-thread-main=""
             id={split ? THREADS_SPLIT.pane : undefined}
+            onFocusCapture={(event) => {
+              if (split && event.target.getAttribute("data-thread-entry") === focus) {
+                setFocusNotice((notice) => notice + 1);
+              }
+            }}
             ref={recordColumn}
           >
             {split ? null : strip}

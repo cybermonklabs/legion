@@ -94,10 +94,10 @@ interface RecordFields {
    *  quoted-reply record's own authors. The row's names, avatars and "+N" draw them, and Mine and
    *  With keep a record by them. */
   readonly authors: readonly Actor[];
-  /** How many replies of the record stand before every reply it holds, which the read it came
-   *  from did not carry: a page row's replies past its newest (S9), or the replies before a read's
-   *  page (S10). 0 where the record holds every reply. Only a thread's first record has any: a
-   *  record a reply with a quote begins holds no reply older than that reply. */
+  /** How many replies of this record its rendered projection does not hold: replies before a
+   *  page row (S9) or requested pages (S10), excluding an addressed entry already supplied from
+   *  the cached conversation. Without complete cached membership, only the first record counts
+   *  omitted replies; with it, each record counts only its own omitted replies. */
   readonly earlier: number;
   /** Each person the server keeps a read mark of the record's thread for, once, in the order of
    *  their first write there: the person who wrote a comment, a message or an ask in it, or who

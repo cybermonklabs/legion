@@ -1360,7 +1360,15 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
       // The captured approval covers two documents, and the card reads the second one's place
       // for its link (`AskApprovalLink`'s `CoveredDocumentLink`); its words stand until then.
       const artifact = spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {}));
-      const view = drawOpenedRecord(capturedRecord(clean), { ask: clean });
+      const client = signedInAsReader(newQueryClient());
+      client.setQueryData(["artifact", decision.block_artifact.id, "text-with-blocks"], {
+        blocks: [],
+        markdown: clean.ask.question,
+        token: "",
+        unsettled: true,
+        version: null,
+      });
+      const view = drawOpenedRecord(capturedRecord(clean), { ask: clean, client });
       try {
         await waitFor(() =>
           expect(

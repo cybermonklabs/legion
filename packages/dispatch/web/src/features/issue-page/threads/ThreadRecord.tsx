@@ -1,4 +1,4 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -42,6 +42,7 @@ import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { scrollingAncestor } from "../scroll-box";
+import { issueMessagesQuery } from "../useIssueTree";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import {
@@ -51,13 +52,19 @@ import {
   recipientActor,
   recordRecipient,
 } from "./message-recipient";
+import { messageRecordPage } from "./message-record-page";
 import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
-import { type RecordPage, recordEarlierPage, recordPageQuery } from "./record-reads";
+import {
+  messagePageQuery,
+  type RecordPage,
+  recordEarlierPage,
+  recordPageQuery,
+} from "./record-reads";
 import { recordDocument, ThreadQuote } from "./ThreadQuote";
 import { POINTER_HEIGHT, THREADS_CONTROL, THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordUnread } from "./thread-marks";
-import { nodeLink, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 import { threadRow } from "./thread-row";
 
 /** The record card's frame: its rounded border and its paper, as the opened record draws it
@@ -83,16 +90,24 @@ function isComment(post: Post): post is CommentWithTrees {
 
 /** `page`, the newest page of a thread's replies (S10), with `earlier`, the replies of the
  *  earlier pages the reader has asked for, before its own, and `remaining`, the replies still
- *  before them, as the one source its records are made from (`threadRecords`). */
-function withEarlier(page: RecordPage, earlier: readonly Post[], remaining: number): ThreadSource {
+ *  before them, as the one source its records are made from (`threadRecords`). The joined
+ *  `parents` names each parent no loaded page holds. */
+function withEarlier(
+  page: RecordPage,
+  earlier: readonly Post[],
+  remaining: number,
+  parents: Readonly<Record<string, Actor>>
+): RecordPage {
   return "message" in page
     ? {
         ...page,
+        reply_parents: parents,
         replies: [...earlier.filter(isMessage), ...(page.replies ?? [])],
         replies_remaining: remaining,
       }
     : {
         ...page,
+        reply_parents: parents,
         replies: [...earlier.filter(isComment), ...(page.replies ?? [])],
         replies_remaining: remaining,
       };
@@ -238,8 +253,20 @@ export function OpenedRecord({
   // cached. A partial row is drawn from `given` until the read answers under the lookup's shared
   // key. An ask's card reads its own thread.
   const paged = given.kind !== "ask" && given.earlier > 0;
+  const queryClient = useQueryClient();
+  // A quoted record's lookup was read by its record id, but answered its conversation's root.
+  // Keep that bounded read active instead of sending the same page again by the root id.
+  const lookupQuery = messagePageQuery(issue.key, given.id);
+  const lookupPage =
+    given.kind === "message"
+      ? queryClient.getQueryData<RecordPage>(lookupQuery.queryKey)
+      : undefined;
+  const pageQuery =
+    lookupPage !== undefined && "message" in lookupPage && lookupPage.message.id === given.thread
+      ? lookupQuery
+      : recordPageQuery(given, issue.key);
   const pageRead = useQuery({
-    ...recordPageQuery(given, issue.key),
+    ...pageQuery,
     ...EVENT_FRESH,
     enabled: paged,
   });
@@ -247,12 +274,16 @@ export function OpenedRecord({
   const pages = useEarlierReplyPages<CommentWithTrees | MessageWithTrees>(page, (before) =>
     recordEarlierPage(given, issue.key, before)
   );
-  const read =
-    page === undefined
-      ? undefined
-      : threadRecords(withEarlier(page, pages.replies, pages.remaining));
-  const record = read?.find((one) => one.id === given.id) ?? given;
-  const thread = read ?? givenThread;
+  const conversation = useQuery({ ...issueMessagesQuery(issue.key), enabled: false });
+  const read = useMemo(() => {
+    if (page === undefined) return undefined;
+    const source = withEarlier(page, pages.replies, pages.remaining, pages.parents);
+    if ("message" in source) return messageRecordPage(source, conversation.data, focus);
+    const thread = threadRecords(source);
+    return { parents: pages.parents, records: thread, thread };
+  }, [conversation.data, focus, page, pages.parents, pages.remaining, pages.replies]);
+  const record = read?.records.find((one) => one.id === given.id) ?? given;
+  const thread = read?.thread ?? givenThread;
   const text = useAgentText();
   const { agents } = useAgents(false);
   const named = threadRow(record, {
@@ -265,10 +296,11 @@ export function OpenedRecord({
   const [expanded, setExpanded] = useState(focus !== undefined);
   // Track address requests separately from the reader's fold choice. A new request may reveal a
   // folded reply without resetting the kept record or its composers.
-  const [asked, setAsked] = useState(focus);
+  const [asked, setAsked] = useState({ entry: focus, revealed: false });
   const [order, setOrder] = useThreadOrder();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
+  const focusedFor = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const element = article.current;
     // A split owns this scroll even before its height is measured and it first overflows.
@@ -302,11 +334,14 @@ export function OpenedRecord({
   // before its height is measured, so native focus must leave the page still. ThreadsView places
   // the entry inside the column once its height is known.
   useLayoutEffect(() => {
-    if (focus === undefined) return;
+    if (focusedFor.current === focus) return;
+    focusedFor.current = undefined;
+    if (focus === undefined || focused.current === null) return;
+    focusedFor.current = focus;
     const element = article.current;
     const scroller = element === null ? null : scrollingAncestor(element);
-    focused.current?.focus(scroller === null ? undefined : { preventScroll: true });
-  }, [focus]);
+    focused.current.focus(scroller === null ? undefined : { preventScroll: true });
+  });
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
@@ -351,7 +386,10 @@ export function OpenedRecord({
           reading: page === undefined || pages.reading,
         };
   const registry = useAgentRegistry(false);
-  const target = record.kind === "message" ? messageThread(record, thread) : undefined;
+  const target = useMemo(
+    () => (record.kind === "message" ? messageThread(record, thread) : undefined),
+    [record, thread]
+  );
   // The head, the source and each box's To line name the recipient from the same held authors.
   const recipientNames: RecipientNames = { authors: record.authors };
   const recipient =
@@ -378,12 +416,17 @@ export function OpenedRecord({
   // Reveal a newly addressed folded reply before committing. Both the focus effect and the
   // parent's split placement must find it in that commit. Unchanged requests leave manual folds
   // alone.
-  if (asked !== focus) {
-    setAsked(focus);
-    if (!expanded && layout.folded.some((post) => post.id === focus)) setExpanded(true);
+  const focusHeld =
+    focus !== undefined &&
+    (record.root.id === focus || record.replies.some((post) => post.id === focus));
+  if (asked.entry !== focus || (!asked.revealed && focusHeld)) {
+    setAsked({ entry: focus, revealed: focusHeld });
+    if (focusHeld && !expanded && layout.folded.some((post) => post.id === focus)) {
+      setExpanded(true);
+    }
   }
   const visible = expanded ? [...layout.folded, ...layout.shown] : layout.shown;
-  const placed = placedEntries(record, visible, order, pages.parents);
+  const placed = placedEntries(record, visible, order, read?.parents ?? pages.parents);
   const source =
     target === undefined ? undefined : (
       <>
@@ -522,12 +565,7 @@ export function OpenedRecord({
             sendKey={footKey}
           />
         ) : (
-          <CommentBox
-            closed={closed}
-            issueKey={issue.key}
-            parent={record.root}
-            sendKey={footKey}
-          />
+          <CommentBox closed={closed} issueKey={issue.key} parent={record.root} sendKey={footKey} />
         )}
       </div>
     );

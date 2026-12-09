@@ -27,6 +27,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { expandedState, settledState } from "./settled";
 
 /** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
  *  which every one of their calls to the stand-in carries as its model. */
@@ -554,11 +555,15 @@ export async function askBack(card: Locator, text: string): Promise<void> {
 /** Opens Reaches on a framed card, or the asker's recipient popover on a direct-body host. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await expect(card).toBeVisible();
-  if ((await card.locator("[data-ask-byline]").count()) > 0) {
+  const host = await settledState("the question's recipients host", [
+    ["card", card.locator("[data-ask-byline]").first()],
+    ["body", card.locator('[data-control="panel-trigger"]')],
+  ]);
+  if (host === "card") {
     const recipients = card.getByRole("region", { name: "Recipients" });
     const reaches = recipients.getByRole("button", { name: /^Reaches/ });
     await expect(reaches).toBeVisible();
-    if ((await reaches.getAttribute("aria-expanded")) !== "true") await reaches.click();
+    if ((await expandedState("the card's Reaches", reaches)) === "shut") await reaches.click();
     return recipients;
   }
   await card.locator('[data-control="panel-trigger"]').click();

@@ -568,7 +568,8 @@ function ResolvedAsk(props: {
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
-  const { agentNames, ask, documentLink, edits, frame, marks, palette, quoteRef, renderText } = props;
+  const { agentNames, ask, documentLink, edits, frame, marks, palette, quoteRef, renderText } =
+    props;
   const { resolution } = ask;
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];

@@ -226,6 +226,7 @@ import {
   patchIssue,
   putIssueRoleHolders,
   replyToCommentBlock,
+  replyToMessageBlock,
   requestApproval,
   resolveAsk,
   resolveComment,
@@ -4984,4 +4985,84 @@ export async function seedGoneAndChanged(): Promise<{
     );
   }
   return { changed: changed.id, deleted: deleted.id, key, plainKey, requests: requests.count };
+}
+
+/** A message address older than the newest 200 replies. The quoted record has a foreign
+ * sibling and three omitted replies of its own, so its membership and count need the already
+ * cached conversation rather than the newest page's incomplete parent chain. */
+export async function seedOldMessageAddress(kind: "thread" | "quote" | "note"): Promise<{
+  readonly key: string;
+  readonly thread: string;
+  readonly record: string;
+  readonly target: string;
+  readonly foreign?: string;
+  readonly earlier: number;
+  readonly replies: number;
+}> {
+  const { key } = await seedEmptyIssue();
+  const root = await createMessage(
+    key,
+    {
+      body: "The old address names this conversation.\n\nThe old quoted record starts here.",
+      ...(kind === "note" ? {} : { delivery: "aside" as const, target: `session:${PLANNER.id}` }),
+    },
+    as(REVIEWER)
+  );
+  const quoted =
+    kind !== "quote"
+      ? undefined
+      : await replyToMessageBlock(
+          key,
+          root.id,
+          "b2",
+          { body: "The actual old quote-root.", occurrence: 0, quote: "old quoted record" },
+          as(PLANNER)
+        );
+  const record = quoted?.id ?? root.id;
+  const target = await createMessage(
+    key,
+    { body: "The old addressed reply.", in_reply_to: record },
+    as(REVIEWER)
+  );
+  const parent = await createMessage(
+    key,
+    { body: "An omitted parent of the newest replies.", in_reply_to: target.id },
+    as(PLANNER)
+  );
+  let foreign: string | undefined;
+  if (quoted !== undefined) {
+    foreign = (
+      await createMessage(
+        key,
+        { body: "A foreign reply belongs to the first record.", in_reply_to: root.id },
+        as(REVIEWER)
+      )
+    ).id;
+    for (const n of [1, 2]) {
+      await createMessage(
+        key,
+        { body: `Another omitted quote reply ${n}.`, in_reply_to: parent.id },
+        as(PLANNER)
+      );
+    }
+  }
+  await tenAtATime(200, (index) =>
+    createMessage(
+      key,
+      {
+        body: `Bounded reply ${index + 1} of 200.`,
+        in_reply_to: quoted === undefined ? root.id : parent.id,
+      },
+      as(PLANNER)
+    )
+  );
+  return {
+    earlier: quoted === undefined ? 1 : 3,
+    foreign,
+    key,
+    record,
+    replies: quoted === undefined ? 202 : 204,
+    target: target.id,
+    thread: root.id,
+  };
 }

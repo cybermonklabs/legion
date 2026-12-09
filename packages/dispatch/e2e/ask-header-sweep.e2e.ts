@@ -61,10 +61,11 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, selectRow } from "./inbox-pane";
+import { askCard } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
+import { settledValue } from "./settled";
 import { asUser } from "./users";
 
 /**
@@ -681,28 +682,30 @@ test("the margin card's byline, as the reader narrows its column to 280 px and w
       drawnField(reading, "asker");
       if (reading.row === null) throw new Error(`${what}: the byline draws no row`);
       drawnField(reading, "time");
-      const needs = await byline.evaluate((line) => {
-        const intrinsic = line.cloneNode(true) as HTMLElement;
-        intrinsic.setAttribute("aria-hidden", "true");
-        Object.assign(intrinsic.style, {
-          position: "fixed",
-          left: "0",
-          top: "0",
-          visibility: "hidden",
-          width: "max-content",
-          minWidth: "0",
-          maxWidth: "none",
-          flex: "none",
-        });
-        const ellipsis = intrinsic.querySelector("[data-name-cut] > [aria-hidden]");
-        if (ellipsis !== null) ellipsis.textContent = "";
-        try {
-          line.after(intrinsic);
-          return intrinsic.getBoundingClientRect().width;
-        } finally {
-          intrinsic.remove();
-        }
-      });
+      const needs = await settledValue(`${what}: the full byline's width`, () =>
+        byline.evaluate((line) => {
+          const intrinsic = line.cloneNode(true) as HTMLElement;
+          intrinsic.setAttribute("aria-hidden", "true");
+          Object.assign(intrinsic.style, {
+            position: "fixed",
+            left: "0",
+            top: "0",
+            visibility: "hidden",
+            width: "max-content",
+            minWidth: "0",
+            maxWidth: "none",
+            flex: "none",
+          });
+          const ellipsis = intrinsic.querySelector("[data-name-cut] > [aria-hidden]");
+          if (ellipsis !== null) ellipsis.textContent = "";
+          try {
+            line.after(intrinsic);
+            return intrinsic.getBoundingClientRect().width;
+          } finally {
+            intrinsic.remove();
+          }
+        })
+      );
       measured.push({ ...entry, needs });
     }
 

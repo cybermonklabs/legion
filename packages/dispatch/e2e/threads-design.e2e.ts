@@ -9,6 +9,7 @@ import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS, DECLARED_WORDS, wordsIn } from "../web/src/features/issue-page/page-words";
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { pollAgentListEvery } from "./agents";
 import { createComment, createMessage, replyToMessageDelivery } from "./api";
 import { literal } from "./dashboard-support";
@@ -19,7 +20,7 @@ import { replyRowId } from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
 import { composer, wordsInField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { recordBox, threadsCount } from "./issue-page-threads";
+import { earlierReplies, recordBox, threadsCount } from "./issue-page-threads";
 import { watchLiveSockets } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
 import { settledState, settledValue } from "./settled";
@@ -187,6 +188,7 @@ import {
   seedKind,
   seedLargestIssue,
   seedManyAgents,
+  seedOldMessageAddress,
   seedPickerAgents,
   seedStateIssue,
   seedViews,
@@ -1523,7 +1525,11 @@ async function expectOpeningClearsStrip(page: Page, at: string): Promise<void> {
     )
     .toBeGreaterThanOrEqual(7.5);
   const controls = recordHead(page).getByRole("button");
-  for (const control of await controls.all()) {
+  const count = await settledValue(`${at}: the initial head's control count`, () =>
+    controls.count()
+  );
+  for (let index = 0; index < count; index += 1) {
+    const control = controls.nth(index);
     await expect(control, `${at}: an initial head control is wholly on screen`).toBeInViewport({
       ratio: 1,
     });
@@ -1559,8 +1565,8 @@ async function expectSplitHeadPinned(page: Page, at: string): Promise<void> {
 async function expectChooserHeight(page: Page, width: number, at: string): Promise<void> {
   const panel = listOf(chooserTrigger(page));
   const box = await boxOf(panel, `the chooser panel at ${at}`);
-  const cap = await panel.evaluate((element) =>
-    Number.parseFloat(getComputedStyle(element).maxHeight)
+  const cap = await settledValue(`${at}: the chooser panel's height cap`, () =>
+    panel.evaluate((element) => Number.parseFloat(getComputedStyle(element).maxHeight))
   );
   const preferred = width < 768 ? 201 : 288;
   const expected = Number.isFinite(cap) ? Math.min(preferred, cap) : preferred;
@@ -4385,6 +4391,162 @@ test.describe("c-picker: New thread's chooser is AgentRecipientList, and the com
         `${at}: two presses choose two sessions`
       ).toHaveCount(2);
       await expect(recipients, `${at}: the list stays open for more`).toBeVisible();
+    });
+  }
+});
+
+// SLOW(>=2s): it seeds three conversations with more than 200 replies and opens each old address
+// through the real page's redirect, then reads one earlier page explicitly.
+test("focused-old-address: old replies and quoted records keep bounded focus and column placement", async ({
+  browser,
+}) => {
+  test.setTimeout(LARGEST_ROW_MS);
+  for (const kind of ["thread", "quote", "note"] as const) {
+    await test.step(kind, async () => {
+      const seed = await seedOldMessageAddress(kind);
+      const fresh = await freshPage(browser, 2560);
+      const on = fresh.page;
+      await on
+        .context()
+        .addInitScript(
+          (key) => window.localStorage.setItem(key, "newest"),
+          userPreferenceStorageKey(READER, "inbox.thread-order")
+        );
+      const bounded: URL[] = [];
+      const unpaged: URL[] = [];
+      const conversations: URL[] = [];
+      on.on("request", (request) => {
+        if (request.method() !== "GET") return;
+        const url = new URL(request.url());
+        if (/^\/api\/v1\/messages\/[^/]+$/.test(url.pathname)) {
+          (url.searchParams.has("replies_limit") ? bounded : unpaged).push(url);
+        }
+        if (
+          url.pathname === `/api/v1/issues/${seed.key}/messages` &&
+          !url.searchParams.has("order")
+        ) {
+          conversations.push(url);
+        }
+      });
+      const gate = await gateRequests(
+        on,
+        "GET",
+        /^\/api\/v1\/messages\/[^/]+$/,
+        (url) => !url.searchParams.has("replies_before")
+      );
+      try {
+        await on.goto(`/issues/${seed.key}/messages/${seed.target}`);
+        await expect(on, `${kind}: the exact R8 record`).toHaveURL(
+          new RegExp(`/issues/${seed.key}/threads/${seed.record}$`)
+        );
+        await expect
+          .poll(gate.held, { message: `${kind}: the first bounded read is held` })
+          .toBe(1);
+        await expect(recordColumn(on), `${kind}: the split's own column`).toHaveAttribute(
+          "id",
+          "threads-record"
+        );
+        await expect(recordEntry(on, seed.target), `${kind}: the page has not arrived`).toHaveCount(
+          0
+        );
+        const outer = await settledScrollTop(on);
+        gate.release();
+        const entry = recordEntry(on, seed.target);
+        await expect(entry, `${kind}: one old target`).toHaveCount(1);
+        await expect(entry, `${kind}: real keyboard focus`).toBeFocused();
+        await expect(entry, `${kind}: visible after its late page`).toBeInViewport({ ratio: 0.75 });
+        await expect(
+          choicePart(on, kind === "note" ? "all" : "agents"),
+          `${kind}: its conversation's choice`
+        ).toHaveAttribute("aria-pressed", "true");
+        await expect(
+          recordEntries(on),
+          `${kind}: only the page, target and actual root`
+        ).toHaveCount(202);
+        await expect(openedRecord(on), `${kind}: its own reply count`).toContainText(
+          `${seed.replies} replies`
+        );
+        const column = recordColumn(on);
+        expect(
+          await settledScrollTop(column),
+          `${kind}: only the record column reveals the target`
+        ).toBeGreaterThan(0);
+        const inside = await boxOf(entry, `${kind}: the target after placement`);
+        const port = await boxOf(column, `${kind}: the record scrollport`);
+        expect(inside.y, `${kind}: the target starts inside the column`).toBeGreaterThanOrEqual(
+          port.y
+        );
+        expect(
+          inside.y + inside.height,
+          `${kind}: the target ends inside the column`
+        ).toBeLessThanOrEqual(port.y + port.height + 1);
+        expect(
+          Math.abs((await settledScrollTop(on)) - outer),
+          `${kind}: the surrounding page stays where it was`
+        ).toBeLessThanOrEqual(1);
+        if (kind === "quote") {
+          await expect(recordQuote(on), "the actual quote-root keeps its quote").toBeVisible();
+          await expect(
+            recordEntry(on, seed.thread),
+            "no fabricated thread-root in the quote"
+          ).toHaveCount(0);
+          await expect(
+            recordEntry(on, seed.foreign ?? ""),
+            "no foreign reply in the quote"
+          ).toHaveCount(0);
+        }
+        expect(unpaged, `${kind}: no added whole-thread read`).toHaveLength(0);
+        expect(
+          conversations,
+          `${kind}: only the outline's existing conversation read`
+        ).toHaveLength(1);
+        expect(
+          bounded,
+          `${kind}: no automatic earlier-page walk or second first page`
+        ).toHaveLength(1);
+        expect(bounded[0]?.searchParams.get("replies_limit")).toBe("200");
+        expect(bounded[0]?.searchParams.has("replies_before")).toBe(false);
+
+        await openedRecord(on)
+          .getByRole("button", {
+            exact: true,
+            name: earlierReplies(seed.earlier, 0),
+          })
+          .click();
+        await expect(
+          recordEntries(on),
+          `${kind}: manual pages deduplicate the supplement`
+        ).toHaveCount(seed.replies + 1);
+        await expect(entry, `${kind}: the addressed reply still occurs once`).toHaveCount(1);
+        await expect(
+          openedRecord(on),
+          `${kind}: no count drift after an earlier page`
+        ).toContainText(`${seed.replies} replies`);
+        expect(bounded, `${kind}: only the requested earlier page was added`).toHaveLength(2);
+        expect(bounded[1]?.searchParams.get("replies_limit")).toBe("200");
+        expect(bounded[1]?.searchParams.has("replies_before")).toBe(true);
+        await openedRecord(on).getByRole("button", { exact: true, name: SHOW_FEWER }).click();
+        await expect(entry, `${kind}: the reader can fold the addressed entry`).toHaveCount(0);
+        const field = footBox(on).getByRole("textbox", { exact: true, name: REPLY });
+        await field.fill(DRAFT);
+        await on.setViewportSize(sizeAt(2600));
+        await column.evaluate((node) => {
+          node.scrollTop += 40;
+        });
+        await nextFrames(on);
+        await expect(field, `${kind}: incidental renders do not steal the caret`).toBeFocused();
+        await expect(field, `${kind}: the pending draft stays`).toHaveValue(DRAFT);
+        await expect(entry, `${kind}: incidental renders do not reopen the fold`).toHaveCount(0);
+        expect(
+          bounded,
+          `${kind}: folding, typing, scrolling and resizing add no page reads`
+        ).toHaveLength(2);
+        expect(unpaged, `${kind}: no whole-thread fallback`).toHaveLength(0);
+        expect(conversations, `${kind}: no added conversation read`).toHaveLength(1);
+      } finally {
+        gate.release();
+        await fresh.close();
+      }
     });
   }
 });

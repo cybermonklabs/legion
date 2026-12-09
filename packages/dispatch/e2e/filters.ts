@@ -219,7 +219,11 @@ export async function chooseShow(
 ): Promise<void> {
   const wantDismissed = label === "Dismissed";
   const back = within.getByRole("button", { exact: true, name: "Back to the Inbox list" });
-  if ((await back.count()) > 0) await back.click();
+  const shown = await settledState("the Inbox list or reading view", [
+    ["reading view", back],
+    ["list", controlRow(within)],
+  ]);
+  if (shown === "reading view") await back.click();
   if (within !== page) {
     const more = control(controlRow(within), CONTROL.moreMenu);
     if ((await expandedState("the drawer's More", more)) === "shut") await more.click();
@@ -227,7 +231,11 @@ export async function chooseShow(
       .getByRole("menu", { exact: true, name: "More" })
       .getByRole("menuitemcheckbox", { exact: true, name: "Dismissed" });
     await expect(dismissed).toHaveCount(1);
-    if ((await dismissed.getAttribute("aria-checked")) !== String(wantDismissed)) {
+    const checked = await settledState("the drawer's Dismissed choice", [
+      ["Dismissed", dismissed.and(page.locator('[aria-checked="true"]'))],
+      ["Inbox", dismissed.and(page.locator('[aria-checked="false"]'))],
+    ]);
+    if (checked !== label) {
       await dismissed.click();
       await expect(dismissed).toHaveAttribute("aria-checked", String(wantDismissed));
     }
@@ -235,13 +243,21 @@ export async function chooseShow(
     return;
   }
   const phoneOptionsTrigger = within.getByRole("button", { name: /^Inbox options/ });
-  const phone = within === page && (await phoneOptionsTrigger.count()) > 0;
+  const phone =
+    (await settledState("the Inbox controls", [
+      ["phone", phoneOptionsTrigger],
+      ["desktop", within.locator("[data-dismissed-control]")],
+    ])) === "phone";
   if (phone) await phoneOptionsTrigger.click();
   const sheet = page.getByRole("dialog", { name: "Inbox options" });
   const host = phone ? sheet : within;
   const dismissed = host.locator("[data-dismissed-control]");
   await expect(dismissed).toHaveCount(1);
-  if ((await dismissed.getAttribute("aria-pressed")) === String(wantDismissed)) {
+  const pressed = await settledState("the Inbox's Dismissed choice", [
+    ["Dismissed", dismissed.and(page.locator('[aria-pressed="true"]'))],
+    ["Inbox", dismissed.and(page.locator('[aria-pressed="false"]'))],
+  ]);
+  if (pressed === label) {
     if (phone) {
       await page.keyboard.press("Escape");
       await expect(sheet).toHaveCount(0);

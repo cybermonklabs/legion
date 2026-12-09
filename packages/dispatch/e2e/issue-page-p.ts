@@ -877,12 +877,11 @@ function readLabelsAgainstTheCount(box: Element): LabelsAgainstTheCount {
     }
   }
   const count = group.querySelector("[data-layout-more]");
+  // Read expansion with the chip geometry in this synchronous page measurement, not after a separate browser wait.
+  const expanded = count?.getAttribute("aria-expanded") === "true";
   return {
     cut,
-    left:
-      count?.getAttribute("aria-expanded") === "true"
-        ? 0
-        : Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"),
+    left: expanded ? 0 : Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"),
     whole,
   };
 }

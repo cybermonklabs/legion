@@ -30,6 +30,8 @@ import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
+import { ProvidersSlot } from "../slots/providers";
+import { StageSlot } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -153,7 +155,7 @@ interface Held {
 
 /** Threads at the address the router holds, as the stage draws it, with the router's navigation
  *  and address handed out in `held`. */
-function AtAddress({ held }: { held: Held }): ReactNode {
+function AtAddress({ held, stage }: { held: Held; stage: boolean }): ReactNode {
   // The page's keys stand in its scope, which the page pushes (`useIssueKeymap`).
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
@@ -161,7 +163,14 @@ function AtAddress({ held }: { held: Held }): ReactNode {
   held.pathname = pathname;
   held.search = search;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
+  if (route === undefined) return null;
+  return stage ? (
+    <ProvidersSlot issue={ISSUE} route={route}>
+      <StageSlot issue={ISSUE} route={route} />
+    </ProvidersSlot>
+  ) : (
+    <ThreadsView issue={ISSUE} route={route} />
+  );
 }
 
 /** Threads as `drawThreads` drew them, as a case drives them. Written out, since the type the
@@ -192,7 +201,12 @@ export function drawThreads(
   {
     client = signedInAsReader(newQueryClient()),
     published,
-  }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
+    stage = false,
+  }: {
+    readonly client?: QueryClient;
+    readonly published?: PublishedReferences;
+    readonly stage?: boolean;
+  } = {}
 ): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -204,7 +218,7 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          <AtAddress held={held} stage={stage} />
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>

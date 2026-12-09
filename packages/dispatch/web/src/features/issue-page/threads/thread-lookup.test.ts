@@ -9,6 +9,7 @@ import { routeUrl } from "../../../api/paths";
 import { queryRetry, queryRetryDelay } from "../../../api/query-client";
 import type { AskRead, CommentRead, MessageRead } from "../../../api/types";
 import { useReferenceQuery } from "../../refs/reference-target";
+import { issueMessagesQuery } from "../useIssueTree";
 import askBody from "./fixtures/ask.json";
 import ask404Body from "./fixtures/ask-404.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -640,6 +641,44 @@ test("each lookup reads its thread's newest 200 replies alone, never the whole t
   reads = routes();
   view = lookUp(KEY, ASK_ID);
   await jump(0);
+  expect(reads.paged).toEqual({
+    ask: [{ replies_limit: 200 }],
+    comment: [{ replies_limit: 200 }],
+    message: [{ replies_limit: 200 }],
+  });
+});
+
+test("a bounded message lookup observes a late cached old quote-root without another read", async () => {
+  const [first, ...later] = ROOT.replies ?? [];
+  if (first === undefined || QUOTE_REPLY.comment.reply_block === null) {
+    throw new Error("The captures hold no reply and quote for the old-record lookup.");
+  }
+  const quoted = { ...first, reply_block: QUOTE_REPLY.comment.reply_block };
+  jest.useFakeTimers();
+  reads = routes();
+  view = lookUp(KEY, quoted.id);
+  await reads.answer("message", {
+    body: { message: ROOT.message, replies: later, replies_remaining: 1 },
+  });
+  await reads.answer("ask", { error: ASK_404() });
+  await reads.answer("comment", { error: COMMENT_404() });
+  expect(view.result.current.kind).toBe("missing");
+  await act(async () => {
+    drawnClient?.setQueryData(issueMessagesQuery(KEY).queryKey, [
+      { message: ROOT.message, replies: [quoted, ...later] },
+    ]);
+  });
+  await jump(0);
+  expect(recordOf(view.result.current)).toBe(quoted.id);
+  const lookup = view.result.current;
+  if (lookup.kind !== "found") throw new Error("The cache update did not supply the quote record.");
+  expect(lookup.record.onText).toBe(true);
+  expect(lookup.record.replies.map((reply) => reply.id)).toEqual(later.map((reply) => reply.id));
+  expect(reads.asked).toEqual({
+    ask: [quoted.id],
+    comment: [quoted.id],
+    message: [quoted.id],
+  });
   expect(reads.paged).toEqual({
     ask: [{ replies_limit: 200 }],
     comment: [{ replies_limit: 200 }],

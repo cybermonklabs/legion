@@ -17,11 +17,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { issueMessagesQuery } from "../useIssueTree";
+import { messageRecordPage } from "./message-record-page";
 import { askPageQuery, commentPageQuery, messagePageQuery, type RecordPage } from "./record-reads";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
@@ -119,6 +121,16 @@ export function useThreadLookup(
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
   const message = useQuery({ ...messageRead, ...lookup });
+  // The outline already reads this conversation. Observe late answers too, but never request it
+  // from Threads or walk earlier pages to recover an old quoted record.
+  const conversation = useQuery({ ...issueMessagesQuery(issueKey), enabled: false });
+  const messagePage = useMemo(
+    () =>
+      held !== true && message.data !== undefined && "message" in message.data
+        ? messageRecordPage(message.data, conversation.data)
+        : undefined,
+    [conversation.data, held, message.data]
+  );
   const reply =
     comment.data !== undefined && "comment" in comment.data ? comment.data.comment : undefined;
   const quotedReply =
@@ -194,9 +206,12 @@ export function useThreadLookup(
   // client keeps.
   for (const answer of answers) {
     if (answer.source === undefined || answer.issue !== issueKey) continue;
-    const records = threadRecords(answer.source);
+    const projected = "message" in answer.source ? messagePage : undefined;
+    const records = projected?.records ?? threadRecords(answer.source);
     const record = records.find((one) => one.id === named);
-    if (record !== undefined) return { kind: "found", record, thread: records };
+    if (record !== undefined) {
+      return { kind: "found", record, thread: projected?.thread ?? records };
+    }
   }
   // A lookup not sent yet, while a page that may hold the record is out, is pending as well, a
   // failure reset while a page held the record among them. One that has answered is not enabled

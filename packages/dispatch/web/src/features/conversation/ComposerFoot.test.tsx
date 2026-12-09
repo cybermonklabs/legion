@@ -17,10 +17,12 @@ function drawFoot(send?: ReactNode) {
         compact={false}
         footId="foot"
         footTone=""
+        held={false}
         hint={<p id="foot">Type a message first.</p>}
         pills={[]}
         send={send}
         sendBusy={undefined}
+        sendMark={undefined}
         submitReason="Type a message first."
         title="Send"
       >

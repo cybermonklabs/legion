@@ -14,13 +14,14 @@ import userEvent from "@testing-library/user-event";
 
 import { api, type ReplyPageQuery } from "../../../api/client";
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import { issueMessagesQuery } from "../useIssueTree";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import { drawOpenedRecord } from "./record-test-fixture";
 import { capturedRecord } from "./thread-fixtures";
 import type { ThreadRecord } from "./thread-records";
-import { answerThreads } from "./threads-view-fixture";
+import { answerThreads, ISSUE } from "./threads-view-fixture";
 
 /**
  * The opened record of a thread of 857 replies reads them 200 at a time, newest first, as root R40
@@ -223,16 +224,24 @@ test("a message thread's record of 857 replies reads 200 at the open and each ea
   const root = MESSAGE.message;
   const template = (MESSAGE.replies ?? [])[0];
   if (template === undefined) throw new Error("The message holds no reply.");
+  // Reply 500 is on the first earlier page; its parent is on the last.
   const replies = thread<MessageWithTrees>((n) => ({
     ...template,
     ...written(n),
-    in_reply_to: root.id,
+    in_reply_to: n === 500 ? idOf(1) : root.id,
     reply_block: null,
   }));
   const reads = newReads();
   const read = spyOn(api, "getMessageThread").mockImplementation(async (id, page) => {
     expect(id).toBe(root.id);
-    return { message: root, ...pageOf(replies, page, reads) } as MessageRead;
+    const held = pageOf(replies, page, reads);
+    return {
+      message: root,
+      ...held,
+      reply_parents: held.replies.some((reply) => reply.id === idOf(500))
+        ? { [idOf(1)]: PLANNER }
+        : {},
+    } as MessageRead;
   });
   restore = () => read.mockRestore();
   answerThreads();
@@ -245,7 +254,19 @@ test("a message thread's record of 857 replies reads 200 at the open and each ea
   });
   const view = drawOpenedRecord(record);
   try {
-    await expectPagedFold(view, reads, drawnEntries(view, record));
+    const drawn = drawnEntries(view, record);
+    await expectPagedFold(view, reads, () => {
+      const count = drawn();
+      if (count === PAGE * 2) {
+        // Neither loaded page nor a cached conversation can supply this parent's author.
+        expect(
+          view.container.querySelector(`[data-thread-entry="${idOf(500)}"] [data-thread-parent]`)
+        ).toHaveTextContent("in reply to Planner (threads)");
+        expect(view.container.querySelector(`[data-thread-entry="${idOf(1)}"]`)).toBeNull();
+        expect(view.client.getQueryData(issueMessagesQuery(ISSUE.key).queryKey)).toBeUndefined();
+      }
+      return count;
+    });
   } finally {
     view.unmount();
   }

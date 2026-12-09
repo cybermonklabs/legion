@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -6,8 +6,12 @@ import { http } from "msw";
 
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import type { MessageRead } from "../../../api/types";
+import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, THREADS_WORDS } from "../page-words";
+import { stubReads } from "../slots/stage-fixtures";
+import { issueMessagesQuery } from "../useIssueTree";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -15,7 +19,14 @@ import commentsInBody from "./fixtures/comments-in.json";
 import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  KEY,
+  stubColumn,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /**
  * The addresses of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12, R15) over the server's
@@ -338,4 +349,246 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       drawn.done();
     }
   });
+});
+
+/** An old addressed entry outside the newest 200. The quoted case also keeps a foreign sibling
+ * and an omitted parent, so grouping the newest page alone cannot reconstruct its record. */
+function oldMessageThread(quoted: boolean): MessageRead {
+  if (AGENTS_ROW === undefined) throw new Error("The fixtures hold no thread between agents.");
+  const template = AGENTS_ROW.replies?.[0];
+  if (template === undefined) throw new Error("The thread between agents holds no reply.");
+  const block = (messagesInBody as unknown as MessageThreadPage).threads
+    ?.flatMap((row) => row.replies ?? [])
+    .find((reply) => reply.reply_block !== null)?.reply_block;
+  if (block === undefined || block === null) throw new Error("The fixtures hold no message quote.");
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const replies = Array.from({ length: quoted ? 206 : 202 }, (_, index) => {
+    const n = index + 1;
+    return {
+      ...template,
+      body: `Old-address reply ${n}.`,
+      created_at: new Date(Date.UTC(2026, 10, 27, 0, 0, n)).toISOString(),
+      id: id(n),
+      in_reply_to: quoted && n > 1 && n !== 4 ? id(n === 5 ? 3 : 1) : AGENTS,
+      reply_block: quoted && n === 1 ? block : null,
+    };
+  });
+  return { message: AGENTS_ROW.message, replies };
+}
+
+/** The row's compact answer, not a second full conversation. */
+function oldMessageRow(thread: MessageRead) {
+  return {
+    authors: [thread.message.author, ...(thread.replies ?? []).map((reply) => reply.author)],
+    last_activity_at: thread.replies?.at(-1)?.created_at ?? thread.message.created_at,
+    message: thread.message,
+    replies: thread.replies?.slice(-5),
+    reply_count: thread.replies?.length ?? 0,
+  };
+}
+
+/** Answers the existing bounded cursor read and records every requested page. */
+function answerOldMessagePages(thread: MessageRead, gate: Promise<void> = Promise.resolve()) {
+  const reads: URLSearchParams[] = [];
+  answerRequests(
+    http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+    http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 })),
+    http.get("/api/v1/messages/:id", async ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      reads.push(query);
+      await gate;
+      const replies = thread.replies ?? [];
+      const before = query.get("replies_before");
+      const end =
+        before === null ? replies.length : replies.findIndex((reply) => reply.id === before);
+      const start = Math.max(0, end - Number(query.get("replies_limit") ?? replies.length));
+      return Response.json({
+        message: thread.message,
+        replies: replies.slice(start, end),
+        replies_before: start > 0 ? replies[start]?.id : undefined,
+        replies_remaining: start,
+      });
+    })
+  );
+  return reads;
+}
+
+describe("old message addresses keep their bounded R8 record", () => {
+  for (const { quoted, agents } of [
+    { agents: true, quoted: false },
+    { agents: true, quoted: true },
+    { agents: false, quoted: false },
+  ]) {
+    test(`/messages/<old-reply> opens ${quoted ? "its old quote-root" : "its 202-reply thread"} under ${agents ? "Agents" : "All"} without walking pages`, async () => {
+      const original = oldMessageThread(quoted);
+      const conversation = agents
+        ? original
+        : { ...original, message: { ...original.message, deliveries: [], target: null } };
+      const replies = conversation.replies ?? [];
+      const target = replies[quoted ? 1 : 0]?.id ?? "";
+      const root = quoted ? (replies[0]?.id ?? "") : AGENTS;
+      const window = stubWindow(2560);
+      const column = stubColumn(2088);
+      const stubs = stubReads();
+      (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockResolvedValue([
+        conversation,
+      ]);
+      answerThreads({
+        messages: () => ({
+          remaining: 0,
+          threads: agents ? [] : [oldMessageRow(conversation)],
+        }),
+      });
+      answerRequests(
+        http.get("/api/v1/issues/:key/messages", ({ request }) =>
+          new URL(request.url).searchParams.get("person") === "none"
+            ? Response.json({ remaining: 0, threads: [oldMessageRow(conversation)] })
+            : undefined
+        )
+      );
+      const first = Promise.withResolvers<void>();
+      const reads = answerOldMessagePages(conversation, first.promise);
+      const drawn = drawThreads(`/issues/${KEY}/messages/${target}`, { stage: true });
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(drawn.address()).toBe(threadsAt(root)));
+        await waitFor(() => expect(reads).toHaveLength(1));
+        expect(document.querySelector(`[data-thread-entry="${target}"]`)).toBeNull();
+        await act(async () => first.resolve());
+        await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", root));
+        const entry = document.querySelector(`[data-thread-entry="${target}"]`);
+        expect(entry, "the address lost its old reply").not.toBeNull();
+        await waitFor(() => expect(entry).toHaveFocus());
+        expect(choice(THREADS_WORDS.choices[agents ? "agents" : "all"])).toHaveAttribute(
+          "aria-pressed",
+          "true"
+        );
+        expect(document.querySelectorAll(`[data-thread-entry="${target}"]`)).toHaveLength(1);
+        expect(record()?.querySelectorAll("[data-thread-entry]")).toHaveLength(202);
+        expect(record()).toHaveTextContent(quoted ? "204 replies" : "202 replies");
+        if (quoted) {
+          expect(record()?.querySelector("[data-thread-quote]")).not.toBeNull();
+          expect(record()?.querySelector(`[data-thread-entry="${AGENTS}"]`)).toBeNull();
+          expect(record()?.querySelector(`[data-thread-entry="${replies[3]?.id}"]`)).toBeNull();
+        }
+        await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+        expect(reads.map((query) => [...query])).toEqual([[["replies_limit", "200"]]]);
+        expect(api.listIssueMessages).toHaveBeenCalledTimes(1);
+        await user.click(
+          within(record() as HTMLElement).getByRole("button", {
+            name: `Show ${quoted ? 3 : 1} earlier ${quoted ? "replies" : "reply"}`,
+          })
+        );
+        await waitFor(() =>
+          expect(record()?.querySelectorAll("[data-thread-entry]")).toHaveLength(quoted ? 205 : 203)
+        );
+        expect(document.querySelectorAll(`[data-thread-entry="${target}"]`)).toHaveLength(1);
+        expect(record()).toHaveTextContent(quoted ? "204 replies" : "202 replies");
+        expect(reads).toHaveLength(2);
+        expect(reads[1]?.get("replies_limit")).toBe("200");
+        expect(reads[1]?.get("replies_before")).toBe(replies.at(-200)?.id ?? "");
+        expect(api.listIssueMessages).toHaveBeenCalledTimes(1);
+        await user.click(
+          within(record() as HTMLElement).getByRole("button", { name: "Show fewer replies" })
+        );
+        const field = footField();
+        await user.type(field, "The old address keeps this draft.");
+        await act(async () => {
+          drawn.client.setQueryData(issueMessagesQuery(KEY).queryKey, [{ ...conversation }]);
+        });
+        column.resize(2100);
+        expect(field).toHaveFocus();
+        expect(field).toHaveValue("The old address keeps this draft.");
+        expect(document.querySelector(`[data-thread-entry="${target}"]`)).toBeNull();
+        expect(reads).toHaveLength(2);
+      } finally {
+        first.resolve();
+        drawn.done();
+        for (const stub of stubs) stub.mockRestore();
+        column.restore();
+        window.restore();
+      }
+    });
+  }
+
+  for (const cacheFirst of [false, true]) {
+    test(`a pending old entry focuses when ${cacheFirst ? "its bounded page follows the cache" : "the cache follows its bounded page"}`, async () => {
+      const conversation = oldMessageThread(false);
+      const target = conversation.replies?.[0]?.id ?? "";
+      const window = stubWindow(2560);
+      const column = stubColumn(2088);
+      const unpaged = spyOn(api, "listIssueMessages");
+      const sheet = document.createElement("style");
+      sheet.textContent = "[data-thread-main] { overflow-y: auto; }";
+      document.head.append(sheet);
+      const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element
+      ) {
+        if (this.matches(`[data-thread-entry="${target}"]`)) return new DOMRect(0, 2600, 1166, 100);
+        if (this.matches("[data-thread-main]")) return new DOMRect(0, 100, 1166, 1340);
+        return new DOMRect();
+      });
+      const moves = spyOn(readersPlace, "moveTheBox");
+      answerThreads({ messages: () => ({ remaining: 0, threads: [oldMessageRow(conversation)] }) });
+      const first = Promise.withResolvers<void>();
+      const reads = answerOldMessagePages(conversation, first.promise);
+      const drawn = drawThreads(threadsAt());
+      try {
+        await waitFor(() => expect(rowIds()).toContain(AGENTS));
+        drawn.go(threadsAt(AGENTS), { state: { threadEntry: target } });
+        await waitFor(() => expect(reads).toHaveLength(1));
+        expect(document.querySelector(`[data-thread-entry="${target}"]`)).toBeNull();
+        moves.mockClear();
+        if (cacheFirst) {
+          await act(async () => {
+            drawn.client.setQueryData(issueMessagesQuery(KEY).queryKey, [conversation]);
+          });
+        }
+        await act(async () => first.resolve());
+        if (!cacheFirst) {
+          await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+          expect(document.querySelector(`[data-thread-entry="${target}"]`)).toBeNull();
+          await act(async () => {
+            drawn.client.setQueryData(issueMessagesQuery(KEY).queryKey, [conversation]);
+          });
+        }
+        await waitFor(() =>
+          expect(document.querySelector(`[data-thread-entry="${target}"]`)).toHaveFocus()
+        );
+        expect(document.querySelectorAll(`[data-thread-entry="${target}"]`)).toHaveLength(1);
+        expect(record()?.querySelectorAll("[data-thread-entry]")).toHaveLength(202);
+        expect(
+          moves.mock.calls.some(([box, distance]) => box === main() && distance > 0),
+          "the pending target mounted without placement in the record column"
+        ).toBe(true);
+        expect(
+          moves.mock.calls.some(([box]) => box === null),
+          "revealing the late target moved the surrounding page"
+        ).toBe(false);
+        expect(reads).toHaveLength(1);
+        expect(unpaged).not.toHaveBeenCalled();
+        await userEvent
+          .setup()
+          .click(
+            within(record() as HTMLElement).getByRole("button", { name: "Show fewer replies" })
+          );
+        expect(document.querySelector(`[data-thread-entry="${target}"]`)).toBeNull();
+        drawn.go(threadsAt(AGENTS), { state: { threadEntry: NOBODY } });
+        drawn.back();
+        await waitFor(() =>
+          expect(document.querySelector(`[data-thread-entry="${target}"]`)).toHaveFocus()
+        );
+        expect(reads).toHaveLength(1);
+      } finally {
+        first.resolve();
+        drawn.done();
+        moves.mockRestore();
+        rect.mockRestore();
+        sheet.remove();
+        unpaged.mockRestore();
+        column.restore();
+        window.restore();
+      }
+    });
+  }
 });
