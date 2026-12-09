@@ -402,6 +402,7 @@ go_test(
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
         "stored_text_read_test.go",
+        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
