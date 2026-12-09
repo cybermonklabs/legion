@@ -2073,12 +2073,14 @@ export const dispatchToolSpecs = [
           "Only with reply_to_ask, on an open ask: who holds the turn after this reply. agent: a " +
             "progress note - you keep the turn and the ask stays 'Waiting on agents' for the human; " +
             "human (default): you need the human to act - the ask returns to 'Waiting on you'. An " +
-            "answered or resolved ask has no turn, so a reply under it reaches the human's Inbox " +
-            "whatever turn says: write one there only to answer a question the human's answer " +
-            "asks, or with your own question, a disagreement, a correction or a fact the human " +
-            "needs to decide or act, never an acknowledgement or a status update. human does not " +
-            "apply to an approval request a newer version moved: it stays with you until dispatch " +
-            "request-approval hands it back at the current version."
+            "answered or resolved ask has no turn: whatever turn says, a reply under it reaches the " +
+            "Inbox of each person who asked, answered or replied in its thread, so write one there " +
+            "only to answer what a person asked there, or with your own question, a disagreement, a " +
+            "correction, a fact a person needs to decide or act or a record line a skill fixes for a " +
+            "program to read, never an acknowledgement or a status update nobody asked for. Write " +
+            "to another agent by Envoy, not there. human does not apply to an approval request a " +
+            "newer version moved: it stays with you until dispatch request-approval hands it back at " +
+            "the current version."
         )
         .optional(),
       mentions: z
