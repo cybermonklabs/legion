@@ -10,6 +10,7 @@ paths:
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/routes
+  - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/benchtime
