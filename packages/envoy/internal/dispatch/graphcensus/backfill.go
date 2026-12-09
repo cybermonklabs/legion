@@ -580,7 +580,7 @@ func writeGoneRun(ctx context.Context, database *store.Store, id string) (bool, 
 	if _, err := graphstore.LockInteraction(ctx, tx, id); err != nil {
 		return false, err
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil || !held {
 		return false, err
 	}

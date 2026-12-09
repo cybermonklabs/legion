@@ -58,7 +58,7 @@ import (
 // nodes, through each row's unique key and the node's, so a tick whose events name only rows that
 // hold their nodes, and removals this build's own removal stated gone, reads no table whole and
 // writes nothing.
-func EventsOweObjectPass(ctx context.Context, q graphstore.Queryer, after, through int64) (bool, error) {
+func EventsOweObjectPass(ctx context.Context, q store.Queryer, after, through int64) (bool, error) {
 	var owed bool
 	if err := q.QueryRow(ctx, eventsOweObjectPass, after, through).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read whether an event after %d leaves a row with no node or a node with no row: %w", after, err)

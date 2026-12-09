@@ -84,10 +84,10 @@ const waitingOnExpression = `case
 end`
 
 // askedOfPersonExpression is the one rule for which person a question reaches
-// (asks.AskedOfPersonExpression, which spells it, and says why it lives below api): the person
-// somebody handed it to, the assignee of its issue until somebody does, and the default assignee
-// of the question's project while the issue holds nobody - or where there is no issue at all,
-// which is a question on a project document.
+// (asks.AskedOfPersonExpression, which spells it, and says why it lives below api): its explicit
+// recipient, the assignee of its issue when no recipient is named, and the default assignee of
+// the question's project when the issue holds nobody or there is no issue, as for a question on a
+// project document.
 //
 // Seven reads of this package share it. One is askReadColumns below, the column list every ask
 // read selects: the open-ask rows (openAskRowColumns, which GET /api/v1/inbox, GET
@@ -163,9 +163,8 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 
 // askWaitingOnPerson reads the person a question on owner reaches, for a write that opens one or
 // hands an approval request back and must name that person on its answer. askedOf is the
-// question's own asked_of as the write leaves it: nil for a question the write opens, and the
-// open request's stored field for one it hands back, which a hand-back does not touch. It is the
-// one rule every read of that person shares (askedOfPersonExpression) over the three tables that
+// question's own asked_of as the write leaves it, including a recipient selected at creation.
+// It uses the rule every read of that person shares (askedOfPersonExpression) over the three tables that
 // rule names beside the ask - its issue, its own document and the project of whichever of the
 // two owns it, the joins askReadFrom makes - read against a row of one holding the ask's three
 // columns rather than against the stored ask: the writes of both callers are queued on the

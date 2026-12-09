@@ -238,7 +238,7 @@ func TestACommentNamesItsAskByOneSpellingOfItsID(t *testing.T) {
 func requireCommentWrite(t *testing.T, database *store.Store, id, eventType, what string, want ...string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, id); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || !held {
 		t.Fatalf("%s: the store holds no node of comment %s (err %v)", what, id, err)
 	}
 	var nodeKind, nodeAddress *string

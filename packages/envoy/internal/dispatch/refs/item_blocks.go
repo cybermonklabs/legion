@@ -90,14 +90,14 @@ func WrittenItem(node graphstore.Node) ItemScope {
 // ReadItemScope reads ItemScope for item itemID of kind: the node the store holds of it
 // (graphstore.ReadNode). An id that is no uuid names no item (a test's synthetic source), and has
 // no node.
-func ReadItemScope(ctx context.Context, q Queryer, kind ItemKind, itemID string) (ItemScope, error) {
+func ReadItemScope(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemScope, error) {
 	if _, err := kind.tables(); err != nil {
 		return ItemScope{}, err
 	}
 	if _, ok := canonicalUUID(itemID); !ok {
 		return ItemScope{}, nil
 	}
-	node, held, err := graphstore.ReadNode(ctx, q, string(kind), itemID)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, q, string(kind), itemID)
 	if err != nil {
 		return ItemScope{}, fmt.Errorf("read the node of %s %s: %w", kind, itemID, err)
 	}
@@ -509,7 +509,7 @@ type itemRefRow struct {
 // and its first index retracts each its text no longer names. None of these reads takes a lock:
 // the caller holds the item's owner lock, and the index's write phase takes the state row
 // (queueStateLock).
-func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
+func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemIndex{}, err
@@ -1205,7 +1205,7 @@ type itemState struct {
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed; exists is false for the last, whose row q does
 // not hold.
-func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, ItemScope, bool, error) {
+func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, ItemScope, bool, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
 	var node graphstore.HeldNode
@@ -1239,7 +1239,7 @@ func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTab
 		state.bodySHA256 = *sum
 	}
 	scope := ItemScope{}
-	if scope.node, scope.held, err = node.Node(); err != nil {
+	if scope.node, scope.held, err = graphstore.HeldNodeOf[graphstore.NoAttributes](node); err != nil {
 		return itemState{}, ItemScope{}, false, fmt.Errorf("read the node of %s %s: %w", kind, itemID, err)
 	}
 	return state, scope, true, nil
@@ -1292,7 +1292,7 @@ const (
 // session that row resolved to, each a mention the comment's write states apart from its text
 // (api's commentMentionFacts), which no edit retracts. Each row names its class in its first
 // column (heldRowBlock, heldRowOwn, heldRowMention, heldRowRoute), which files it.
-func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (heldItemLinks, error) {
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (heldItemLinks, error) {
 	blockArm := `
 		select '` + heldRowBlock + `', r.block_id, r.kind, r.to_kind, r.to_id, rn.node_kind is not null
 		from ` + tables.refs + ` r
@@ -1356,7 +1356,7 @@ func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables it
 
 // itemRefRows is the item's own refs rows by target, each with its created_at and source_seq,
 // which date the tuples an item's first indexing states of the links it inserts (planItemBlocks).
-func itemRefRows(ctx context.Context, q Queryer, kind ItemKind, itemID string) (map[Target]itemRefRow, error) {
+func itemRefRows(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (map[Target]itemRefRow, error) {
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs where from_kind = $1 and from_id = $2
 	`, string(kind), itemID)
@@ -1406,7 +1406,7 @@ func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 // were, and only migration 20261116150000's trigger has that update name no node, so whatever
 // write leaves a row current under a gone node, this read keeps it from being answered by neither
 // arm for good.
-func storedItemBlocks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string, scoped bool) ([]itemblocks.Stored, map[string]storedItemBlock, error) {
+func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string, scoped bool) ([]itemblocks.Stored, map[string]storedItemBlock, error) {
 	// Only a kind whose blocks record a maker has the column; kind is this package's own
 	// constant, never caller input.
 	maker := "null::jsonb"
@@ -1772,7 +1772,7 @@ type OwedItemBlock struct {
 
 // OwedItemBlocks lists at most limit comments, messages and asks owed a block index, oldest
 // owed_at first, and locks nothing. Each table's read goes through its partial index on owed_at.
-func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock, error) {
+func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItemBlock, error) {
 	rows, err := q.Query(ctx, `
 		select kind, id from (
 			(select 'comment' as kind, comment_id::text as id, owed_at from comment_block_state
@@ -2112,7 +2112,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // no block-aware build and holding no block yet - is not this arm's: windows under no block
 // are not its to write, the block arm indexes it whole, windows included, and that index marks
 // it here again.
-func ItemsOwedWindows(ctx context.Context, q Queryer, kind ItemKind, after string, limit int) ([]string, error) {
+func ItemsOwedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after string, limit int) ([]string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err

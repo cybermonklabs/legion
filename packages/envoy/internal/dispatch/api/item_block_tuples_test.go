@@ -215,11 +215,11 @@ func TestFreshInboxItemsKeepCitationsWhenStoredBodiesChange(t *testing.T) {
 		requireItemLinkAndCitation(t, database, "the fresh "+kind, item.sort, item.id, first.Key)
 		block := blockHoldingLink(t, database, item.sort, item.id, first.Key)
 		created := writeEventOf(t, database, kind+".created", item.id)
-		root, found, err := graphstore.ReadNode(context.Background(), database.Pool, kind, item.id)
+		root, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, kind, item.id)
 		if err != nil || !found || root.SourceEvent != created {
 			t.Fatalf("the fresh %s's node=%+v found=%v err=%v, want its create cause %d", kind, root, found, err, created)
 		}
-		part, found, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, block)
+		part, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, block)
 		if err != nil || !found || part.SourceEvent != created || part.Project != root.Project || !part.MadeBy.SameAs(root.MadeBy) {
 			t.Fatalf("the fresh %s's block=%+v found=%v err=%v, want the item's scope, maker and create cause", kind, part, found, err)
 		}
@@ -258,7 +258,7 @@ func TestAnInboxAnswerCausesItsAnswerAndPartNodesTogether(t *testing.T) {
 	requireItemBlockNodes(t, database, "the answered ask", askBlocks, ask.ID, 2)
 	block := blockHoldingLink(t, database, askBlocks, ask.ID, cited.Key)
 	requireEdgeOnce(t, database, "the answer block's citation", askBlocks.addressForm, block, graphstore.TupleMentions, graphstore.KindIssue, cited.Key)
-	node, found, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, block)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, block)
 	if err != nil || !found || node.SourceEvent != cause {
 		t.Fatalf("the answer block=%+v found=%v err=%v, want ask.answered cause %d", node, found, err, cause)
 	}
@@ -266,7 +266,7 @@ func TestAnInboxAnswerCausesItsAnswerAndPartNodesTogether(t *testing.T) {
 	if err != nil || len(answered) != 1 || answered[0].ToID != "batch-answerer" || answered[0].SourceEvent != cause {
 		t.Fatalf("the ask's answered_by=%+v err=%v, want its answerer under the same event", answered, err)
 	}
-	person, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindPerson, "batch-answerer")
+	person, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindPerson, "batch-answerer")
 	if err != nil || !found || person.SourceEvent != cause {
 		t.Fatalf("the answerer's node=%+v found=%v err=%v, want the same answer cause", person, found, err)
 	}
@@ -291,7 +291,7 @@ func requireItemBlockNodes(t *testing.T, database *store.Store, what string, sor
 		t.Fatalf("%s holds %d current blocks naming their node, want %d", what, len(addresses), parts)
 	}
 	for _, address := range addresses {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, address)
 		if err != nil {
 			t.Fatalf("read the node of %s's block %s: %v", what, address, err)
 		}

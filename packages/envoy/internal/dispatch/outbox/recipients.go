@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentCreditsSQL is the body of a CTE that lists, for each row of a relation
@@ -172,7 +173,7 @@ type threadRecipient struct {
 // A comment whose walk the depth bound cut (walkCommentThreads) is logged, one line naming it and
 // the bound: the reply then reaches only the sessions the walk found inside the bound, and the
 // log is the one place that says so.
-func loadCommentRecipients(ctx context.Context, db queryer, commentIDs []string) (map[string][]threadRecipient, error) {
+func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, error) {
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
@@ -191,7 +192,7 @@ func loadCommentRecipients(ctx context.Context, db queryer, commentIDs []string)
 // batch, and answers each comment's recipients in the order of their rows, and the comments whose
 // walk the depth bound cut, in the order of their ids. A cut comment's recipients are those the
 // walk reached inside the bound.
-func walkCommentThreads(ctx context.Context, db queryer, commentIDs []string) (map[string][]threadRecipient, []string, error) {
+func walkCommentThreads(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, []string, error) {
 	rows, err := db.Query(ctx, commentRecipientsQuery, commentIDs, maxCommentThreadDepth)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load comment recipients: %w", err)
@@ -234,7 +235,7 @@ const primaryDocumentAuthorsQuery = `
 // document of each issue of issueKeys credits (documentCreditsSQL), keyed by the issue's key: its
 // creator first, then each version's authors, each once. People, and session credits with no id,
 // are left out (sessionCreditSQL). An issue with no primary document, or with no row, has no entry.
-func loadPrimaryDocumentAuthors(ctx context.Context, db queryer, issueKeys []string) (map[string][]string, error) {
+func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
 	}
@@ -246,7 +247,7 @@ func loadPrimaryDocumentAuthors(ctx context.Context, db queryer, issueKeys []str
 // error. It reads the two recipient reads whose rows carry no mark beside the session; the
 // comment recipients' rows also say where the walk found each session, and whether the walk was
 // cut (walkCommentThreads).
-func loadKeyedSessions(ctx context.Context, db queryer, what, query string, args ...any) (map[string][]string, error) {
+func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]string, error) {
 	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)

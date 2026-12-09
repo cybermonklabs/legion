@@ -12,8 +12,8 @@ import (
 
 // The one read carries each entry's approval gate in its one statement (c-approval-one-statement):
 // over 3 issues with an ask and a thread each and over 12, alice's Inbox is one statement. The rig
-// (newMeInboxRig) records every statement in the window windowedRead opens, counts each statement
-// of a batch on its own (eachOfABatch) and leaves out only the horizon's own (ownStatements) and the
+// (newMeInboxRig) records every statement in the window windowedRead opens, records a batch as each
+// statement it queued and leaves out only the horizon's own (ownStatements) and the
 // four that frame the read's statement in its read-only transaction and read nothing: its begin,
 // its two set local settings and its commit (meInboxReadStatements). So no statement beside it,
 // in its batch or not, reads a gate document's versions, its review or its request; the text of

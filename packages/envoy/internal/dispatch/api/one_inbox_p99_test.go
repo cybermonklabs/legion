@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -228,7 +227,13 @@ func TestOneInboxP99HoldsTheReadsAndTheWrites(t *testing.T) {
 	installOneInboxAudit(t, this.database)
 	countOneInboxCommentRows(t, "c-p99", base)
 	countOneInboxCommentRows(t, "c-p99", this)
-	countOneInboxMoves(t, here)
+	breaks, _ := countOneInboxMoves(t, here)
+	for _, broken := range breaks {
+		t.Errorf("statement rule: %s ran %d statements moving %s, above the %d it ran moving one ask (%s): the statements grow "+
+			"with the asks it moves\nmoving %s:\n%s\nmoving one ask:\n%s", broken.write, broken.many.statements, broken.many.what,
+			broken.one.statements, broken.one.what, broken.many.what, strings.Join(broken.many.sql, "\n"),
+			strings.Join(broken.one.sql, "\n"))
+	}
 }
 
 // requireOneInboxWriteBoundsMatchPaths fails the test unless oneInboxWriteBounds names exactly the
@@ -269,9 +274,7 @@ func requireOneInboxWriteBoundsMatchPaths(t *testing.T) {
 func bootOneInboxHere(t *testing.T) *oneInboxHere {
 	t.Helper()
 	database := jitOffStore(t, "this build's database", storetest.Open(t))
-	// Count each statement, not round trips, so countOneInboxMoves detects a batch that grows
-	// with the asks moved.
-	statements := &meInboxStatements{eachOfABatch: true}
+	statements := &meInboxStatements{}
 	reads := &oneInboxTracer{meInboxStatements: statements}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, reads, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
@@ -787,23 +790,36 @@ func measureOneInboxWrite(t *testing.T, path oneInboxPath, base, this *oneInboxS
 	}
 }
 
+// oneInboxMoveRan is what one counted move ran: its count of statements, whether it is its
+// write's move of many (oneInboxMove.many), the move in words, and the text of each statement.
+type oneInboxMoveRan struct {
+	statements int
+	many       bool
+	what       string
+	sql        []string
+}
+
+// oneInboxStatementBreak is a write that breaks the statement rule: its move of many, which ran
+// more statements than the most any of its moves of one ask ran, and that move of one ask.
+type oneInboxStatementBreak struct {
+	write     string
+	many, one oneInboxMoveRan
+}
+
 // countOneInboxMoves makes each counted move of who an ask waits on (oneInboxCorpus.moves) through
 // this build's handler, on a request whose statements the traced store records, and counts the
 // tuple rows the move's transaction appended for each ask it moved - three for an ask of the first
 // sort, four for one of the second - with every other row of that transaction printed apart as its
-// fixed rows (installOneInboxAudit). Then, for each write, it holds the statements of its move of
-// many to the most its moves of one ask ran: a count that grows with the asks moved fails.
-func countOneInboxMoves(t *testing.T, here *oneInboxHere) {
+// fixed rows (installOneInboxAudit). Then, for each write, it sets the statements of its move of
+// many beside the most its moves of one ask ran, and logs both counts on a c-p99: statements of
+// line. It answers the statement rule's breaks - each write whose move of many ran more statements
+// than that, a count that grows with the asks moved - and every c-p99: statements of line it
+// logged, so a caller can name the counts the rule judged.
+func countOneInboxMoves(t *testing.T, here *oneInboxHere) (breaks []oneInboxStatementBreak, lines []string) {
 	t.Helper()
 	ctx := context.Background()
 	database := here.side.database
-	type ran struct {
-		statements int
-		many       bool
-		what       string
-		sql        []string
-	}
-	counts := map[string][]ran{}
+	counts := map[string][]oneInboxMoveRan{}
 	var writes []string
 	for _, move := range here.side.corpus.moves {
 		var before int64
@@ -898,11 +914,12 @@ func countOneInboxMoves(t *testing.T, here *oneInboxHere) {
 		if _, seen := counts[move.write]; !seen {
 			writes = append(writes, move.write)
 		}
-		counts[move.write] = append(counts[move.write], ran{statements: len(statements), many: move.many, what: move.what, sql: statements})
+		counts[move.write] = append(counts[move.write],
+			oneInboxMoveRan{statements: len(statements), many: move.many, what: move.what, sql: statements})
 	}
 	for _, write := range writes {
-		var one ran
-		var many []ran
+		var one oneInboxMoveRan
+		var many []oneInboxMoveRan
 		for _, made := range counts[write] {
 			if made.many {
 				many = append(many, made)
@@ -911,93 +928,16 @@ func countOneInboxMoves(t *testing.T, here *oneInboxHere) {
 			}
 		}
 		for _, made := range many {
-			t.Logf("c-p99: statements of %s: %d moving %s against at most %d moving one ask (%s)", write, made.statements, made.what,
-				one.statements, one.what)
+			line := fmt.Sprintf("c-p99: statements of %s: %d moving %s against at most %d moving one ask (%s)", write, made.statements,
+				made.what, one.statements, one.what)
+			t.Log(line)
+			lines = append(lines, line)
 			if made.statements > one.statements {
-				t.Errorf("statement rule: %s ran %d statements moving %s, above the %d it ran moving one ask (%s): the statements grow "+
-					"with the asks it moves\nmoving %s:\n%s\nmoving one ask:\n%s", write, made.statements, made.what, one.statements,
-					one.what, made.what, strings.Join(made.sql, "\n"), strings.Join(one.sql, "\n"))
+				breaks = append(breaks, oneInboxStatementBreak{write: write, many: made, one: one})
 			}
 		}
 	}
-}
-
-// oneInboxGrowingBatchEnv, set to 1, makes TestTheMoveStatementRuleCountsEachStatementOfABatch the
-// process that test starts again (countOneInboxMovesWithAGrowingBatch).
-const oneInboxGrowingBatchEnv = "ONE_INBOX_GROWING_MOVE_BATCH"
-
-// TestTheMoveStatementRuleCountsEachStatementOfABatch holds c-p99's statement rule to the
-// statements a move runs, not to its round trips. The writes send their statements in batches
-// (store.WriteBatch), so a rule that counts a batch as one statement passes a write whose batch
-// grows with the asks it moves. The test starts this test binary again (oneInboxGrowingBatchEnv),
-// where each counted move first sends a batch of one statement for each ask it moves, on the
-// request's context and through the rig's own tracer, and countOneInboxMoves counts the moves. It
-// fails unless that process fails on the statement rule of each write whose move of many moves more
-// asks than its moves of one: patchIssue and putProjectDefaultAssignee.
-func TestTheMoveStatementRuleCountsEachStatementOfABatch(t *testing.T) {
-	t.Parallel()
-	if os.Getenv(oneInboxGrowingBatchEnv) == "1" {
-		countOneInboxMovesWithAGrowingBatch(t)
-		return
-	}
-	command := exec.CommandContext(t.Context(), os.Args[0],
-		"-test.run=^TestTheMoveStatementRuleCountsEachStatementOfABatch$", "-test.count=1", "-test.v")
-	command.Env = append(os.Environ(), oneInboxGrowingBatchEnv+"=1")
-	output, err := command.CombinedOutput()
-	text := string(output)
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	tail := strings.Join(lines[max(0, len(lines)-40):], "\n")
-	if strings.Contains(text, "--- SKIP: TestTheMoveStatementRuleCountsEachStatementOfABatch") {
-		t.Skipf("the moves did not run:\n%s", tail)
-	}
-	var counts []string
-	for _, line := range lines {
-		if strings.Contains(line, "c-p99: statements of ") {
-			counts = append(counts, strings.TrimSpace(line))
-		}
-	}
-	if err == nil {
-		t.Fatalf("the statement rule passed moves whose batch grew by one statement for each ask moved, so it counts "+
-			"each batch as one statement:\n%s", strings.Join(counts, "\n"))
-	}
-	for _, write := range []string{"patchIssue", "putProjectDefaultAssignee"} {
-		if !strings.Contains(text, "statement rule: "+write+" ran ") {
-			t.Errorf("the moves failed, but not on the statement rule of %s:\n%s\n%s", write, strings.Join(counts, "\n"), tail)
-		}
-	}
-}
-
-// countOneInboxMovesWithAGrowingBatch is the process TestTheMoveStatementRuleCountsEachStatementOfABatch
-// starts: c-p99's rig and moves, each move preceded by a batch of one statement for each ask it moves.
-func countOneInboxMovesWithAGrowingBatch(t *testing.T) {
-	here := bootOneInboxHere(t)
-	seedOneInboxPeople(t, here.side.database)
-	moves := seedOneInboxMoves(t, here.side.server)
-	here.side.corpus = &oneInboxCorpus{moves: moves}
-	grows := make(map[string]int, len(moves))
-	for _, move := range moves {
-		request := move.method + " " + move.path
-		if _, seen := grows[request]; seen {
-			t.Fatalf("two counted moves send %s", request)
-		}
-		grows[request] = len(move.asks)
-	}
-	pool := storetest.Traced(t, here.side.database.Pool, here.reads, nil)
-	handler := here.handler
-	here.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if statements, counted := grows[r.Method+" "+r.URL.Path]; counted {
-			batch := &pgx.Batch{}
-			for range statements {
-				batch.Queue("select 1")
-			}
-			if err := pool.SendBatch(r.Context(), batch).Close(); err != nil {
-				t.Errorf("send a batch of %d statements before %s %s: %v", statements, r.Method, r.URL.Path, err)
-			}
-		}
-		handler.ServeHTTP(w, r)
-	})
-	installOneInboxAudit(t, here.side.database)
-	countOneInboxMoves(t, here)
+	return breaks, lines
 }
 
 // quietOneInboxStatements answers the statements a counted write ran once it has run none for a

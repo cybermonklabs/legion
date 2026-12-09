@@ -15,12 +15,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
 import {
+  answerAskDeclines,
   answerInboxDismisses,
   answerInboxReads,
   answerIssuePatches,
   answerRoute,
 } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, declineAskRequest } from "../../api/client";
 import {
   meInboxCountQuery,
   meInboxKey,
@@ -299,13 +300,13 @@ test("a bulk snooze lands on the one read's asks, and a refusal brings back only
 test("an answer or a decline takes the ask out of the one read, and a refusal puts it back", async () => {
   const ask = issueAsk({ id: "ask-a" });
   const client = seeded([ask], oneRead([ask]));
-  const answer = deferred<unknown>();
+  const answer = deferred<never>();
+  answerAskDeclines().mockReturnValue(answer.promise);
   const hook = renderHook(
     () =>
       useOutstandingAnswerWrite(AskDeclineWritesContext, ask.id, {
         label: () => "Ask declined",
-        method: "POST",
-        write: () => answer.promise,
+        request: (press) => declineAskRequest(press.ask.id, {}),
       }),
     { wrapper: wrapper(client) }
   );

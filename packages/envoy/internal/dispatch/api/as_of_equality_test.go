@@ -335,7 +335,7 @@ func reserveNodeForItsAuthor(t *testing.T, database *store.Store, kind, id strin
 // seeds the rows such a write would have stored (graphseedtest.SeedAuthorOnly), in one transaction.
 func reserveNodeForItsAuthorErr(ctx context.Context, database *store.Store, kind, id string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}

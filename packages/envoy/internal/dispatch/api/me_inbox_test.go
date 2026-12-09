@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +53,7 @@ type meInboxRig struct {
 func newMeInboxRig(t *testing.T) *meInboxRig {
 	t.Helper()
 	database := storetest.Open(t)
-	statements := &meInboxStatements{eachOfABatch: true, windowed: true}
+	statements := &meInboxStatements{windowed: true}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store:     traced,
@@ -104,20 +103,18 @@ func (i meInboxWindowIdentity) Login(r *http.Request) (string, error) {
 // pool, a document's settlement waits an hour, and the server's workers - the mention sender's
 // claim refresh, the delivery hub and the event relay - read it only for a mention, a socket or a
 // subscription, none of which the case opens. Otherwise it records the statements of a request
-// marked countedRead, which is what c-p99's statement rule counts (oneInboxHere). A batch is one
-// round trip whatever it holds, so by default it is recorded as the one batch it is; with
-// eachOfABatch it is recorded as each statement it sends, in the order it queued them
-// (pgx.TraceBatchStartData's batch), so a read that sent four statements as one batch is four
-// statements and not one. The horizon observes through a pool of its own (events.Horizon,
+// marked countedRead, which is what c-p99's statement rule counts (oneInboxHere). A batch is
+// recorded as each statement it queued, in the order it queued them (pgx.TraceBatchStartData's
+// batch), and not as the one round trip it is, so a read that sent four statements as one batch
+// is four statements and not one. The horizon observes through a pool of its own (events.Horizon,
 // store.Pool.Horizon), which is traced too since it is opened from this pool's configuration; a
 // rig's horizon marks the context of each statement it sends there (markedHorizonPool), and
 // ownStatements leaves out the statements so marked and no other, so a statement anything else
 // sends on that pool's connections counts.
 type meInboxStatements struct {
-	recorder     storetest.StatementRecorder
-	eachOfABatch bool
-	windowed     bool
-	mu           sync.Mutex
+	recorder storetest.StatementRecorder
+	windowed bool
+	mu       sync.Mutex
 	// armed is set for the next credential that resolves (arm), and open from then until
 	// closeWindow.
 	armed, open bool
@@ -169,10 +166,6 @@ func (s *meInboxStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 func (s *meInboxStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (s *meInboxStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if !s.eachOfABatch {
-		s.record(ctx, conn, fmt.Sprintf("a batch of %d statements", data.Batch.Len()))
-		return ctx
-	}
 	for _, queued := range data.Batch.QueuedQueries {
 		s.record(ctx, conn, queued.SQL)
 	}

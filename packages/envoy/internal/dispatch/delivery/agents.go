@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ResolveSessionTitlesQuery answers, for each id it is given, that session's stored title: one
@@ -37,7 +39,7 @@ const ResolveSessionTitlesQuery = `select session_id, title from session_titles 
 // session that ever claimed an issue, posted a message/comment/ask, or wrote a document under a
 // title. A session that never stamped one is simply absent from the returned map, and nothing
 // here backfills a name for it; SessionTitle falls back to its bare id.
-func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (map[string]string, error) {
+func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, error) {
 	titles := make(map[string]string, len(sessionIDs))
 	if len(sessionIDs) == 0 {
 		return titles, nil
@@ -84,7 +86,7 @@ func SessionTitle(titles map[string]string, session string) string {
 	return session
 }
 
-func ListPopulationSessionIDs(ctx context.Context, q Querier) ([]string, error) {
+func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
 	if err != nil {
 		return nil, err

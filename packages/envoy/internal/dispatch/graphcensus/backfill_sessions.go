@@ -91,7 +91,7 @@ func readSessionRows(ctx context.Context, database *store.Store) ([]sessionRow, 
 // CatchUpOwedRows) writes those nodes before the attempts, as the backfill runs its session pass
 // before its attempt pass: a row an older build settled after the backfill names a session no
 // pass of it gave a node.
-func (table attemptTable) reachedSessions(ctx context.Context, q graphstore.Queryer, keys [][]string) ([]sessionRow, error) {
+func (table attemptTable) reachedSessions(ctx context.Context, q store.Queryer, keys [][]string) ([]sessionRow, error) {
 	named, args := table.named(keys)
 	rows, err := q.Query(ctx, `
 		select d.session_id, coalesce(min(receipt.id), `+noEvent+`), min(coalesce(receipt.created_at, d.created_at))
@@ -114,7 +114,7 @@ func (table attemptTable) reachedSessions(ctx context.Context, q graphstore.Quer
 // author, and a session a comment.delivery receipt says the listener took an attempt to - whose
 // node the store does not hold and whose id fits its bound, with the first of those events that
 // names it, the cause backfillSessions gives it, and that event's time (CatchUpEvents).
-func eventSessions(ctx context.Context, q graphstore.Queryer, after, through int64) ([]sessionRow, error) {
+func eventSessions(ctx context.Context, q store.Queryer, after, through int64) ([]sessionRow, error) {
 	rows, err := q.Query(ctx, `
 		select named.id, min(named.event), min(named.at)
 		from (

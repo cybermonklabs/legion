@@ -799,7 +799,7 @@ func CatchUpComments(ctx context.Context, tx pgx.Tx, named, written []string, ca
 }
 
 // readKeys reads the keys sql answers through q, each width text columns.
-func readKeys(ctx context.Context, q graphstore.Queryer, width int, sql string, args ...any) ([][]string, error) {
+func readKeys(ctx context.Context, q store.Queryer, width int, sql string, args ...any) ([][]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -1024,7 +1024,7 @@ const catchUpEventTypes = `('ask.follower_added', 'ask.opened', 'comment.deliver
 // decline pass, how many rows that pass still owes: the backfill's own count of what it has left
 // (KindBackfill.Remaining), which reads zero once every row a build before this one left is marked.
 // kept for one release: inbox-roll-catch-up
-func InboxRowsOwed(ctx context.Context, q graphstore.Queryer) (map[string]int64, error) {
+func InboxRowsOwed(ctx context.Context, q store.Queryer) (map[string]int64, error) {
 	owed := map[string]int64{}
 	for _, pass := range append(rollPasses(), declinesPass()) {
 		var count int64

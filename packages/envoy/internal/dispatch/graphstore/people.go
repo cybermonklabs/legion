@@ -70,7 +70,7 @@ func SessionPageID(session string) string { return KindSession + "/" + session }
 // page SessionPageID names. The publisher reads it before it writes a session's page
 // (outbox.sessionsInARole) and a message to a session reads it for the page the message hangs
 // from (AgentPages), so the two cannot hang one session's things from two pages.
-func ClaimedRoles(ctx context.Context, q Queryer, sessions []string) (map[string]string, error) {
+func ClaimedRoles(ctx context.Context, q store.Queryer, sessions []string) (map[string]string, error) {
 	roles := make(map[string]string, len(sessions))
 	if len(sessions) == 0 {
 		return roles, nil
@@ -120,7 +120,7 @@ func ClaimedRoles(ctx context.Context, q Queryer, sessions []string) (map[string
 // where it claimed none, its own (ClaimedRoles). ok is false for a target that names no node the
 // store can key (routeNode) and for a page id past the store's address bound. It is AgentPages of
 // the one target.
-func AgentPage(ctx context.Context, q Queryer, target string) (page string, ok bool, err error) {
+func AgentPage(ctx context.Context, q store.Queryer, target string) (page string, ok bool, err error) {
 	pages, err := AgentPages(ctx, q, []string{target})
 	if err != nil {
 		return "", false, err
@@ -132,7 +132,7 @@ func AgentPage(ctx context.Context, q Queryer, target string) (page string, ok b
 // AgentPages is AgentPage of each of targets, with every session among them read in one statement
 // (ClaimedRoles), and none for targets that name no session: the page of each target, by target,
 // and no entry for a target AgentPage answers no page.
-func AgentPages(ctx context.Context, q Queryer, targets []string) (map[string]string, error) {
+func AgentPages(ctx context.Context, q store.Queryer, targets []string) (map[string]string, error) {
 	routes := make(map[string]model.Route, len(targets))
 	var sessions []string
 	for _, target := range targets {

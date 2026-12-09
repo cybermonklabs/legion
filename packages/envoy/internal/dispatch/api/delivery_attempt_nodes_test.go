@@ -644,7 +644,7 @@ func attemptsOfABroadcast(t *testing.T) {
 		// own first copy's event, not whichever event happened to be appended last.
 		cause := writeEventOf(t, rig.database, "message.created", recipient.Message.ID)
 		pageID := graphstore.SessionPageID(recipient.SessionID)
-		page, found, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindPage, pageID)
+		page, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), rig.database.Pool, graphstore.KindPage, pageID)
 		if err != nil || !found || page.SourceEvent != cause {
 			t.Fatalf("the page %s has cause %d, found=%v err=%v, want its own copy's cause %d", pageID, page.SourceEvent, found, err, cause)
 		}
@@ -694,7 +694,7 @@ func attemptAnOlderBuildUpdates(t *testing.T) {
 		t.Fatalf("the attempt an older build updated is found %t and names node %v/%v, want it found naming none", found, row.nodeKind, row.nodeAddress)
 	}
 	rig.reply("/api/v1/comments/"+created.ID+"/reply", map[string]any{"body": "Answered mid-roll."}, http.StatusCreated)
-	if _, held, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindDeliveryAttempt, key.ID()); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), rig.database.Pool, graphstore.KindDeliveryAttempt, key.ID()); err != nil || !held {
 		t.Fatalf("the node of the unmarked attempt: held %v, %v; want it kept, a node being history", held, err)
 	}
 	if after := rig.tupleCount(key); after != before {
@@ -1047,7 +1047,7 @@ func (r *attemptRig) requireProjects(key graphstore.AttemptKey, step string) att
 func (r *attemptRig) requireOpened(key graphstore.AttemptKey, opener string, stated ...string) {
 	r.t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, r.database.Pool, graphstore.KindDeliveryAttempt, key.ID())
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, r.database.Pool, graphstore.KindDeliveryAttempt, key.ID())
 	if err != nil || !held {
 		r.t.Fatalf("read the node of %s: held %v, %v", key.ID(), held, err)
 	}
@@ -1117,7 +1117,7 @@ func (r *attemptRig) requireEveryAttemptRowIsANode(unmarked ...string) {
 	if err != nil {
 		r.t.Fatalf("read the attempt rows: %v", err)
 	}
-	nodes, err := graphstore.NodesOfKind(ctx, r.database.Pool, graphstore.KindDeliveryAttempt)
+	nodes, err := graphstore.NodesOfKind[graphstore.NoAttributes](ctx, r.database.Pool, graphstore.KindDeliveryAttempt)
 	if err != nil {
 		r.t.Fatalf("read the delivery_attempt nodes: %v", err)
 	}
@@ -1142,12 +1142,12 @@ func (r *attemptRig) requireEveryAttemptRowIsANode(unmarked ...string) {
 	}
 
 	storeNames := map[string]bool{}
-	attributes, err := graphstore.NodesOfKind(ctx, r.database.Pool, schemanodes.KindAttribute)
+	attributes, err := graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, r.database.Pool, schemanodes.KindAttribute)
 	if err != nil {
 		r.t.Fatalf("read the attribute nodes: %v", err)
 	}
 	for _, attribute := range attributes {
-		if name, _ := attribute.Attributes["store_name"].(string); name != "" && strings.HasPrefix(attribute.ID, graphstore.KindDeliveryAttempt+"/") {
+		if name := attribute.Attributes.(schemanodes.AttributeAttributes).StoreName; name != "" && strings.HasPrefix(attribute.ID, graphstore.KindDeliveryAttempt+"/") {
 			storeNames[name] = true
 		}
 	}
@@ -1204,7 +1204,7 @@ func requireSentAndAnswered(t *testing.T, database *store.Store, want attemptExp
 	if err := database.Pool.QueryRow(ctx, `select state from `+want.table+` where `+where, args...).Scan(&state); err != nil || state != model.DeliveryStateSent {
 		t.Fatalf("the attempt row of %s is %q (%v), want sent", id, state, err)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindDeliveryAttempt, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindDeliveryAttempt, id)
 	if err != nil || !held {
 		t.Fatalf("read the node of %s: held %v, %v", id, held, err)
 	}

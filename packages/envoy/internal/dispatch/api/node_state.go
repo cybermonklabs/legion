@@ -27,11 +27,11 @@ package api
 // delivery is sent, as for every node of these kinds (reasoning_write.go), and the reads answer
 // the new state at once, since every one of them reads the node's row.
 //
-// A block of an ask, a comment or a message is its item's: the item's index (refs.IndexItem)
-// writes the block's node at every write of the item, live while the item holds the block and gone
-// once it does not, and no other writer moves it, so a state written on it would stand only until
-// the item's next write. The state route refuses it every value, naming why (itemBlockRefusal), and
-// the settle refuses it as a node that is not proposed.
+// A block of an ask, a comment or a message is its item's: the item's index alone writes the
+// block's node (refs.IndexItem), live while the item holds the block and gone once it does not,
+// and no other writer moves it, so a state written on it would not stand. The state route refuses
+// it every value, naming why (itemBlockRefusal), and the settle refuses it as a node that is not
+// proposed.
 //
 // A document's `:::ask` block is a node (`<ref_key>#<block id>`, dispatch://<KEY>/spec#b-<block id>
 // for the spec's). It marks the question's place in its document and is not a block of the ask's
@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Codes of the two routes' own refusals, and of a write on a gone node.
@@ -116,16 +117,16 @@ func goneNotPermitted(target stateTarget) error {
 
 // itemBlockRefusal is the 409 NODE_STATE_NOT_WRITABLE of a write of asked on target, where target
 // is a block of an ask, a comment or a message, which a tuple names by its item's block kind
-// (refs.ItemKind.BlockKind, farEndOf); nil for any other node. The item's index writes such a
-// block's node at every write of the item, live while the item holds the block, so a state this
-// write stored would not stand.
+// (refs.ItemKind.BlockKind, farEndOf); nil for any other node. For such a block, the item's index
+// alone writes the block's node (refs.IndexItem), live while the item holds the block and gone
+// once it does not, so a state this write stored would not stand.
 func itemBlockRefusal(target stateTarget, asked string) error {
 	item, _, _, isItemBlock := refs.ParseItemBlockNode(target.end.id)
 	if !isItemBlock || item.BlockKind() != target.end.kind {
 		return nil
 	}
 	return errorf(apicode.NodeStateNotWritable,
-		"the %s %s is %s and takes no %s: a block of an ask, a comment or a message is its item's, whose index writes the block's node live at every write of the item, so no write of its state stands",
+		"the %s %s is %s and takes no %s: a block of an ask, a comment or a message is its item's, and the item's index alone writes the block's node (`refs.IndexItem`), live while the item holds the block and gone once it does not, so no write of its state stands",
 		target.kind, target.address, graphstore.StateLive, asked)
 }
 
@@ -159,7 +160,7 @@ const askBlockQuery = `
 // yet. In either case the write stores nothing. The map is read as the question-map route reads it
 // (references.go): refs.QuestionMap through the server's cache, then, where the map holds a copy
 // no ask of its own answers, refs.QuestionMapCopies over the same q.
-func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
+func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.kind, target.end.id) != refs.BlockNodeKind {
 		return nil
 	}
@@ -217,7 +218,7 @@ var goneNodeUnderIssueQuery = `
 // not see, gone or not. A far end of a tuple a write appends - the lens a lens is triggered by, a
 // pointer's target - is found through findEndUnderIssue or pointerEnd instead, so a gone one keeps
 // that 404.
-func findWrittenNode(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
+func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apiError
 	if err == nil || !errors.As(err, &refusal) || refusal.code.V1Status() != http.StatusNotFound {
@@ -382,11 +383,12 @@ func stateRefusal(target stateTarget, held, asked string) error {
 // then decides for every other node (stateRefusal): the route writes proposed, overtaken and live
 // on any other node the store holds, and gone on a lens, a finding, a risk or a constraint alone,
 // and refuses settled and gone on any other node with 409 NODE_STATE_NOT_WRITABLE. A block of an
-// ask, a comment or a message is its item's, whose index (refs.IndexItem) writes the block's node
-// live at every write of the item, so a state written on it would not stand: the route reads it
-// under its item's block kind (farEndOf), finds no row, and refuses every value with that 409
-// (itemBlockRefusal). A node written before the store existed that the backfill has not reached
-// yet is the same 409, as a node the store holds no row of. A move into gone, which
+// ask, a comment or a message is its item's, and the item's index alone writes the block's node
+// (refs.IndexItem), live while the item holds the block and gone once it does not, so a state
+// written on it would not stand: the route reads it under its item's block kind (farEndOf), finds
+// no row, and refuses every value with that 409 (itemBlockRefusal). A node written before the
+// store existed that the backfill has not reached yet is the same 409, as a node the store holds
+// no row of. A move into gone, which
 // the route makes on a lens, a finding, a risk or a constraint alone, is a person's alone
 // (goneNotPermitted), read off the credential and nothing under the node, since it takes the
 // node's whole part_of subtree with it. Any other move of the node into or out of proposed or

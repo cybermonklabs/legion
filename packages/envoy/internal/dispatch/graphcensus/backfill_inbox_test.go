@@ -485,7 +485,7 @@ func TestTheBackfillStatesAnOlderBuildsItemBlocksLinksAndCitations(t *testing.T)
 // at and caused by event.
 func requireBlockNode(t *testing.T, database *store.Store, address, state, login string, at time.Time, event int64) {
 	t.Helper()
-	node, found, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, address)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, address)
 	if err != nil || !found {
 		t.Fatalf("read the block node %s: found %t, %v", address, found, err)
 	}
@@ -563,7 +563,7 @@ func TestTheBackfillStatesAnOlderBuildsDeliveryAttempts(t *testing.T) {
 		second:   {graphstore.AttemptWriter.ID, graphstore.NoEvent, created["comment 2"]},
 		messaged: {"alice", message.event, created["message 1"]},
 	} {
-		node, found, err := graphstore.ReadNode(ctx, writes.database.Pool, graphstore.KindDeliveryAttempt, id)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, writes.database.Pool, graphstore.KindDeliveryAttempt, id)
 		if err != nil || !found {
 			t.Fatalf("read the node of attempt %s: found %t, %v", id, found, err)
 		}

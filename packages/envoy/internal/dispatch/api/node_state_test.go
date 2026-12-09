@@ -114,7 +114,7 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 			requireNodeState(t, rig.handler, lens.Address, state)
 		}
 	}
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the lens's row is %+v (held %t, %v), want it at gone", node, held, err)
 	}
 	held := stateTupleCount(t, rig.database)
@@ -217,7 +217,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	// stored is the state the store's row holds of the node it keys by kind and id.
 	stored := func(kind, id string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read %s %s: held %t, %v", kind, id, held, err)
 		}
@@ -582,12 +582,13 @@ func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 }
 
 // TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue: a block of an ask, a comment or a
-// message is its item's, and the item's index writes the block's node live at every write of the
-// item, so the state route refuses proposed, overtaken and live on a comment's block with 409
-// NODE_STATE_NOT_WRITABLE saying that - naming the block, the value asked and the comment among
-// the items whose blocks are theirs, which the refusal of a node the backfill has not reached, of
-// the same code, does not name - and stores no tuple and moves no row; the block still reads live,
-// and the settle refuses it as a node that is not proposed.
+// message is its item's, and the item's index alone writes the block's node (refs.IndexItem), live
+// while the item holds the block and gone once it does not, so the state route refuses proposed,
+// overtaken and live on a comment's block with 409 NODE_STATE_NOT_WRITABLE saying that - naming
+// the block, the value asked and the comment among the items whose blocks are theirs, which the
+// refusal of a node the backfill has not reached, of the same code, does not name - and stores no
+// tuple and moves no row; the block still reads live, and the settle refuses it as a node that is
+// not proposed.
 func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

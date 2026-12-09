@@ -1,9 +1,9 @@
 package asks
 
 // AskedOfPersonExpression is the one rule for which person a question reaches, resolved as the
-// question is read, in three steps: the person somebody handed it to, the assignee of its issue
-// until somebody does, and the default assignee of the question's project while the issue holds
-// nobody - or where there is no issue at all, which is a question on a project document. Every
+// question is read, in three steps: its explicit recipient, the assignee of its issue when no
+// recipient is named, and the default assignee of the question's project when the issue holds
+// nobody or there is no issue, as for a question on a project document. Every
 // project names a default and the column refuses nothing
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
 // reaches a person.

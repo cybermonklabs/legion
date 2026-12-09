@@ -75,7 +75,7 @@ func TestAMessageWritesItsPointersAsTuples(t *testing.T) {
 	directMessage := decodeBody[model.Message](t, direct)
 	requireMessageWrite(t, database, directMessage.ID, "message.created", "a direct message",
 		"part_of>"+page, "addressed_to>"+session, "authored_by>"+alice)
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindPage, graphstore.SessionPageID("s1")); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindPage, graphstore.SessionPageID("s1")); err != nil || !held ||
 		node.State != graphstore.StateLive {
 		t.Fatalf("the page of s1 is %+v (held %t, err %v), want a live node the direct message hangs from", node, held, err)
 	}
@@ -187,7 +187,7 @@ func TestAMessageWritesItsPointersAsTuples(t *testing.T) {
 func requireMessageWrite(t *testing.T, database *store.Store, id, eventType, what string, want ...string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindMessage, id); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindMessage, id); err != nil || !held {
 		t.Fatalf("%s: the store holds no node of message %s (err %v)", what, id, err)
 	}
 	var nodeKind, nodeAddress *string
