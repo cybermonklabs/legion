@@ -9,10 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // oneSourceOwed is every row of the one-source queue as "kind id", in kind then id order.
-func oneSourceOwed(t *testing.T, q Queryer) []string {
+func oneSourceOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select kind || ' ' || id::text from refs_one_source_owed order by kind, id
@@ -29,7 +30,7 @@ func oneSourceOwed(t *testing.T, q Queryer) []string {
 
 // assertNothingOwed holds both queues empty, which is what a write of this build leaves: its
 // settle runs after every insert and every delete its index of the source's whole text made.
-func assertNothingOwed(t *testing.T, q Queryer, after string) {
+func assertNothingOwed(t *testing.T, q store.Queryer, after string) {
 	t.Helper()
 	if owed := oneSourceOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the one-source queue holds %v after %s, want it empty", owed, after)
