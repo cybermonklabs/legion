@@ -123,7 +123,8 @@ func TestQualityCLIHangupStopsItsSession(t *testing.T) {
 	processtest.WaitExited(t, child)
 	t.Logf("hangup CLI exited after %v; declared tool session members absent after %v", returned, time.Since(started))
 	data, err := os.ReadFile(filepath.Join(out, "report.json"))
-	if err != nil || !strings.Contains(string(data), "context canceled") {
-		t.Fatalf("hangup report did not preserve cancellation: %s (%v)", data, err)
+	reason := "base: " + syscall.SIGHUP.String() + " signal received"
+	if err != nil || !strings.Contains(string(data), reason) {
+		t.Fatalf("hangup report did not name the hangup cause %q: %s (%v)", reason, data, err)
 	}
 }
