@@ -192,7 +192,7 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 }
 
 // WriteTakeoverRecord publishes record on subject, a takeover record's own subject
-// (TakeoverSubject), only while that subject holds nothing (nats.ExpectLastSequencePerSubject(0)):
+// (TakeoverSubject), only while that subject holds nothing (expectLastSubjectSequence(0)):
 // the claim route's first write of the record, under a fresh attempt id. So no send of it lands
 // over a record the subject holds, a finish a pass wrote there (WriteTakeoverRecordAt) among them,
 // and the finish stays terminal, as TakeoverRecords' rule of finishedTakeovers needs.
