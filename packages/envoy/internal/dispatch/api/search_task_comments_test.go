@@ -37,9 +37,11 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 	if len(observed) != len(baseline.Records) {
 		t.Fatalf("read %d named sources, baseline holds %d", len(observed), len(baseline.Records))
 	}
+	// The capture wrote a tree the response left out (unknown ask wording) as null, and the
+	// harness requires the observed member absent; both read as no tree.
 	compact := func(raw json.RawMessage) []byte {
 		t.Helper()
-		if len(raw) == 0 {
+		if len(raw) == 0 || string(raw) == "null" {
 			return nil
 		}
 		var into bytes.Buffer
@@ -134,20 +136,51 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 func TestSearchTaskCommentOriginFailureIsASearchError(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	source := string(searchTaskOriginRead(t, "short-unchecked-heading.md"))
-	headline := strings.Replace(source, "zqorigin", markStart+"zqorigin"+markEnd, 1)
+	// The window and the headline PostgreSQL wrote for this source on pinned main. ts_headline
+	// writes the comment as a space, so the scanner sets the headline back into the window and
+	// traces the comment to the origin columns. A headline holding the comment's own bytes is
+	// read alone, with no provenance, and never reaches the origin this test corrupts.
+	record := searchTaskOriginBaselineRecord(t, "short-unchecked-heading")
+	if record.StartSel != markStart || record.StopSel != markEnd || !record.PairFree || record.WindowStart != 1 ||
+		record.RawSource != record.NormalizedWindow {
+		t.Fatalf("the baseline row is not read with searchRowShape's sentinels, window start and source: %+v", record)
+	}
+	scan := func(shape string) (model.SearchResponse, error) {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), shape, record.Headline, record.NormalizedWindow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		return scanSearchRows(rows, "zqorigin", searchDefaultLimit, 0, true)
+	}
+	intact, err := scan(searchRowShape)
+	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {
+		t.Fatalf("the intact origin was not traced to its task: %+v, %v", intact, err)
+	}
 	broken := strings.Replace(searchRowShape, "1::int, $2::text, null::text[]",
 		"1::int, 'changed ' || $2::text, null::text[]", 1)
 	if broken == searchRowShape {
 		t.Fatal("the scanner fixture has no origin column to corrupt")
 	}
-	rows, err := database.Pool.Query(t.Context(), broken, headline, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	answer, err := scanSearchRows(rows, "zqorigin", searchDefaultLimit, 0, true)
+	answer, err := scan(broken)
 	if err == nil || !strings.Contains(err.Error(), "origin") || len(answer.Results) != 0 {
 		t.Fatalf("broken provenance returned a successful page or the wrong error: %+v, %v", answer, err)
 	}
+}
+
+// searchTaskOriginBaselineRecord is the pinned-main record of the named source (main.json).
+func searchTaskOriginBaselineRecord(t *testing.T, name string) searchTaskOriginRecord {
+	t.Helper()
+	var baseline struct {
+		Records []searchTaskOriginRecord `json:"records"`
+	}
+	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "main.json"), &baseline)
+	for _, record := range baseline.Records {
+		if record.Name == name {
+			return record
+		}
+	}
+	t.Fatalf("main.json holds no record %s", name)
+	return searchTaskOriginRecord{}
 }
