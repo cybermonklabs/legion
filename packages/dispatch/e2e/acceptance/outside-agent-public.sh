@@ -59,7 +59,8 @@
 # UNKNOWN); OUTSIDE_OTHER_PROJECT (default EXAMPLE) and OUTSIDE_OTHER_REPOSITORY (default
 # example-owner/example-repo), the project and repository P5 must be refused;
 # OUTSIDE_AGENT_PUBLIC_TSV, a file that gets a copy of the TSV; OUTSIDE_GITHUB_EVENT_SECONDS
-# (default 900), how long P5 waits for an event; OUTSIDE_T5_SECONDS (default 1200), the longest
+# (default 900; whole seconds from 1 to 999999, read in base 10, and any other value reads as 900),
+# how long P5 waits for an event; OUTSIDE_T5_SECONDS (default 1200), the longest
 # the T5 window stays open.
 #
 # Output: on stdout a TSV, the header `row want got verdict`, one line per row P1 to P10, the
@@ -143,7 +144,7 @@ other_repository=${OUTSIDE_OTHER_REPOSITORY:-example-owner/example-repo}
 [ "$other_repository" != "$repository" ] || other_repository="${repository}-other"
 # P5's wait for an event of the admitted topic, 15 minutes when unset: a bound on an event that never
 # comes, not a measurement.
-event_seconds=${OUTSIDE_GITHUB_EVENT_SECONDS:-900}
+event_seconds=$(whole_seconds "${OUTSIDE_GITHUB_EVENT_SECONDS-}" 900)
 
 # --- The scratch directory, its HOME and its cleanup: every background child, stopped and waited
 # for, then the Oh My Pi session's tmux server, then the directory, which the session writes under

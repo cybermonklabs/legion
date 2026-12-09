@@ -67,7 +67,8 @@
 # naming the control; OUTSIDE_CODEX_LIST_SECONDS (default 30, as P4 waits for its session), how
 # long Codex may take to record its session once its turn began, and the edge to list it;
 # OUTSIDE_CODEX_START_SECONDS (default 90), how long an interactive start, its screens answered,
-# may take before its turn begins; OUTSIDE_ALLOW_HTTP=1, which lets http://127.0.0.1 origins
+# may take before its turn begins; each is whole seconds from 1 to 999999, read in base 10, and any
+# other value reads as its default; OUTSIDE_ALLOW_HTTP=1, which lets http://127.0.0.1 origins
 # through for a local stack and this file's tests. C0 reads npm's own registry,
 # https://registry.npmjs.org, and the leg names no other registry to any npm call.
 #
@@ -121,13 +122,11 @@ readonly short_seconds=150
 # How long the leg waits for the SessionStart hook's record and for the listener's list to name the
 # session: a bound on a hook that never runs or a session that never registers, not a measurement.
 readonly list_default_s=30
-list_seconds=${OUTSIDE_CODEX_LIST_SECONDS:-$list_default_s}
-case $list_seconds in '' | *[!0-9]*) list_seconds=$list_default_s ;; esac
+list_seconds=$(whole_seconds "${OUTSIDE_CODEX_LIST_SECONDS-}" "$list_default_s")
 # How long an interactive start, its screens answered, may take before its turn begins: a bound on
 # a start held by a screen this leg does not expect, not a measurement.
 readonly start_default_s=90
-start_seconds=${OUTSIDE_CODEX_START_SECONDS:-$start_default_s}
-case $start_seconds in '' | *[!0-9]*) start_seconds=$start_default_s ;; esac
+start_seconds=$(whole_seconds "${OUTSIDE_CODEX_START_SECONDS-}" "$start_default_s")
 # C4: the message the probe sends is in a model request within this many seconds; C5: the
 # probe reads the session's message within this many seconds of the model's send.
 readonly inbound_bound=20
