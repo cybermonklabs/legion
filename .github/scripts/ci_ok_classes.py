@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 PROGRAM = Path(__file__).resolve().parent / "ci-ok-classes.jq"
+SELECT_READ = re.compile(r"steps\.select\.outputs\.([A-Za-z0-9_-]+)", re.I)
 
 
 class Unreadable(Exception):
@@ -34,19 +35,24 @@ def classes(document: dict, program: Path = PROGRAM) -> dict:
     return json.loads(done.stdout)
 
 
-def native_fallbacks(document: dict, classified: dict | None = None) -> dict:
+def select_reads(expression: str) -> set[str]:
+    """The selector outputs an expression reads, preserving their spelling."""
+    return set(SELECT_READ.findall(str(expression)))
+
+
+def native_fallbacks(document: dict, classified: dict) -> dict:
     """Jobs selected by policy rather than their own graph output, mapped to that output.
 
     A reference to another output can suppress a native call when a modelled lane replaces it.
     Only the selector's answer for this job's own output makes the admission graph-backed.
     This classifies callers, not every execution unit of a reusable workflow they call.
     """
-    selected = (classified if classified is not None else classes(document))["selected_by"]
+    selected = classified["selected_by"]
     outputs = (document.get("jobs", {}).get("changes") or {}).get("outputs") or {}
     return {
         job: output
         for job, output in selected.items()
-        if output in outputs and not re.search(
-            rf"\bsteps\.select\.outputs\.{re.escape(output)}\b", str(outputs[output]), re.I
-        )
+        if output in outputs and output.lower() not in {
+            name.lower() for name in select_reads(outputs[output])
+        }
     }

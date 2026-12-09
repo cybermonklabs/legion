@@ -255,7 +255,7 @@ PY
   echo "$dir/.github/workflows/ci.yaml"
 }
 
-echo "case: an output that carries a full-ci term again stays in the set and fails the full-ci case"
+echo "case: an output that carries a full-ci term again fails the full-ci case"
 broken=$(copy_with "$work/full-ci-back" ci.yaml \
   "contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')" \
   "contains(fromJSON(steps.event.outputs.labels), 'full-ci') || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')")
@@ -537,7 +537,7 @@ left=$(unset PYTHONDONTWRITEBYTECODE
 check "a run in a fresh copy with PYTHONDONTWRITEBYTECODE unset: the script exits 0 and leaves no __pycache__ beside it" \
   "$(is "$left" "exit 0, no __pycache__")"
 
-echo "case: an output whose pull-request term is broken stays in the set and fails the merge-group case"
+echo "case: an output whose pull-request term is broken fails the merge-group case"
 broken=$(copy_with "$work/no-event" ci.yaml \
   "(!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race'))" \
   "(steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race'))")
@@ -1555,7 +1555,7 @@ image_rows=(
 # The EVENT of the row that names as-pull-request-labels, which the check after the rows reads.
 as_pr_event=
 for row in "${image_rows[@]}"; do
-  IFS='|' read -r event ref input answer want_output want_runs fails <<<"$row"
+  IFS='|' read -r event ref input row_answer want_output want_runs fails <<<"$row"
   args=(--event "$event" --verdicts false)
   label=$event
   if [ "$ref" != - ]; then
@@ -1566,9 +1566,9 @@ for row in "${image_rows[@]}"; do
     args+=(--input "$input")
     label+=" naming $input"
   fi
-  if [ "$answer" != - ]; then
-    args+=(--verdict "worker_image=$answer")
-    label+=" (the tool's answer $answer)"
+  if [ "$row_answer" != - ]; then
+    args+=(--verdict "worker_image=$row_answer")
+    label+=" (the tool's answer $row_answer)"
   else
     label+=", every job selected"
   fi

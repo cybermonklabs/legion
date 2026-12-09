@@ -428,6 +428,20 @@ job_steps_test(
     ],
 )
 
+# browser-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "browser-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_pgvector_textsearch",
+    ],
+)
+
 # ci-filters: .github/workflows/ci-job-ci-filters.yaml.
 job_steps_test(
     name = "ci-filters_steps",
@@ -713,7 +727,6 @@ job_steps_test(
         ":action_setup_bazel",
         ":envoy_go_roundtrips_go_srcs",
         ":pg_connection_ceiling",
-        "//:native_go_legs",
         "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
@@ -722,6 +735,7 @@ job_steps_test(
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
+        "//:native_go_legs",
         "//packages/envoy:go.mod",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
@@ -991,6 +1005,20 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+    ],
+)
+
+# pgvector-textsearch-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "pgvector-textsearch-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_pgvector_textsearch",
     ],
 )
 
