@@ -307,22 +307,56 @@ func accountsConfig(n int) string {
 }
 
 // deleteStreams deletes every stream in the account uri names, as its test ends.
+// The listing and deletes share one context bounded by the end of the test's waits
+// on a server's own fact (Context, testDeadline). Without an explicit deadline,
+// nats.go gives a JetStream request five seconds of its own (v1.55.0). A server can
+// answer later than that.
+//
+// The jetstream client exposes a failed listing through StreamNames' Err method.
+// The legacy listing returns only a channel and discards the listing error. A
+// listing failure therefore fails the test, as a delete failure does, rather than
+// leaving the account's streams in place without reporting the failure.
+// A request cut off by the context's deadline names that end as an RFC 3339 time:
+// "no answer by <end>, short of the test's deadline".
+//
+// The server answers a delete before its background goroutines remove the
+// stream's files and, after the account's last stream, the account's directories
+// (filestore.go:12246 and stream.go:8927-8931 in nats-server v2.15.1).
+// No step here waits for them because URL never reuses the account.
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
-	conn := Connect(t, uri)
+	deleteStreamsOn(t, Connect(t, uri))
+}
+
+// deleteStreamsOn deletes the account's streams and closes conn before returning.
+func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
 	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
+	js, err := jetstream.New(conn, RequestTimeout(t))
 	if err != nil {
 		t.Errorf("open JetStream to delete the test's streams: %v", err)
 		return
 	}
+	ctx := Context(t)
+	end, _ := ctx.Deadline()
+	unanswered := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("no answer by %s, short of the test's deadline: %w", end.Format(time.RFC3339Nano), err)
+		}
+		return err
+	}
+	names := js.StreamNames(ctx)
 	var streams []string
-	for name := range js.StreamNames() {
+	for name := range names.Name() {
 		streams = append(streams, name)
 	}
+	if err := names.Err(); err != nil {
+		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
+		return
+	}
 	for _, name := range streams {
-		if err := js.DeleteStream(name); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
-			t.Errorf("delete the test's stream %s: %v", name, err)
+		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
 		}
 	}
 }
@@ -819,10 +853,9 @@ const startMargin = 30 * time.Second
 // false), so the wait lasts as long as the binary does. It reads the wall clock, as main's did.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
-// seed the server admits (awaitSeed). On a loaded machine any of these can take longer than a fixed
-// wait allows: at a load near 1,000, cmd/listener's start of a server took past the 30 s these
-// waits once had, its log ending at the JetStream banner, and failed its test before the test
-// began.
+// seed the server admits (awaitSeed). A server can take longer than a fixed wait
+// allows to become ready. These waits therefore use the test's deadline rather than
+// a fixed setup timeout.
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -1478,15 +1511,21 @@ func connectAs(t testing.TB, uri, seed string) *natsgo.Conn {
 		return dialAttempt{conn: conn, err: err}, err == nil
 	})
 	conn := dial.conn
+	returned := false
+	defer func() {
+		if !returned {
+			conn.Close()
+		}
+	}()
 	js, err := conn.JetStream(natsgo.MaxWait(readWait))
 	if err != nil {
-		conn.Close()
 		t.Fatalf("open JetStream on the connection to %s: %v", uri, err)
 	}
 	waitForJetStream(t, func() error {
 		_, err := js.AccountInfo()
 		return err
 	})
+	returned = true
 	return conn
 }
 

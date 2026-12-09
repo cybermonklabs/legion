@@ -503,10 +503,12 @@ carries the stopped request's list where it went, and the two never both add the
 ## The run-end self-check
 
 A run that a person's input armed (a typed prompt, or a Dispatch card from a person) ends with
-one side turn over the conversation, which answers WAITING or PROCEEDING. Only a reply whose first
-word is WAITING steers the agent to open a question in Dispatch. The parse is strict because a
-false WAITING has the agent page a person for nothing, while a false PROCEEDING is only silence.
-A Legion-driven session, a `task` subagent and a run with no UI context are never checked.
+one side turn over the conversation, which answers WAITING or PROCEEDING. The self-check prompt
+lists up to five of the session's open asks, each with its formatted age before its first line.
+Only a reply whose first word is WAITING steers the agent to open a question in Dispatch. The
+parse is strict because a false WAITING has the agent page a person for nothing, while a false
+PROCEEDING is only silence. A Legion-driven session, a `task` subagent and a run with no UI
+context are never checked.
 
 The self-check is on by default.
 Either switch turns it off:
@@ -527,6 +529,38 @@ An invalid file setting produces a startup warning naming the file and `askNudge
 Each warning says the check stays on only when neither form disables it.
 Otherwise, it says which form turns the check off.
 A checkout's `askNudge` section is ignored with a startup notice naming the section and file.
+
+## The turn-end stale-ask check
+
+When a main agent's turn settles, the plugin's `session_stop` handler reads the session's open
+asks from Dispatch (`GET /api/v1/asks/open?author_session=<id>`, bounded at 3 seconds). When at
+least one open ask is at least 24 hours old and no reminder has named it within that same span,
+the handler continues the turn once with a reminder listing the session's open asks with their
+ages, links and per-case instructions (whether a person replied, an approval moved, or a question
+or approval is waiting). `ENVOY_STALE_ASK_HOURS` sets the threshold and cooldown in hours, and
+`0` turns the check off. The run-end self-check's switches (`ENVOY_ASK_NUDGE`,
+`askNudge.enabled`) do not turn this check off.
+
+The cooldown is written to the session transcript (`envoy-stale-asks-prompted`, keyed by session
+id) only when the continuation's run starts (`agent_start`), after an `agent_end` said the host
+goes on with it (`willContinue`). An `agent_end` without `willContinue` drops it. A cancellation
+of the continuation before its run starts drops it too: Esc, `/new`, a switch to another session,
+a session reset and `/btw` abort the signal the host handed the `session_stop` pass, and a move
+along the session tree, which aborts nothing and keeps the session id, emits `session_tree`. A
+`/fork` or a branch into a new session needs neither: it moves to a new session id, whose runs
+never write the old id's cooldown, and the way back to the old id is a session switch, which
+aborts first. So neither a mandatory stop that discards continuations, nor a continuation the host
+drops after announcing it (it then publishes the same `agent_end` again without `willContinue`),
+nor one cancelled before it runs silences asks the agent did not see. Reading across every branch
+of the session file preserves the cooldown across resume and branch navigation, while a `/fork`
+mints a new session id and inherits no cooldown. Multiple loaded copies of the plugin coordinate
+in-process so one stop makes at most one read and one continuation. The check runs in Legion
+sessions as well, stays quiet after a session answers `ready_for_update` until its next run
+starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops
+(`stop_hook_active`). It continues only a turn that settled normally (the last reply's
+`stopReason` is `stop`): a stop after a provider refusal or other error, a truncation, an abort,
+a reply ending on a tool call, or no reply at all makes no read, and its asks stay due for the
+next normal stop.
 
 ## Development install
 
