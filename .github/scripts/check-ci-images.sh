@@ -26,6 +26,8 @@
 #            //.github/scripts:check_ci_images_package runs them after ci.yaml's changes job copies images.
 #            Its configuration keys CI_BASE_SHA. This script finds that base's merge base with main,
 #            fetched by the keyed mode's --main-merge-base, and passes it to rule 10 as RECIPE_BASE.
+#            In a local plan with no base the configuration passes CI_COMPARISON_KIND=none in its
+#            place: then rule 10 has no RECIPE_BASE, whatever the caller's environment holds.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -138,8 +140,9 @@
 #      too. If the hash changes, an older recipe label passes only on the digest already pinned
 #      at that base. A read without every platform's label or without a readable base pin cannot use this
 #      exception. A base without the Dockerfile, build workflow or hash module has no recipe.
-#      Adding those files counts as a recipe edit. With no RECIPE_BASE, as on a person's run or where the
-#      job could not find or fetch that merge base, no change edits the recipe: a current pin
+#      Adding those files counts as a recipe edit. With no RECIPE_BASE, as on a person's run, a
+#      local plan's run with no base (CI_COMPARISON_KIND=none), or where the job could not find or
+#      fetch that merge base, no change edits the recipe: a current pin
 #      passes, and a pin behind the recipe is refused. So from the
 #      merge that edits the recipe until the independent pin update merges, main holds a recipe
 #      ahead of its pin. Every requested package check with no recipe delta refuses that stale
@@ -281,7 +284,17 @@ export CI_IMAGES_MODE="$1"
 # under it. Run only the helper's keyed mode here, with --main-merge-base, from this actual
 # checkout, so git show/archive below can read that merge base's objects.
 # A refused fetch admits no stale pin, but still permits a current label, as direct mode does.
-if [ "$1" = package ] && [ "${CI_BASE_SHA+set}" = set ]; then
+# The no-base fact of a local plan, CI_COMPARISON_KIND=none, runs no helper and reads no history:
+# rule 10 then has no RECIPE_BASE, so a current label passes and one behind the recipe is refused.
+# The fact of another value, or beside CI_BASE_SHA, fails before any read.
+if [ "$1" = package ] && [ "${CI_COMPARISON_KIND+set}" = set ]; then
+  if [ "$CI_COMPARISON_KIND" != none ] || [ "${CI_BASE_SHA+set}" = set ]; then
+    echo "::error file=.github/scripts/check-ci-images.sh::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND'${CI_BASE_SHA+ beside CI_BASE_SHA}: a plan with no base passes none and no base, and a plan with a base passes CI_BASE_SHA alone" >&2
+    exit 1
+  fi
+  echo "::warning::this run has no base (CI_COMPARISON_KIND=none), so rule 10 compares no recipe base and admits no built image pin behind the recipe" >&2
+  export RECIPE_BASE=
+elif [ "$1" = package ] && [ "${CI_BASE_SHA+set}" = set ]; then
   if ! RECIPE_BASE=$(.github/scripts/edited-migrations-base.sh --main-merge-base); then
     echo "::warning::.github/scripts/edited-migrations-base.sh --main-merge-base named no commit of main under CI_BASE_SHA for this run, so rule 10 admits no built image pin behind the recipe" >&2
     RECIPE_BASE=

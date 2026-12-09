@@ -66,14 +66,22 @@ exports_files(
 # over @bun_deps' install, which it places in the checkout where it has none, so it runs in the
 # checkout, outside the sandbox. The step passes the base as --test_env=CI_BASE_SHA, so the key
 # follows the base; the target is manual, since no wildcard run names one. Its report is kept in the
-# undeclared outputs.
+# undeclared outputs. In a plan with no base the configuration passes CI_COMPARISON_KIND=none in
+# place of CI_BASE_SHA, and the command runs gen/differential.sh --no-base: no base revision is
+# built, and the gates that read the head alone judge it. CI_COMPARISON_KIND of another value
+# exits 2.
 step_test(
     name = "differential",
     timeout = "moderate",
     command = [
         "bash",
         "-c",
-        "bash gen/differential.sh --base \"$${CI_BASE_SHA:?the step passes the base as --test_env=CI_BASE_SHA}\" " +
+        "case \"$${CI_COMPARISON_KIND+set:}$${CI_COMPARISON_KIND-}\" in " +
+        "set:none) comparison=(--no-base) ;; " +
+        "'') comparison=(--base \"$${CI_BASE_SHA:?the step passes the base as --test_env=CI_BASE_SHA}\") ;; " +
+        "*) echo \"differential: CI_COMPARISON_KIND is '$$CI_COMPARISON_KIND': a plan with no base passes none\" >&2; exit 2 ;; " +
+        "esac; " +
+        "bash gen/differential.sh \"$${comparison[@]}\" " +
         "--out \"$$TEST_UNDECLARED_OUTPUTS_DIR/pmdoc-differential\" --rendering-reported",
     ],
     data = glob(["**"]) + [

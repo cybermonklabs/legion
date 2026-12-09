@@ -580,6 +580,17 @@ harness_test(
     ],
 )
 
+# Job test: check-shellcheck.sh with a base and with the no-base fact of a local plan, over
+# fixture repositories with a stand-in ShellCheck.
+harness_test(
+    name = "check_shellcheck_test",
+    src = "check-shellcheck.test.sh",
+    data = [
+        "check-shellcheck.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the release credential check.
 harness_test(
     name = "check_release_credentials_test",
@@ -1355,13 +1366,20 @@ harness_test(
 # "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its
 # fixture stay, and no file commits a number": against CI_BASE_SHA, which the lint-base
 # configuration passes, so its key follows the base. It diffs the base's tree with HEAD's, which
-# any file can be part of, and fetches the base from origin where the checkout lacks it.
+# any file can be part of, and fetches the base from origin where the checkout lacks it. In a
+# plan with no base the configuration passes CI_COMPARISON_KIND=none in place of CI_BASE_SHA, and
+# the command hands the script no base: its header says what it checks then. The command reads
+# both variables itself, since checkout.sh refuses a ${NAME} argument whose variable is unset.
 step_test(
     name = "check_daemon_api_contract",
     command = [
-        "env",
-        "DAEMON_API_CONTRACT_BASE=$${CI_BASE_SHA}",
-        ".github/scripts/check-daemon-api-contract.sh",
+        "bash",
+        "-c",
+        "if [ \"$${CI_COMPARISON_KIND-}\" != none ]; then " +
+        "[ -n \"$${CI_BASE_SHA+set}\" ] || { echo 'check_daemon_api_contract: CI_BASE_SHA is not set; " +
+        "the lint-base configuration passes it with --test_env=CI_BASE_SHA, or CI_COMPARISON_KIND=none in a plan with no base' >&2; exit 2; }; " +
+        "export DAEMON_API_CONTRACT_BASE=\"$$CI_BASE_SHA\"; fi; " +
+        "exec .github/scripts/check-daemon-api-contract.sh",
     ],
     data = ["//:tree"],
     tags = [
@@ -1444,10 +1462,12 @@ step_test(
 # which the target inherits, so the event is in this target's key and in no other's, and on a pull
 # request from the diff from the checked-out commit's first parent, the base, which it fetches
 # through fetch-depth-if-shallow.sh; the lint-base configuration passes CI_BASE_SHA, so the key
-# follows that base. go run ./cmd/dispatch-modules runs that check, prove and patterns, and
-# golangci-lint runs with .golangci-boundaries.yml over the patterns. The target records each of
-# those commands' statuses and fails at its end when any failed; the version read, the build and
-# the mode script fail it at once.
+# follows that base. In a plan with no base the configuration passes CI_COMPARISON_KIND=none in
+# its place, and the mode script chooses check, reading no event and fetching nothing; prove,
+# patterns and the lint run as ever. go run ./cmd/dispatch-modules runs that check, prove and
+# patterns, and golangci-lint runs with .golangci-boundaries.yml over the patterns. The target
+# records each of those commands' statuses and fails at its end when any failed; the version
+# read, the build and the mode script fail it at once.
 # Its data is the list of what the target reads, with a comment on each entry whose name does not
 # say why, and the ci.md section above says why it reads them. prove runs golangci-lint over two
 # scratch trees before the lint itself, so the target takes the long timeout.
@@ -1571,12 +1591,19 @@ step_test(
 # "Check every shell file the change adds or edits with ShellCheck at error severity":
 # check-shellcheck.sh against CI_BASE_SHA, which the lint-base configuration passes, so its key
 # follows the base, with the pinned ShellCheck first on its PATH. It fetches the base from origin
-# where the checkout lacks it.
+# where the checkout lacks it. In a plan with no base the configuration passes
+# CI_COMPARISON_KIND=none in place of CI_BASE_SHA, and the command passes the script no base: it
+# reports an INCOMPLETE result naming the missing base, never a pass. The command reads both
+# variables itself, since checkout.sh refuses a ${NAME} argument whose variable is unset.
 step_test(
     name = "shellcheck_check",
     command = [
-        ".github/scripts/check-shellcheck.sh",
-        "$${CI_BASE_SHA}",
+        "bash",
+        "-c",
+        "if [ \"$${CI_COMPARISON_KIND-}\" = none ]; then exec .github/scripts/check-shellcheck.sh; fi; " +
+        "[ -n \"$${CI_BASE_SHA+set}\" ] || { echo 'shellcheck_check: CI_BASE_SHA is not set; " +
+        "the lint-base configuration passes it with --test_env=CI_BASE_SHA, or CI_COMPARISON_KIND=none in a plan with no base' >&2; exit 2; }; " +
+        "exec .github/scripts/check-shellcheck.sh \"$$CI_BASE_SHA\"",
     ],
     data = ["//:tree"],
     tags = [
@@ -1637,7 +1664,8 @@ harness_test(
 # The package read runs in the checkout so Git can read the commit rule 10 compares with.
 # arm64-base alone forwards CI_BASE_SHA into the test key. The script's keyed fetch of that
 # base's merge base with main keeps that commit's recipe and inventory available here; it
-# chooses no event-local base.
+# chooses no event-local base. In a plan with no base arm64-base passes CI_COMPARISON_KIND=none
+# in place of CI_BASE_SHA, and the script runs no helper and gives rule 10 no recipe base.
 # All current reads remain declared rather than widening unrelated targets to //:tree.
 step_test(
     name = "check_ci_images_package",

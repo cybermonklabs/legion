@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,7 +73,7 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 	if diskCacheDir != "" {
 		diskCacheDir = fromWorkingDirectory(diskCacheDir)
 	}
-	env := append(os.Environ(), "CI_BASE_SHA="+p.CIBaseSHA, "REGISTRY_MODE="+p.RegistryMode, "REGISTRY_HEAD_SHA="+p.Head)
+	env := commandEnvironment(p)
 	runID, _ := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
 	attempt, _ := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
 	event := os.Getenv("GITHUB_EVENT_NAME")
@@ -179,6 +180,23 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 	}
 	fmt.Fprintf(stdout, "bazel-shards: %s %s: each of its %d configuration groups passed\n", *job, e.Entry, len(e.Groups))
 	return 0
+}
+
+// commandEnvironment is the environment of each command of a group: the job's, with the plan's
+// base as CI_BASE_SHA, or with CI_COMPARISON_KIND=none and no CI_BASE_SHA in a plan with no base,
+// and the registry check's REGISTRY_MODE and REGISTRY_HEAD_SHA. Neither base variable the job
+// itself holds reaches a command: a plan with no base never hands a command a base, and a plan
+// with a base never the no-base fact.
+func commandEnvironment(p *shardPlan) []string {
+	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return strings.HasPrefix(variable, "CI_BASE_SHA=") || strings.HasPrefix(variable, "CI_COMPARISON_KIND=")
+	})
+	if p.noBase() {
+		env = append(env, "CI_COMPARISON_KIND="+comparisonNone)
+	} else {
+		env = append(env, "CI_BASE_SHA="+p.CIBaseSHA)
+	}
+	return append(env, "REGISTRY_MODE="+p.RegistryMode, "REGISTRY_HEAD_SHA="+p.Head)
 }
 
 // jobs are the matrices of a plan, each the job of ci.yaml of that name.

@@ -269,7 +269,7 @@ The copy and the collector live in `$RUNNER_TEMP/bazel-ci-bin`, outside the outp
 The staging command remains the job's `driver-0000` Bazel invocation, with its native files and UUID.
 The checkout is one commit deep, so the step "Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
 
-- for a group whose flags pass `--test_env=CI_BASE_SHA`, the plan's `ci_base_sha`, one commit deep, where the checkout lacks it (#the-commit-a-change-is-measured-against);
+- for a group whose flags pass `--test_env=CI_BASE_SHA`, the plan's `ci_base_sha`, one commit deep, where the checkout lacks it (#the-commit-a-change-is-measured-against); a plan with no base, or a group marked with its no-base fact, fetches no base, and a base asked for that is no whole commit fails the step;
 
 - for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or whose `git_reads` holds `order` (`x86-64-worker-image`), the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
 
@@ -287,7 +287,7 @@ The current consumer is `arm64-formal-models-airlock`, which declares `airlock-f
 `tools/bazelci/configurations/configurations.go#Read` refuses any other value, a value named twice, and the field on a browser or lint configuration.
 The shard job's two fuzz corpus steps, which name the corpus's path and restore it, run only where the field holds `airlock-fuzz`, on the one entry that holds `//tests/models:airlock_ci_test`, the target that reads the corpus, and on no other arm64 entry (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
 None of these steps names a configuration.
-`run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
+`run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment (CI_COMPARISON_KIND=none and no CI_BASE_SHA for a plan with no base, whatever the job's environment holds), after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
 The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
@@ -720,6 +720,23 @@ The priority-conflicts and pr-title checks instead read every pull request from 
 That script runs `.github/scripts/edited-migrations-base.sh` with a 180-second bound to find main's commit under the group, so both checks cover the entries ahead that the queue can merge with a passing group (#why-a-change-that-conflicts-with-a-priority-pull-request-fails,
 #the-pr-title-job-what-it-checks-and-why-it-posts-nothing).
 `changelog-fragments` checks the fragments a pull request adds against its merge commit's first parent, which `.github/scripts/edited-migrations-base.sh` finds.
+
+A local plan has no base to read: `bazel-shards plan --no-base`, accepted only with no `--event-name` and refused beside `--base`, plans every configuration a local plan plans, the base-reading ones among them.
+CI never passes `--no-base`: every event keeps its base, and a plan with neither `--base` nor `--no-base` is refused as before.
+The plan reads no event and no base from the GitHub environment, and resolves or invents no base.
+A configuration reads the base where its flags pass `--test_env=CI_BASE_SHA`, so the planner keeps no list of them: today `arm64-base`, `arm64-registry`, `x86-64-base` and `lint-base`.
+Each group of such a configuration passes `--test_env=CI_COMPARISON_KIND=none` in its place, the explicit no-base fact, in the `comparison.kind=none` form the `lint-inputs` facts give it, and carries `"comparison": {"kind": "none", "commit": null}`; the plan holds the same comparison in place of `ci_base_sha` and names those configurations in `no_base_configurations`.
+A plan with a base holds none of the three, so it has the bytes the plans before `--no-base` had, and every reader reads it as before; `run`, `report-skips` and `bazel-replay` refuse a plan whose comparison disagrees with itself, and the readers deployed before `--no-base` refuse a plan with no base as one with a field they do not know.
+Each check applies its own missing-base behaviour, and none reads `origin/main`, an event or a base in its place:
+the daemon API contract runs its rules that read HEAD, says it compares no base and exits 0 where HEAD passes;
+ShellCheck reads no file, prints a line that starts `INCOMPLETE:` naming the missing base, and no pass;
+the boundary target's mode script chooses `check`, and `prove`, `patterns` and the lint run as ever;
+the clone gate runs its scan, its marks and the head baseline's own checks, and its ratchet compares nothing;
+the pmdoc differential builds no base revision and runs the gates that read the head alone;
+the migration check loads the head's sets and compares none;
+the image package check gives rule 10 no recipe base, so a pin behind the recipe is refused;
+and the registry check's `TestRegistryMoves` skips, naming the missing base, while its fixture tests run.
+A check that fails still fails the run beside ShellCheck's incomplete result, which Bazel counts as a passed target: Bazel's test result has no incomplete state, so the INCOMPLETE line in the target's log is where that result lives.
 
 ## The commit main pointed at before the push the bypass check read
 

@@ -50,6 +50,8 @@ if [[ ${BROWSER_INPUTS:-} != /* ]] || [ ! -f "${BROWSER_INPUTS:-}" ] || [ ! -x "
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The no-base case sets the no-base fact itself.
+unset CI_COMPARISON_KIND
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -1183,6 +1185,45 @@ out=$(CI_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
 status=$?
 set -e
 check "a stale label cannot use the failed fetch" "$(is "$status" 1)"
+
+echo "case: the no-base fact of a local plan runs no base helper and takes no RECIPE_BASE from the caller"
+# The stand-in helper logs each run and fails; with the fact it must not run. An ambient RECIPE_BASE
+# that would admit the stale pin below (the control shows it does) is not read.
+root=$(fixture package-no-base-fact)
+browser_row "$root"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+cat > "$root/.github/scripts/edited-migrations-base.sh" <<'SH'
+#!/usr/bin/env bash
+echo ran >> "$HELPER_LOG"
+exit 2
+SH
+: > "$work/helper.log"
+# run_no_base_fact <variable>=<value>...: the package mode with the fact, the stand-in for the
+# package, an ambient RECIPE_BASE naming the fixture's base, and the variables given.
+run_no_base_fact() {
+  set +e
+  out=$(env HELPER_LOG="$work/helper.log" RECIPE_BASE="$base" CI_IMAGES_MANIFEST_HEAD="$head_script" \
+    LABELS="$BROWSER=$published" "$@" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+}
+run_no_base_fact CI_COMPARISON_KIND=none
+check "a current label passes" "$(is "$status" 0)"
+check "the package check compared that label" \
+  "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+for refused in "CI_COMPARISON_KIND=commit" "CI_COMPARISON_KIND=" "CI_COMPARISON_KIND=none CI_BASE_SHA=$base"; do
+  read -r -a variables <<<"$refused"
+  run_no_base_fact "${variables[@]}"
+  check "$refused: it fails" "$(is "$status" 1)"
+  check "$refused: it reads no package" "$(is "$(contains "$out" 'built row(s) at the build recipe')" false)"
+done
+echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "control: that RECIPE_BASE admits the pin behind the edited recipe" "$(is "$status" 0)"
+run_no_base_fact CI_COMPARISON_KIND=none
+check "with the fact the pin behind the recipe is refused" "$(is "$status" 1)"
+check "the base helper never ran" "$(is "$(cat "$work/helper.log")" '')"
 
 echo "case: the shared helper moves the recipe and is extracted with the base"
 root=$(fixture built-helper-edited)
