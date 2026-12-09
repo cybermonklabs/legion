@@ -1236,9 +1236,7 @@ test("q and d act on the selected words of the card a Change answer opens, the f
     act(() => outside.focus());
     expect(card.contains(document.activeElement)).toBe(false);
     selectWords(card, "[data-ask-question] .dispatch-markdown");
-    const define = appKeymap
-      .describe()
-      .find((key) => key.scope === "ask" && key.id === "define");
+    const define = appKeymap.describe().find((key) => key.scope === "ask" && key.id === "define");
     expect(define).toEqual(expect.objectContaining({ enabled: true, keys: ["d"] }));
     await user.keyboard("q");
     await waitFor(() => expect(box.value).toBe("Go now.\n\n> Which release path?\n\n"));

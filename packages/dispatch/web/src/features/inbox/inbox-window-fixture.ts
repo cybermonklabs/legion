@@ -1,5 +1,7 @@
 import { spyOn } from "bun:test";
 
+import { whereTheReaderIs } from "../doc/readers-place";
+
 // happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
 // list's 12 px gap, without importing any of the window's implementation to set it up.
 const DISMISSED_ROW_PX = 50;
@@ -19,7 +21,7 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
     if (isBox(this)) return new DOMRect(0, 0, 800, DISMISSED_BOX_PX);
     const box = this.closest<HTMLElement>(boxSelector);
     if (box === null) return realRect.call(this);
-    const scrollTop = pageScroll ? window.scrollY : box.scrollTop;
+    const scrollTop = whereTheReaderIs(pageScroll ? null : box);
     const row = this.closest("[data-inbox-row][data-index]");
     if (row !== null) {
       const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;

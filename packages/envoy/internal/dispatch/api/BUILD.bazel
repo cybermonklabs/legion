@@ -1721,6 +1721,7 @@ go_test(
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
         "//packages/cipher-client:srcs",  # keep
+        "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
