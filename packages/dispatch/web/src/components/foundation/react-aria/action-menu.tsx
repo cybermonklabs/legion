@@ -55,7 +55,7 @@ export function ActionMenuReactAria({
               index === 0 ? null : (
                 <Separator className={ruleClassName} key={`rule-${group[0]?.id ?? index}`} />
               ),
-              <MenuSection id={group[0]?.id ?? String(index)} key={group[0]?.id ?? index}>
+              <MenuSection id={`section-${index}`} key={group[0]?.id ?? index}>
                 {group.map((item) => (
                   <MenuItem
                     className={`${itemClassName} ${ACTIVE.reactAria}`}
