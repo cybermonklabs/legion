@@ -38,12 +38,17 @@ go tool test2json -p <import path> < <directory>/<invocation>/<path of the test.
 jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <events file>
 ```
 
-A test passed only where its own `pass` event is in the events: an event with `"Action": "pass"` and that test's `Package` and `Test`.
+A test ran and passed in this job only where its own `pass` event is in the events of a result `bazel-cache ran` reports as `ran`: an event with `"Action": "pass"` and that test's `Package` and `Test`.
+A pass in the `test.log` of a result it reports as `served`, `disk` or `local` is a reused pass, the log of the run that wrote the cache entry, not a test that ran in this job.
 A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (a timeout, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
 A package's own result is the event with its `Package` and no `Test`.
 
 The scripts that run `go test -json` themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
-A Bazel test gets no `RUNNER_TEMP`, since neither `.bazelrc` nor a configuration of `.github/ci/configurations.json` passes it, so in a `ci.yaml` job those files are temporary, and the target's `test.log` keeps what the script printed.
+A Bazel test gets no `RUNNER_TEMP` from the job, since neither `.bazelrc` nor a configuration of `.github/ci/configurations.json` passes it, so in a `ci.yaml` job those files are temporary, and the target's `test.log` keeps what the script printed.
+`packages/envoy/infra/scripts/quoted-path-control.sh` runs one head-only sample under each TMPDIR forcing (a space, a single quote and a question mark).
+Its target, `//packages/envoy/infra/scripts:quoted_path_control_test`, sets `RUNNER_TEMP` to the target's undeclared outputs, so the script keeps its record, each sample's events under `samples/`, in `go-test-events/quoted-path-control/` there, which the invocation directory holds among the target's `test.outputs/` reports.
+Run alone, it keeps the record in a directory it names at the end.
+The samples repeat the module's named unit tests under the forcings: they are the proof's record, not further runs of the job's tests.
 `.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action, `.github/actions/dispatch-results`.
 
 Anyone can download this repository's artifacts for 90 days, the results artifact's retention, and GitHub's log masking does not reach them:

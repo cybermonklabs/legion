@@ -27,6 +27,9 @@ when it loads the package. go_srcs reads them through its aspect. An aspect hint
 alone, so no compile of the package and no test's runfiles hold them, and a change to one reaches
 no native build or test.
 
+go_binary also declares the release cross-links for commands selected by bazel/go/release.bzl.
+Those are real rules_go binaries in the command's package, separate from source-only closures.
+
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -54,6 +57,7 @@ load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/go:srcs.bzl", "go_directory")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
 load("//bazel/go:host.bzl", "go_vet")
+load(":release.bzl", "release_binaries")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -110,7 +114,9 @@ def go_library(**kwargs):
 
 def go_binary(**kwargs):
     all_files()
-    _go_binary(**_with_go_directory(kwargs))
+    kwargs = _with_go_directory(kwargs)
+    _go_binary(**kwargs)
+    release_binaries(kwargs)
 
 def go_test(name, data = [], tools = None, env = {}, **kwargs):
     all_files()

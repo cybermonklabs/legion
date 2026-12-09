@@ -24,6 +24,7 @@ reaches an aspect alone, so no build of the package and no runfiles of a Go test
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")
+load("@rules_go//go/private/rules:transition.bzl", "go_transition")
 
 GoDirectoryInfo = provider(
     doc = "The .go files of one Go package's directory, whatever their build constraint, which the host go's package loader opens.",
@@ -118,6 +119,25 @@ go_srcs = rule(
         ),
     },
     doc = "The repository's Go files a host go build of deps reads, compiling nothing.",
+)
+
+# Keep directory headers and test-file controls under the same transition as package sources.
+go_srcs_for_platform = rule(
+    implementation = _go_srcs_impl,
+    cfg = go_transition,
+    attrs = {
+        "deps": attr.label_list(
+            providers = [GoArchive],
+            aspects = [_go_directories],
+            mandatory = True,
+        ),
+        "test_files": attr.bool(default = True),
+        "goos": attr.string(default = "auto"),
+        "goarch": attr.string(default = "auto"),
+        "pure": attr.string(default = "auto"),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+    doc = "The configured first-party source closure for one platform, without requesting compiled outputs.",
 )
 
 def go_test_srcs(name, of, **kwargs):

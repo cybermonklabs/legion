@@ -561,11 +561,11 @@ step_test(
 # build and a served build serves its leg. The first-rollout leg holds that build to the commit of
 # its pin file (DISPATCH_E2E_FIRST_ROLLOUT_COMMIT, e2e/first-rollout.ts). Each places this tree's
 # binaries, dashboard and contracts' dist through .github/scripts/dispatch-browser-target.sh, as
-# the browser legs do. The unit runs the two at once in one checkout, and a Playwright run empties
-# its output directory when it starts, which would delete the other run's trace files mid-row: so
-# each writes under its own test outputs (--output). Each holds the Chromium the pinned
-# @playwright/test names (PLAYWRIGHT_BROWSERS_PATH), the pinned Bun and @bun_deps' install
-# (bazel/tools/defs.bzl).
+# the browser legs do. Its configuration runs the two sequentially with --local_test_jobs=1. A
+# Playwright run empties its output directory when it starts, so a shared directory would let the
+# second run delete the first run's artifacts: each writes under its own test outputs (--output).
+# Each holds the Chromium the pinned @playwright/test names (PLAYWRIGHT_BROWSERS_PATH), the pinned
+# Bun and @bun_deps' install (bazel/tools/defs.bzl).
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
@@ -848,4 +848,15 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# File the Dispatch census script's test imports (//scripts/dispatch):
+# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
+# scripts/shell-quote.ts.
+# keep
+exports_files(
+    [
+        "scripts/shell-quote.ts",
+    ],
+    visibility = ["//scripts/dispatch:__pkg__"],
 )

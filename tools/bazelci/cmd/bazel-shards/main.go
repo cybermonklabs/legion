@@ -48,17 +48,17 @@
 // path selects a target. Run policy changes membership alone, never the flags or tagged filter of
 // a target that remains requested.
 //
-// The shard configurations' labels of one architecture, as (configuration, label) items, are
-// placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
-// ones) longest processing time first: taken by their cold seconds, the most first, then by label,
-// then by configuration, each item goes to the entry with the fewest cold seconds so far, the
-// lowest-numbered of those that tie; an entry with no label is left out. An item's cold seconds
-// are its row of the cold-seconds file (below), else the median row of its configuration, else
-// the median row of its architecture; plan prints how many labels have no row. Each browser
-// configuration goes whole to its browser job (alone, multiprocess, embedder, visual), and each
-// lint configuration to the lint job. plan prints each entry's predicted cold Bazel seconds, its
-// labels' cold seconds summed, and with --summary appends them to that file as a Markdown table;
-// the shard plan holds none of these seconds.
+// Shard configurations without entry split their (configuration, label) items over their
+// architecture's numbered entries (--shards-x64 and --shards-arm64), longest processing time
+// first. Items sort by cold seconds descending, then label, then configuration; each goes to the
+// entry with the fewest seconds so far, the lowest-numbered on a tie. A configuration with entry
+// goes whole to that named entry, after its architecture's numbered entries in name order.
+// Configurations sharing an entry each supply one group. Empty entries are omitted.
+// Each label costs its cold-seconds row, else its configuration's median row, else its
+// architecture's median row; plan prints how many labels have no row. Browser configurations go
+// whole to their browser entry (alone, multiprocess, embedder, visual), and lint to its entry.
+// plan prints each entry's summed predicted cold Bazel seconds and appends them as a Markdown
+// table with --summary. The serialized plan holds none of these seconds.
 //
 // The base commit of a base-reading check is the commit --base names: the one
 // .github/scripts/edited-migrations-base.sh printed in the changes job, whose header gives the rule
@@ -105,6 +105,7 @@
 //	  "architecture": "arm64",     x86-64 or arm64: the runner the configuration runs on in every run
 //	  "job": "shard",              shard, browser or lint
 //	  "browser_job": "alone",      a browser configuration's job: alone, multiprocess, embedder or visual
+//	  "entry": "<name>",           optional, on a shard: the entry that runs it whole
 //	  "command": "test",           test, or build for targets that compile and run nothing
 //	  "startup_flags": [...],      Bazel startup options (optional)
 //	  "flags": [...],              the flags after --config=ci, which the job puts first
@@ -128,6 +129,14 @@
 // `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel ends a hung test before
 // the runner ends the job. A shard configuration that states none, has a value at or above that
 // bound, or has a value that is no whole number is refused.
+//
+// A build pattern set may give target_tag, one exact Bazel target tag, to restrict its query to
+// generated outputs under wildcard packages. A new generated command is then requested without
+// adding its label, while normal binaries are excluded.
+//
+// A shard configuration may give entry, a lower-case letter/digit/dash name other than a
+// numbered <architecture>-<n> entry. Configurations may share a dedicated entry only on the same
+// architecture. Browser and lint configurations cannot declare entry.
 //
 // A configuration states what its tests need besides their targets and flags in fields it
 // declares, so no shared step or script names a configuration or a unit:

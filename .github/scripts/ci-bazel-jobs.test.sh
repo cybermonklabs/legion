@@ -76,6 +76,10 @@
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
+#
+# Timing records go live to stderr, outside the captured case diagnostics and Bazel answers.
+# Elapsed times use a monotonic clock. Python cases share one batch, and PASS/FAIL records
+# follow the requested order, including shell cases interleaved with the Python cases.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -86,6 +90,21 @@ source "$script_dir/test-lib.sh"
 
 export BAZEL=${BAZEL:-bazel}
 
+monotonic() {
+  python3 -c 'import time; print(time.monotonic())'
+}
+
+report_duration() {
+  python3 -u -c '
+import sys
+import time
+print(f"timing: {sys.argv[1]} elapsed={time.monotonic() - float(sys.argv[2]):.3f}s", file=sys.stderr, flush=True)
+' "$1" "$2"
+}
+
+harness_started=$(monotonic)
+echo "timing: harness start" >&2
+
 read -r -d '' PROGRAM <<'PY' || true
 from functools import cache
 import json
@@ -94,6 +113,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
@@ -102,6 +122,7 @@ from bazel_patterns import Graph, expression, named_labels, path_of  # noqa: E40
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
 modes = sys.argv[2:]
+timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
 problems: list[str] = []
 BUN_RUNNER = "//bazel/bun:runner.sh"
 BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
@@ -213,6 +234,12 @@ def configurations_match_targets():
     # graph. A pattern they hold nothing for is asked of Bazel on its own, so what this case says
     # of it is what `bazel query` says (a test_suite's tests, a file, an error).
     every_test, every_rule = graph("tests(//...)"), graph("//...")
+    missing_tag = "ci-bazel-jobs-nonexistent-target-tag"
+    found, error = query(expression(["//..."], missing_tag))
+    if found is None:
+        problems.append(f"the negative-control target_tag query fails: {error}")
+    elif found:
+        problems.append(f"the nonexistent target_tag {missing_tag} matches targets: {', '.join(sorted(found))}")
     for configuration in configurations():
         name = configuration["name"]
         for flag in configuration.get("flags") or []:
@@ -229,9 +256,11 @@ def configurations_match_targets():
                 if pattern.startswith("-"):
                     continue
                 universe = every_test if tested else every_rule
-                if universe is not None and universe.names(pattern):
+                tag = pattern_set.get("target_tag")
+                if not tag and universe is not None and universe.names(pattern):
                     continue
-                found, error = query(f'tests("{pattern}")' if tested else f'"{pattern}"')
+                selected = expression([pattern], tag)
+                found, error = query(f"tests({selected})" if tested else selected)
                 if found is None:
                     problems.append(f"{name} ({pattern_set['from']}): its pattern {pattern} fails: {error}")
                 elif not found:
@@ -637,6 +666,8 @@ def every_test_target_in_a_configuration():
     for configuration in configurations():
         named = named_labels(configuration)
         for pattern_set in configuration["pattern_sets"]:
+            if pattern_set.get("target_tag"):
+                continue
             try:
                 held |= every_test.tests(pattern_set["patterns"], named, manual)
             except bazel_patterns.QueryFailed as error:
@@ -718,12 +749,12 @@ STEP_TRANSITIVE_READS = [
         "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
-        "//.github/scripts:go_release_notices",
+        "//bazel/go:release_notices",
         "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
+        "the declared notices actions run host `go` under the root Go workspace",
     ),
     (
-        "//.github/scripts:go_release_notices",
+        "//bazel/go:release_notices",
         "packages/envoy/infra/internal/natschart/LICENSE",
         "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
         "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",
@@ -1152,10 +1183,16 @@ CASES = {
     "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
-    problems.clear()
-    CASES[mode]()
-    (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
-    (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    os.environ["CI_BAZEL_JOBS_CASE"] = mode
+    started = monotonic()
+    print(f"timing: case {mode} start", file=timing, flush=True)
+    try:
+        problems.clear()
+        CASES[mode]()
+        (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
+        (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    finally:
+        print(f"timing: case {mode} elapsed={monotonic() - started:.3f}s", file=timing, flush=True)
 PY
 
 # bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
@@ -1200,13 +1237,17 @@ tree_aggregates_complete() {
 
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
-  local name=$1 out status
+  local name=$1 out status started
   shift
+  local -x CI_BAZEL_JOBS_CASE=$name
   echo "case: $name"
+  started=$(monotonic)
+  echo "timing: case $name start" >&2
   set +e
   out=$("$@" 2>&1)
   status=$?
   set -e
+  report_duration "case $name" "$started"
   if [ -n "$out" ]; then
     sed 's/^/    /' <<< "$out"
   fi
@@ -1233,14 +1274,61 @@ for name in "${cases[@]}"; do
   esac
 done
 
-py_dir=""
+py_dir=$(mktemp -d)
+trap 'rm -rf "$py_dir"' EXIT
+# A separate pipe keeps timing live even when a reader captures both of Bazel's output streams.
+# Keep one writer open until exit, then drain the reader before removing the scratch directory.
+export CI_BAZEL_JOBS_TIMING_PIPE="$py_dir/timing"
+mkfifo "$CI_BAZEL_JOBS_TIMING_PIPE"
+cat "$CI_BAZEL_JOBS_TIMING_PIPE" >&2 &
+timing_pid=$!
+exec {timing_fd}>"$CI_BAZEL_JOBS_TIMING_PIPE"
+trap 'exec {timing_fd}>&-; wait "$timing_pid" || true; rm -rf "$py_dir"' EXIT
+
+# All helpers already honor BAZEL. This temporary wrapper times their calls without buffering or
+# changing the real command's stdin, stdout or stderr, and without changing its cache options.
+export CI_BAZEL_JOBS_REAL_BAZEL=$BAZEL
+cat > "$py_dir/bazel" <<'PY'
+#!/usr/bin/env python3
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from time import monotonic
+
+command = [os.environ["CI_BAZEL_JOBS_REAL_BAZEL"], *sys.argv[1:]]
+identity = f"bazel[{os.getpid()}] case={os.environ['CI_BAZEL_JOBS_CASE']}"
+details = f"command={shlex.join(command)}"
+for argument in sys.argv[1:]:
+    if argument.startswith("--query_file="):
+        details += f" query={Path(argument.split('=', 1)[1]).read_text().strip()!r}"
+status = None
+with open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1) as timing:
+    started = monotonic()
+    print(f"timing: {identity} start {details}", file=timing, flush=True)
+    try:
+        status = subprocess.call(command)
+    finally:
+        print(f"timing: {identity} elapsed={monotonic() - started:.3f}s exit={status}", file=timing, flush=True)
+if status < 0:
+    if -status not in (signal.SIGKILL, signal.SIGSTOP):
+        signal.signal(-status, signal.SIG_DFL)
+    os.kill(os.getpid(), -status)
+sys.exit(status)
+PY
+chmod +x "$py_dir/bazel"
+export BAZEL="$py_dir/bazel"
+report_duration startup "$harness_started"
 py_err=""
 if [ "${#py_cases[@]}" -gt 0 ]; then
-  py_dir=$(mktemp -d)
-  trap 'rm -rf "$py_dir"' EXIT
+  batch_started=$(monotonic)
+  echo "timing: shared-python-batch start" >&2
   # All requested Python cases run in one process, sharing tracked files, configurations and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  report_duration shared-python-batch "$batch_started"
 fi
 
 for name in "${cases[@]}"; do
@@ -1266,4 +1354,5 @@ for name in "${cases[@]}"; do
   esac
 done
 
+report_duration total "$harness_started"
 summary "ci-bazel-jobs: the configurations of the run's jobs and the inputs of their Bazel targets"

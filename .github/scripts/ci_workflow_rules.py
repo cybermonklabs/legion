@@ -27,7 +27,8 @@ from pathlib import Path
 
 import yaml
 
-from workflow_paths import EMBEDDED, Evaluator, Refused, interpolate, matrix_rows, runs, text_of
+from workflow_paths import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, interpolate, resolved_matrix, runs,
+                            text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -544,9 +545,10 @@ def input_values(action: dict, call: dict) -> dict:
 
 def resolved(text: str, values: dict) -> str:
     """text with each `${{ inputs.<name> }}` (INPUT_EXPRESSION) whose input takes a value in
-    `values` (input_values) replaced by that value, the name read in any case; one whose input
-    takes none is left as it is."""
-    return INPUT_EXPRESSION.sub(lambda read: values.get(read.group(1).lower(), read.group(0)), text)
+    `values` replaced by its GitHub text, the name read in any case; an unknown input stays as
+    written so the cache-key refusal can name it."""
+    return INPUT_EXPRESSION.sub(lambda read: text_of(values[read.group(1).lower()])
+                                if read.group(1).lower() in values else read.group(0), text)
 
 # Only the read-only platform verb of the existing fill producer can supply a dynamic cache matrix.
 CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
@@ -567,8 +569,8 @@ def cache_matrix_output(verb: str) -> list:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"{verb}: {detail}")) from failure
 
 
-def cache_matrix_include(document: dict, expression: str) -> list:
-    """Resolve a dynamic include only through the output whose step runs the fill's own producer."""
+def cache_matrix_include(document: dict, expression: str):
+    """Resolve a known fill producer; other runtime outputs remain explicitly unknown."""
     read = re.fullmatch(r"\$\{\{\s*fromJSON\(needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\)\s*\}\}",
                         expression, re.I)
     if read:
@@ -581,51 +583,45 @@ def cache_matrix_include(document: dict, expression: str) -> list:
                 lines = (line.strip() for line in str(producers[0].get("run", "")).splitlines())
                 if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} platforms)" >> "$GITHUB_OUTPUT"' in lines:
                     return cache_matrix_output("platforms")
-    raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                               ValueError(f"cannot resolve cache matrix {expression!r} from its output-producing step"))
+    return Unknown(f"cache matrix include {expression!r} has no statically known output-producing step")
 
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
-    """Resolve native matrix inputs and dynamic includes through the existing producer.
-    The shared matrix reader expands products, exclusions and includes.
+    """Resolve each matrix part independently with the shared matrix reader, using the fill
+    producer for its dynamic include; a runtime-only part stays unknown, not an empty axis.
     No job's event or changed targets are evaluated here."""
-    matrix = (job.get("strategy") or {}).get("matrix") or {}
-    if not isinstance(matrix, dict):
-        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
+    matrix = (job.get("strategy") or {}).get("matrix", {})
     evaluator = Evaluator({"inputs": inputs})
     try:
-        axes = {name: interpolate(values, evaluator) if isinstance(values, str) else values
-                for name, values in matrix.items() if name not in ("include", "exclude")}
+        if isinstance(matrix, dict) and isinstance(matrix.get("include"), str):
+            included = matrix["include"]
+            try:
+                included = interpolate(included, evaluator)
+            except Unresolved:
+                included = cache_matrix_include(document, included)
+            matrix = {**matrix, "include": included}
+        rows, _ = resolved_matrix(matrix, evaluator)
+        return rows
     except Refused as failure:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
-    if not all(isinstance(values, list) for values in axes.values()):
-        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
-    excluded = matrix.get("exclude")
-    included = matrix.get("include")
-    if isinstance(included, str):
-        included = cache_matrix_include(document, included)
-    if included is not None and (not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included)):
-        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix include is not an object array: {included!r}"))
-    return matrix_rows(axes, included, excluded)
 
 
 def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
-    """Each call's workflow inputs, preserving unknown expressions for the cache-key refusal."""
+    """Each call's known typed inputs, with workflow_call defaults. Unknown inputs stay absent
+    for the cache-key refusal."""
     if path in seen:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"recursive workflow calls through {path}"))
     workflows = directory_workflows()
     document = workflows.get(path) or {}
-    declared = (events(document).get("workflow_call") or {}).get("inputs") or {}
     calls = []
     for caller_path, caller in workflows.items():
         for job in (caller.get("jobs") or {}).values():
             if str((job or {}).get("uses", "")).removeprefix("./") != path:
                 continue
             for values in workflow_cache_inputs(caller_path, (*seen, path)):
-                given = {name: resolved(value, values) for name, value in
-                         input_values({"inputs": declared}, job).items()}
-                calls.append(given)
-    return calls or [input_values({"inputs": declared}, {})]
+                calls.append({name.lower(): value for name, value in
+                              workflow_inputs(document, job.get("with") or {}, {"inputs": values}).items()})
+    return calls or [{name.lower(): value for name, value in workflow_inputs(document, {}, {}).items()}]
 
 
 def cache_text(value, inputs: dict, matrix: dict | None) -> str:
@@ -646,9 +642,18 @@ def cache_text(value, inputs: dict, matrix: dict | None) -> str:
 
 
 def cache_condition_runs(holder: dict, values: dict) -> bool:
-    """Skip only a condition the shared evaluator proves false from these inputs. A condition
-    that also reads an event or a step remains a possible restore and is checked."""
+    """Skip only conditions proved false from these inputs. A condition that also reads an event
+    or a step remains a possible restore and is checked.
+
+    A leading false input conjunct still disables a restore when later conjuncts read GitHub
+    fields unavailable to this static reader. Never apply that shortcut across an OR."""
     try:
+        condition = one_line(str(holder.get("if", ""))).removeprefix("${{").removesuffix("}}").strip()
+        if "||" not in condition:
+            while match := re.fullmatch(r"(inputs\.[\w-]+\s*(?:==|!=)\s*'(?:[^']|'')*')\s*&&\s*(.+)", condition, re.I):
+                if not runs({"if": match[1]}, Evaluator({"inputs": values}), "cache input gate"):
+                    return False
+                condition = match[2]
         return runs(holder, Evaluator({"inputs": values}), "cache reader")
     except Refused:
         return True

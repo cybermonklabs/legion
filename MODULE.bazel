@@ -10,6 +10,21 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+# Resolve the existing host SDK through rules_go's published binding, not its generated name.
+use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+# rules_go's SDK provider omits the root LICENSE and adjacent NOTICE files.
+release_sdk_notices = use_repo_rule("//bazel/go:release_repositories.bzl", "release_sdk_notices")
+release_sdk_notices(name = "release_sdk_notices")
+
+release_manifests = use_repo_rule("//bazel/go:release_repositories.bzl", "release_manifests")
+release_manifests(
+    name = "release_manifests",
+    targets = "//:.github/go-release-targets.json",
+    client_targets = "//:.github/agent-secrets-client-targets.json",
+    infra_targets = "//:.github/envoy-infra-targets.json",
+    stamps = "//:.github/legion-release-stamps.json",
+)
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")

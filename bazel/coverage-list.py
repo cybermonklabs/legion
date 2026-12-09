@@ -872,7 +872,7 @@ def query_rules(text):
 
 
 def load_units(checkout):
-    """{job: {unit: [(patterns, configuration), ...]}}: each pattern set of the checkout's
+    """{job: {unit: [(patterns, configuration), ...]}}: each untagged pattern set of the checkout's
     .github/ci/configurations.json (bazel_patterns.pattern_sets), under the `<job>/<unit>` its
     `from` names. Keep its whole configuration for the command, flags and configuration-wide
     manual labels; a unit may name sets of several configurations."""
@@ -881,7 +881,10 @@ def load_units(checkout):
     except bazel_patterns.ConfigurationsFailed as error:
         raise Failed(str(error)) from error
     units = {}
-    for job, unit, patterns, configuration in found:
+    for job, unit, patterns, pattern_set, configuration in found:
+        # Native tagged sets select binaries; held_by_units credits only test configurations.
+        if pattern_set.get("target_tag"):
+            continue
         units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration))
     return units
 
@@ -1075,28 +1078,29 @@ def head_jobs(checkout, units, listing):
                         break
 
 
-def job_steps(checkout, document, job, source, seen):
-    """(workflow, step) of each step the job runs, through the workflows it calls."""
+def job_steps(checkout, document, job, source, seen, inputs=None):
+    """(workflow, step) of each step the job runs, through the workflows it calls, with each
+    call's known typed inputs and workflow_call defaults; a gate on an unknown input stays
+    possible."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
-        from workflow_paths import Evaluator, Refused, runs
+        from workflow_paths import Evaluator, Refused, runs, workflow_inputs
 
         called = uses[2:]
         if called in seen:
             return
         seen.add(called)
         inner = yaml.safe_load((checkout.root / called).read_text())
-        given = {key: str(value) for key, value in (definition.get("with") or {}).items()
-                 if "${{" not in str(value)}
+        given = workflow_inputs(inner, definition.get("with") or {}, {"inputs": inputs or {}})
         for name, entry in inner.get("jobs", {}).items():
             try:
                 if not runs(entry, Evaluator({"inputs": given}), f"{called} job {name}"):
                     continue
             except Refused:
                 pass
-            yield from job_steps(checkout, inner, name, called, seen)
+            yield from job_steps(checkout, inner, name, called, seen, given)
         return
     default = ((definition.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:

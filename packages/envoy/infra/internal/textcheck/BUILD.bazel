@@ -15,6 +15,8 @@ go_test(
         "gcp_imports_test.go",
         "test_executables_test.go",
     ],
+    # Host go list reads package sources and module metadata from the tree.
+    # Compiled core/gcp libraries in data would needlessly build cloud providers.
     data = [
         ":libraries_go_srcs",  # keep
         "//:go_work",  # keep

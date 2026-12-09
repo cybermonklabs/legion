@@ -123,9 +123,9 @@ test:ci --test_env=GOTOOLCHAIN
 # GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
 # setup-bazel exports the GOROOT of the Go SDK Bazel fetched, which it puts on PATH.
 test:ci --test_env=GOROOT
-# The release builds (bazel/dispatch/defs.bzl, whose action takes the default shell environment)
-# read the same module cache and Bun's install cache, which main's go-modules and bun-cache fills
-# hold for each pinned release, through the same proxy and toolchain rule.
+# The release builds (bazel/dispatch/defs.bzl) and GoReleaseNotices actions (bazel/go/release.bzl)
+# take the default shell environment and read the same module cache through the same proxy and
+# toolchain rule. Release builds also read Bun's install cache, filled for each pinned release.
 build:ci --action_env=GOMODCACHE
 build:ci --action_env=BUN_INSTALL_CACHE_DIR
 build:ci --action_env=GOPROXY

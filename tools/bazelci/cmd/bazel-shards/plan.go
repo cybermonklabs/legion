@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -137,8 +138,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
 	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	cold := flags.String("cold-seconds", "", "the cold seconds of each configuration's labels (.github/ci/cold-seconds.tsv), by which the shard labels are placed")
-	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
-	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
+	shardsX64 := flags.Int("shards-x64", 0, "the number of numbered x86-64 shard entries")
+	shardsArm64 := flags.Int("shards-arm64", 0, "the number of numbered arm64 shard entries")
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
 	noBase := flags.Bool("no-base", false, "a local plan with no base, refused with --base and with a nonempty --event-name: each base-reading configuration's groups pass the no-base fact, CI_COMPARISON_KIND=none, in place of CI_BASE_SHA")
@@ -399,15 +400,42 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		return seconds
 	}
 
-	// The shards: each architecture's (configuration, label) items, longest first, each to the
-	// entry with the fewest cold seconds so far.
+	// Build each entry from configuration groups in a stable order.
+	shardEntry := func(name, arch string, byConfiguration map[string][]string, seconds float64) entry {
+		e := entry{Entry: name, Architecture: arch, RunsOn: runners[arch], ColdSeconds: seconds}
+		for _, c := range slices.Sorted(maps.Keys(byConfiguration)) {
+			labels := byConfiguration[c]
+			slices.Sort(labels)
+			e.Groups = append(e.Groups, groupOf(c, labels))
+			e.Restores = append(e.Restores, byName[c].Restores...)
+		}
+		slices.Sort(e.Restores)
+		e.Restores = slices.Compact(e.Restores)
+		return e
+	}
+
+	// Place ordinary shard labels over numbered entries, then keep each named entry's
+	// configurations whole, in the order of the entries' names.
 	for _, arch := range architectures {
 		var items []item
+		named := map[string]map[string][]string{}
+		namedSeconds := map[string]float64{}
 		for _, c := range file.Configurations {
-			if c.Job == "shard" && c.Architecture == arch {
-				for _, label := range labelsOf[c.Name] {
-					items = append(items, item{label: label, configuration: c.Name, seconds: costOf(c, label)})
+			if c.Job != "shard" || c.Architecture != arch || len(labelsOf[c.Name]) == 0 {
+				continue
+			}
+			if c.Entry != "" {
+				if named[c.Entry] == nil {
+					named[c.Entry] = map[string][]string{}
 				}
+				named[c.Entry][c.Name] = labelsOf[c.Name]
+				for _, label := range labelsOf[c.Name] {
+					namedSeconds[c.Entry] += costOf(c, label)
+				}
+				continue
+			}
+			for _, label := range labelsOf[c.Name] {
+				items = append(items, item{label: label, configuration: c.Name, seconds: costOf(c, label)})
 			}
 		}
 		if len(items) != 0 && opts.shards[arch] < 1 {
@@ -417,21 +445,16 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			if len(mine) == 0 {
 				continue
 			}
-			e := entry{Entry: fmt.Sprintf("%s-%d", arch, n+1), Architecture: arch, RunsOn: runners[arch]}
 			byConfiguration := map[string][]string{}
+			seconds := 0.0
 			for _, it := range mine {
 				byConfiguration[it.configuration] = append(byConfiguration[it.configuration], it.label)
-				e.ColdSeconds += it.seconds
+				seconds += it.seconds
 			}
-			for _, name := range sortedKeys(byConfiguration) {
-				labels := byConfiguration[name]
-				slices.Sort(labels)
-				e.Groups = append(e.Groups, groupOf(name, labels))
-				e.Restores = append(e.Restores, byName[name].Restores...)
-			}
-			slices.Sort(e.Restores)
-			e.Restores = slices.Compact(e.Restores)
-			p.Shard = append(p.Shard, e)
+			p.Shard = append(p.Shard, shardEntry(fmt.Sprintf("%s-%d", arch, n+1), arch, byConfiguration, seconds))
+		}
+		for _, name := range slices.Sorted(maps.Keys(named)) {
+			p.Shard = append(p.Shard, shardEntry(name, arch, named[name], namedSeconds[name]))
 		}
 	}
 
@@ -653,15 +676,6 @@ func writeSummary(path, cold string, p *shardPlan) error {
 		return err
 	}
 	return f.Close()
-}
-
-func sortedKeys(m map[string][]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // entries is every entry of the plan: the shards, the browser jobs, lint.
