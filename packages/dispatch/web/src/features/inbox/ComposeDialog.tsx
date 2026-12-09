@@ -741,6 +741,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           aria-label="New message"
           aria-modal="true"
           className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          data-foot-spacer=""
           data-testid="compose-dialog"
           {...ARM_ON_PRESS}
           onFocus={(event) => {

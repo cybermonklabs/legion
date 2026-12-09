@@ -4297,6 +4297,7 @@ function InboxBody({
             : "pb-[var(--inbox-selection-bar-top,0px)]"
       }
       {...{ [LIST_ATTRIBUTE]: "" }}
+      data-foot-spacer=""
       data-testid="inbox-list"
       ref={listScroller}
       style={mode === "columns" ? { overflowAnchor: "none" } : undefined}

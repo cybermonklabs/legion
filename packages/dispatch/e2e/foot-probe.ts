@@ -472,7 +472,14 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
       const mark = isDocument
         ? [...document.querySelectorAll<HTMLElement>(`[${names.documentScroll}]`)]
             .filter((element) => element.hasAttribute(names.mark))
-            .map((element) => `${element.tagName}:${element.style.paddingBottom}`)
+            .map(
+              (element) =>
+                `${element.tagName}:${element.getAttribute(names.mark)}:${
+                  element.getAttribute(names.mark) === "after"
+                    ? element.style.getPropertyValue(names.clearance)
+                    : element.style.paddingBottom
+                }`
+            )
             .join(",")
         : scroller.hasAttribute(names.mark)
           ? `${scroller.getAttribute(names.mark)}:${
@@ -851,10 +858,11 @@ export function watchRoomHeld(names: FootNames): void {
  * read reads none. `readRoomAtStart` then reads every mark at the start of every scroll, where
  * `Jump to latest` hides.
  *
- * What it does not see: where a scroller takes its room as bottom padding (the document's
- * scroller always does), the page does not state its own padding apart from the room, so its
- * whole inline padding is read as the room. A reader at the end of the scroll stands in both, and
- * a reader at its start in neither, which are the two places the rows leave the reader.
+ * What it does not see: where a scroller takes its room as bottom padding, the page does not
+ * state its own padding apart from the room, so its whole inline padding is read as the room.
+ * A declared spacer's `after` mark instead exposes the room through `names.clearance`, including
+ * on the document's column above a sticky foot. A reader at the end of the scroll stands in
+ * both padding and room, and a reader at its start in neither, the two places the rows leave it.
  */
 export async function readKeptRoom(names: FootNames): Promise<KeptRoom> {
   const roomHeld = window.__footRoomHeld?.held;

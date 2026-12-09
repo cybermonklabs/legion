@@ -2,8 +2,12 @@
  *  undo, as in a plain textarea in the same browser. A picked reference, slash command or focused
  *  attachment append is a step of its own, and undo updates the saved draft. An attachment that
  *  arrives without focus leaves focus and native history alone. */
+import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import { answerAsk, publishAgentStreamFrame, requestApproval } from "./api";
+import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { askCard } from "./inbox-pane";
+import { composerField } from "./issue-page-l";
+import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -37,15 +41,16 @@ async function typeAndUndo(field: Locator): Promise<Reading[]> {
   return [typed, once, await reading(field)];
 }
 
-/** The same keys in a plain textarea, on a page no script touches, in the same browser: two runs,
- *  so one undo takes back `Ze` and the second `abc`. */
+/** The same keys in a plain textarea, on a page no script touches, in the same browser. Chromium
+ *  and WebKit end the run at End, so one undo takes back `Ze` and the second `abc`; Firefox keeps
+ *  one run, so the first undo takes back all of it. Either way the second leaves the box empty. */
 async function inPlainTextarea(browser: Browser): Promise<Reading[]> {
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
     await page.setContent('<!doctype html><textarea id="plain"></textarea>');
     const readings = await typeAndUndo(page.locator("#plain"));
-    expect(readings.map((one) => one.value)).toEqual(["abcZe", "abc", ""]);
+    expect([readings[0]?.value, readings[2]?.value]).toEqual(["abcZe", ""]);
     return readings;
   } finally {
     await context.close();
@@ -107,6 +112,101 @@ test("comment: a typed run is one undo step, as in a plain textarea", async ({ b
   await page.goto(`/issues/${world.host}/conversation`);
   await expectPlainUndo(browser, commentBox(page));
 });
+
+for (const pass of ["takes room", "releases room", "resizes with room"] as const) {
+  // Firefox drops descendant textarea history when an ancestor's ::after appears or goes.
+  // A resize unmarks and marks the column again; its spacer must remain present in that pass too.
+  // SLOW(>=2s): opens the frame, types beside a real update banner, and compares native undo.
+  test(`issue page composer: a typed run survives when its column ${pass} @firefox`, async ({
+    browser,
+    browserName,
+    page,
+  }) => {
+    // Chromium ends a typed run whenever a node leaves the page, which the banner does when it
+    // goes, whatever the clearance does; the clearance's own cause is Firefox's alone.
+    test.skip(
+      browserName !== "firefox",
+      "Only Firefox drops the history with an ancestor's ::after"
+    );
+    const issue = await seedRefusedMove();
+    const plain = (await inPlainTextarea(browser)).slice(0, 2);
+    await withIssuePage(page.context(), "alice");
+    await routeFloats(page, issue.key);
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const field = composerField(page);
+    const column = page.getByTestId("issue-column");
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    await expect(updateBanner(page)).toHaveCount(0);
+    await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
+    if (pass !== "takes room") {
+      // The same build check as reloadWithBanner, without a navigation that would lose the box.
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(updateBanner(page)).toBeVisible();
+      // A document column only takes `after` through footHeldAbove, above its sticky composer.
+      await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+    }
+    // The reader is outside any room that a disappearing float would otherwise leave held.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await field.focus();
+    await field.pressSequentially("abc");
+    await field.press("End");
+    await field.pressSequentially("Z");
+    const content = await column.evaluate((box) => getComputedStyle(box, "::after").content);
+    if (pass === "takes room") {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(updateBanner(page)).toBeVisible();
+      await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+    } else if (pass === "releases room") {
+      // Dispatch the notice's own dismissal without a focus change splitting the typed run.
+      await updateBanner(page)
+        .getByRole("button", { name: "Dismiss update notice" })
+        .dispatchEvent("click");
+      await expect(updateBanner(page)).toHaveCount(0);
+      await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
+    } else {
+      const resize = await column.evaluateHandle((box, mark) => {
+        const changes: (string | null)[] = [];
+        const observer = new MutationObserver((records) => {
+          changes.push(...records.map((record) => record.oldValue));
+        });
+        observer.observe(box, { attributeFilter: [mark], attributeOldValue: true });
+        return { changes, observer };
+      }, MARK_ATTRIBUTE);
+      try {
+        await page.setViewportSize({ height: 640, width: 1280 });
+        // Both halves of the resize pass ran, even when the room's final height is unchanged.
+        await expect
+          .poll(() =>
+            resize.evaluate(({ changes }) => changes.includes("after") && changes.includes(null))
+          )
+          .toBe(true);
+        await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+      } finally {
+        await resize.evaluate(({ observer }) => observer.disconnect());
+        await resize.dispose();
+      }
+    }
+    expect(await column.evaluate((box) => getComputedStyle(box, "::after").content)).toBe(content);
+    if (pass !== "releases room") {
+      await expect
+        .poll(() =>
+          column.evaluate(
+            (box, property) => Number.parseFloat(box.style.getPropertyValue(property)) || 0,
+            CLEARANCE_PROPERTY
+          )
+        )
+        .toBeGreaterThan(0);
+    }
+    await expect(field).toBeFocused();
+    await field.pressSequentially("e");
+    const typed = await reading(field);
+    await field.press("ControlOrMeta+z");
+    expect([typed, await reading(field)]).toEqual(plain);
+  });
+}
 
 // Send's own reason line, "Type a message first.", left the page at the first key.
 // SLOW(>=2s): opens the Agents page's broadcast, then types and undoes in it and in a plain textarea.
@@ -298,11 +398,21 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
     const owner = box === "agent live composer" ? `agent/${SESSION.session_id}` : world.host;
     const reference = `dispatch://${owner}/artifact/${picture ? "undo-shot-png" : "undo-notes-md"}`;
     const added = picture ? `![${name}](${reference}@v1)` : reference;
+    // The held upload lays a float over the Inbox's reading pane, so its scroller takes room and
+    // gives it back; in Firefox an `::after` that came or went with that room dropped the undo.
+    const pane = box === "ask answer" ? page.getByTestId("inbox-pane-scroller") : undefined;
+    const spacer = () =>
+      pane?.evaluate((scroller) => getComputedStyle(scroller, "::after").content) ?? "";
+    const before = await spacer();
     try {
       if (picture) await pastePicture(field, name);
       else await pasteFile(field, name, "Notes for the review.\n");
       await expect.poll(held.posts).toBe(1);
       await expect(field).toBeFocused();
+      if (pane !== undefined) {
+        await expect(pane).toHaveAttribute(MARK_ATTRIBUTE);
+        expect(await spacer()).toBe(before);
+      }
       // A native append undoes to its insertion point, not this earlier caret.
       await field.evaluate((node) => {
         if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
@@ -310,6 +420,11 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
       });
       held.release();
       await expect(field).toHaveValue(`${typed} ${added}`);
+      if (pane !== undefined) {
+        // Undo runs only after the pane gave its room back, the pass that dropped it at `main`.
+        await expect(pane).not.toHaveAttribute(MARK_ATTRIBUTE);
+        expect(await spacer()).toBe(before);
+      }
       const edited = await reading(field);
       await field.press("ControlOrMeta+z");
       const undone = await reading(field);
