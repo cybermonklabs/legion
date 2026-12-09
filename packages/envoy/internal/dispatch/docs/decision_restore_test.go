@@ -96,6 +96,36 @@ func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	return issue
 }
 
+// conversionPointer is the pointer line to DOC-1's decisions document that newConversionIssue
+// writes in the spec's `## Decisions` part.
+const conversionPointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
+
+// newConversionIssue creates DOC-1 with a spec holding a requirement, the asks q-store and
+// q-format and a `## Decisions` part of the one pointer line conversionPointer; alice answers both
+// asks, the release before's agent writes the spec again without their blocks (replace), and the
+// issue gets its decisions document of four sections: one that restates q-store's answer and
+// links the requirement, one titled by q-format's citation whose body is its answer in other case
+// and spacing, one that cites no ask and holds an `Unsure:` paragraph, and one under `## Replaced`.
+// It answers the issue, the decisions document's id and the ids of q-store and q-format.
+func newConversionIssue(t *testing.T) (issue *restoreIssue, decisions, store, format string) {
+	t.Helper()
+	const asked = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
+		":::ask{#q-store urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n\n" +
+		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n\n## Decisions\n\n" + conversionPointer + "\n"
+	issue = newRestoreIssue(t, asked)
+	store = issue.answer(issue.spec, "q-store", "Read the seeded test database.")
+	format = issue.answer(issue.spec, "q-format", "One line for each measurement.")
+	issue.replace(issue.spec, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n## Decisions\n\n"+conversionPointer+"\n")
+	decisions = issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+
+		"## Readings come from the seeded database\n\nThe person ruled the test database, and we add that it stays small. "+
+		"This shapes dispatch://DOC-1/spec#b-r1. Decided in dispatch://DOC-1/ask/"+store+".\n\n"+
+		"## How a reading is written: dispatch://DOC-1/ask/"+format+"\n\none line  for each MEASUREMENT.\n\n"+
+		"## Files stay out of the corpus\n\nWe write no file beside the database, which dispatch://DOC-1/spec#b-r1 depends on.\n\n"+
+		"Unsure: a reader who wants a file export would change this.\n\n"+
+		"## Replaced\n\n### Files held the corpus once\n\nWe first kept the corpus in files.\n")
+	return issue, decisions, store, format
+}
+
 // another creates issue number of project DOC, DOC-<number>, after issue, on its database and
 // document service, and its spec holding markdown, settled as newRestoreIssue settles DOC-1's.
 func (issue *restoreIssue) another(number int, markdown string) *restoreIssue {
@@ -300,21 +330,7 @@ func (issue *restoreIssue) askRow(ask string) (string, string) {
 // retired.
 func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	t.Parallel()
-	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
-	const asked = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
-		":::ask{#q-store urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n\n" +
-		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n\n## Decisions\n\n" + pointer + "\n"
-	issue := newRestoreIssue(t, asked)
-	store := issue.answer(issue.spec, "q-store", "Read the seeded test database.")
-	format := issue.answer(issue.spec, "q-format", "One line for each measurement.")
-	issue.replace(issue.spec, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n## Decisions\n\n"+pointer+"\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+
-		"## Readings come from the seeded database\n\nThe person ruled the test database, and we add that it stays small. "+
-		"This shapes dispatch://DOC-1/spec#b-r1. Decided in dispatch://DOC-1/ask/"+store+".\n\n"+
-		"## How a reading is written: dispatch://DOC-1/ask/"+format+"\n\none line  for each MEASUREMENT.\n\n"+
-		"## Files stay out of the corpus\n\nWe write no file beside the database, which dispatch://DOC-1/spec#b-r1 depends on.\n\n"+
-		"Unsure: a reader who wants a file export would change this.\n\n"+
-		"## Replaced\n\n### Files held the corpus once\n\nWe first kept the corpus in files.\n")
+	issue, decisions, store, format := newConversionIssue(t)
 
 	result := issue.run(true)
 	if len(result.Restored) != 2 || result.Readings != 1 || result.Dropped != 1 || result.Decisions != 2 || result.Left != 0 || !result.Retired {
@@ -338,7 +354,7 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 			t.Errorf("the spec's Decisions part holds no %q:\n%s", want, part)
 		}
 	}
-	for _, gone := range []string{pointer, "Unsure:", "one line  for each", "selected=", ` answer="`} {
+	for _, gone := range []string{conversionPointer, "Unsure:", "one line  for each", "selected=", ` answer="`} {
 		if strings.Contains(spec, gone) {
 			t.Errorf("the converted spec still holds %q:\n%s", gone, spec)
 		}
