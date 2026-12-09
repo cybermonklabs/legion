@@ -41,6 +41,7 @@ go_library(
         "launchsecrets.go",
         "leak_check.go",
         "linger_wake.go",
+        "listed_writes.go",
         "merge_forward.go",
         "merge_queue_removal.go",
         "merge_read_census.go",
@@ -55,6 +56,7 @@ go_library(
         "outbox_close_wait.go",
         "outbox_lanes.go",
         "outbox_merge_read.go",
+        "outbox_next_change.go",
         "outbox_provisions.go",
         "outbox_task_branch.go",
         "owner_step_notice.go",
@@ -232,6 +234,7 @@ go_test(
         "blockers_scratch_dispatch_test.go",
         "boot_claim_release_test.go",
         "boot_failure_hold_test.go",
+        "boot_listing_write_test.go",
         "boot_relaunch_order_test.go",
         "boot_replay_test.go",
         "boot_retry_test.go",
@@ -350,6 +353,7 @@ go_test(
         "dispatch_copy_refill_test.go",
         "dispatch_copy_test.go",
         "dispatchcredential_test.go",
+        "document_versions_scratch_dispatch_test.go",
         "done_by_checks_rig_test.go",
         "done_by_checks_test.go",
         "earlier_consumer_boot_test.go",
@@ -487,6 +491,8 @@ go_test(
         "natsseed_test.go",
         "nested_acquire_test.go",
         "news_only_task_retry_test.go",
+        "next_change_write_rig_test.go",
+        "next_change_write_scratch_dispatch_test.go",
         "no_repository_scratch_dispatch_test.go",
         "notice_exceptions_envelope_test.go",
         "notice_exceptions_forms_test.go",
@@ -515,6 +521,7 @@ go_test(
         "outbox_lease_renewal_beside_a_transaction_test.go",
         "outbox_lifecycle_test.go",
         "outbox_merge_read_test.go",
+        "outbox_next_change_test.go",
         "outbox_one_start_row_test.go",
         "outbox_owed_entry_agent_test.go",
         "outbox_pod_wait_test.go",
@@ -577,6 +584,8 @@ go_test(
         "plan_any_order_test.go",
         "plan_experiment_live_test.go",
         "plan_experiment_test.go",
+        "plan_guidance_live_test.go",
+        "plan_guidance_test.go",
         "plan_in_flight_test.go",
         "plan_one_plan_test.go",
         "plan_production_check_test.go",
@@ -731,6 +740,7 @@ go_test(
         "running_task_text_test.go",
         "running_task_text_wait_test.go",
         "sandbox_api_test.go",
+        "scratch_dispatch_template_test.go",
         "secrets_test.go",
         "servicetoken_test.go",
         "session_conflicts_test.go",
@@ -741,6 +751,8 @@ go_test(
         "share_volumes_live_test.go",
         "shared_clone_kind_test.go",
         "shared_clone_live_test.go",
+        "sign_off_backfill_test.go",
+        "sign_off_wake_test.go",
         "silence_test.go",
         "slots_reading_launch_test.go",
         "slots_reading_on_its_way_test.go",
@@ -824,6 +836,7 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
+        "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
         "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
@@ -834,7 +847,7 @@ go_test(
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -934,6 +947,7 @@ go_test(
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsimages",

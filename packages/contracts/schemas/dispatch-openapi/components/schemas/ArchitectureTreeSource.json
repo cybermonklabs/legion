@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "last_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_sync_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "branch",
+    "last_commit",
+    "last_sync_at",
+    "last_error"
+  ],
+  "type": "object"
+}
