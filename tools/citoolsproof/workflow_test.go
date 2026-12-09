@@ -416,7 +416,7 @@ func (r *wfReading) finish() {
 	wfEvidenceJSON(t, "proxy.json", r.proxy)
 	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
 		if data, err := os.ReadFile(filepath.Join(r.dir, "curl.log")); err == nil {
-			// The Arm carrier clears this stream after its Bun reading.
+			// Both carriers clear this stream, so retain it for each reading.
 			wfEvidence(t, "curl.log", data)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("reading curl evidence: %v", err)

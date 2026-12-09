@@ -27,9 +27,9 @@ exports_files(
 #   validate_test's data, to the paths the command's verb reads prints for each model, by the rule
 #   of each path's role;
 # - for a run, the installer and its pins, which it runs for a Quint model and copies into each Go
-#   tree, and the tools the run takes from the target and not the runner: Quint and its evaluator,
-#   with the Java runtime and Apalache for TLC, laid out as install-model-tools installs them, and
-#   Lean's lake;
+#   tree, the shared Quint/evaluator pairing policy it reads, and the tools the run takes from the
+#   target and not the runner: Quint and its evaluator, the original Conftest archive, the Java
+#   runtime and Apalache for TLC, laid out as install-model-tools installs them, and Lean's lake;
 # - for a leg, the Go comparison's package and every package of this repository it imports. The
 #   command copies the other files of the workspace's members into each Go tree too, which no
 #   check reads. The airlock's leg fuzzes from the corpus @airlock_fuzz_corpus copies in.

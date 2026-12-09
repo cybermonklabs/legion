@@ -216,7 +216,9 @@ func TestChangedInstalledBun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x86SaveCached(t, r, bun, changed)
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+		wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: bun, Digest: changed, At: time.Now().UTC()})
+	}
 	pinned, err := os.ReadFile(filepath.Join(r.root, ".bun-version"))
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +229,7 @@ func TestChangedInstalledBun(t *testing.T) {
 	if revision.Status != 0 || answer != strings.TrimSpace(string(pinned)) {
 		t.Fatal("the changed Bun no longer answers the pinned version, so setup-bun would take its npm branch and the case would read something else")
 	}
+	x86SaveCached(t, r, bun, changed)
 }
 
 // ---------------------------------------------------------------- cached and transferred corruption
@@ -298,7 +301,9 @@ func TestMiseSeedLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x86SaveCached(t, r, seeded, changed)
+	if os.Getenv("CI_TOOLS_TEST_EVIDENCE_DIR") != "" {
+		wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: seeded, Digest: changed, At: time.Now().UTC()})
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "jj" {
 		t.Fatalf("%s holds %v (%v), not the one seeded jj", dir, entries, err)
@@ -312,6 +317,7 @@ func TestMiseSeedLocation(t *testing.T) {
 	if changed == wfPayloadRow(t, tree, "jj").Digest {
 		t.Fatal("the changed jj still has the row's digest")
 	}
+	x86SaveCached(t, r, seeded, changed)
 	t.Logf("mise's install of %s is now %s, sha256 %s", spec, seeded, changed)
 }
 

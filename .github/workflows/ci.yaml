@@ -372,12 +372,23 @@ jobs:
           binary="$execroot/$binary"
           export CI_TOOLS_CONFTEST="$output_base/$parser"
           export PATH="${CI_TOOLS_CONFTEST%/*}:$PATH"
-          export CI_TOOLS_TEST_EVIDENCE_DIR="$RUNNER_TEMP/bazel-results/registry-proof"
+          export CI_TOOLS_TEST_EVIDENCE_DIR="$RUNNER_TEMP/registry-proof"
           cd "$binary.runfiles/_main"
           listed=$("$binary" -test.list '^TestRegistryRoundtrip$')
           printf '%s\n' "$listed"
           test "$listed" = TestRegistryRoundtrip
           "$binary" -test.run '^TestRegistryRoundtrip$' -test.v -base-helper "$base_helper"
+      # Keep plain-step receipts outside the results root, whose directories are Bazel invocations.
+      # why: .github/ci-notes/ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer
+      - name: Keep the requested registry probe receipts
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.registry-probe && matrix.entry.entry == 'x86-64-1'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: registry-proof-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/registry-proof
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
       # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
       # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red

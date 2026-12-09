@@ -649,13 +649,15 @@ Those observations cover changed bytes, missing tag/blob, token redirects with n
 No production registry is mutated by these fixture reads.
 The separate `TestRegistryMatrix` runs the Distribution state matrix and its canary scans through the approved external builds route, not an ordinary `ci.yaml` test.
 Its [native provider contract](ci-job-tool-fallback.md#distribution-matrix) keeps the release URL, verified archive and executable identities separate.
-Before the observer binary runs, the step sets `CI_TOOLS_TEST_EVIDENCE_DIR` to `$RUNNER_TEMP/bazel-results/registry-proof`.
+Before the observer binary runs, the step sets `CI_TOOLS_TEST_EVIDENCE_DIR` to `$RUNNER_TEMP/registry-proof`, outside the invocation-only `$RUNNER_TEMP/bazel-results` root.
 The registry helpers keep canary-checked, sanitized receipts there under the test or subtest name: the public OCI manifest, independently read layer digest and size, the primary comparison, and each delivered/base consumer's separate stdout, stderr, exit status and public input identity.
 Consumer filenames include a fixture-wide invocation number, so repeated calls in one subtest keep separate receipts.
 The matrix uses the same save path when its external runner sets `CI_TOOLS_TEST_EVIDENCE_DIR`, including each phase's copier log, terminal status and request records.
 Temporary copies remain in the fixture's scanned tree; the dummy Docker login config, pull tokens, authorization headers and token response bodies are not copied to evidence.
-The existing `bazel-results-shard-<entry>-<attempt>` upload includes `registry-proof/TestRegistryRoundtrip/` beneath its `$RUNNER_TEMP/bazel-results` root, includes hidden files and retains files for 90 days.
-Only files that exist are uploaded evidence; a missing receipt is not evidence, and enabling retention does not add files to an earlier run.
+The dedicated `registry-proof-<entry>-<attempt>` upload step is configured to upload `$RUNNER_TEMP/registry-proof`, with `TestRegistryRoundtrip/…` at the artifact root, including hidden files and retaining files for 90 days.
+It runs even after failure, only for a `workflow_dispatch` with `registry-probe=true` on `x86-64-1`, and fails if no files exist.
+Carrier receipts still use the existing `test.outputs/ci-tools-proof/` route in `bazel-results-shard-<entry>-<attempt>`; observer receipts do not.
+Only files actually uploaded are evidence; configuring retention does not prove an upload occurred or add files to an earlier run.
 The controlled CI run's evidence must identify its tested head, writer command and result, fixture source digests, later observer invocation and sanitized results.
 A local fixture pass is not evidence that the real GHCR dispatch ran.
 

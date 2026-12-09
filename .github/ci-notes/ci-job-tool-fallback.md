@@ -151,9 +151,11 @@ These raw receipts survive a failed Go reading too.
 The finish mark is retained even when a setup or cleanup reading keeps the previous mark for the following reading.
 `cases.jsonl` still contains only passed readings, and an unsuccessful install never gains a fabricated installation observation.
 Go testing's terminal results in `test.log` remain the verdict.
-The per-reading `curl.log` preserves the stream before the Arm carrier clears it.
+The per-reading `curl.log` preserves the stream before either carrier clears it.
 
-Cached-corruption readings retain the existing `x86Cached` JSON when the changed bytes are established and before `cached.json` is removed.
+Cached-corruption readings retain an unvalidated `cached.changed.json` mutation receipt immediately after changing the bytes.
+Only after the producer assertions pass do they write the trusted `cached.json` and its `cached.established.json` receipt.
+The refusal reading retains that `x86Cached` JSON before removing `cached.json`; it never reads `cached.changed.json` as an attestation.
 Version receipts retain the actual row, case, command and resolved executable, separate raw stdout and stderr, and independent exit, signal and timeout facts before a version assertion.
 A command lookup failure retains its error instead of an invented process exit.
 Final-state and per-refusal receipts retain the actual `InstalledState` fields and reading errors while the paths still exist.
