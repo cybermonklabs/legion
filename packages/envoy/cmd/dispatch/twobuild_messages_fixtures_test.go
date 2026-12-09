@@ -8,7 +8,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -18,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// These complete application-log records were captured from the two-build message test at
-// 50dd8299199091f54a5d714b1222d6d88d530593, beside v30.11.0
+// Except for the kept-durable record noted below, these complete application-log records were
+// captured from the two-build message test at 50dd8299199091f54a5d714b1222d6d88d530593, beside v30.11.0
 // (0fde2dcff6e4eb08a172d6fe7309151dabe011b1) and v30.21.0
 // (76bff46e983f725617e1039568ef0175b458084e). Their source files are the extracted
 // <stage>-<outcome>-<durable>.log records; stages 01/02 are migration boots, 03/04 initial
@@ -44,9 +43,8 @@ func TestTwoBuildIntakeOutcomeFixtures(t *testing.T) {
 		leasedPass           = `time=2026-12-08T17:22:29.776Z level=INFO msg="dispatch duty: leased pass ran" lease=delivery-consumer-delivery-events`
 		migrationListening   = `time=2026-12-08T17:22:19.897Z level=INFO msg="dispatch: listening" addr=127.0.0.1:44505`
 	)
-	// Derived from held_durable_takeover.go:278,313-314, not the v1 capture. A real M/H capture
-	// must replace or confirm this kept-bound record.
-	const mainKeptBound = `time=2026-12-08T17:24:11.173Z level=INFO msg="dispatch delivery: NATS consumer bound" name=delivery-events subject=notifications.github.> kept=true ack_floor=42 delivered_stream=50 generation=2`
+	// This kept-durable record was captured from heldDurable.recordBound on main f6e96953.
+	const mainKeptBound = `time=2026-12-09T07:20:41.070Z level=INFO msg="dispatch delivery: NATS consumer bound" name=delivery-events subject=notifications.github.> kept=true ack_floor=3 delivered_stream=16 generation=2`
 	rows := []struct {
 		name   string
 		output string
@@ -57,7 +55,7 @@ func TestTwoBuildIntakeOutcomeFixtures(t *testing.T) {
 		{"main restarted current held", mainHeld + "\n", intakeDecisionHeld},
 		{"main restarted current beside legacy binding", mainBoundNoHold + "\n", intakeDecisionBoundNoHold},
 		{"main initial current bound with start sequence", mainBound + "\n", intakeDecisionBound},
-		{"main bound with kept durable (source-derived)", mainKeptBound + "\n", intakeDecisionBound},
+		{"main bound with kept durable", mainKeptBound + "\n", intakeDecisionBound},
 		{"main restarted current bound with start sequence", mainRestartBound + "\n", intakeDecisionBound},
 		{"v30.21.0 previous takeover bound", holdAwareBound + "\n", intakeDecisionBound},
 		{"v30.11.0 previous takeover bound without start sequence or generation", floorBound + "\n", intakeDecisionBound},
@@ -145,7 +143,7 @@ func TestTwoBuildIntakeOutcomeFixtures(t *testing.T) {
 	t.Run("forbidden bound ends the wait at the next read", func(t *testing.T) {
 		process := intakeFixtureProcess("")
 		polls := 0
-		decision := waitForIntakeDecision(t, process, 0, "in the forbidden-bound fixture", time.Minute, func() bool {
+		decision := waitForIntakeDecision(t, process, 0, "in the forbidden-bound fixture", func() bool {
 			polls++
 			_, _ = io.WriteString(process.Output, mainBound+"\n")
 			return false
@@ -175,7 +173,7 @@ func TestTwoBuildIntakeOutcomeFixtures(t *testing.T) {
 		binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
 		process := intakeFixtureProcess("")
 		polls, firstChanged := 0, 0
-		decision := waitForIntakeDecision(t, process, 0, "in the changed-binding fixture", time.Minute, func() bool {
+		decision := waitForIntakeDecision(t, process, 0, "in the changed-binding fixture", func() bool {
 			polls++
 			if polls == 2 {
 				subscription, err := conn.SubscribeSync(subject)

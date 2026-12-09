@@ -26,6 +26,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -203,40 +204,21 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 // waitCountedIdle joins the counted handlers already entered, including ones whose clients
 // stopped. The drained durable and the fixture's inactive reconcile producer leave only entered
 // handlers to join; this is no guard against requests a producer could start later.
-func (f *pullRequestFake) waitCountedIdle(t *testing.T, within time.Duration) {
+func (f *pullRequestFake) waitCountedIdle(t *testing.T) {
 	t.Helper()
-	idle := make(chan struct{})
-	go func() {
-		f.counted.Wait()
-		close(idle)
-	}()
-	deadline := time.Now().Add(within)
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(deadline) {
-		deadline = giveUp
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case <-idle:
-	case <-timer.C:
-		t.Fatalf("counted pull request handlers did not finish within %v", within)
-	}
+	testwait.Returns(t, "the counted pull request handlers already entered to finish", f.counted.Wait)
 }
 
 // checkNoEligiblePartialPullRequests checks the reconcile's counted FetchPullRequest producer.
 // The fake's merged search returns no items, and the unlabelled deploy pull requests fail
 // classification before the intake writes a row, so this fixture leaves that producer no work.
 func checkNoEligiblePartialPullRequests(ctx context.Context, pool *store.Pool) error {
-	var eligible bool
-	if err := pool.QueryRow(ctx, `
-		select exists (
-			select 1 from delivery_pull_requests where partial and unfetchable_at is null
-		)
-	`).Scan(&eligible); err != nil {
+	partials, err := delivery.ListPartialPullRequests(ctx, pool)
+	if err != nil {
 		return fmt.Errorf("read eligible partial pull requests: %w", err)
 	}
-	if eligible {
-		return fmt.Errorf("eligible partial pull requests leave the reconcile's counted handling producer active")
+	if len(partials) > 0 {
+		return fmt.Errorf("%d eligible partial pull requests leave the reconcile's counted handling producer active", len(partials))
 	}
 	return nil
 }
@@ -383,29 +365,20 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) intakeDecision {
 // waitForIntakeDecision waits for this process's next terminal events-intake decision, including
 // a forbidden bind, so the caller's ownership assertion judges it. A changed binding also ends
 // the wait rather than hiding a failed ownership assertion behind the missing next refusal.
-func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, within time.Duration, bindingChanged func() bool) intakeDecision {
+func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func() bool) intakeDecision {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(deadline) {
-		deadline = giveUp
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	poll := time.NewTicker(50 * time.Millisecond)
-	defer poll.Stop()
-	for {
-		if decision := readIntakeDecision(p, &cursor); decision != intakeDecisionNone {
-			return decision
+	var decision intakeDecision
+	testwait.Until(t, fmt.Sprintf("a terminal %s intake decision %s", bus.DispatchDeliveryDurable, when), func() (*cmdtest.LockedBuffer, bool) {
+		if decision = readIntakeDecision(p, &cursor); decision != intakeDecisionNone {
+			return nil, true
 		}
 		if bindingChanged != nil && bindingChanged() {
-			return intakeDecisionBindingChanged
+			decision = intakeDecisionBindingChanged
+			return nil, true
 		}
-		select {
-		case <-timer.C:
-			t.Fatalf("no terminal %s intake decision %s within %v:\n%s", bus.DispatchDeliveryDurable, when, within, p.Output.String())
-		case <-poll.C:
-		}
-	}
+		return p.Output, false
+	})
+	return decision
 }
 
 // waitForIntakeHoldRenewal observes one holder/token until its expiry advances a whole TTL.
@@ -425,12 +398,19 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged fun
 		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
 	}
 	var observationErr error
+	var lastBindingCheck time.Time
+	previousExpiry := expiry
 	renewedPast := expiry.Add(intakeHoldTTL)
 	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
-		if bindingChanged() {
-			return time.Time{}, true
-		}
 		nowHolder, nowToken, expiresAt, err := read()
+		now := time.Now()
+		if lastBindingCheck.IsZero() || !expiresAt.Equal(previousExpiry) || now.Sub(lastBindingCheck) >= 200*time.Millisecond {
+			lastBindingCheck = now
+			if bindingChanged() {
+				return time.Time{}, true
+			}
+		}
+		previousExpiry = expiresAt
 		if err != nil {
 			observationErr = fmt.Errorf("read the events intake's hold during its renewal: %w", err)
 			return time.Time{}, true
@@ -792,22 +772,16 @@ func pullRequestNumbers(first, count int) []int {
 // holds, such as the first-rollout build, delivers under no hold, and the restarted process
 // stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
 //
-// Each hand-over drains delivery-events and joins entered counted fake handlers before the next
-// publication or the handling snapshot. Reconcile stays enabled: no eligible partial row may
-// exist at setup or after either drain, and the fake's empty merged search and unlabelled deploy
-// pull requests leave that counted producer inactive. The final snapshot follows the restarted
-// previous process's terminal events-intake decision and the durable's acknowledgement floor.
+// Reconcile stays enabled, with no eligible partial rows after both builds boot or after either
+// hand-over drains. The final handling snapshot follows drained work, joined counted handlers,
+// and the restarted previous process's terminal events-intake decision.
 //
-// The restarted current process must report a terminal events-intake decision without taking the
-// binding, then do so again after the same holder/token's recorded expiry advances by a whole
-// 15-second hold TTL. Only complete lines of that process's output count; a bind or changed
-// consumer ends an observation immediately for the ownership assertion to reject. These are
-// boundaries on the observed attempts and published work, not on every future poll of a live
-// process. The separate 65-second settings-poll check remains a span.
+// The restarted current process must stand by on its first terminal decision and on a fresh one
+// after the same holder/token's expiry advances by a full 15-second hold TTL. These checks cover
+// the observed attempts and published work, not every future poll of a running process.
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	seedPullRequestSettings(t, builds)
-	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
 	fake := startPullRequestFake(300 * time.Millisecond)
@@ -830,6 +804,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 
 	head := streamHead(t, js)
 	baseline := readBusSettings(t, js)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
 	t.Logf("bus settings with both builds running: %+v", baseline)
 
 	t.Run("outbox events", func(t *testing.T) {
@@ -862,7 +837,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	half := pullRequestMessages / 2
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
-	fake.waitCountedIdle(t, 30*time.Second)
+	fake.waitCountedIdle(t)
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	// This tree, stopped above, comes back while the previous build delivers from the durable: it
@@ -871,25 +846,26 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// delivers under no hold, and the restarted build finds the durable bound elsewhere.
 	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
-	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", 60*time.Second, nil)
+	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", nil)
+	bindingChanged := func() bool {
+		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
+	}
 	requireStandby := func() {
 		t.Helper()
-		if bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable); bound > 0 || now != binding {
+		if bindingChanged() {
+			bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable)
 			t.Fatalf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
 				builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
 		}
 	}
 	requireStandby()
-	bindingChanged := func() bool {
-		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
-	}
 	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, bindingChanged)
 	requireStandby()
 	if renewalErr != nil {
 		t.Fatal(renewalErr)
 	}
 	cursor := builds.current().Output.Len()
-	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", 90*time.Second, bindingChanged)
+	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", bindingChanged)
 	requireStandby()
 	requireBusSettings(t, js, baseline, "after the current build restarted")
 
@@ -903,9 +879,9 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// handled again is counted. A handling a stopping process abandoned is one of them: it is
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
 	// so the build that took the durable over handles it once more.
-	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", 60*time.Second, nil)
+	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
-	fake.waitCountedIdle(t, 30*time.Second)
+	fake.waitCountedIdle(t)
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
