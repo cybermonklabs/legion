@@ -670,6 +670,33 @@ for (const typing of ["pressSequentially", "insertText"] as const) {
   });
 }
 
+// SLOW(>=2s): Opens a real comment and composes a word with an input method at the start of a
+// line of two markers and before its inner marker. Words an input method composes are typed words
+// too, so they go on the outer item's line as the words typed above do, and the inner item stays
+// under them: `- Zed- Bravo` reads as one item.
+test("comment: words an input method composes at the start of a line of two markers or before its inner marker go on the outer item's line", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "- Alpha\n- - Bravo";
+  const typed = "- Alpha\n- Zed\n  - Bravo";
+  const cdp = await page.context().newCDPSession(page);
+  for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
+    await field.fill(before);
+    await caret(field, at);
+    await cdp.send("Input.imeSetComposition", { selectionEnd: 3, selectionStart: 3, text: "Zed" });
+    await cdp.send("Input.insertText", { text: "Zed" });
+    await expect(field).toHaveValue(typed);
+    expect(gfmItems(await field.inputValue())).toEqual([
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+    ]);
+    await expect(field).toBeFocused();
+  }
+});
+
 // SLOW(>=2s): Opens a real spec and a real comment, presses Enter on the empty last task of a
 // sublist in each one, types the moved item's words, and compares the items GFM reads in the
 // Markdown the document stores and in the box's text. Markdown reads no empty task back as a
