@@ -30,9 +30,6 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-/** The ready rows keep their existing 65 s guard while their waits end at the row's deadline. */
-const READY_ROW_MS = 65_000;
-
 describe("ready", () => {
   /** Starts `ready` and returns what it has come to so far: undefined until it settles, then
    *  "ready" or the message it failed with. */
@@ -87,84 +84,72 @@ describe("ready", () => {
     return { url: `http://127.0.0.1:${server.port}`, asked: () => asked };
   }
 
-  test(
-    "a broker that never answers the trade fails it, named, at the deadline",
-    async () => {
-      // A broker that takes the request and never answers: with no deadline a start waited on it
-      // in silence (64 s and counting, at 579d9b45f6), where a hub that never answers fails at
-      // nats.js's own dial timeout, naming it.
-      const broker = silentBroker();
-      const credential = brokerNatsCredential(
-        podEnvironment(broker.url),
-        "ses_hung",
-        "NATS_AUTH",
-        300
-      );
-      jest.useFakeTimers();
+  test("a broker that never answers the trade fails it, named, at the deadline", async () => {
+    // A broker that takes the request and never answers: with no deadline a start waited on it
+    // in silence (64 s and counting, at 579d9b45f6), where a hub that never answers fails at
+    // nats.js's own dial timeout, naming it.
+    const broker = silentBroker();
+    const credential = brokerNatsCredential(
+      podEnvironment(broker.url),
+      "ses_hung",
+      "NATS_AUTH",
+      300
+    );
+    jest.useFakeTimers();
+    const outcome = readying(credential);
+    await turnsUntil("the broker taking the trade", broker.asked);
+    expect(await atDeadline(outcome, 300)).toBe(
+      "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.3 s"
+    );
+  });
+
+  test("a startup's bound shorter than the trade deadline ends its wait first, naming the broker's silence", async () => {
+    // A start whose pass deadline is shorter than the default bounds its wait by that deadline
+    // less what the rest of its pass needs (`ReadyOptions.boundMs`), so its pass is not
+    // abandoned with no cause named.
+    const broker = silentBroker();
+    const credential = brokerNatsCredential(
+      podEnvironment(broker.url),
+      "ses_short_pass",
+      "NATS_AUTH",
+      10_000
+    );
+    jest.useFakeTimers();
+    const outcome = readying(credential, { waitForReady: true, boundMs: 400 });
+    await turnsUntil("the broker taking the trade", broker.asked);
+    expect(await atDeadline(outcome, 400)).toBe(
+      "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.4 s"
+    );
+  });
+
+  test("a pod session the broker holds no registration for fails it at the deadline, naming the session", async () => {
+    // The token client waits out a missing registration for as long as its caller waits
+    // (#4153), so a start that handed it no deadline waited until the registration landed, and
+    // then said the broker had not answered, which it had.
+    const broker = stubBroker(600);
+    broker.state.unregistered = true;
+    const credential = brokerNatsCredential(
+      podEnvironment(broker.url),
+      "ses_pending",
+      "NATS_AUTH",
+      300
+    );
+    jest.useFakeTimers();
+    let refused = false;
+    const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
+      if (String(line).includes("session ses_pending yet")) refused = true;
+    });
+    try {
       const outcome = readying(credential);
-      await turnsUntil("the broker taking the trade", broker.asked);
+      // The broker's refusal is in before the deadline, so the failure names it.
+      await turnsUntil("the broker refusing the trade", () => refused);
       expect(await atDeadline(outcome, 300)).toBe(
-        "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.3 s"
+        "NATS_AUTH is broker, and the session's token waits on its registration: the secrets broker has no registration for this pod's session ses_pending yet, and the trade is being retried in the background until it lands (pod_session_not_registered: No registration says this pod may write under the session name 'ses_pending'. A pod writes under a session name its deployment registered for it.)"
       );
-    },
-    READY_ROW_MS
-  );
-
-  test(
-    "a startup's bound shorter than the trade deadline ends its wait first, naming the broker's silence",
-    async () => {
-      // A start whose pass deadline is shorter than the default bounds its wait by that deadline
-      // less what the rest of its pass needs (`ReadyOptions.boundMs`), so its pass is not
-      // abandoned with no cause named.
-      const broker = silentBroker();
-      const credential = brokerNatsCredential(
-        podEnvironment(broker.url),
-        "ses_short_pass",
-        "NATS_AUTH",
-        10_000
-      );
-      jest.useFakeTimers();
-      const outcome = readying(credential, { waitForReady: true, boundMs: 400 });
-      await turnsUntil("the broker taking the trade", broker.asked);
-      expect(await atDeadline(outcome, 400)).toBe(
-        "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.4 s"
-      );
-    },
-    READY_ROW_MS
-  );
-
-  test(
-    "a pod session the broker holds no registration for fails it at the deadline, naming the session",
-    async () => {
-      // The token client waits out a missing registration for as long as its caller waits
-      // (#4153), so a start that handed it no deadline waited until the registration landed, and
-      // then said the broker had not answered, which it had.
-      const broker = stubBroker(600);
-      broker.state.unregistered = true;
-      const credential = brokerNatsCredential(
-        podEnvironment(broker.url),
-        "ses_pending",
-        "NATS_AUTH",
-        300
-      );
-      jest.useFakeTimers();
-      let refused = false;
-      const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
-        if (String(line).includes("session ses_pending yet")) refused = true;
-      });
-      try {
-        const outcome = readying(credential);
-        // The broker's refusal is in before the deadline, so the failure names it.
-        await turnsUntil("the broker refusing the trade", () => refused);
-        expect(await atDeadline(outcome, 300)).toBe(
-          "NATS_AUTH is broker, and the session's token waits on its registration: the secrets broker has no registration for this pod's session ses_pending yet, and the trade is being retried in the background until it lands (pod_session_not_registered: No registration says this pod may write under the session name 'ses_pending'. A pod writes under a session name its deployment registered for it.)"
-        );
-      } finally {
-        warn.mockRestore();
-      }
-    },
-    READY_ROW_MS
-  );
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("renew", () => {

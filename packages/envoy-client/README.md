@@ -29,7 +29,7 @@ the shared answer cache.
 A wait of `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before the guard of the command that runs it, with a failure that names what it waited for, and it cannot infer a row's own timeout argument.
 A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from `@legion/test-fixtures/fake-clock`.
 The wait takes no duration and ends at the row's deadline, read in real time while the fake clock stands still.
-`package.json`'s `"//"` note gives the readings each guard was sized on, and names the rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a bare `bun test <file>`, the three `ready` rows of `nats-credential-deadlines.test.ts` (65000 ms), the files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard they had before #4437 and hold no shared wait.
+`package.json`'s `"//"` note gives the readings each guard was sized on, and names the rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a bare `bun test <file>`, the files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard they had before #4437 and hold no shared wait.
 No row's own guard is shorter than a shared wait inside it.
 Each says why beside its number.
 
