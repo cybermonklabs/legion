@@ -1514,13 +1514,12 @@ for (const fixture of [
     const view = renderIssuePage();
 
     try {
-      // The header owns the issue's only pull request; Code draws no duplicate or empty row.
+      // The issue's pull requests are a row of the sidebar's Code group.
       const details = await openIssueDetails(userEvent.setup());
-      const header = screen.getByTestId("issue-header");
-      expect(details.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
-      await within(header).findByText("Merge native Dispatch");
-      expect(within(header).getByText("merged")).toBeDefined();
-      expect(await within(header).findByText(`checks: ${fixture.checks}`)).toBeDefined();
+      const pullRequests = sidebarRow(details, "Pull requests");
+      await within(pullRequests).findByText("Merge native Dispatch");
+      expect(within(pullRequests).getByText("merged")).toBeDefined();
+      expect(await within(pullRequests).findByText(`checks: ${fixture.checks}`)).toBeDefined();
     } finally {
       view.unmount();
       githubRest.mockRestore();
@@ -1568,8 +1567,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
     );
     // The failed check-runs read says the checks are unavailable where their result would stand
     // (INFRA-5200, c-review F5); the loaded title and state stay.
-    expect(details.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
-    const link = within(screen.getByTestId("issue-header")).getByRole("link", {
+    const link = within(sidebarRow(details, "Pull requests")).getByRole("link", {
       name: /#7 Keep the title when checks vanish/,
     });
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
@@ -1585,7 +1583,7 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
 
 // The CLI and an agent send a link as its address alone, and the server stores it as kind `url`:
 // a pull request linked that way is a pull request all the same, told by its address.
-test("IssuePage shows a pull request stored as kind url in the header with its checks, and another address under Links", async () => {
+test("IssuePage lists a pull request stored as kind url under Pull requests with its checks, and another address under Links", async () => {
   const restore = stubIssuePage({
     ...issue,
     external_links: [
@@ -1635,8 +1633,8 @@ test("IssuePage shows a pull request stored as kind url in the header with its c
 
   try {
     const details = await openIssueDetails(userEvent.setup());
-    expect(details.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
-    const link = await within(screen.getByTestId("issue-header")).findByRole("link", {
+    const pullRequests = sidebarRow(details, "Pull requests");
+    const link = await within(pullRequests).findByRole("link", {
       name: /#7 Link sent with no kind/,
     });
     expect(within(link).getByText("open")).toBeDefined();

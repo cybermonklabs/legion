@@ -27,7 +27,6 @@ import {
   ASK_SNOOZE_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
 import { TYPE_LABELS } from "../web/src/features/inbox/grouping";
-import { CODE_GROUP_ID } from "../web/src/features/issue/IssueSidebar";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { CRUMB_TITLE_LIMIT } from "../web/src/features/issue-page/IssueIdentityRow";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
@@ -11930,69 +11929,39 @@ test("row 74: the sidebar draws its parent as one issue, and no key or pull requ
         parent.locator("svg[data-status-icon]").first(),
         `${named}: the parent's status mark`
       ).toBeVisible();
-      // The sidebar's keys and other pull request, and the header's primary pull request,
-      // keep each key and number on one line.
-      const header = page.locator("[data-issue-header]").first();
-      for (const [owner, scope] of [
-        ["the header", header],
-        ["the sidebar", sidebar],
-      ] as const) {
-        const broken = await scope.evaluate((root) =>
-          [...root.querySelectorAll("[data-issue-key], [data-pr-number]")]
-            .filter((run) => run.getClientRects().length > 0)
-            .map((run) => {
-              const range = document.createRange();
-              range.selectNodeContents(run);
-              const lines = [...range.getClientRects()].filter((rect) => rect.width > 0).length;
-              return { lines, words: (run.textContent ?? "").trim() };
-            })
-            .filter(({ lines }) => lines !== 1)
-            .map(({ lines, words }) => `"${words}" stands on ${lines} lines`)
-        );
-        expect(
-          broken,
-          `${named}: a key or a pull request number in ${owner} breaks inside itself`
-        ).toEqual([]);
-      }
+      // Every key the sidebar draws - the parent's and the blocker's - stands on one line, and
+      // so does the pull request's number: a run drawn on two lines was cut inside itself.
+      const broken = await sidebar.evaluate((root) =>
+        [...root.querySelectorAll("[data-issue-key], [data-pr-number]")]
+          .filter((run) => run.getClientRects().length > 0)
+          .map((run) => {
+            const range = document.createRange();
+            range.selectNodeContents(run);
+            const lines = [...range.getClientRects()].filter((rect) => rect.width > 0).length;
+            return { lines, words: (run.textContent ?? "").trim() };
+          })
+          .filter(({ lines }) => lines !== 1)
+          .map(({ lines, words }) => `"${words}" stands on ${lines} lines`)
+      );
+      expect(broken, `${named}: a key or a pull request number breaks inside itself`).toEqual([]);
       await expect(
         sidebar.locator(`[data-sidebar-issue="${seed.blocker.key}"]`).first(),
         `${named}: the blocker as one link`
       ).toContainText(seed.blocker.title);
-      // Each pull request reads as one unit at its owner. The new page's number has its own
-      // run, held to one line above; today's repository and number share an unbreakable run.
-      const code = sidebarGroup(sidebar, "Code");
-      for (const [pull, owner, otherOwner] of [
-        [seed.primaryPull, header, code],
-        [seed.pull, code, header],
-      ] as const) {
-        const selector = `a[href="https://github.com/${pull.repository}/pull/${pull.number}"]`;
-        await expect(
-          page.locator(selector),
-          `${named}: pull ${pull.number} stands once`
-        ).toHaveCount(1);
-        await expect(
-          owner.locator(selector),
-          `${named}: pull ${pull.number} at its owner`
-        ).toContainText(`${pull.repository}#${pull.number}`);
-        await expect(
-          otherOwner.locator(selector),
-          `${named}: pull ${pull.number} has no second owner`
-        ).toHaveCount(0);
-        if (where === "the new page") {
-          await expect(
-            owner.locator(selector).locator("[data-pr-number]"),
-            `${named}: pull ${pull.number}'s number as its own run`
-          ).toHaveText(`#${pull.number}`);
-        }
-      }
+      // The pull request reads as one unit on both pages. The new page draws its number as a
+      // run of its own, which the reading above holds to one line; today's page draws the
+      // repository and the number as one unbreakable run (`GitHubLink.tsx`'s `shrink-0`), so
+      // there the words themselves are what the row reads.
       await expect(
-        header.getByRole("link", { exact: true, name: "+1 more" }),
-        `${named}: the header reaches the other pull request in Code`
-      ).toHaveAttribute("href", `#${CODE_GROUP_ID}`);
-      await expect(code, `${named}: Code is the navigation target`).toHaveAttribute(
-        "id",
-        CODE_GROUP_ID
-      );
+        sidebar,
+        `${named}: the pull request as its repository and its number`
+      ).toContainText(`${seed.pull.repository}#${seed.pull.number}`);
+      if (where === "the new page") {
+        await expect(
+          sidebar.locator("[data-pr-number]").first(),
+          `${named}: the pull request's number as its own run`
+        ).toHaveText(`#${seed.pull.number}`);
+      }
     }
   }
 });

@@ -48,9 +48,11 @@ async function expectChecksPill(
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}`);
-    // The issue's pull requests are a row of the header's Details.
-    await openIssueDetails(page);
-    const link = page.getByRole("link", { name: `#${number} ${title}` });
+    // The issue's pull requests are a row of the sidebar's Code group.
+    const details = await openIssueDetails(page);
+    const link = details
+      .locator('[data-sidebar-row="Pull requests"]')
+      .getByRole("link", { name: `#${number} ${title}` });
     await expect(link).toHaveAttribute("title", `${repository}#${number}: ${title}`);
     await expect(link.getByText(/^checks: /)).toHaveText(`checks: ${checks}`);
   } finally {

@@ -57,10 +57,12 @@ From 761 to 1279 px the properties remain in the expandable group line under the
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
 In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
 
-Both issue pages show the primary pull request once, in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
-The Code group holds only the other pull requests, reached by the header's "+N more".
+Both issue pages show the primary pull request in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
+The Code group keeps the complete pull-request list, reached by the header's "+N more" when there are other pull requests.
 The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.
 On the new page, that address opens the sidebar's list.
+At phone widths the Review group waits for the body above it, including the lazy Dashboard, the shared Markdown engine and its pending paints.
+The wait keeps the existing first-screen and after-body limits.
 
 Ask cards use the same structure on each page.
 An answered approval request uses its own recorded answer.
