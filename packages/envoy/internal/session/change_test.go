@@ -3,10 +3,14 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // sessionChange is one id OnChange reported, with what Get answered for it at the time, as the
@@ -145,4 +149,137 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 		t.Fatalf("a change was reported with nothing lapsed: %+v", again)
 	default:
 	}
+}
+
+// lapseRecorder is what OnLapse reported, in order.
+type lapseRecorder struct {
+	mu     sync.Mutex
+	lapsed []string
+}
+
+func (l *lapseRecorder) record(sessionID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lapsed = append(l.lapsed, sessionID)
+}
+
+func (l *lapseRecorder) read() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.lapsed)
+}
+
+// A lapse - the cache dropping an entry at its own deadline, the bucket's maximum age, with no
+// record deleting it, which no watch event reports - reaches OnLapse, found by the expiry timer
+// (expireDue) or by PruneLapsed. Nothing else that removes an entry does: a delete or a purge
+// the watcher delivers, and this registry's own delete, each report a change (OnChange) and no
+// lapse. The consumer sweep arms its next list on a lapse alone, since a record that left by a
+// delete had its consumer deleted by whoever deleted it.
+func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
+	t.Parallel()
+	const ttl = time.Minute
+	t.Run("the expiry timer's lapse", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		r := newTestRegistry(ttl)
+		r.now, r.clock = fake.Now, fake
+		lapses := &lapseRecorder{}
+		t.Cleanup(r.OnLapse(lapses.record))
+		changes, _ := watchSessionChanges(t, r)
+		created := fake.Now()
+		r.applyWatched(watchedPut(t, "ses_lapsing", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
+		awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_lapsing" && c.live }, "the put of ses_lapsing")
+		if got := lapses.read(); len(got) != 0 {
+			t.Fatalf("OnLapse reported %v for a put, want nothing", got)
+		}
+
+		// The move waits for the timer's function, expireDue, to return, and that function calls
+		// the hooks before it does.
+		fake.Advance(ttl)
+
+		if got := lapses.read(); !slices.Equal(got, []string{"ses_lapsing"}) {
+			t.Fatalf("OnLapse reported %v once the entry's deadline passed, want [ses_lapsing]", got)
+		}
+		if _, err := r.Get("ses_lapsing"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("Get(ses_lapsing) after its lapse: %v, want ErrKeyNotFound", err)
+		}
+	})
+	t.Run("a lapse PruneLapsed finds", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		r := newTestRegistry(ttl)
+		// The registry reads the fake and arms its expiry timer on the real clock, a minute away,
+		// so PruneLapsed is what finds the lapse.
+		r.now = fake.Now
+		lapses := &lapseRecorder{}
+		t.Cleanup(r.OnLapse(lapses.record))
+		created := fake.Now()
+		r.applyWatched(watchedPut(t, "ses_pruned", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
+		r.applyWatched(watchedPut(t, "ses_kept", 2, created.Add(ttl), SessionEntry{Port: 2, UpdatedAt: created.Add(ttl).UnixMilli()}))
+		// Past ses_pruned's deadline, which a row passes only once the clock is beyond it, and short
+		// of ses_kept's.
+		fake.Advance(ttl + time.Second)
+
+		r.PruneLapsed()
+
+		if got := lapses.read(); !slices.Equal(got, []string{"ses_pruned"}) {
+			t.Fatalf("OnLapse reported %v after PruneLapsed, want [ses_pruned]", got)
+		}
+		r.PruneLapsed()
+		if got := lapses.read(); len(got) != 1 {
+			t.Fatalf("OnLapse reported %v after a second PruneLapsed with nothing lapsed, want the one lapse", got)
+		}
+	})
+	t.Run("a delete and a purge the watcher delivers", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRegistry(ttl)
+		lapses := &lapseRecorder{}
+		t.Cleanup(r.OnLapse(lapses.record))
+		changes, _ := watchSessionChanges(t, r)
+		now := time.Now()
+		r.applyWatched(watchedPut(t, "ses_deleted", 1, now, SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}))
+		r.applyWatched(watchedPut(t, "ses_purged", 2, now, SessionEntry{Port: 2, UpdatedAt: now.UnixMilli()}))
+
+		r.applyWatched(watchedDelete("ses_deleted", 3))
+		purge := watchedDelete("ses_purged", 4)
+		purge.op = natsgo.KeyValuePurge
+		r.applyWatched(purge)
+
+		// OnLapse's functions run before OnChange's for the work of one hold of the lock, so a
+		// removal reported to OnChange has already reached OnLapse, if it was to.
+		for _, sessionID := range []string{"ses_deleted", "ses_purged"} {
+			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == sessionID && !c.live }, "the removal of "+sessionID)
+		}
+		if got := lapses.read(); len(got) != 0 {
+			t.Fatalf("OnLapse reported %v for a delete and a purge the watcher delivered, want nothing", got)
+		}
+	})
+	t.Run("this registry's own delete", func(t *testing.T) {
+		t.Parallel()
+		client := setupNATS(t)
+		r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl))
+		if err != nil {
+			t.Fatalf("open the registry: %v", err)
+		}
+		t.Cleanup(r.StopWatch)
+		if err := r.WaitForCacheReady(testwait.Context(t)); err != nil {
+			t.Fatalf("the registry's cache: %v", err)
+		}
+		lapses := &lapseRecorder{}
+		t.Cleanup(r.OnLapse(lapses.record))
+		changes, _ := watchSessionChanges(t, r)
+		if err := r.Put("ses_stopped", SessionEntry{MachineID: "m1"}); err != nil {
+			t.Fatalf("put ses_stopped: %v", err)
+		}
+		awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_stopped" && c.live }, "the put of ses_stopped")
+
+		if err := r.Delete(testwait.Context(t), "ses_stopped"); err != nil {
+			t.Fatalf("delete ses_stopped: %v", err)
+		}
+
+		awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_stopped" && !c.live }, "the delete of ses_stopped")
+		if got := lapses.read(); len(got) != 0 {
+			t.Fatalf("OnLapse reported %v for the registry's own delete, want nothing", got)
+		}
+	})
 }

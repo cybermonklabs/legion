@@ -260,7 +260,8 @@ type sessionDelivery struct {
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
 	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
-	// a reaped session's record, a deregistration or the sweep asks for, which reads the bucket
+	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
+	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
 	// gives it back to a session that registered meanwhile (deleteConsumer, repairRegistered).
 	// An unsubscribe and a restart read the session's stored topics under the
@@ -303,6 +304,10 @@ type sessionDelivery struct {
 	deleteMu   sync.Mutex
 	deletes    inflight
 	deletesOff bool
+	// failed is the name of each session consumer whose delete failed, which the next interval
+	// deletes by that name with no list, on every listener (failedDeletes, retryFailedDeletes,
+	// session_consumer_delete.go).
+	failed failedDeletes
 	// grantMu guards the refusal episode below.
 	grantMu sync.Mutex
 	// noGrantUntil is when the registrations' calls may probe the grant again after a refusal for

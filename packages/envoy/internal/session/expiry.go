@@ -138,10 +138,11 @@ func (r *SessionRegistry) armExpiryLocked() {
 }
 
 // expireDue is the expiry timer's callback. It pops every deadline that has passed, re-arms the
-// timer for the next one, and then calls OnChange's functions for each entry it removed from the
-// cache: a lapse has no watch event, so this and PruneLapsed, which sweeps the cache for the same
-// entries without waiting for the timer, are where the relay hears of one. While the copy does not
-// follow its bucket it pops nothing and only looks again (unfollowedRecheck).
+// timer for the next one, and then calls OnLapse's and OnChange's functions for each entry it
+// removed from the cache: a lapse has no watch event, so this and PruneLapsed, which sweeps the
+// cache for the same entries without waiting for the timer, are where the relay and the consumer
+// sweep hear of one. While the copy does not follow its bucket it pops nothing and only looks
+// again (unfollowedRecheck).
 //
 // A live entry's deadline removes the entry only when the cache still holds it with that same
 // expiresAt; a write that replaced it since moved the deadline, and then nothing happens. It is
@@ -177,7 +178,7 @@ func (r *SessionRegistry) expireDue() {
 			}
 			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
 			r.cache.Remove(id)
-			r.changedLocked(id)
+			r.lapsedLocked(id)
 		case expireLastSeen:
 			if seen, ok := r.lastSeen[id]; ok {
 				if seen.expiresAt.After(now) {

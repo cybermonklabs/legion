@@ -327,12 +327,19 @@ type sessionRelays struct {
 	// relays is each session's current relay; only the loop reads or writes it.
 	relays map[string]*relayRun
 	// listed holds, by session id, the consumers listed for the relays that gaining the durable
-	// binding starts together (listConsumers), until each relay's start takes its own; nil
-	// otherwise. listedAt is the mark taken before that list. listRefusedLogged is set once a list
-	// refused for want of the grant is logged. Only the loop reads or writes them.
+	// binding starts together (listConsumers), until the loop has applied the events of that gain;
+	// nil otherwise. The same map is handed to the consumer sweep, whose first pass after the gain
+	// reads it (sweep), so nothing writes it once it is listed. listedAt is the mark taken before
+	// that list. listRefusedLogged is set once a list refused for want of the grant is logged. Only
+	// the loop reads or writes the fields.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	listRefusedLogged bool
+	// sweep is the consumer sweep each gain and loss of the durable binding is told of, and handed
+	// the list of each gain (sessionConsumerSweep.bindingListed), so that its first pass after a
+	// gain makes no list of its own; nil on a listener that runs no sweep pass, an edge one. It
+	// is set before the binding is first gained (newSessionConsumerSweep) and read-only after.
+	sweep *sessionConsumerSweep
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
@@ -800,10 +807,16 @@ func (m *sessionRelays) clk() clock.Clock {
 
 // setOwned records whether this task holds its machine's durable binding. Gaining it starts the
 // relay of every session the cache holds for this machine, each restarted at its ack floor; losing
-// it stops every relay.
+// it stops every relay. The consumer sweep hears of each gain and loss (sweep), so that its next
+// pass after a gain waits for the list the loop makes for it.
 func (m *sessionRelays) setOwned(owned bool) {
 	if m == nil || m.owned.Swap(owned) == owned {
 		return
+	}
+	if owned {
+		m.sweep.bindingGained()
+	} else {
+		m.sweep.bindingLost()
 	}
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.eventsMu.Lock()
@@ -938,6 +951,7 @@ func (m *sessionRelays) loop() {
 			}
 			m.listedAt = m.delivery.mark()
 			m.listed = m.listConsumers()
+			m.sweep.bindingListed(m.listed)
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
@@ -1058,7 +1072,6 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
-	delete(m.listed, sessionID)
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)

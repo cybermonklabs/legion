@@ -863,14 +863,16 @@ const streamGenerationKey = "dispatch.stream-generation"
 // 668 live. That population was live + 72 x rate: 4,551 to 5,206 by the first reading and 6,068
 // to 6,447 by the second.
 //
-// What bounds the population today is not that threshold but two deletes it only backs up
+// What bounds the population today is not that threshold but the deletes it only backs up
 // (SessionConsumerInactiveThreshold): a deregistration deletes the session's consumer
-// (cmd/listener/api.go) and the sweep deletes the consumer of every session the registry judges
-// gone, at most 256 a pass (cmd/listener/session_consumer_sweep.go), so the population is the
-// live sessions, plus the sessions that ended without deregistering, which keep their consumers
-// about the gone horizon plus one ENVOY_SESSION_REAP_INTERVAL plus one sweep interval after
-// their last registration - about 60 to 85 at the rates above - plus the consumers a hub still
-// holds from before the sweep existed.
+// (cmd/listener/api.go), a reaped session's record deletes its consumer, and a shared listener's
+// sweep deletes the consumer of every session the registry judges gone, at most 256 a pass, on a
+// pass that a cause arms: a record that lapsed with no delete, or a pass that could not finish
+// (cmd/listener/session_consumer_sweep.go); a delete that failed is tried again by name at the
+// next sweep interval. So the population is the live sessions, plus the sessions that ended
+// without deregistering, which keep their consumers about the gone horizon plus one
+// ENVOY_SESSION_REAP_INTERVAL plus one sweep interval after their last registration - about 60 to
+// 85 at the rates above - plus the consumers a hub still holds from before the sweep existed.
 //
 // The stream's capacity gate asks for at least twice the larger of the stream's consumer count and
 // that measured population, so the gate's own number is 9,102 to 12,894 across the two readings.

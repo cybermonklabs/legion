@@ -1392,7 +1392,7 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 // have spent sendRequestBudget, so a deregistration that succeeded would read as failed to a
 // caller whose attempt ends at 5 s (LISTENER_CALL_TIMEOUT_MS). The shutdown waits for a delete
 // still running before it drains the connection it runs on, and one the listener was too late to
-// start is logged and left to the sweep (sessionDelivery.awaitDeletes).
+// start is logged and left to the server's inactive threshold (sessionDelivery.awaitDeletes).
 //
 // Which consumer that delete removes is settled under the session's lock rather than by the
 // outcome above: it reads the session bucket again there, from the leader of that bucket's
@@ -1409,8 +1409,9 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 // once it has removed the consumer and creates it for a session whose record is there, at the
 // floor it read before removing it (sessionDelivery.repairRegistered). The request answers
 // exactly as it did before whether that delete ran, stood down or failed: the entry is gone,
-// which is what the caller asked for, and the listener's sweep and the server's inactivity
-// threshold each reach a consumer left behind.
+// which is what the caller asked for, and a delete that failed is tried again by the consumer's
+// name at the next sweep interval (sessionDelivery.retryFailedDeletes), as the server's inactivity
+// threshold reaches any consumer left behind.
 //
 // A request presenting a broker access token may remove only the registration of the session
 // that token names, and is refused 403 for any other (sessionNotBound): this route acts as the

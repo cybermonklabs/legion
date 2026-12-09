@@ -59,12 +59,12 @@ const (
 )
 
 // inactiveThresholdMargin is what InactiveThresholdFor adds to the sweep's worst bound, so the
-// threshold stands above that bound rather than level with it: 15 minutes, three passes of the
+// threshold stands above that bound rather than level with it: 15 minutes, three intervals of the
 // sweep's default period (cmd/listener defaultSessionConsumerSweepInterval, 5 minutes). The
-// bound counts one sweep pass, and a session needs more than one when a pass fails its call,
-// when a pass spends its cap of 256 deletes on older consumers, or when the listener is
-// restarted between passes; those three passes are what the consumer must survive for its floor
-// to be recorded.
+// bound counts one interval, and a session needs more than one when a pass fails its call, when
+// a pass spends its cap of 256 deletes on older consumers, when a delete fails and is tried again
+// by name at the next interval, or when the listener is restarted between intervals; those three
+// intervals are what the consumer must survive for its floor to be recorded.
 const inactiveThresholdMargin = 15 * time.Minute
 
 // InactiveThresholdFor is the inactive threshold a listener running these windows gives every
@@ -74,12 +74,15 @@ const inactiveThresholdMargin = 15 * time.Minute
 //
 // The inequality it keeps is threshold > recordLife + reapInterval + sweepInterval, and each
 // term is a window the sweep waits out. A listener that dies with its sessions stops their pulls
-// at once, so the server's clock starts there, while another listener's sweep deletes a
-// consumer only once the session's record has left the envoy_sessions bucket: recordLife after
-// that session's last registration, which is how long the record can stand (the caller passes
-// the larger of session.GoneHorizon and the bucket's MaxAge, since either can be the one that
-// drops it last); then up to one reapInterval, the session reaper's period, before the pass that
-// drops it runs; then up to one sweepInterval before the sweep that deletes the consumer runs.
+// at once, so the server's clock starts there, while another listener deletes a consumer only
+// once the session's record has left the envoy_sessions bucket: recordLife after that session's
+// last registration, which is how long the record can stand (the caller passes the larger of
+// session.GoneHorizon and the bucket's MaxAge, since either can be the one that drops it last);
+// then up to one reapInterval, the session reaper's period, before the pass that drops it runs;
+// then up to one sweepInterval, since each way the record leaves is acted on within one interval
+// of the sweep: the reaper's delete takes the consumer with the record, or keeps the name of a
+// consumer whose delete failed for the next interval's delete by that name, and a record the
+// bucket's MaxAge drops arms the next pass of the sweep, which lists and deletes the consumer.
 // The margin above them is inactiveThresholdMargin.
 //
 // Why the inequality matters is what the two deletes differ in: the sweep records the consumer's
@@ -781,8 +784,9 @@ func (state sessionStreamState) firstStart() uint64 {
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
 // with it. A delete whose resume record could not be published returns 0 with its error and deletes
-// nothing: the sweep reaches that session again next pass, so no consumer is deleted with its
-// position unrecorded. A delete whose record landed and whose own call then failed returns that
+// nothing: the listener tries the delete again by the consumer's name at its next sweep interval
+// (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
+// unrecorded. A delete whose record landed and whose own call then failed returns that
 // recorded floor with its error.
 //
 // Dropping the consumer's pending start (RestartAtFloor) goes before the delete, and that order

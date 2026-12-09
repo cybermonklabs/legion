@@ -442,14 +442,18 @@ type SessionRegistry struct {
 
 	log *slog.Logger
 
-	// changeMu guards onChange, the functions OnChange registered, by registration number.
+	// changeMu guards onChange and onLapse, the functions OnChange and OnLapse registered, each by
+	// its registration number.
 	changeMu   sync.Mutex
 	onChange   map[uint64]func(sessionID string)
+	onLapse    map[uint64]func(sessionID string)
 	nextChange uint64
 
-	// changed is every session the work under r.mu changed, which unlockAndNotify reports once
-	// that lock is released. Guarded by r.mu.
+	// changed is every session the work under r.mu changed, and lapsed every session of those whose
+	// entry it dropped at its lapse (lapsedLocked), which unlockAndNotify reports once that lock is
+	// released. Guarded by r.mu.
 	changed []string
+	lapsed  []string
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
 	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
@@ -471,30 +475,54 @@ type SessionRegistry struct {
 // concurrently and out of revision order, so changed reads the session's current state (Get) rather
 // than trusting the order of its calls, and it must not block. stop unregisters it.
 func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func()) {
+	return r.register(&r.onChange, changed)
+}
+
+// OnLapse registers lapsed to be called with a session's id after the cache drops the session's
+// entry at its lapse: the entry's deadline, the bucket's maximum age, passed with no record
+// replacing or deleting it, which no watch event reports, and the expiry timer (expireDue) or
+// PruneLapsed dropped it. Every other removal of an entry calls nothing here: a delete or purge
+// the watcher delivers, this registry's own delete, an eviction of a malformed value, and a read
+// that found the bucket without the record (removedLocked). So a lapse is the one way a record
+// leaves the bucket with no delete behind it, and a caller that hangs work off a session's delete
+// - the session consumer whose delete goes with its record's - hears here of the records no delete
+// took.
+//
+// lapsed runs as OnChange's functions run: outside the registry's lock, on the goroutine that
+// dropped the entry, the expiry timer's or a caller's of PruneLapsed, and it must not block. For
+// the work of one hold of the lock it runs before OnChange's functions do, so a lapse reported to
+// OnChange has reached OnLapse already. stop unregisters it.
+func (r *SessionRegistry) OnLapse(lapsed func(sessionID string)) (stop func()) {
+	return r.register(&r.onLapse, lapsed)
+}
+
+// register adds f to hooks, OnChange's or OnLapse's, under a registration number of its own, and
+// returns the function that removes it.
+func (r *SessionRegistry) register(hooks *map[uint64]func(string), f func(sessionID string)) (stop func()) {
 	r.changeMu.Lock()
 	defer r.changeMu.Unlock()
-	if r.onChange == nil {
-		r.onChange = map[uint64]func(string){}
+	if *hooks == nil {
+		*hooks = map[uint64]func(string){}
 	}
 	r.nextChange++
 	id := r.nextChange
-	r.onChange[id] = changed
+	(*hooks)[id] = f
 	return func() {
 		r.changeMu.Lock()
-		delete(r.onChange, id)
+		delete(*hooks, id)
 		r.changeMu.Unlock()
 	}
 }
 
-// PruneLapsed drops every cached entry whose deadline has passed, calling OnChange's functions for
-// each, instead of leaving each one to the expiry timer that holds its deadline (expireDue): a
-// caller that must see a lapse promptly calls it on its own ticker. It removes an entry exactly as
-// that timer would, through the copy's own removal (kvwatch.Copy.Remove), so the timer's item for
-// it finds the entry gone and does nothing, and a deadline the heap never held (an entry a test
-// placed in the cache itself) is dropped here too. While the copy does not follow its bucket it
-// drops nothing, as that timer pops nothing: the copy could not see the heartbeats that renewed
-// those rows either, so a deadline that passed there is no lapse. List answers the entries that
-// remain, the sessions that are live.
+// PruneLapsed drops every cached entry whose deadline has passed, calling OnLapse's and OnChange's
+// functions for each, instead of leaving each one to the expiry timer that holds its deadline
+// (expireDue): a caller that must see a lapse promptly calls it on its own ticker. It removes an
+// entry exactly as that timer would, through the copy's own removal (kvwatch.Copy.Remove), so the
+// timer's item for it finds the entry gone and does nothing, and a deadline the heap never held (an
+// entry a test placed in the cache itself) is dropped here too. While the copy does not follow its
+// bucket it drops nothing, as that timer pops nothing: the copy could not see the heartbeats that
+// renewed those rows either, so a deadline that passed there is no lapse. List answers the entries
+// that remain, the sessions that are live.
 func (r *SessionRegistry) PruneLapsed() {
 	r.mu.Lock()
 	defer r.unlockAndNotify()
@@ -508,28 +536,29 @@ func (r *SessionRegistry) PruneLapsed() {
 		}
 		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
 		r.cache.Remove(sessionID)
-		r.changedLocked(sessionID)
+		r.lapsedLocked(sessionID)
 	}
 }
 
-// notifyChanged calls OnChange's functions for each of sessionIDs. Callers must not hold r.mu.
-func (r *SessionRegistry) notifyChanged(sessionIDs ...string) {
+// notify calls the functions hooks holds, OnChange's or OnLapse's, for each of sessionIDs. Callers
+// must not hold r.mu.
+func (r *SessionRegistry) notify(hooks *map[uint64]func(string), sessionIDs []string) {
 	if len(sessionIDs) == 0 {
 		return
 	}
 	r.changeMu.Lock()
-	if len(r.onChange) == 0 {
+	if len(*hooks) == 0 {
 		r.changeMu.Unlock()
 		return
 	}
-	callbacks := make([]func(string), 0, len(r.onChange))
-	for _, changed := range r.onChange {
-		callbacks = append(callbacks, changed)
+	callbacks := make([]func(string), 0, len(*hooks))
+	for _, f := range *hooks {
+		callbacks = append(callbacks, f)
 	}
 	r.changeMu.Unlock()
 	for _, sessionID := range sessionIDs {
-		for _, changed := range callbacks {
-			changed(sessionID)
+		for _, f := range callbacks {
+			f(sessionID)
 		}
 	}
 }
@@ -540,16 +569,26 @@ func (r *SessionRegistry) changedLocked(sessionID string) {
 	r.changed = append(r.changed, sessionID)
 }
 
-// unlockAndNotify releases r.mu and calls OnChange's functions for every session the work under
-// that lock changed: each row the copy stored or removed for the bucket's sake (storedLocked,
-// removedLocked) and each the cache removed itself (expireDue, PruneLapsed). Every write site
+// lapsedLocked records sessionID as changed and as dropped at its lapse by the work under way
+// (expireDue, PruneLapsed), for unlockAndNotify to report to OnLapse's functions too. Callers hold
+// r.mu for writing.
+func (r *SessionRegistry) lapsedLocked(sessionID string) {
+	r.lapsed = append(r.lapsed, sessionID)
+	r.changedLocked(sessionID)
+}
+
+// unlockAndNotify releases r.mu and calls OnLapse's functions for every session whose entry the
+// work under that lock dropped at its lapse (expireDue, PruneLapsed), then OnChange's for every
+// session that work changed: each row the copy stored or removed for the bucket's sake
+// (storedLocked, removedLocked) and each the cache removed itself at its lapse. Every write site
 // defers it in place of r.mu.Unlock, so no path changes the copy without reporting it. Callers
 // hold r.mu for writing.
 func (r *SessionRegistry) unlockAndNotify() {
-	changed := r.changed
-	r.changed = nil
+	changed, lapsed := r.changed, r.lapsed
+	r.changed, r.lapsed = nil, nil
 	r.mu.Unlock()
-	r.notifyChanged(changed...)
+	r.notify(&r.onLapse, lapsed)
+	r.notify(&r.onChange, changed)
 }
 
 // OpenSessionRegistry opens the session bucket on conn, creating or raising it to the registry's

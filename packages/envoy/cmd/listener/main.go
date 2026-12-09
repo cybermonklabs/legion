@@ -1267,11 +1267,13 @@ func registerListGauges(met *metrics.Registry, served *atomic.Pointer[listenerDe
 // listener creates carries it (connectSessionDelivery, bus.ConnectSessionConsumers's
 // inactiveThreshold).
 //
-// It must stand above the sweep's worst bound - the session's record leaves the bucket, the
-// sweep's next pass deletes the consumer - because a consumer the server removes first takes
-// the session's position with it: the resume floor is recorded by the listener's own delete and
-// by nothing else, so a session whose consumer the server removed is created again at the
-// stream's end and loses every message stored while it was away.
+// It must stand above the sweep's worst bound - the session's record leaves the bucket, and
+// within one sweep interval its consumer's delete: the reaper's own with the record, the next
+// interval's retry by name of a delete that failed, or the pass the record's lapse arms - because
+// a consumer the server removes first takes the session's position with it: the resume floor is
+// recorded by the listener's own delete and by nothing else, so a session whose consumer the
+// server removed is created again at the stream's end and loses every message stored while it
+// was away.
 //
 // The record's life is the longer of the gone horizon and the bucket's maximum age, since
 // either can be what drops the record: the reaper deletes it a pass after the horizon, and the
@@ -1990,7 +1992,7 @@ func main() {
 	// The threshold the server removes an idle session consumer after is derived from this
 	// deployment's own windows first and given to that connection, so every consumer the
 	// listener creates carries one that stands above its own sweep's worst bound: the session's
-	// record leaving the bucket, then the sweep's next pass. A deployment that keeps session
+	// record leaving the bucket, then one sweep interval. A deployment that keeps session
 	// records for longer than the default windows would otherwise have the server remove a
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
@@ -2144,6 +2146,11 @@ func main() {
 	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
+	// The consumer sweep of a listener that runs its passes, every one but an edge listener, is
+	// made before the binding is gained, so the relays hand it the list they make at that gain
+	// and its first pass lists nothing of its own (newSessionConsumerSweep); its loop starts
+	// below (Phase 6b0a).
+	consumerSweep := newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger)
 	// This task holds its machine's durable binding: among the tasks of one machine id, it alone
 	// relays the session consumers. A task that loses the binding stops relaying, and one that
 	// binds it again in a rebuild starts again (the self-health monitor below).
@@ -2199,7 +2206,9 @@ func main() {
 			// bucket then holds (sessionDelivery.deleteConsumer, repairRegistered). That
 			// body logs whatever became of the consumer and answers no error, which is why
 			// the field carries none: the pass deletes the records behind this one either
-			// way, and the reaper's own log line would say no more than the delete's.
+			// way, and the reaper's own log line would say no more than the delete's. A
+			// delete that failed keeps the consumer's name, and the next interval of the
+			// sweep's loop deletes it by that name (retryFailedDeletes).
 			DeleteConsumer: func(ctx context.Context, sessionID string) {
 				delivery.deleteConsumer(ctx, ready, sessionID, nil)
 			},
@@ -2242,23 +2251,23 @@ func main() {
 	}
 
 	// Phase 6b0a: Free the slot every session consumer whose session ended without deregistering
-	// holds. The deregistration route deletes the consumer of a registration it removed, and a
-	// session whose pane closed or whose box went deregisters nothing: this is the bound under
-	// which such a consumer goes, one pass after the session's record leaves the envoy_sessions
-	// bucket - the reaper's first pass past the gone horizon, or the bucket's maximum age,
-	// whichever comes first - since a pass deletes only on a bucket that answers for the session
-	// no longer. It is also what retires the consumers a hub already holds from before the sweep
-	// existed. A pass that found a cold or stale copy of the session bucket would read the whole
-	// fleet as gone, so it runs only on the task holding this machine's durable binding and only
-	// over a copy that is ready, servable and needs no read (startSessionConsumerSweep,
-	// session_consumer_sweep.go).
-	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, &sessionConsumerSweep{
-		delivery: delivery,
-		sessions: sessions,
-		deps:     ready,
-		relays:   relays,
-		logger:   logger,
-	}, sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
+	// holds. The deregistration route deletes the consumer of a registration it removed, and the
+	// session reaper the consumer of each record it deletes; a session whose pane closed or whose
+	// box went deregisters nothing, and its record leaves the envoy_sessions bucket at the
+	// reaper's first pass past the gone horizon, or at the bucket's maximum age, whichever comes
+	// first. Each interval of this loop deletes by name the consumer of every session whose delete
+	// failed (retryFailedDeletes), on every listener, and then, on every listener but an edge one,
+	// runs a pass of the sweep, which lists the stream's consumers only for a cause: a record that
+	// lapsed with no delete (session.SessionRegistry.OnLapse), or a pass that left the consumer of
+	// a gone session standing. Its first pass after this task gained the binding reads the list
+	// the relays made then, which is also what retires the consumers a hub already holds from
+	// before the sweep existed. So a consumer goes within one interval of its record leaving the
+	// bucket, since a pass deletes only on a bucket that answers for the session no longer. A pass
+	// that found a cold or stale copy of the session bucket would read the whole fleet as gone, so
+	// it runs only on the task holding this machine's durable binding and only over a copy that is
+	// ready, servable and needs no read (startSessionConsumerSweep, session_consumer_sweep.go).
+	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
+		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
 
 	// Phase 6b1: Collect the interest bucket's delete markers, which the reaper above leaves one of
 	// per row it deletes, on a key that is often never reused and whose marker nothing else removes,
