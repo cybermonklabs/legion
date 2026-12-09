@@ -230,8 +230,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
-        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep

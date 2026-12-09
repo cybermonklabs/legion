@@ -31,8 +31,6 @@ go_test(
         "register_stop_mid_statement_test.go",
     ],
     data = [
-        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/scripts:excerpt-writes.sh",  # keep
     ],
     embed = [":processes"],
