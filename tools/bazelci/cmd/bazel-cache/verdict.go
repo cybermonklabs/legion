@@ -70,17 +70,24 @@ func (v *nativeJudgment) include(other nativeJudgment) {
 }
 
 func newVerdict(stdout io.Writer) *cobra.Command {
-	var requested string
+	var requested, marker string
+	var follow bool
 	cmd := &cobra.Command{
 		Use:   "verdict --requested LABELS BEP",
 		Short: "Read native check verdicts for an explicit set of expanded target labels",
 		Long: "Read BEP without reports, an execution log or credentials. LABELS holds already-expanded labels exactly as the native events name them, one per line; blank lines and lines starting with # are ignored.\n" +
 			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. A native build success is not a test pass. Any confirmed failed attempt remains FAIL after retries or missing evidence.\n" +
-			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Only the JSON outcome establishes a check FAIL; exit 1 is a command/output error and exit 2 is a usage error. This reader does not establish selection completeness or declared-input semantics outside BEP.",
+			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. This reader does not establish selection completeness or declared-input semantics outside BEP.",
 		Args: usageArgs(cobra.ExactArgs(1)),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if requested == "" {
 				return usageError{fmt.Errorf("--requested is required")}
+			}
+			if follow != cmd.Flags().Changed("failure-marker") || (follow && marker == "") {
+				return usageError{fmt.Errorf("--follow and --failure-marker must be used together")}
+			}
+			if follow {
+				return followNativeVerdict(cmd.Context(), cmd.InOrStdin(), stdout, requested, args[0], marker)
 			}
 			labels, err := readNativeRequested(requested)
 			if err != nil {
@@ -98,6 +105,8 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&requested, "requested", "", "a file of requested, already-expanded native target labels")
+	cmd.Flags().BoolVar(&follow, "follow", false, "follow a regular BEP file until stdin EOF (Linux only)")
+	cmd.Flags().StringVar(&marker, "failure-marker", "", "a fresh append-only native failure marker; requires --follow")
 	return cmd
 }
 
@@ -246,19 +255,12 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 		if b.Aspect == "" {
 			own++
 		}
-		where := fmt.Sprintf("TargetCompleted aspect %q", b.Aspect)
-		switch {
-		case b.Aborted != nil:
-			v.incomplete(where + " aborted: " + b.Aborted.Reason)
-		case !b.HasPayload:
-			v.incomplete(where + " has no completed payload")
-		case !b.Success:
-			// Presence of completed matters: proto3 omits success when it is false.
-			v.fail(where + " reports a failed target build")
-			ownFailed = ownFailed || b.Aspect == ""
-		}
+		judgment := judgeNativeCompleted(b)
+		v.include(judgment)
+		v.Reasons = append(v.Reasons, judgment.Reasons...)
+		ownFailed = ownFailed || (b.Aspect == "" && judgment.Outcome == nativeFail)
 		if built[id] > 1 {
-			v.incomplete(where + " occurs more than once")
+			v.incomplete(fmt.Sprintf("TargetCompleted aspect %q occurs more than once", b.Aspect))
 		}
 	}
 	if own != 1 {
@@ -284,6 +286,54 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 	return v
 }
 
+// These event-local judgments are also used by the incremental failure observer. Payload
+// presence and abort precedence must stay identical in live markers and batch verdicts.
+func judgeNativeCompleted(b *bep.Completed) nativeJudgment {
+	v := newNativeJudgment()
+	where := fmt.Sprintf("TargetCompleted aspect %q", b.Aspect)
+	switch {
+	case b.Aborted != nil:
+		v.incomplete(where + " aborted: " + b.Aborted.Reason)
+	case !b.HasPayload:
+		v.incomplete(where + " has no completed payload")
+	case !b.Success:
+		// Presence of completed matters: proto3 omits success when it is false.
+		v.fail(where + " reports a failed target build")
+	}
+	return v
+}
+
+func judgeNativeResult(r *bep.TestResult) nativeJudgment {
+	v := newNativeJudgment()
+	id := r.ID
+	where := fmt.Sprintf("TestResult run %d shard %d attempt %d", id.Run, id.Shard, id.Attempt)
+	switch {
+	case r.Aborted != nil:
+		v.incomplete(where + " aborted: " + r.Aborted.Reason)
+	case !r.HasPayload:
+		v.incomplete(where + " has no testResult payload")
+	default:
+		nativeTestStatus(&v, where, r.Status)
+		if r.ExecutionInfo.ExitCode != 0 {
+			v.fail(fmt.Sprintf("%s check action exited %d", where, r.ExecutionInfo.ExitCode))
+		}
+	}
+	return v
+}
+
+func judgeNativeSummary(ts *bep.TestSummary) nativeJudgment {
+	v := newNativeJudgment()
+	switch {
+	case ts.Aborted != nil:
+		v.incomplete("TestSummary aborted: " + ts.Aborted.Reason)
+	case !ts.HasPayload:
+		v.incomplete("TestSummary has no testSummary payload")
+	default:
+		nativeTestStatus(&v, "TestSummary", ts.OverallStatus)
+	}
+	return v
+}
+
 // nativeTestStatus interprets only the native enum. StatusDetails and abort descriptions are
 // for people; neither is evidence of a check execution or of the outer hook's deadline.
 func nativeTestStatus(v *nativeJudgment, where, status string) {
@@ -304,21 +354,12 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 	shardAttempts := map[int32]int32{}
 	for _, r := range c.results {
 		id := r.ID
-		where := fmt.Sprintf("TestResult run %d shard %d attempt %d", id.Run, id.Shard, id.Attempt)
 		results[id] = true
-		switch {
-		case r.Aborted != nil:
-			v.incomplete(where + " aborted: " + r.Aborted.Reason)
-		case !r.HasPayload:
-			v.incomplete(where + " has no testResult payload")
-		default:
-			nativeTestStatus(v, where, r.Status)
-			if r.ExecutionInfo.ExitCode != 0 {
-				v.fail(fmt.Sprintf("%s check action exited %d", where, r.ExecutionInfo.ExitCode))
-			}
-		}
+		judgment := judgeNativeResult(r)
+		v.include(judgment)
+		v.Reasons = append(v.Reasons, judgment.Reasons...)
 		if id.Run < 1 || id.Shard < 1 || id.Attempt < 1 {
-			v.incomplete(where + " has invalid native coordinates")
+			v.incomplete(fmt.Sprintf("TestResult run %d shard %d attempt %d has invalid native coordinates", id.Run, id.Shard, id.Attempt))
 		}
 		key := coordinates{id.Run, id.Shard}
 		g := groups[key]
@@ -333,14 +374,9 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 		}
 	}
 	for _, ts := range c.summaries {
-		switch {
-		case ts.Aborted != nil:
-			v.incomplete("TestSummary aborted: " + ts.Aborted.Reason)
-		case !ts.HasPayload:
-			v.incomplete("TestSummary has no testSummary payload")
-		default:
-			nativeTestStatus(v, "TestSummary", ts.OverallStatus)
-		}
+		judgment := judgeNativeSummary(ts)
+		v.include(judgment)
+		v.Reasons = append(v.Reasons, judgment.Reasons...)
 	}
 	if len(c.summaries) != 1 {
 		v.incomplete(fmt.Sprintf("expected one TestSummary, got %d", len(c.summaries)))

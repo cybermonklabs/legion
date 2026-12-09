@@ -392,6 +392,13 @@ func Read(r io.Reader) (*Stream, error) {
 // together with that error. It never skips a bad event. EOF after a complete final JSON
 // object needs no newline. A nil error alone does not establish a complete invocation.
 func ReadPrefix(r io.Reader) (*Stream, error) {
+	return ReadPrefixObserved(r, nil)
+}
+
+// ReadPrefixObserved is ReadPrefix with an observer called after each event has been
+// validated and counted. The observer may inspect the Stream read-only during the call.
+// Its error stops reading, retains that event in the prefix, and is returned unchanged.
+func ReadPrefixObserved(r io.Reader, observe func(*Stream) error) (*Stream, error) {
 	s := &Stream{}
 	in := bufio.NewReader(r)
 	for {
@@ -407,6 +414,11 @@ func ReadPrefix(r io.Reader) (*Stream, error) {
 				return s, fmt.Errorf("event %d: %w", s.Events, perr)
 			}
 			s.Events++
+			if observe != nil {
+				if err := observe(s); err != nil {
+					return s, err
+				}
+			}
 		}
 		if err != nil {
 			return s, nil

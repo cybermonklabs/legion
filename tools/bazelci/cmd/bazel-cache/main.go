@@ -17,7 +17,8 @@
 //
 // Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
 // difference or a missing comparison), 2 a usage error. verdict reports PASS, FAIL and INCOMPLETE
-// in JSON and exits 0 for each; a CLI error is never itself a check verdict.
+// in JSON and exits 0 for each. Only verdict --follow exits 3 for a confirmed native failure
+// whose marker write failed; other CLI errors are never themselves check verdicts.
 package main
 
 import (
@@ -48,11 +49,18 @@ func (u usageError) Error() string { return u.err.Error() }
 func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
-	err := root.ExecuteContext(ctx)
+	return commandStatus(root.ExecuteContext(ctx), stderr)
+}
+
+func commandStatus(err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
 	fmt.Fprintf(stderr, "bazel-cache: %s\n", plain(err.Error()))
+	var unrecorded *unrecordedFailureError
+	if errors.As(err, &unrecorded) {
+		return 3
+	}
 	var usage usageError
 	if errors.As(err, &usage) {
 		return 2

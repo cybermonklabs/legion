@@ -89,3 +89,69 @@ func TestReadPrefixKeepsValidEventsOnFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestReadPrefixObservedStopsAtValidatedEvent(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join(shapeDir("failure"), "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := bep.Read(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("observer stop")
+	count := whole.TestResults[0].Event + 1
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	want, err := bep.Read(bytes.NewReader(bytes.Join(lines[:count], nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	got, err := bep.ReadPrefixObserved(bytes.NewReader(data), func(s *bep.Stream) error {
+		calls++
+		if s.Events != calls {
+			t.Fatalf("callback sees %d events after %d calls", s.Events, calls)
+		}
+		if s.Events == count {
+			return stop
+		}
+		return nil
+	})
+	if err != stop || calls != count || !reflect.DeepEqual(got, want) {
+		t.Fatalf("observer stop: events/calls %d/%d, error %v; want exactly %d validated events and the original error", got.Events, calls, err, count)
+	}
+	for _, suffix := range [][]byte{
+		[]byte("not JSON\n"),
+		[]byte("{}\n"),
+		[]byte(`{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{"timingMetrics":{"actionsExecutionStartInMs":"-1"}}}` + "\n"),
+	} {
+		calls = 0
+		input := append(append(bytes.Join(lines[:count], nil), suffix...), data...)
+		got, err := bep.ReadPrefixObserved(bytes.NewReader(input), func(s *bep.Stream) error {
+			calls++
+			if s.Events != calls {
+				t.Fatalf("callback saw an uncounted event")
+			}
+			return nil
+		})
+		if err == nil || calls != count || !reflect.DeepEqual(got, want) {
+			t.Fatalf("malformed event reached callback: calls %d, stream %+v, error %v", calls, got, err)
+		}
+		if strict, err := bep.Read(bytes.NewReader(input)); strict != nil || err == nil {
+			t.Fatalf("strict Read accepted malformed stream: %+v, %v", strict, err)
+		}
+	}
+	calls = 0
+	got, err = bep.ReadPrefixObserved(bytes.NewReader(bytes.TrimSuffix(data, []byte("\n"))), func(s *bep.Stream) error {
+		calls++
+		return nil
+	})
+	if err != nil || calls != whole.Events || !reflect.DeepEqual(got, whole) {
+		t.Fatalf("observed EOF without newline: calls %d, events %d, error %v", calls, got.Events, err)
+	}
+	unobserved, err := bep.ReadPrefix(bytes.NewReader(data))
+	if err != nil || !reflect.DeepEqual(unobserved, whole) {
+		t.Fatalf("unobserved prefix changed: %+v, %v", unobserved, err)
+	}
+}
