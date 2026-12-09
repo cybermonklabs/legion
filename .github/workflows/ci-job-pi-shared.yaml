@@ -125,6 +125,7 @@ jobs:
       - name: Test one shard of the attempt-order transition cover and seeded orders
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: attempt-orders
           changes: ${{ inputs.ci-ok-changes }}
           unit: orders
@@ -137,6 +138,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: attempt-orders
           changes: ${{ inputs.ci-ok-changes }}
           unit: orders-new-seed
