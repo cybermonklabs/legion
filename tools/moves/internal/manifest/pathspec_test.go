@@ -134,9 +134,9 @@ func TestMatchRegistryUnchanged(t *testing.T) {
 			ID:           "README file_rename",
 			Sources:      []string{"packages/envoy/internal/dispatch/asks"},
 			Destinations: []string{"packages/envoy/internal/dispatch/modules/asks"},
-			NonGoTargets: []string{".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"},
+			NonGoTargets: []string{".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"},
 			Reads:        []string{"packages/envoy/**"},
-			Writes:       []string{"packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"},
+			Writes:       []string{"packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"},
 		},
 		manifest.Manifest{
 			ID:           "README file_split",
