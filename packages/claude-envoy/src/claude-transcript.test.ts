@@ -306,7 +306,7 @@ async function twoRowTranscript(atFirstRow: (path: string) => void) {
     sessionId: SESSION,
     warn: (warning) => warnings.push(warning),
   })
-  return { path, source, warnings }
+  return { configDir, path, source, warnings }
 }
 
 const appendedRow = `${JSON.stringify(user("u3", "u2", "appended"))}\n`
@@ -336,11 +336,15 @@ test("a read whose transcript's times keep moving without growth is refused at t
     passes += 1
     moveTimes(path)
   })
-  expect(await source.read()).toBeUndefined()
+  const started = performance.now()
+  const read = await source.read()
+  const elapsed = performance.now() - started
+  expect(read).toBeUndefined()
+  expect(passes).toBeGreaterThan(1)
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
-  expect(warnings[0]).toContain("in 12 reads, 10 ms apart")
-  expect(passes).toBe(12)
+  expect(warnings[0]).toContain("past the read's 1500 ms wait")
+  expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 test("a body read whose snapshot's times move without growth while it runs answers once the append completes", async () => {
@@ -351,7 +355,7 @@ test("a body read whose snapshot's times move without growth while it runs answe
   try {
     const answer = await read.withMessageBodies(async () => {
       moveTimes(path)
-      // The writer completes its append 30 ms on, well inside the 110 ms of re-checks.
+      // The writer completes its append 30 ms on, well inside the read's wait.
       appended = delay(30).then(() => appendFileSync(path, appendedRow))
       return "bodies"
     })
@@ -401,6 +405,24 @@ test("a body read whose snapshot's append stays in progress for a second answers
     await appended
   }
   expect(warnings).toEqual([])
+})
+
+// After its bodies, a body read checks the row-identity index beside the snapshot. An index whose
+// times stay moved without growth past the read's wait is refused with the read's warning too.
+test("a body read whose row-identity index's times stay moved without growth is refused with a warning", async () => {
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(identities)
+    return "bodies"
+  })
+  expect(answer).toBeUndefined()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — the row-identity index `)
 })
 
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {
