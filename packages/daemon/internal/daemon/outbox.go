@@ -766,17 +766,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error("outbox state event refused by the listener and dropped; its events reach Dispatch at the next whole read of the project",
 				"row", row.ID, "project", row.Issue, "seq", row.StateSeq, "kind", row.Kind, "error", cause)
 		}
-	case record.RoleMessage:
-		// Nobody is told: a plain role message only informs (record.RoleMessage), and its role
-		// would have been told nothing had nobody held it. A conflict notice ends here without its
-		// own end (workflow.ConflictNoticeEnded): that end would queue the same message again for
-		// the role's current launch, which the listener refuses the same way. The line is what
-		// says the row ended, an ERROR, since the daemon built a message the listener will never
-		// take.
-		told = func() {
-			r.log.Error("outbox role message refused by the listener and dropped; it answers the same message the same way however often it is sent",
-				"row", row.ID, "issue", row.Issue, "role", value.Role, "error", kept)
-		}
+	// Planted defect C-5701-daemon: no case of a role message the listener refuses for itself.
 	case record.StepRecord:
 		// Nobody is told: no architect can change an issue Dispatch does not have, a body it will
 		// never take, a writer its route refuses or an id of another issue, and the work the
@@ -1131,16 +1121,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		var denied notify.ErrPublishDenied
 		var refused notify.ErrMessageRefused
 		return errors.As(err, &denied) || errors.As(err, &refused)
-	case record.OutboxKindRoleMessage:
-		// Permanent where the listener refuses the message itself (notify.ErrMessageRefused): a
-		// field or the topic it does not take, or a size NATS does not take whole, which it answers
-		// the same way however often the message is sent. The listener counts the size before it
-		// resolves the role, so a message too large to store meets that 413 whether or not anyone
-		// holds the role. The row ends, as a plain role message's does for a role nobody holds
-		// (roleMessage), and so does a conflict notice's (conflictRoleMessage), whose every attempt
-		// meets the same refusal; retried, either would never end.
-		var refused notify.ErrMessageRefused
-		return errors.As(err, &refused)
+	// Planted defect C-5701-daemon: a role message the listener refuses for itself is retried.
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
