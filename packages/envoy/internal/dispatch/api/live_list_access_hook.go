@@ -90,7 +90,7 @@ func (s *server) postAccessHook(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer func() { _ = tx.Rollback(r.Context()) }()
 	written, err := s.writeAccessHook(r, tx, caller, input)
 	if err == nil {
 		err = tx.Commit(r.Context())
