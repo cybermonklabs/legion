@@ -2026,6 +2026,11 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
 // marks a credential as at most one of these three kinds (ciphertoken.shapeOf).
 //
+// A GET that writes nothing and states AllCredentialsRead, the Force start grant inventory, is
+// held to none of the three class limits: a results-only, approve-only or read-only credential
+// reaches its handler, which authenticates the caller. A cut is refused there all the same, with
+// the same code and message, since such a read holds no past answer either.
+//
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
@@ -2033,11 +2038,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (resultsOnlyRefusal, and server.approveRefusal, which names both versions' routes).
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
-	if route.AllCredentialsRead && route.Method == http.MethodGet && read {
-		// The route still authenticates in its handler. Only the explicit audit
-		// inventory opts in; every other route keeps its credential-class limits.
-		return next
-	}
+	auditRead := route.AllCredentialsRead && route.Method == http.MethodGet && read
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
 	name := liveSocketRoute
 	if route.Pattern != "" {
@@ -2049,11 +2050,11 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
-		if !route.ResultsScope && resultsOnlyRequest(r) {
+		if !auditRead && !route.ResultsScope && resultsOnlyRequest(r) {
 			writeError(w, r, apicode.ResultsOnlyToken, resultsOnlyRefusal())
 			return
 		}
-		if !route.ApproveOnly && approveOnlyRequest(r) {
+		if !auditRead && !route.ApproveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
@@ -2070,7 +2071,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
 			return
 		}
-		if !read || route.Read.RefuseReadOnly {
+		if !auditRead && (!read || route.Read.RefuseReadOnly) {
 			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
 			return
 		}

@@ -949,6 +949,7 @@ type crossProject struct {
 	nearCopyCheck string
 	// forceStartRequest is the id of one Force start request recorded on the project's issue.
 	forceStartRequest string
+	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
 	// repository the read of deploys is sent, so that read answers a row.
 	deployRepo string
 	// The nodes of the reasoning kinds under the project's issue, each by its
@@ -1195,6 +1196,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		{"/issues/{key}/force-start-requests/{request_id}", "{request_id}", owned.forceStartRequest},
+		// The source's removal and its sync, whose path holds the removal's.
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 	} {

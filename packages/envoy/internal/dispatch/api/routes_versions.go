@@ -467,8 +467,10 @@ type routeRow struct {
 	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
 	// AllCredentialsRead admits every authenticated credential to an audit read,
-	// including results-only, approve-only and credentials carrying a historical
-	// cut. It has no effect on a write or a read that writes state.
+	// including results-only, approve-only and read-only ones. A read-only token that
+	// carries a cut is still refused 403 AS_OF_TOKEN_NOT_SERVED where the read holds no
+	// past answer (asOfNoHistory, refuseLimitedToken). It has no effect on a write or a
+	// read that writes state.
 	AllCredentialsRead bool
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a

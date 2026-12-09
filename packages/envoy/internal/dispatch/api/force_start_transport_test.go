@@ -115,6 +115,25 @@ func forceStartCounts(t *testing.T, rig *forceStartAPIRig) [3]int {
 	return counts
 }
 
+// publishUnderKey sends body as token's decision PUT to path under the Idempotency-Key key, with
+// a fresh proof of the rig's caller.
+func (rig *forceStartAPIRig) publishUnderKey(t *testing.T, token, path, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := rig.caller.presenting(t, http.MethodPut, path, token, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	return rig.serve(request)
+}
+
+// keyRows is how many request_keys rows hold key, under any login.
+func (rig *forceStartAPIRig) keyRows(t *testing.T, key string) int {
+	t.Helper()
+	var rows int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
 func TestForceStartTransportRequiresExplicitScopeAndConfiguredDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newForceStartAPIRig(t, false, testServerOptions{legionStatusScope: true})
@@ -308,6 +327,16 @@ func TestForceStartPendingReplayReadsTheSameRequestAndLateDecision(t *testing.T)
 	if pending.Result != nil {
 		t.Fatalf("GET invented an expired refusal: %+v", pending)
 	}
+	var point forceStartRecoveryRequestID
+	var raw, kept []byte
+	var status int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select recovery, status, response from request_keys where idempotency_key = 'one-force-action'`).Scan(&raw, &status, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &point); err != nil || point.RequestID != created.RequestID ||
+		status != http.StatusCreated || !strings.Contains(string(kept), `"state":"pending"`) {
+		t.Fatalf("stored pending answer lost its transactional recovery point: point=%s status=%d answer=%s err=%v", raw, status, kept, err)
+	}
 	repeat := rig.serve(rig.request(t, "one-force-action", nil))
 	requireTaken(t, "pending replay", repeat, http.StatusCreated)
 	if !replayed(repeat) || decodeBody[model.ForceStartResponse](t, repeat).RequestID != created.RequestID ||
@@ -418,30 +447,16 @@ func TestForceStartDecisionRefusesTheOwnersOtherSessionBeforeItsKey(t *testing.T
 	state := rig.pendingAndDisconnect(t)
 	path := forceStartRequestPath(rig.issue, state.Request.RequestID) + "/state"
 	key := "legion-force-start:" + state.Request.RequestID
-	publish := func(token string, body map[string]any) *httptest.ResponseRecorder {
-		t.Helper()
-		request := rig.caller.presenting(t, http.MethodPut, path, token, body)
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		return rig.serve(request)
-	}
-	keyRows := func() int {
-		t.Helper()
-		var rows int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
-			t.Fatal(err)
-		}
-		return rows
-	}
 
 	rig.saySession("phase-worker", brokerTestProject, "phase-worker-session")
-	forged := publish("phase-worker", map[string]any{"state": "refused", "code": "PAUSED", "message": "project pause prevents the run"})
+	forged := rig.publishUnderKey(t, "phase-worker", path, key, map[string]any{"state": "refused", "code": "PAUSED", "message": "project pause prevents the run"})
 	requireRefused(t, forged, http.StatusForbidden, apicode.RoleHolderForbidden.Name())
-	if rows := keyRows(); rows != 0 {
+	if rows := rig.keyRows(t, key); rows != 0 {
 		t.Fatalf("the refused session left %d request_keys rows under the daemon's key %s, want none", rows, key)
 	}
 
 	decision := map[string]any{"state": "started", "generation": 5}
-	first := publish("daemon-"+brokerTestProject, decision)
+	first := rig.publishUnderKey(t, "daemon-"+brokerTestProject, path, key, decision)
 	requireTaken(t, "the daemon's own decision under its key", first, http.StatusOK)
 	if replayed(first) {
 		t.Fatalf("the daemon's first decision was answered from its key: %s", first.Body.String())
@@ -454,7 +469,7 @@ func TestForceStartDecisionRefusesTheOwnersOtherSessionBeforeItsKey(t *testing.T
 		t.Fatalf("the daemon's decision wrote requests, decisions and events %v, want [1 1 2]", counts)
 	}
 
-	again := publish("daemon-"+brokerTestProject, decision)
+	again := rig.publishUnderKey(t, "daemon-"+brokerTestProject, path, key, decision)
 	if again.Code != http.StatusOK || !replayed(again) || again.Body.String() != first.Body.String() {
 		t.Fatalf("the daemon's repeat under its key: %d replayed=%v %s, want the first answer %s replayed",
 			again.Code, replayed(again), again.Body.String(), first.Body.String())
@@ -464,6 +479,47 @@ func TestForceStartDecisionRefusesTheOwnersOtherSessionBeforeItsKey(t *testing.T
 	}
 	if recovered := rig.read(t, rig.handler, rig.issue, state.Request.RequestID); !reflect.DeepEqual(recovered.Result, stored.Result) {
 		t.Fatalf("the daemon's repeat changed the stored decision: %+v, want %+v", recovered.Result, stored.Result)
+	}
+}
+
+// TestForceStartDecisionWhoseCallerLookupFailsClaimsNoKeyAndItsResendPublishes holds the daemon's
+// keyed decision PUT to what every keyed write keeps when its caller lookup fails
+// (TestAKeyedWriteNeverRunsUnkeyed, whose probe person is not the daemon, so its resend of this
+// row is refused before the key): the PUT runs no handler and claims no key, and its resend
+// under the same key, once the lookup works, publishes once. The daemon's lookup is its broker
+// token's verification (brokerTokenActor), which the stub broker fails here with a 503. The
+// verifier keeps only an answer that holds the token live, so the resend is verified afresh.
+func TestForceStartDecisionWhoseCallerLookupFailsClaimsNoKeyAndItsResendPublishes(t *testing.T) {
+	t.Parallel()
+	rig := newForceStartAPIRig(t, true, testServerOptions{})
+	state := rig.pendingAndDisconnect(t)
+	path := forceStartRequestPath(rig.issue, state.Request.RequestID) + "/state"
+	key := "legion-force-start:" + state.Request.RequestID
+	daemon := "daemon-" + brokerTestProject
+	decision := map[string]any{"state": "started", "generation": 6}
+
+	rig.broker.Answers(daemon, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	failed := rig.publishUnderKey(t, daemon, path, key, decision)
+	requireRefused(t, failed, http.StatusServiceUnavailable, apicode.BrokerUnavailable.Name())
+	if rows := rig.keyRows(t, key); rows != 0 {
+		t.Fatalf("the failed lookup left %d request_keys rows under the daemon's key %s, want none", rows, key)
+	}
+	if counts := forceStartCounts(t, rig); counts != [3]int{1, 0, 1} {
+		t.Fatalf("the failed lookup wrote requests, decisions and events %v, want [1 0 1]", counts)
+	}
+
+	rig.broker.Answers(daemon, nil)
+	resent := rig.publishUnderKey(t, daemon, path, key, decision)
+	requireTaken(t, "the daemon's resend under its key once its lookup works", resent, http.StatusOK)
+	if replayed(resent) {
+		t.Fatalf("the daemon's resend was answered from its key: %s", resent.Body.String())
+	}
+	stored := rig.read(t, rig.handler, rig.issue, state.Request.RequestID)
+	if stored.Result == nil || stored.Result.State != "started" || stored.Result.Generation == nil || *stored.Result.Generation != 6 {
+		t.Fatalf("the daemon's resend did not store its decision: %+v", stored.Result)
+	}
+	if counts := forceStartCounts(t, rig); counts != [3]int{1, 1, 2} {
+		t.Fatalf("the daemon's resend wrote requests, decisions and events %v, want [1 1 2]", counts)
 	}
 }
 

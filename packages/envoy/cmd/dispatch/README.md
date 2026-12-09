@@ -8017,6 +8017,7 @@ Both transport events are quiet, with no routed-agent wake, and remain available
 
 `GET /api/v2/force-start-grants` is an audit read of every actual `explicit_scope_grants` row.
 Any authenticated credential may read it, including read-only, results-only, approve-only and credentials without Force start.
+A read-only token that carries a cut is answered `403 AS_OF_TOKEN_NOT_SERVED` before the handler runs, as on every read that holds no past answer (Reads at a past time, above).
 It uses the ordinary bounded `{items, total, limit, offset}` collection envelope.
 The existing collection default and maximum limits apply, and pages enumerate every stored grant.
 Each item has exactly `holder`, `granted_by` and `granted_at`.
