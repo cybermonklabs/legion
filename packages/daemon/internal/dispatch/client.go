@@ -1010,20 +1010,24 @@ func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, 
 }
 
 // DocumentVersion reads GET /api/v1/artifacts/{id}/versions/{number} and returns the markdown that
-// version of the document holds, as Dispatch stored it. A version the document does not have is
-// Dispatch's 404 (Missing). It reads a document's version alone (Artifact.Document): a stored
-// file's version answers ErrStoredFile, never an empty document.
-func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
+// version of the document holds, as Dispatch stored it, with its stamp: the answer's
+// renderer_version, that version's own, nil where no renderer stamped it. A Dispatch that predates
+// the field answers none, and the version then reads as unstamped, in the base grammar, as the
+// daemon read every version before the field. A version the document does not have is Dispatch's
+// 404 (Missing). It reads a document's version alone (Artifact.Document): a stored file's version
+// answers ErrStoredFile, never an empty document.
+func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, *int, error) {
 	var response struct {
-		Markdown *string `json:"markdown"`
+		Markdown        *string `json:"markdown"`
+		RendererVersion *int    `json:"renderer_version"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/versions/"+strconv.Itoa(version), nil, &response); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if response.Markdown == nil {
-		return "", fmt.Errorf("Dispatch artifact %q version %d answered no markdown: it is no document", artifactID, version)
+		return "", nil, fmt.Errorf("Dispatch artifact %q version %d answered no markdown: it is no document", artifactID, version)
 	}
-	return *response.Markdown, nil
+	return *response.Markdown, response.RendererVersion, nil
 }
 
 // PlanDocument reads one version of a document with its typed blocks: GET

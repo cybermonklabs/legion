@@ -634,8 +634,9 @@ type artifactVersionQuery struct {
 	// Blocks, `true`, carries a document version's typed blocks beside its markdown, each read
 	// from that version's own text under the id its opening line writes, with its attributes and
 	// its byte range in the markdown the answer carries: the version as this build renders it,
-	// which is the stored text unless an earlier renderer wrote it otherwise, with the sha256 and
-	// the size of that text. A block's references read zero and it carries no embedding state:
+	// which is the stored text unless an earlier renderer wrote it otherwise, with the sha256, the
+	// size and the renderer_version of that text, the stamp this build gives its own rendering. A
+	// block's references read zero and it carries no embedding state:
 	// both describe the live document, not a version. Any other value carries no blocks.
 	Blocks bool `query:"blocks"`
 }

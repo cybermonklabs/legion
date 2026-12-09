@@ -134,12 +134,12 @@ func (d *seedDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	return issue, nil
 }
 
-func (d *seedDispatch) DocumentVersion(_ context.Context, artifact string, version int) (string, error) {
+func (d *seedDispatch) DocumentVersion(_ context.Context, artifact string, version int) (string, *int, error) {
 	markdown, ok := d.versions[fmt.Sprintf("%s@%d", artifact, version)]
 	if !ok {
-		return "", fmt.Errorf("no version %d of %s", version, artifact)
+		return "", nil, fmt.Errorf("no version %d of %s", version, artifact)
 	}
-	return markdown, nil
+	return markdown, nil, nil
 }
 
 type seedRig struct {

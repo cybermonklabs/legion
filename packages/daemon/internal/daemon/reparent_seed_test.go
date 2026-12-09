@@ -27,18 +27,19 @@ const (
 )
 
 // reparentDispatch is outboxDispatch with each document version's markdown, by document id and
-// version.
+// version, and the stamp every version answers, nil for an unstamped one.
 type reparentDispatch struct {
 	outboxDispatch
 	versions map[string]string
+	stamp    *int
 }
 
-func (d *reparentDispatch) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
+func (d *reparentDispatch) DocumentVersion(_ context.Context, artifactID string, version int) (string, *int, error) {
 	markdown, ok := d.versions[fmt.Sprintf("%s@%d", artifactID, version)]
 	if !ok {
-		return "", fmt.Errorf("no version %d of %s", version, artifactID)
+		return "", nil, fmt.Errorf("no version %d of %s", version, artifactID)
 	}
-	return markdown, nil
+	return markdown, d.stamp, nil
 }
 
 // The re-parent seed reads the new parent of a root that ran as a tree of its own: its labels and
@@ -54,6 +55,11 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	person := dispatch.Actor{Kind: "user", ID: "alice"}
 	session := dispatch.Actor{Kind: "session", ID: "session-architect"}
 	const requirements = ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"
+	// formulaSource holds a requirement directive only as a display formula's source, which the
+	// math grammar reads as the formula and the base grammar as a requirement block.
+	const formulaSource = "$$\n:::requirement{#r1}\nFormula source.\n:::\n$$\n"
+	// mathStamp is pmdoc.MathRendererVersion, the first stamp of the math grammar, which never moves.
+	mathStamp := 100
 	approved := func(version, latest int, by dispatch.Actor) dispatch.Approval {
 		return dispatch.Approval{IssueKey: reparentParent, State: "approved", Version: &version, LatestVersion: latest, By: by, At: approvedAt, Primary: true}
 	}
@@ -70,20 +76,23 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 		status   string
 		approval dispatch.Approval
 		markdown string
+		stamp    *int
 		want     string
 	}{
-		{"a parent in Legion whose approved latest version marks requirement blocks", []string{"legion"}, "in_progress", approved(7, 7, person), requirements, path},
-		{"a parent whose approved latest version marks no requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), "No requirement here.\n", today},
-		{"a parent with no legion label", []string{"design"}, "in_progress", approved(7, 7, person), requirements, today},
-		{"a parent Dispatch shows in retro", []string{"legion"}, "retro", approved(7, 7, person), requirements, today},
-		{"a parent whose latest version no person approved", []string{"legion"}, "in_progress", approved(7, 7, session), requirements, today},
-		{"a parent approved at a version below its latest", []string{"legion"}, "in_progress", approved(6, 7, person), requirements, today},
+		{"a parent in Legion whose approved latest version marks requirement blocks", []string{"legion"}, "in_progress", approved(7, 7, person), requirements, nil, path},
+		{"a parent whose approved latest version marks no requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), "No requirement here.\n", nil, today},
+		{"a parent whose approved latest version, stamped in the math grammar, holds a requirement directive only in a formula's source", []string{"legion"}, "in_progress", approved(7, 7, person), formulaSource, &mathStamp, today},
+		{"a parent whose approved latest version, unstamped, holds the same lines, which read as a requirement block", []string{"legion"}, "in_progress", approved(7, 7, person), formulaSource, nil, path},
+		{"a parent with no legion label", []string{"design"}, "in_progress", approved(7, 7, person), requirements, nil, today},
+		{"a parent Dispatch shows in retro", []string{"legion"}, "retro", approved(7, 7, person), requirements, nil, today},
+		{"a parent whose latest version no person approved", []string{"legion"}, "in_progress", approved(7, 7, session), requirements, nil, today},
+		{"a parent approved at a version below its latest", []string{"legion"}, "in_progress", approved(6, 7, person), requirements, nil, today},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-			client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": tc.markdown, reparentDoc + "@6": tc.markdown}}
+			client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": tc.markdown, reparentDoc + "@6": tc.markdown}, stamp: tc.stamp}
 			client.issue = dispatch.Issue{Key: reparentParent, Status: tc.status, Labels: tc.labels, PrimaryArtifactID: reparentDoc}
 			client.approval = tc.approval
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,

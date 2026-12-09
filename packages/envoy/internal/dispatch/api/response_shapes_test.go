@@ -185,11 +185,12 @@ func TestResponseShapes(t *testing.T) {
 		},
 		{
 			name:  "artifactVersionText",
-			named: artifactVersionText{Markdown: "# Spec", Version: version},
+			named: artifactVersionText{Markdown: "# Spec", Version: version, RendererVersion: new(pmdoc.RendererVersion)},
 			before: struct {
 				Markdown string `json:"markdown"`
 				model.Version
-			}{Markdown: "# Spec", Version: version},
+				RendererVersion *int `json:"renderer_version"`
+			}{Markdown: "# Spec", Version: version, RendererVersion: new(pmdoc.RendererVersion)},
 		},
 		{
 			name:  "ApprovalGateLine (primary document alone)",

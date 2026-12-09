@@ -180,6 +180,9 @@ type statusRecorder struct {
 	artifacts map[string][]dispatch.Artifact
 	reviews   map[string][]dispatch.Review
 	versions  map[string]map[int]string
+	// stamps maps a document id to the stamp of each of its versions, by number, as Dispatch's
+	// version route answers its renderer_version; a version it leaves out is unstamped.
+	stamps map[string]map[int]int
 	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
 	// trouble.
 	artifactFails map[string]error
@@ -535,17 +538,21 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 	return r.reviews[artifactID], nil
 }
 
-// DocumentVersion answers the markdown the case under test gave the document's version, and
-// Dispatch's 404 for a document this fake does not know or a version it holds no text for.
-func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
+// DocumentVersion answers the markdown and the stamp the case under test gave the document's
+// version, and Dispatch's 404 for a document this fake does not know or a version it holds no text
+// for.
+func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, version int) (string, *int, error) {
 	if _, ok := r.documents[artifactID]; !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+		return "", nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
 	}
 	markdown, ok := r.versions[artifactID][version]
 	if !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+		return "", nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
 	}
-	return markdown, nil
+	if stamp, stamped := r.stamps[artifactID][version]; stamped {
+		return markdown, &stamp, nil
+	}
+	return markdown, nil, nil
 }
 
 func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {

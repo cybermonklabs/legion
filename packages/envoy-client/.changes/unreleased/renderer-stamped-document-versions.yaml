@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The docRead version response type exposes renderer_version as an optional nullable number, so it also accepts older Dispatch responses that omit the stamp.

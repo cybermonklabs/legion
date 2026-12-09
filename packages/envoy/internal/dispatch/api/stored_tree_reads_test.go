@@ -537,6 +537,70 @@ func TestAVersionDisplayAndBlocksReadByTheStoredStampDespiteACachedInputTree(t *
 	}
 }
 
+// A document version's JSON names renderer_version, the stamp of the markdown it carries, on every
+// route that answers it: the version's own renderer_version where it serves the stored bytes, null
+// where no renderer stamped them, and with blocks the stamp this build gives its own rendering of
+// the version. The rendering keeps no stamp its grammar is not: an unstamped version, and a newer
+// build's math-grammar text holding no formula, which this build renders again in the base
+// grammar, are each answered with this build's base stamp. Read in the grammar its answer names,
+// each answer's markdown holds a formula exactly where the stored version did.
+func TestAVersionReadNamesTheStampOfTheMarkdownItCarries(t *testing.T) {
+	t.Parallel()
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	newer := pmdoc.MathRendererVersion + 1
+	for index, row := range []struct {
+		name     string
+		dollars  string
+		stamp    *int
+		rendered int
+		formula  bool
+	}{
+		{"a math-grammar version holding a formula", "$x$", new(pmdoc.MathRendererVersion), pmdoc.MathRendererVersion, true},
+		{"a base-grammar version", "$x$", new(pmdoc.RendererVersion), pmdoc.RendererVersion, false},
+		{"an unstamped version", "$x$", nil, pmdoc.RendererVersion, false},
+		{"a newer build's math-grammar version holding no formula", `\$x\$`, &newer, pmdoc.RendererVersion, false},
+	} {
+		markdown := unshownText("A stamped version.") + "\n\n:::requirement{#r1}\nCosts " + row.dollars + " here.\n:::\n"
+		document := createIssueDocument(t, handler, issue.Key, "stamp-"+strconv.Itoa(index)+".md", "Before.\n")
+		settleServed(t, served)
+		storeVersionAs(t, database, document.ID, 1, markdown, row.stamp)
+		stored := "null"
+		if row.stamp != nil {
+			stored = strconv.Itoa(*row.stamp)
+		}
+		for _, read := range []struct {
+			route string
+			want  string
+		}{
+			{"/api/v1/artifacts/" + document.ID + "/versions/1", stored},
+			{"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/versions/1", stored},
+			{"/api/v2/artifacts/" + document.ID + "/versions/1", stored},
+			{"/api/v1/artifacts/" + document.ID + "/versions/1?blocks=true", strconv.Itoa(row.rendered)},
+			{"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/versions/1?blocks=true", strconv.Itoa(row.rendered)},
+			{"/api/v2/artifacts/" + document.ID + "/versions/1?include=blocks", strconv.Itoa(row.rendered)},
+		} {
+			response := treesRequest(t, handler, read.route, false)
+			if raw, held := valueAt(t, response, "renderer_version"); !held || string(raw) != read.want {
+				t.Errorf("%s: GET %s answers renderer_version %s (held %t), want %s", row.name, read.route, raw, held, read.want)
+				continue
+			}
+			answer := decodeBody[artifactVersionText](t, response)
+			formulas := 0
+			pmdoc.Walk(pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(answer.RendererVersion)).ReadForDisplay(answer.Markdown, pmdoc.DisplayVersion), func(node *pmdoc.Node) bool {
+				if node.Type == "math_inline" {
+					formulas++
+				}
+				return true
+			})
+			if (formulas > 0) != row.formula {
+				t.Errorf("%s: GET %s answers %q, which its renderer_version %s reads with %d formulas, want a formula: %t",
+					row.name, read.route, answer.Markdown, read.want, formulas, row.formula)
+			}
+		}
+	}
+}
+
 func TestALiveDocumentHoldingAFormulaIsShownInItsRenderGrammarOnANonCreatingBuild(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	_, handler, database, _ := browserDocumentServer(t)

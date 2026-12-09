@@ -165,6 +165,40 @@ func (r *statusRecorder) withVersion(document string, version int, markdown stri
 	r.versions[document][version] = markdown
 }
 
+// basisMathStamp is pmdoc.MathRendererVersion, the first stamp of the math grammar, which never
+// moves: a version stamped with it reads a display formula's source as the formula's.
+const basisMathStamp = 100
+
+// formulaRequirement is a display formula whose source holds a requirement directive of id: the
+// formula's own text in the math grammar, and a requirement block between two paragraphs of
+// dollars in the base grammar.
+func formulaRequirement(id string) string {
+	return "$$\n:::requirement{#" + id + "}\nFormula source.\n:::\n$$\n"
+}
+
+// withStampedVersion gives a document a version's text and the stamp Dispatch answers for it.
+func (r *statusRecorder) withStampedVersion(document string, version int, markdown string, stamp int) {
+	r.withVersion(document, version, markdown)
+	if r.stamps == nil {
+		r.stamps = map[string]map[int]int{}
+	}
+	if r.stamps[document] == nil {
+		r.stamps[document] = map[int]int{}
+	}
+	r.stamps[document][version] = stamp
+}
+
+func TestRequirementsOfExcludesRequirementDirectivesInMathStampedFormulaSource(t *testing.T) {
+	t.Parallel()
+	world := basisWorld(100)
+	world.withStampedVersion(pSpec, 3, requirementBlocks("p1")+formulaRequirement("p9"), basisMathStamp)
+	server := &server{dispatch: &world}
+	got, err := server.requirementsOf(t.Context(), pSpec, 3)
+	if want := []string{"p1"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("requirementsOf = %q, %v; want %q, nil", got, err, want)
+	}
+}
+
 // withParent sets an issue's Dispatch parent.
 func (r *statusRecorder) withParent(key, parent string) {
 	issue := r.issues[key]
@@ -343,10 +377,21 @@ func TestBasisGateRefusals(t *testing.T) {
 		{name: "P's primary document with no requirement block", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(pSpec, 3, requirementBlocks())
 		}, status: http.StatusConflict, code: "BASIS_NO_REQUIREMENTS", says: []string{"version 3 marks no requirement block"}},
+		// P's version 3 is stamped in the math grammar, where the requirement directive stands
+		// only in a display formula's source, which opens no block: the version marks none, though
+		// a reading of it in the base grammar would find p2 there.
+		{name: "P's math-stamped primary document marking a requirement only in a formula's source", change: func(world *statusRecorder, _ map[string]any) {
+			world.withStampedVersion(pSpec, 3, requirementBlocks()+formulaRequirement("p2"), basisMathStamp)
+		}, status: http.StatusConflict, code: "BASIS_NO_REQUIREMENTS", says: []string{"version 3 marks no requirement block"}},
 
 		// The view.
 		{name: "R's primary document holding a requirement block", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rSpec, 4, rViewSpec+"\n:::requirement{#r1}\nR's own.\n:::\n")
+		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"LEGION-208's primary document spec at version 4 holds requirement block r1"}},
+		// An unstamped version reads in the base grammar, where the lines of a formula's source are
+		// a requirement block between two paragraphs of dollars.
+		{name: "R's unstamped primary document holding a requirement directive between dollar lines", change: func(world *statusRecorder, _ map[string]any) {
+			world.withVersion(rSpec, 4, rViewSpec+"\n"+formulaRequirement("r1"))
 		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"LEGION-208's primary document spec at version 4 holds requirement block r1"}},
 		{name: "a requirement block in R's Verification document", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rVerification, 2, checkBlockOf("k1", p2)+":::requirement{#rv1}\nR's own.\n:::\n")
@@ -510,6 +555,11 @@ func TestBasisGateOpenings(t *testing.T) {
 		// approved version 3, which marks p2, so R's one check of p2 opens the step on it.
 		{name: "P's live text past its approved version: a check serving P2, which the live text drops", change: func(world *statusRecorder, _ map[string]any) {
 			liveTextPastApproval(world)
+		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
+		// R's version 4 is stamped in the math grammar, where the requirement directive stands only
+		// in a display formula's source: the version holds no requirement block, so it is a view.
+		{name: "R's math-stamped primary document holding a requirement directive only in a formula's source", change: func(world *statusRecorder, _ map[string]any) {
+			world.withStampedVersion(rSpec, 4, rViewSpec+"\n"+formulaRequirement("r1"), basisMathStamp)
 		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
 		{name: "G's approval with P neither reviewed nor requested", change: func(world *statusRecorder, body map[string]any) {
 			gUnderP(world)

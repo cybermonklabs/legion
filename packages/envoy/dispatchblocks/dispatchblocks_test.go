@@ -3,6 +3,8 @@ package dispatchblocks
 import (
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // aVersion is a document version as Dispatch stores one: requirement blocks, checks whose
@@ -49,7 +51,7 @@ func TestReadAnswersTheTypedBlocksOfAVersionInDocumentOrder(t *testing.T) {
 		}},
 		{ID: "k4", Type: "check"},
 	}
-	if got := Read(aVersion); !reflect.DeepEqual(got, want) {
+	if got := Read(aVersion, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read =\n%#v\nwant\n%#v", got, want)
 	}
 }
@@ -64,7 +66,7 @@ func TestReadTakesEveryBlockAttributeByName(t *testing.T) {
 		{Attribute: "serves", Text: "dispatch://LEGION-1/spec#b-r1", Issue: "LEGION-1", Primary: true, Block: "r1"},
 		{Attribute: "serves", Text: "dispatch://LEGION-1/spec#b-r2", Issue: "LEGION-1", Primary: true, Block: "r2"},
 	}}}
-	if got := Read(markdown); !reflect.DeepEqual(got, want) {
+	if got := Read(markdown, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read =\n%#v\nwant\n%#v", got, want)
 	}
 }
@@ -85,7 +87,7 @@ func TestReadListsNoBlockTheSchemaRefuses(t *testing.T) {
 			{Attribute: "serves", Text: "dispatch://LEGION-1/spec#b-r1", Issue: "LEGION-1", Primary: true, Block: "r1"},
 		}},
 	}
-	if got := Read(markdown); !reflect.DeepEqual(got, want) {
+	if got := Read(markdown, nil); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read =\n%#v\nwant\n%#v", got, want)
 	}
 }
@@ -93,8 +95,51 @@ func TestReadListsNoBlockTheSchemaRefuses(t *testing.T) {
 // A text holding no typed block, the empty text among them, answers none.
 func TestReadAnswersNoBlockForATextWithoutTypedBlocks(t *testing.T) {
 	for _, markdown := range []string{"", "Just a paragraph.\n", "# A heading\n\n- a list item\n"} {
-		if got := Read(markdown); len(got) != 0 {
+		if got := Read(markdown, nil); len(got) != 0 {
 			t.Errorf("Read(%q) = %#v, want no block", markdown, got)
+		}
+	}
+}
+
+// A version is read in the grammar of its stamp. Stamped at or above pmdoc.MathRendererVersion, a
+// display formula's source belongs to the formula: a `:::requirement` line in it opens no
+// requirement block, and a `~~~` line in it opens no fence that would hide the blocks after the
+// formula. Unstamped, or stamped with a base-grammar renderer version, every dollar is text, so
+// the same lines are a requirement block and a fence, as a version written in the base grammar
+// reads.
+func TestRequirementIDsReadAVersionInTheGrammarOfItsStamp(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		markdown string
+		math     []string
+		base     []string
+	}{
+		{
+			name: "a requirement directive in a formula's source",
+			markdown: ":::requirement{#r1}\nThe requirement.\n:::\n\n" +
+				"$$\n:::requirement{#r9}\nFormula source.\n:::\n$$\n",
+			math: []string{"r1"},
+			base: []string{"r1", "r9"},
+		},
+		{
+			name:     "a fence line in a formula's source",
+			markdown: "$$\n~~~\n$$\n\n:::requirement{#r2}\nAfter the formula.\n:::\n",
+			math:     []string{"r2"},
+			base:     nil,
+		},
+	} {
+		for _, stamp := range []struct {
+			name  string
+			stamp *int
+			want  []string
+		}{
+			{"the math renderer version", new(pmdoc.MathRendererVersion), row.math},
+			{"no stamp", nil, row.base},
+			{"the base renderer version", new(pmdoc.RendererVersion), row.base},
+		} {
+			if got := RequirementIDs(row.markdown, stamp.stamp); !reflect.DeepEqual(got, stamp.want) {
+				t.Errorf("%s stamped with %s: RequirementIDs = %q, want %q", row.name, stamp.name, got, stamp.want)
+			}
 		}
 	}
 }

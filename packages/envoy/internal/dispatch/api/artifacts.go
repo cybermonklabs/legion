@@ -1565,14 +1565,20 @@ func (s *server) blockReferences(ctx context.Context, artifactID string) (map[st
 // answers without `download=true`, on all three artifact patterns. Blocks is absent unless the
 // request asked for it with ?blocks=true: then it lists the version's typed blocks
 // (docs.VersionBlocks), and Markdown, with the version's sha256 and size, is the rendering their
-// byte ranges index.
+// byte ranges index. RendererVersion is the stamp of the markdown this answer carries, the
+// grammar a reader reads Markdown in (pmdoc.StampReadsMath): the version row's renderer_version
+// where the answer serves the stored bytes, nil where no renderer stamped them, and with blocks
+// the stamp this build gives its own rendering (docs.RendererVersionFor), RendererVersion or
+// MathRendererVersion where the render wrote math. A Dispatch that predates the field answers
+// none, which a reader takes as an unstamped version.
 type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
-	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	RendererVersion *int                   `json:"renderer_version" description:"The stamp of the markdown this answer carries, which names the grammar a reader reads it in: at or above 100 the math grammar, where a formula between dollars is math, and below 100 or null the base grammar, where every dollar is text. It is the version's own renderer_version where the answer serves the stored markdown, null where no renderer stamped it, and with blocks the stamp this build gives its own rendering of the version. A Dispatch older than this field sends none, which reads as null."`
+	Blocks          *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
 
 // maxIntegerColumn is the largest number a Postgres integer column holds. A number the caller
@@ -1649,7 +1655,10 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). download answers a document's
 // Markdown, and every kind's bytes, as a download. withBlocks adds to a document version's JSON
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
-// `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
+// `include=blocks`. A document version's JSON names the stamp of the markdown it carries
+// (artifactVersionText.RendererVersion): the row's renderer_version for the stored bytes, and
+// with blocks the stamp this build gives its own rendering. What the version stores decides how
+// it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
 // that document (storeArtifact), and that version is served as the file it was. The version of the
 // route that called it (requestAPIVersion) decides the validator of a download and of a file's
@@ -1707,7 +1716,10 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
-			// from, so the answer carries that text, its digest and its size.
+			// from, so the answer carries that text, its digest, its size and its stamp, which is
+			// this build's for its own rendering and can differ from the stored version's: a newer
+			// build's stamp on a text this build renders again in the base grammar would have a
+			// reader take a bare text dollar for a formula.
 			rendered, listed, renderedMath, err := docs.VersionBlocks(markdown, stamp)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -1717,7 +1729,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 				listed = []model.ArtifactBlock{}
 			}
 			markdown, blocks = rendered, &listed
-			math = renderedMath
+			math, stamp = renderedMath, new(docs.RendererVersionFor(renderedMath))
 			size := len(markdown)
 			version.Size = &size
 		}
@@ -1734,7 +1746,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// read again far more often than it is written, which is what makes the first read's
 		// store worth its one statement.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
+		answer := artifactVersionText{Markdown: markdown, Version: version, RendererVersion: stamp, Blocks: blocks}
 		reader.rendering(&answer.MarkdownTree, markdown, math)
 		reader.resolve()
 		WriteJSON(w, http.StatusOK, answer)

@@ -456,14 +456,14 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 }
 
 // requirementsOf is the ids of the requirement blocks one version of a document marks, in document
-// order (dispatchblocks.RequirementIDs). A block whose markdown names no id is no block a
-// reference can name, so it is left out.
+// order, read in the grammar of that version's stamp (dispatchblocks.RequirementIDs). A block whose
+// markdown names no id is no block a reference can name, so it is left out.
 func (s *server) requirementsOf(ctx context.Context, document string, version int) ([]string, error) {
-	markdown, err := s.dispatch.DocumentVersion(ctx, document, version)
+	markdown, stamp, err := s.dispatch.DocumentVersion(ctx, document, version)
 	if err != nil {
 		return nil, &readFailure{what: fmt.Sprintf("version %d of %s", version, document), err: err}
 	}
-	return dispatchblocks.RequirementIDs(markdown), nil
+	return dispatchblocks.RequirementIDs(markdown, stamp), nil
 }
 
 // viewBasis is the ancestor's primary document a view is read against: its issue, the version read
@@ -509,11 +509,11 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		if !artifact.Document() || artifact.LatestVersion < 1 {
 			continue
 		}
-		markdown, err := s.dispatch.DocumentVersion(ctx, artifact.ID, artifact.LatestVersion)
+		markdown, stamp, err := s.dispatch.DocumentVersion(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
 			return nil, nil, &readFailure{what: fmt.Sprintf("version %d of %s", artifact.LatestVersion, artifact.ID), err: err}
 		}
-		documents = append(documents, viewDocument{artifact: artifact, blocks: dispatchblocks.Read(markdown)})
+		documents = append(documents, viewDocument{artifact: artifact, blocks: dispatchblocks.Read(markdown, stamp)})
 	}
 	refuse := func(code, format string, args ...any) ([]string, *viewRefusal, error) {
 		return nil, &viewRefusal{code: code, message: fmt.Sprintf(format, args...)}, nil

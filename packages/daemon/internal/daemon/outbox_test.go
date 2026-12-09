@@ -356,8 +356,8 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) DocumentVersion(context.Context, string, int) (string, error) {
-	return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+func (noArtifacts) DocumentVersion(context.Context, string, int) (string, *int, error) {
+	return "", nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
 }
 func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
 	return name, nil

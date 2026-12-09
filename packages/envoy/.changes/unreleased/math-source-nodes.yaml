@@ -6,7 +6,7 @@ body: |-
   Existing native math nodes use a lazy KaTeX renderer, and formula errors leave their source visible.
   Native display fences keep stored math distinct from legacy math-language code blocks.
   Rebuilds keep formulas only in versions stamped at or above renderer version 100, the fixed math-grammar boundary.
-  Stored versions use the writer's grammar: this release stamps existing math and staged writes 100, and ordinary text 4; an empty inline formula does not select math.
+  Stored versions use the writer's grammar: this release stamps existing math and staged writes 100, and ordinary text the base renderer version, 5; an empty inline formula does not select math.
   Every other version reads its dollars as text, whether or not the reading build creates math.
   An actual math-creating release must raise its renderer version above 100.
   Each comparison of a stored version reads both sides by their own grammar, so replacing a formula with the same bytes as text writes a new version, sends the edit notice, carries no approval or Keep, and moves the block's changed version, while literal dollars respelled for the other grammar still read as the same text everywhere but the block index, which dates such a block at the new version.
@@ -14,6 +14,7 @@ body: |-
   A failed token encoding or an unchanged whole-text upload retains the renderer stamp, so losing a token never makes a later rebuild drop formulas.
   Deferred block dating, retained windows, decisions, task counts and spec extraction read each stored version in its own grammar.
   Live coverage, results, footnotes and display trees retain their rendering's grammar without enabling formula creation for fresh request input.
+  Document-version JSON answers renderer_version beside its markdown, null where unstamped; reads with blocks answer the stamp of this build's rendering, and dispatchblocks reads requirements and other typed blocks by that stamp.
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.

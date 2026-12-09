@@ -4,12 +4,14 @@
 // Dispatch's blocks route (GET /api/v1/artifacts/{id}/blocks) answers only the live document.
 //
 // The reading is the server's own. Read reads a version's markdown with the reader Dispatch shows
-// a past version with (pmdoc.ReadForDisplay in pmdoc.DisplayVersion, the mode the version route
-// reads one in), and takes each typed block's references with the reader Dispatch's pointer check
-// takes them with (pmdoc.BlockPointers, which parses each with text.CanonicalBlockRef), so a
-// caller reads a version exactly as Dispatch reads it rather than approximating it with a parser
-// of its own. Those readers are internal packages, unreachable from another module; this package
-// is the one public door onto them, which is why it exists at all.
+// a past version with: pmdoc.DisplayGrammar.ReadForDisplay in pmdoc.DisplayVersion, the mode the
+// version route reads one in, in the grammar of the version's stamp (pmdoc.DisplayRenderingGrammar
+// of pmdoc.StampReadsMath), as the server's version route reads it. It takes each typed block's
+// references with the reader Dispatch's pointer check takes them with (pmdoc.BlockPointers, which
+// parses each with text.CanonicalBlockRef), so a caller reads a version exactly as Dispatch reads
+// it rather than approximating it with a parser of its own. Those readers are internal packages,
+// unreachable from another module; this package is the one public door onto them, which is why
+// it exists at all.
 package dispatchblocks
 
 import (
@@ -62,20 +64,27 @@ func (r Ref) PinnedTo(version int) string {
 }
 
 // Read answers the typed blocks of markdown, one version's text of a Dispatch document, in
-// document order. It never refuses: a block the server's reader does not draw as a typed block
-// reads as the literal text it is, and is no typed block here either. That is a directive of a
-// name the block schema does not know, and a typed block the schema refuses, a `block[]`
-// attribute holding anything but canonical block references (text.CanonicalBlockRef) among them,
-// so every reference a listed block holds is one.
+// document order, read in the grammar of stamp: that version's renderer_version, as the version
+// route answers it, nil where no renderer stamped it. A stamp at or above
+// pmdoc.MathRendererVersion reads the math grammar, where a display formula's source belongs to
+// the formula and opens no block, whatever lines it holds; every other stamp, nil among them,
+// reads the base grammar, where every dollar is text.
+//
+// It never refuses: a block the server's reader does not draw as a typed block reads as the
+// literal text it is, and is no typed block here either. That is a directive of a name the block
+// schema does not know, and a typed block the schema refuses, a `block[]` attribute holding
+// anything but canonical block references (text.CanonicalBlockRef) among them, so every
+// reference a listed block holds is one.
 //
 // A typed block repeating the id of a typed block before it is not listed, since the block index
 // takes the first holder of an id for its node and lists no pointer of the repeat
 // (pmdoc.BlockPointers): what a reader of the version finds under an id is the block listed
 // under it here. A block whose markdown names no id repeats nothing and is always listed.
-func Read(markdown string) []Block {
+func Read(markdown string, stamp *int) []Block {
 	var blocks []Block
 	held := make(map[string]struct{})
-	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayVersion), func(node *pmdoc.Node) bool {
+	tree := pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp)).ReadForDisplay(markdown, pmdoc.DisplayVersion)
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if !pmdoc.IsTypedBlock(node.Type) {
 			return true
 		}
@@ -93,11 +102,11 @@ func Read(markdown string) []Block {
 }
 
 // RequirementIDs is the ids of the requirement blocks markdown, one version's text of a Dispatch
-// document, marks, in document order (Read). A requirement block whose markdown names no id is no
-// block a reference can name, so it is left out.
-func RequirementIDs(markdown string) []string {
+// document stamped stamp, marks, in document order (Read). A requirement block whose markdown
+// names no id is no block a reference can name, so it is left out.
+func RequirementIDs(markdown string, stamp *int) []string {
 	var ids []string
-	for _, block := range Read(markdown) {
+	for _, block := range Read(markdown, stamp) {
 		if block.Type == "requirement" && block.ID != "" {
 			ids = append(ids, block.ID)
 		}

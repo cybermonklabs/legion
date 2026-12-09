@@ -44,6 +44,13 @@
     "number": {
       "type": "integer"
     },
+    "renderer_version": {
+      "description": "The stamp of the markdown this answer carries, which names the grammar a reader reads it in: at or above 100 the math grammar, where a formula between dollars is math, and below 100 or null the base grammar, where every dollar is text. It is the version's own renderer_version where the answer serves the stored markdown, null where no renderer stamped it, and with blocks the stamp this build gives its own rendering of the version. A Dispatch older than this field sends none, which reads as null.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "sha256": {
       "type": "string"
     },
@@ -66,7 +73,8 @@
     "named",
     "summary",
     "authors",
-    "created_at"
+    "created_at",
+    "renderer_version"
   ],
   "type": "object"
 }

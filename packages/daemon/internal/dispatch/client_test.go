@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchblocks"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -1071,24 +1073,68 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	defer server.Close()
 	client := New(server.URL, BearerTransport(dispatchToken, nil))
 
-	got, err := client.DocumentVersion(context.Background(), "artifact-6", 3)
-	if err != nil || got != markdown {
-		t.Fatalf("document version = %q, %v; want version 3's markdown %q", got, err, markdown)
+	got, stamp, err := client.DocumentVersion(context.Background(), "artifact-6", 3)
+	if err != nil || got != markdown || stamp != nil {
+		t.Fatalf("document version = %q, %v, %v; want version 3's markdown %q and no stamp", got, stamp, err, markdown)
 	}
-	if _, err := client.DocumentVersion(context.Background(), "artifact-6", 4); !Missing(err) {
+	if _, _, err := client.DocumentVersion(context.Background(), "artifact-6", 4); !Missing(err) {
 		t.Fatalf("a version the document does not have = %v, want Dispatch's 404", err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
+	if got, _, err := client.DocumentVersion(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
 		t.Fatalf("an image's version = %q, %v; want ErrStoredFile, never a document", got, err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
+	if got, _, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
 		t.Fatalf("an answer with no markdown = %q, want an error", got)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
+	if got, _, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
 		t.Fatalf("a file saved as JSON = %q, %v; want ErrStoredFile, never a document", got, err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
+	if got, _, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
 		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)
+	}
+}
+
+// An older Dispatch omits renderer_version; null also means unstamped. Both read a version in
+// the base grammar, while a math stamp makes a display formula's source opaque to block reads.
+func TestDocumentVersionReadsTheStampAndTreatsAMissingFieldAsUnstamped(t *testing.T) {
+	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n\n" +
+		"$$\n:::requirement{#r9}\nFormula source.\n:::\n$$\n"
+	// pmdoc.MathRendererVersion is the fixed first stamp of the math grammar.
+	const mathStamp = 100
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		answer := map[string]any{"markdown": markdown, "number": 1}
+		switch r.URL.Path {
+		case "/api/v1/artifacts/older/versions/1":
+		case "/api/v1/artifacts/unstamped/versions/1":
+			answer["renderer_version"] = nil
+		case "/api/v1/artifacts/math/versions/1":
+			answer["renderer_version"] = mathStamp
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(t, w, answer)
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	for _, row := range []struct {
+		artifact string
+		stamp    *int
+		want     []string
+	}{
+		{"older", nil, []string{"r1", "r9"}},
+		{"unstamped", nil, []string{"r1", "r9"}},
+		{"math", new(mathStamp), []string{"r1"}},
+	} {
+		got, stamp, err := client.DocumentVersion(t.Context(), row.artifact, 1)
+		if err != nil || got != markdown || !reflect.DeepEqual(stamp, row.stamp) {
+			t.Errorf("%s: DocumentVersion = %q, %v, %v; want %q, %v, nil", row.artifact, got, stamp, err, markdown, row.stamp)
+			continue
+		}
+		if ids := dispatchblocks.RequirementIDs(got, stamp); !reflect.DeepEqual(ids, row.want) {
+			t.Errorf("%s: RequirementIDs = %q, want %q", row.artifact, ids, row.want)
+		}
 	}
 }
 

@@ -73,11 +73,19 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 // tree is the rendered tree itself or the read-back of that same rendering. The shared writer
 // rule ignores empty inline math, and every formula it writes survives the read-back.
 func rendererVersionOf(tree *pmdoc.Node) int {
-	renderer := pmdoc.RendererVersion
-	if renderer < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree) {
-		renderer = pmdoc.MathRendererVersion
+	return RendererVersionFor(pmdoc.RendererVersion < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree))
+}
+
+// RendererVersionFor is the renderer stamp this build gives its own rendering, written in the
+// math grammar where math says so: pmdoc.RendererVersion, or pmdoc.MathRendererVersion for a
+// math-grammar rendering of a build whose RendererVersion is below it. A build at or above
+// MathRendererVersion writes every rendering in the math grammar and stamps it with its own
+// RendererVersion.
+func RendererVersionFor(math bool) int {
+	if math && pmdoc.RendererVersion < pmdoc.MathRendererVersion {
+		return pmdoc.MathRendererVersion
 	}
-	return renderer
+	return pmdoc.RendererVersion
 }
 
 // RenderStampOf is the render stamp of a version row storing markdown, for a version a caller

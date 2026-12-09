@@ -22,8 +22,11 @@ var _ = declareRow(func(s *server) routeRow {
 			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
-			"the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number " +
-			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+			"the markdown of the same answer: the version as this build renders it. A document version's JSON names " +
+			"renderer_version, the stamp of the markdown it carries, by which a reader reads that markdown: the " +
+			"version's own renderer_version, null where no renderer stamped it, and with include=blocks the stamp this " +
+			"build gives its own rendering. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 " +
+			"ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},

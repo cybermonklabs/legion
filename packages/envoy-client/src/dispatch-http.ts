@@ -186,6 +186,12 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+/** A document version read from Dispatch. Older servers omit the renderer stamp; null and an
+ *  absent field both mean the markdown is unstamped. */
+export type ArtifactVersionRead = Omit<ArtifactVersionText, "renderer_version"> & {
+  readonly renderer_version?: number | null;
+};
+
 /**
  * What `readRoute` and `sendRoute` answer: `payload`, Dispatch's own JSON (a 2xx typed JSON whose
  * body parses and that carries no `Content-Disposition: attachment`), or, for every other 2xx,
@@ -3159,17 +3165,17 @@ export class DispatchClient {
    *  file's bytes, as it serves each version a document keeps from the file it was before a
    *  Markdown upload made it one, is refused unread (`#response`): `fileVersion` reads it. */
   async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
-  async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
+  async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionRead>;
   async docRead(
     id: string,
     version?: number,
     read?: AsOfRead
-  ): Promise<ArtifactText | ArtifactVersionText>;
+  ): Promise<ArtifactText | ArtifactVersionRead>;
   async docRead(
     id: string,
     version?: number,
     read: AsOfRead = {}
-  ): Promise<ArtifactText | ArtifactVersionText> {
+  ): Promise<ArtifactText | ArtifactVersionRead> {
     return version === undefined
       ? this.#liveText(id, undefined, read)
       : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
