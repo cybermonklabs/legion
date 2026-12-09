@@ -3,8 +3,10 @@ package pgmigrate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -627,6 +629,108 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 			}
 			if want := (relation{OID: got.OID, Index: true, Table: "things"}); got.OID == 0 || got != want {
 				t.Errorf("things_kind = %+v, want the INVALID index the timed-out build left", got)
+			}
+		})
+	}
+}
+
+// A Locking's WatchConn is where the lock watch and a holder's diagnosis take the connection they
+// read on, and the call's signIn is then not read: each row's signIn fails the watch if it is
+// called. A concurrent build waits behind a writer's open transaction under an IndexBuildTimeout of
+// 2 s on the wall clock, whose watch reads every 80 ms, and gives up at that bound.
+//   - Where WatchConn gives a connection, one of the row's own to the row's database, the watch
+//     reads the wait on it: the error names the virtualxid wait queued behind the writer, and the
+//     writer's diagnosis, read on a second connection WatchConn gives. Each connection WatchConn
+//     gave is released once, after it was closed.
+//   - Where WatchConn answers an error, the watch reads nothing: the error names no wait and holds
+//     WatchConn's error as the watch's, and the build still gives up at its own bound, so a
+//     WatchConn that fails fails no statement.
+//
+// The control is a watchExec that dials a connection of its own whatever WatchConn: WatchConn is
+// then never asked, and the row's signIn, which that dial calls, fails the watch.
+func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
+	t.Parallel()
+	errNoConnection := errors.New("no connection for the lock watch")
+	for _, row := range []struct {
+		name string
+		// gives says WatchConn gives a connection rather than answer errNoConnection.
+		gives bool
+	}{
+		{"a connection it gives", true},
+		{"a connection it cannot give", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			conn := connect(t, ctx, url)
+			if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('a'), ('b')"); err != nil {
+				t.Fatal(err)
+			}
+			writer := connect(t, ctx, url)
+			writing, err := writer.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A write holds a snapshot the concurrent build must wait for, as in
+			// TestExecNonTransactionalRebuildsAfterATimedOutBuild.
+			if _, err := writing.Exec(ctx, "insert into things values ('x')"); err != nil {
+				t.Fatal(err)
+			}
+			writerPID := writer.PgConn().PID()
+			// gave counts the connections WatchConn gave, released the releases of them, and
+			// releasedOpen names each release of a connection still open. The watch's goroutine
+			// and then the diagnosis, once the watch has stopped, call them.
+			var mu sync.Mutex
+			var gave, released int
+			var releasedOpen []uint32
+			locking := Locking{IndexBuildTimeout: 2 * time.Second, WatchConn: func(ctx context.Context) (*pgx.Conn, func(), error) {
+				if !row.gives {
+					return nil, nil, errNoConnection
+				}
+				given, err := pgx.Connect(ctx, url)
+				if err != nil {
+					return nil, nil, err
+				}
+				mu.Lock()
+				gave++
+				mu.Unlock()
+				return given, func() {
+					mu.Lock()
+					defer mu.Unlock()
+					released++
+					if !given.IsClosed() {
+						releasedOpen = append(releasedOpen, given.PgConn().PID())
+					}
+				}, nil
+			}}
+			signIn := func(context.Context, *pgx.ConnConfig) error {
+				return errors.New("signIn was read though the Locking's WatchConn is set")
+			}
+			err = locking.ExecNonTransactional(ctx, conn, indexMigration(), signIn)
+			var timedOut *LockTimeoutError
+			if !errors.As(err, &timedOut) {
+				t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError: the build gives up behind the writer at its own bound", err)
+			}
+			if !row.gives {
+				if timedOut.Wait != nil || !errors.Is(timedOut.WatchErr, errNoConnection) || timedOut.Diagnoses != nil {
+					t.Errorf("the error's wait is %+v, its watch error %v and its diagnoses %q; want no wait, %v and none", timedOut.Wait, timedOut.WatchErr, timedOut.Diagnoses, errNoConnection)
+				}
+				if !strings.Contains(err.Error(), errNoConnection.Error()) {
+					t.Errorf("error %q does not say why the watch read nothing (%v)", err, errNoConnection)
+				}
+				return
+			}
+			if wait := timedOut.Wait; wait == nil || wait.LockType != "virtualxid" || !slices.ContainsFunc(wait.Holders, func(s Session) bool { return s.PID == writerPID }) {
+				t.Errorf("the error's wait is %+v (watch error %v), want a virtualxid wait queued behind the writer, pid %d, read on WatchConn's connection", wait, timedOut.WatchErr, writerPID)
+			}
+			if want := fmt.Sprintf("diagnosis of pid %d", writerPID); len(timedOut.Diagnoses) != 1 || !strings.HasPrefix(timedOut.Diagnoses[0], want) {
+				t.Errorf("the error's diagnoses are %q, want one starting %q, read on WatchConn's connection", timedOut.Diagnoses, want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if gave < 2 || released != gave || len(releasedOpen) != 0 {
+				t.Errorf("WatchConn gave %d connections, %d were released and %v released while open; want at least two, the watch's and the diagnosis's, each released once it was closed", gave, released, releasedOpen)
 			}
 		})
 	}

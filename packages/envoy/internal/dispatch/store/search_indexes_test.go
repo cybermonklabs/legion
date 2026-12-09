@@ -8,15 +8,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withoutSearchIndexes is a store at the head whose search indexes are dropped, as a database
 // that ran every migration and no boot's build holds it.
 func withoutSearchIndexes(t *testing.T) *Store {
 	t.Helper()
-	store := openTestStore(t)
+	return dropSearchIndexes(t, openTestStore(t))
+}
+
+// dropSearchIndexes drops every search index of store's database and returns store.
+func dropSearchIndexes(t *testing.T, store *Store) *Store {
+	t.Helper()
 	for _, index := range searchIndexes {
 		if _, err := store.Pool.Exec(context.Background(), "drop index if exists "+index.Name); err != nil {
 			t.Fatalf("drop %s: %v", index.Name, err)
@@ -200,4 +208,138 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 		t.Fatalf("the build once the key is free built %q, %v; want every search index", built, err)
 	}
 	requireSearchIndexesReady(t, store, true, "after the build once the key was free")
+}
+
+// testOwnConnections is the application_name of the connections
+// TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool opens of its own, so its count of the
+// store's connections leaves them out.
+const testOwnConnections = "search-index-budget-test"
+
+// A search index build that waits past its lock watch's first reading, beside a shared pool every
+// other connection of which is held, holds no connection to Postgres outside that pool: the watch
+// waits for a connection of the pool (searchIndexWatchConn) rather than dial one of its own, so a
+// build adds none to ConnectionsPerProcess. The store's pool has three connections and is the one
+// pool the store opens, so three is its budget. The test holds two of them, and a writer's
+// transaction of the test's own holds ROW EXCLUSIVE on search_items, so the first build takes the
+// third and waits for that writer for as long as it lives, as a concurrent build waits for every
+// older writer of its table. The store's clock is a fake, so the watch reads only when the test
+// moves it, and pg_stat_activity, read on a connection of the test's own, lists every backend of
+// the test's database but the test's own:
+//   - at the watch's first reading, 12 s into the wait at pgmigrate.IndexBuildLockTimeout, the
+//     watch waits for a connection of the pool, its wait bounded at pgmigrate.LockTimeout on the
+//     fake, and three backends are listed, not four;
+//   - past that bound the reading has failed and the next one is armed, and three are listed;
+//   - once the test gives one of its two back, the next reading takes it: the pool lends all three
+//     and three are listed.
+//
+// Once the writer ends, the build builds every index and answers no error: the reading the pool
+// kept waiting failed no build. The control is the watch's own connection (the build's Locking
+// with no WatchConn), which the watch dials at its first reading outside the pool and holds: four
+// backends are listed, and the pool lends two at the last reading.
+func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
+	t.Parallel()
+	const budget = 3
+	store := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(budget)))
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	store.locking.Clock = fake
+	ctx := context.Background()
+	own := store.Pool.Config().ConnConfig
+	own.RuntimeParams["application_name"] = testOwnConnections
+	connectOwn := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, own)
+		if err != nil {
+			t.Fatalf("connect a connection of the test's own: %v", err)
+		}
+		t.Cleanup(func() { conn.Close(context.Background()) })
+		return conn
+	}
+	reader := connectOwn()
+	requireWithinBudget := func(when string) {
+		t.Helper()
+		var listed int
+		if err := reader.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and backend_type = 'client backend' and application_name <> $1`,
+			testOwnConnections).Scan(&listed); err != nil {
+			t.Fatalf("count the store's connections %s: %v", when, err)
+		}
+		t.Logf("%s, pg_stat_activity lists %d connections of the store", when, listed)
+		if listed > budget {
+			t.Errorf("%s, pg_stat_activity lists %d connections of the store, past its pool's %d: the build holds one outside the pool", when, listed, budget)
+		}
+	}
+	writer := connectOwn()
+	writing, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writing.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
+		t.Fatalf("hold ROW EXCLUSIVE on search_items: %v", err)
+	}
+	held := make([]*pgxpool.Conn, budget-1)
+	for i := range held {
+		if held[i], err = store.Pool.Acquire(ctx); err != nil {
+			t.Fatalf("hold connection %d of the pool: %v", i+1, err)
+		}
+	}
+	// A connection's Release does nothing the second time, so this gives back whichever the test
+	// still holds.
+	t.Cleanup(func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	})
+	type answer struct {
+		built []string
+		err   error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		built, err := store.BuildSearchIndexes(ctx)
+		done <- answer{built, err}
+	}()
+	testwait.Until(t, "the first build to wait for the writer", func() (bool, bool) {
+		select {
+		case got := <-done:
+			t.Fatalf("the build answered %q, %v before it waited for the writer", got.built, got.err)
+		default:
+		}
+		var waiting bool
+		if err := reader.QueryRow(ctx, `select exists(select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query ilike 'create index concurrently%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	// The watch's ticker is the one timer armed on the fake, and the ticker's grid starts at the
+	// fake's start, so its interval is how far in its first reading is.
+	first := fake.AwaitArmed(t, "the build's lock watch to arm its first reading", 1)[0]
+	interval := first.Sub(start)
+	t.Logf("the watch first reads %v into the wait", interval)
+	fake.Set(first)
+	armed := fake.AwaitArmed(t, "the watch's first reading to wait for a connection of the pool, or to return", 1)
+	requireWithinBudget("at the watch's first reading")
+	if bound := first.Add(pgmigrate.LockTimeout); !slices.ContainsFunc(armed, bound.Equal) {
+		t.Errorf("at the watch's first reading the fake holds %v, want the watch's wait for a connection of the pool, due %v", armed, bound)
+	}
+	fake.Set(first.Add(pgmigrate.LockTimeout))
+	second := first.Add(interval)
+	fake.AwaitArmedAt(t, "the watch's next reading, once the reading the pool kept waiting has failed", second)
+	requireWithinBudget("once the watch's first reading has failed")
+	held[0].Release()
+	fake.Set(second)
+	fake.AwaitArmedAt(t, "the watch's reading after the test gave a connection back to return", second.Add(interval))
+	requireWithinBudget("at the watch's reading after the test gave a connection back")
+	if lent := store.Pool.Stat().AcquiredConns(); lent != budget {
+		t.Errorf("at the watch's reading after the test gave a connection back, the pool lends %d; want all %d, the watch's among them", lent, budget)
+	}
+	if err := writing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the build to answer once the writer has ended", done)
+	if want := searchIndexNames(); got.err != nil || !slices.Equal(got.built, want) {
+		t.Fatalf("the build answered %q, %v; want every search index built: %q", got.built, got.err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }

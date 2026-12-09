@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -158,8 +159,11 @@ const searchIndexUnlock = "select pg_advisory_unlock($1)"
 
 // BuildSearchIndexes builds each of searchIndexes that is not yet valid, in order, and answers the
 // names of those it built. It runs on one connection of the shared pool, which it closes when it
-// returns rather than give back, so a build adds no connection to ConnectionsPerProcess and no
-// session state of the build reaches the pool's next caller. On it, it first tries
+// returns rather than give back, so no session state of the build reaches the pool's next caller.
+// Its builds' lock watch, and a holder's diagnosis after a timed-out wait, read on a second
+// connection of that pool (searchIndexWatchConn), so a build holds at most two of the shared pool's
+// connections and none outside it, and adds no connection to ConnectionsPerProcess however long it
+// waits (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool). On its connection, it first tries
 // SearchIndexLockKey, session-level, and returns ErrSearchIndexBuildHeld, building nothing, where
 // another session holds it; it polls nothing and waits for nothing, so the caller decides when to
 // try again (cmd/dispatch's boot, api.RunSearchIndexBuild). The session takes the runner's pinned
@@ -205,7 +209,8 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, fmt.Errorf("pin the search index build's session: %w", err)
 	}
-	signIn := s.Pool.Config().BeforeConnect
+	locking := s.locking
+	locking.WatchConn = s.searchIndexWatchConn
 	for _, index := range searchIndexes {
 		state, err := searchIndexState(ctx, conn, index.Name)
 		if err != nil {
@@ -217,13 +222,38 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-		if err := s.locking.ExecNonTransactional(ctx, conn, build, signIn); err != nil {
+		if err := locking.ExecNonTransactional(ctx, conn, build, nil); err != nil {
 			return built, fmt.Errorf("build the search index %s: %w", index.Name, err)
 		}
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
 	}
 	return built, nil
+}
+
+// searchIndexWatchConn is where BuildSearchIndexes' lock watch, and a holder's diagnosis after a
+// timed-out wait, take the connection they read on (pgmigrate.Locking.WatchConn): a second
+// connection of the shared pool, beside the one the builds run on. The connection the watch dials
+// otherwise is outside every pool ConnectionsPerProcess counts, opened at the watch's first
+// reading, 12 s into a wait (a 25th of pgmigrate.IndexBuildLockTimeout), and held to the end of
+// the build, so a build that waited that long while every counted connection was held would have
+// the process hold one past ConnectionsPerProcess.
+// It waits for one at most the store's Timeout (locking), pgmigrate.LockTimeout in every
+// deployment, on the store's clock. A pool that gives none by then is a reading the watch records
+// as failed (pgmigrate.LockTimeoutError's WatchErr) and tries again at its next, and the build goes
+// on, since it never waits for its watch: so the second connection cannot close the cycle
+// ErrNestedAcquire refuses. The build waits only for the diagnosis, which that same bound ends, and
+// no caller of the pool waits for the build, whose SHARE UPDATE EXCLUSIVE no read or write of
+// search_items waits on. The release gives the connection back once the watch or the diagnosis has
+// closed it, so the pool drops it, as it drops the builds' own.
+func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
+	waiting, cancel := s.clk().WithTimeout(ctx, cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+	defer cancel()
+	pooled, err := s.Pool.Acquire(waiting)
+	if err != nil {
+		return nil, nil, fmt.Errorf("take a connection of the shared pool for the search index build's lock watch: %w", err)
+	}
+	return pooled.Conn(), pooled.Release, nil
 }
 
 // freeSearchIndexKey frees SearchIndexLockKey on conn under a duty.LeaseCall of its own, never on

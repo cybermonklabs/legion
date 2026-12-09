@@ -2665,7 +2665,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
-| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
+| Shared (`sharedPoolSize`) | 64 | Requests, settlements, the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), and the search index build's two: the connection its builds run on and the one its lock watch reads on (`store.BuildSearchIndexes`). |
 | Leases (`store.LeasePoolSize`) | 33 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
@@ -3501,6 +3501,9 @@ The background task logs `dispatch: another session holds the search index build
 Once the backend has ended, the next try drops the `INVALID` index it left and builds it again.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
+
+The migration runner's lock watch, which reads what a build waits for from 12 s into a wait, and a holder's diagnosis after a wait that timed out, read on a second connection of the shared pool, closed and dropped from the pool when the watch stops, so a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
+A watch that gets none within 5 seconds counts that reading as failed and tries again at its next, and the build goes on.
 
 While any of the ten is missing or not valid, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, saying the search indexes are still being built and to try again in a few minutes (`searchIndexesReady`, `api/search_bm25.go`), with `keywords_only` too, since its keyword lists read the `bm25` indexes; a search at a past time reads none of them and is not refused.
 Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops one at run time.

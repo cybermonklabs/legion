@@ -873,12 +873,12 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	config.TLSConfig, config.Fallbacks = nil, nil
 	tracer := &stallAtTheCleanup{forwarder: forwarder}
 	config.Tracer = tracer
-	dial := func(ctx context.Context) (*pgx.Conn, error) {
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 		conn, err := pgx.ConnectConfig(ctx, config)
 		if err == nil {
 			tracer.arm()
 		}
-		return conn, err
+		return conn, nil, err
 	}
 
 	// The bound the cleanup must keep: diagnosisCleanupTimeout's one second and two more, written
