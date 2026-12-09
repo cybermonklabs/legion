@@ -66,8 +66,7 @@ type Document struct {
 	// Markdown is the whole document, at the version the record reads.
 	Markdown string
 	// SchemaVersion is the schema version that version declares, 0 for none, read for the
-	// document the text stands in (Holds): a parse of its Markdown that can refuse admits the
-	// version by it first (Document.admit). Nothing parses the issue's primary document, whose
+	// document the text stands in (Holds). Nothing parses the issue's primary document, whose
 	// SchemaVersion is left 0.
 	SchemaVersion int
 	// Holds is whether the text stands in the document: the document itself, a decision block
@@ -503,8 +502,7 @@ var versionAt = `coalesce((select ` + versions.TextOf("v") + ` ` + versionAtRows
 // blockQuestion gives text, a decision block's, the block's question as document's Markdown
 // holds it (docs.AskBlockQuestionMarkdown): with the pictures, the links and the marks the ask's
 // row leaves out, so every rule of what a rewrite keeps weighs them (Preserve) and the rewrite
-// writes them back (the server's rewriteDecisionBlock). It admits the version read by the schema
-// version it declares before that parse (Document.admit). It leaves every other kind's text as it
+// writes them back (the server's rewriteDecisionBlock). It leaves every other kind's text as it
 // is, and keeps the ask row's wording when the version read declares a schema version this build
 // does not read, does not hold the block, or cannot be read as a document.
 func blockQuestion(text *Text, document Document) {
