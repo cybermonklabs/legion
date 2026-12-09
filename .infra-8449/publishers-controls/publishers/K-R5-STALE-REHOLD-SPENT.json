@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-REHOLD-SPENT",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Hand a spent catch-up's claims over and end its notice from the run's own receipt timeout outside the row's lease (spentKept and endReportedNotice in transactions of their own).",
+  "file": "packages/daemon/internal/daemon/notice_exceptions.go",
+  "symbol": "outbox.reholdNotice",
+  "assertion_hint": "the run under a replaced lease changed the kept settlement (stale_lease_receipt_timeout_rehold_changes_nothing/spent)",
+  "env": {}
+}

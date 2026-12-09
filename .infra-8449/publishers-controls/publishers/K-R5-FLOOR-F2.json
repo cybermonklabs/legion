@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F2",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestOutboxSendFloorsSurviveLogicalSendTransitions",
+  "form": "Go",
+  "defect": "Remove the lease revalidation guard in RetryOutbox before persisting a Notice floor.",
+  "file": "packages/daemon/internal/record/outbox_send.go",
+  "symbol": "Postgres.RetryOutbox",
+  "assertion_hint": "stale lease changed row",
+  "env": {}
+}

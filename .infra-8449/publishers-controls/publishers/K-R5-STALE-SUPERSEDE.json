@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-SUPERSEDE",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Hand a superseded catch-up's kept decisions over in the executor outside the row's lease (supersededKeptIn in a transaction of its own, writeSettlement).",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "outbox.deliverNotice",
+  "assertion_hint": "the run under a replaced lease changed the kept settlement (superseded_catch_up_hand_over)",
+  "env": {}
+}

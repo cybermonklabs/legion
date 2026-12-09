@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-DROP-TS",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a broker-backed stall notice recovers from an inactive token while fixed credentials stay final",
+  "form": "Bun",
+  "defect": "Omit exact-presentation invalidation in the actual TypeScript HTTP transport.",
+  "file": "packages/envoy-client/src/transport.ts",
+  "symbol": "request",
+  "assertion_hint": "ownerTold",
+  "env": {}
+}

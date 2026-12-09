@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F11",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestOutboxSendFloorsSurviveLogicalSendTransitions",
+  "form": "Go",
+  "defect": "Write the logical terminal marker on every ordinary finishLease, wrongly suppressing a successful send's legitimate rehold.",
+  "file": "packages/daemon/internal/record/store.go",
+  "symbol": "finishLease",
+  "assertion_hint": "successful finish suppressed a legitimate rehold",
+  "env": {}
+}

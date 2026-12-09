@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F10",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting",
+  "form": "Go",
+  "defect": "Remove the leased-kept-group exclusion in DropCatchUps so dropping catch-ups drops a floor-held copy of a leased kept telling.",
+  "file": "packages/daemon/internal/record/store.go",
+  "symbol": "Postgres.DropCatchUps",
+  "assertion_hint": "DropCatchUps dropped",
+  "env": {}
+}

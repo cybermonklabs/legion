@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-PB2-OVERLAP",
+  "module": "packages/pi-shared",
+  "package": "src/phase-reminder.test.ts",
+  "test": "a notice the listener failed is published again by the run's next reminder, under the same key",
+  "form": "Bun",
+  "defect": "Restore unconditional assignment of reportNotBefore on retryable replies so a shorter or no-wait competing reply erases a live floor.",
+  "file": "packages/pi-shared/src/phase-reminder.ts",
+  "symbol": "tellArchitect",
+  "assertion_hint": "longer-then-shorter",
+  "env": {}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-WAIT-TELLER",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a notice with any HTTP 429 is sent again after its named wait and then stored",
+  "form": "Bun",
+  "defect": "Ignore the HTTP Retry-After header wait (including incomplete-body 429) while retaining body-only sender waits.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "attemptNotice",
+  "assertion_hint": "expect(rig.waits",
+  "env": {}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F3",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Skip the floor check in beforeRoleSend and plain-expedite to now, allowing ready release to publish before F.",
+  "file": "packages/daemon/internal/daemon/outbox_send.go",
+  "symbol": "outbox.beforeRoleSend",
+  "assertion_hint": "publishes before permitted time",
+  "env": {}
+}

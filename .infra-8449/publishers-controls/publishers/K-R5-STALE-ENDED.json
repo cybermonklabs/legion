@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-ENDED",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Write the parked decision and the disk notice's controller copy of a notice whose architect will not hold its role again outside the row's lease.",
+  "file": "packages/daemon/internal/daemon/notice_exceptions.go",
+  "symbol": "outbox.noticeAnswered",
+  "assertion_hint": "the run under a replaced lease changed the kept settlement (architect_ended_controller_copy)",
+  "env": {}
+}

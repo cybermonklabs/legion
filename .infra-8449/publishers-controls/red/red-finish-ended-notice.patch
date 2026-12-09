@@ -1,0 +1,48 @@
+diff --git a/packages/daemon/internal/daemon/outbox_send.go b/packages/daemon/internal/daemon/outbox_send.go
+--- a/packages/daemon/internal/daemon/outbox_send.go
++++ b/packages/daemon/internal/daemon/outbox_send.go
+@@ -168,31 +168,22 @@
+ 	kept := notice.CatchUp != nil && notice.CatchUp.Kept != nil
+ 	lock := settleLocks{kept: kept, handOver: kept && handOverKept}
+ 	_, key := notice.Published(row.ID)
+-	var leased bool
+-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+-		var err error
+-		leased, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+-		return err
+-	}); err != nil || !leased {
+-		return err
+-	}
+-	if lock.kept {
+-		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+-			return r.settleToldIn(ctx, tx, row, notice)
+-		}); err != nil {
+-			return err
+-		}
+-	}
+-	if lock.handOver {
+-		if err := r.writeSettlement(ctx, row.Issue, row.ID, func(ctx context.Context, tx pgx.Tx) error {
+-			return r.supersededKeptIn(ctx, tx, row.ID, key)
+-		}); err != nil {
+-			return err
+-		}
+-	}
+ 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++		if err := r.lockSettlement(ctx, tx, row, lock); err != nil {
++			return err
++		}
+ 		if err := r.records.EndNotice(ctx, tx, row, r.clockNow()); err != nil {
+ 			return err
++		}
++		if lock.kept {
++			if err := r.settleToldIn(ctx, tx, row, notice); err != nil {
++				return fmt.Errorf("tell the decisions the catch-up of %s named: %w", row.Issue, err)
++			}
++		}
++		if lock.handOver {
++			if err := r.supersededKeptIn(ctx, tx, row.ID, key); err != nil {
++				return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row.ID, row.Issue, err)
++			}
+ 		}
+ 		if step := ownerStepOfRow(row); step != nil {
+ 			return r.finishOwnerStep(ctx, tx, row, *step)

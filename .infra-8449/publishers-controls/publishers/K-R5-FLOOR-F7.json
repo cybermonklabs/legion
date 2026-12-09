@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F7",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestOutboxSendFloorsSurviveLogicalSendTransitions",
+  "form": "Go",
+  "defect": "Omit logical-key advisory locking in LockNoticeSend so open rehold copies escape a concurrent floor write.",
+  "file": "packages/daemon/internal/record/outbox_send.go",
+  "symbol": "LockNoticeSend",
+  "assertion_hint": "rehold-copy-first",
+  "env": {}
+}

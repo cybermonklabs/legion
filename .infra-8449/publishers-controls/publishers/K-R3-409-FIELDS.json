@@ -1,0 +1,12 @@
+{
+  "id": "K-R3-409-FIELDS",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Omit the structured 409 status and stream_refused code from the stream-refusal ERROR line. Remove its otherwise unused wire-constant import too.",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "outbox.refusedForGood",
+  "assertion_hint": "does not name the status 409",
+  "env": {}
+}

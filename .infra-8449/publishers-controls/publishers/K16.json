@@ -1,0 +1,12 @@
+{
+  "id": "K16",
+  "module": "packages/pi-shared",
+  "package": "src/phase-reminder.test.ts",
+  "test": "a notice the listener refuses with a final 4xx is not published again",
+  "form": "Bun",
+  "defect": "Treat no final 4xx as final in the phase reminder.",
+  "file": "packages/pi-shared/src/phase-reminder.ts",
+  "symbol": "finalRefusal",
+  "assertion_hint": "expect(published).toHaveLength(1)",
+  "env": {}
+}

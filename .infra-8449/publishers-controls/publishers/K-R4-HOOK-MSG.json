@@ -1,0 +1,12 @@
+{
+  "id": "K-R4-HOOK-MSG",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestAHookPromptTheStreamRefusesEndsTheRow",
+  "form": "Go",
+  "defect": "Return nil, nil on refusedForGood for hook prompts instead of *keptRoleMessageUndelivered so no issue message is queued.",
+  "file": "packages/daemon/internal/daemon/kept_role_message.go",
+  "symbol": "publishKeptToRole",
+  "assertion_hint": "issue messages = 0",
+  "env": {}
+}

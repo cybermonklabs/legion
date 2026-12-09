@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -451,7 +451,7 @@
+ 		}
+ 		return nil
+ 	}
+-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++	if err := r.leasedSettle(ctx, row, settleLocks{kept: true}, func(ctx context.Context, tx pgx.Tx) error {
+ 		return r.settleToldIn(ctx, tx, row, payload)
+ 	}); err != nil {
+ 		return fmt.Errorf("tell the decisions the catch-up of %s named: %w", row.Issue, err)

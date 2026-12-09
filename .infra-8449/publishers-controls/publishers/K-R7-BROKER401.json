@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-BROKER401",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Restore finality only for an actually invalidated broker-token 401.",
+  "file": "packages/daemon/internal/notify/notify.go",
+  "symbol": "FinalRefusal",
+  "assertion_hint": "broker_mode_401_broker_token_not_active",
+  "env": {}
+}

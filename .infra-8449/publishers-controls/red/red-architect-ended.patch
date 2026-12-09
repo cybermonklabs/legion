@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -271,10 +271,7 @@
+ 			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+ 				errNoticeWaits, architect, row.Issue, published)}
+ 		}
+-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+-			return err
+-		}
+-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
++		if err := r.endUndeliveredNotice(ctx, row, tree.root.Key, payload, notice, key, architect, ended); err != nil {
+ 			return err
+ 		}
+ 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",

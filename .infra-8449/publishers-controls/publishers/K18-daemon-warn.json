@@ -1,0 +1,12 @@
+{
+  "id": "K18-daemon-warn",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestAMergeForwardMessageTheStreamRefusesEndsTheRow",
+  "form": "Go",
+  "defect": "Log the final deliverHeld stream refusal at WARN instead of ERROR, without changing its terminal send.",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "outbox.refusedForGood",
+  "assertion_hint": "ERROR lines = [] in",
+  "env": {}
+}

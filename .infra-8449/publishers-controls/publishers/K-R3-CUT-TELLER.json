@@ -1,0 +1,12 @@
+{
+  "id": "K-R3-CUT-TELLER",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "an unread refusal body does not finish a stall notice",
+  "form": "Bun",
+  "defect": "Classify a marked unread-body 4xx as a final stall-notice refusal instead of scheduling its existing retry.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "refusedForGood",
+  "assertion_hint": "expect({ status, waits: rig.waits.map((wait) => wait.ms) }).toEqual",
+  "env": {}
+}

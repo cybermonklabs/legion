@@ -1,0 +1,12 @@
+{
+  "id": "K-PB3",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a credential wait cannot start an expired or obsolete notice request",
+  "form": "Bun",
+  "defect": "Bypass the product closure that stops an expired or stale notice after credentials resolve.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "beforeSend",
+  "assertion_hint": "expect(requests)",
+  "env": {}
+}

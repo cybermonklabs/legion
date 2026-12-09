@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F6",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Schedule kept-role retries only at the server floor instead of the earlier applicable hour bound.",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "outbox.retry",
+  "assertion_hint": "local evaluation/floor",
+  "env": {}
+}

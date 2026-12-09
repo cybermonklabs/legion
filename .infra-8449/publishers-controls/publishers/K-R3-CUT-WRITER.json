@@ -1,0 +1,12 @@
+{
+  "id": "K-R3-CUT-WRITER",
+  "module": "packages/envoy-client",
+  "package": "src/__tests__/transport.test.ts",
+  "test": "a publish refusal with an unread body stays distinguishable without changing its status",
+  "form": "Bun",
+  "defect": "Omit the local body-read-failure marker when a 4xx response body stream fails.",
+  "file": "packages/envoy-client/src/transport.ts",
+  "symbol": "attemptOnce",
+  "assertion_hint": "expect(error).toMatchObject({ details: { status }, bodyReadFailed: unread })",
+  "env": {}
+}

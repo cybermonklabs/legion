@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-WAIT-GO",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Drop the listener Retry-After floor from durable outbox scheduling.",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "retry",
+  "assertion_hint": "publishes before permitted time",
+  "env": {}
+}

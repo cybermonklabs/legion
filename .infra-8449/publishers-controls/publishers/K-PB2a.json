@@ -1,0 +1,12 @@
+{
+  "id": "K-PB2a",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a stall notice rate limited 4 times is sent again under its key and stored on the fifth send",
+  "form": "Bun",
+  "defect": "Restore the obsolete four-refusal return without changing other failure decisions.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "resendNotice",
+  "assertion_hint": "expect(rig.published).toHaveLength(5)",
+  "env": {}
+}

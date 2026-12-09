@@ -1,0 +1,12 @@
+{
+  "id": "K11",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a publish no rule decides is sent again under its one key until the listener stores it",
+  "form": "Bun",
+  "defect": "Treat a stall teller 5xx as final instead of scheduling the resend.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "refusedForGood",
+  "assertion_hint": "expect(rig.waits.map((wait) => wait.ms)).toEqual",
+  "env": {}
+}
