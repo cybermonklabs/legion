@@ -3248,9 +3248,10 @@ export const dispatchToolSpecs = [
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
-      "comments and documents have vector indexes of their own it finds them by their words only, " +
-      "and ranks those of its first keyword candidates whose windows fit in its window budget with " +
-      "the meaning of their own windows. " +
+      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "It takes the matched comments and documents in keyword order and, while their windows fit " +
+      "in its window budget (250 document and 50 comment windows), ranks each with the meaning of " +
+      "its own windows; the first that does not fit, and every one after it, ranks on its words alone. " +
       "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
