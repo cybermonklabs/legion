@@ -461,6 +461,7 @@ exports_files(
     ],
 )
 
+# The Dispatch processes test runs the script's registration check.
 # keep
 exports_files(
     ["excerpt-writes.sh"],

@@ -43,6 +43,8 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.
 	dir := t.TempDir()
+	// Use the checkout's module: go:embed refuses runfiles symlinks.
+	// The host build and the visit-site parser must read that same source tree.
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
 	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
