@@ -206,6 +206,43 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	}
 }
 
+// A write narrowed to one ask type takes the threads of that type's asks and no other ask's: Mark
+// all read under Question marks the question's thread and leaves the approval's and the decision's,
+// Mark all read under Approval then marks the approval's, and a dismissal under Approval takes the
+// approval's thread alone out of the Inbox.
+func TestAWriteNarrowedByAnAskTypeTakesThatTypesThreadsAlone(t *testing.T) {
+	t.Parallel()
+	seed := seedThreadTypes(t)
+	sorted := func(threads ...string) []string {
+		slices.Sort(threads)
+		return threads
+	}
+	question := map[string]any{"type": []string{"question"}}
+	approval := map[string]any{"type": []string{"approval"}}
+
+	if marked := markedByType(t, seed.handler, "alice", time.Now(), question); marked != 1 {
+		t.Fatalf("Mark all read under Question marked %d threads, want the question's", marked)
+	}
+	if got, want := unreadThreads(t, seed.handler, "alice"),
+		sorted(seed.approval, seed.decision, seed.comment, seed.message, seed.agent); !slices.Equal(got, want) {
+		t.Fatalf("after Mark all read under Question, unread = %v, want every thread but the question's %v", got, want)
+	}
+	if marked := markedByType(t, seed.handler, "alice", time.Now(), approval); marked != 1 {
+		t.Fatalf("Mark all read under Approval marked %d threads, want the approval's", marked)
+	}
+	if got, want := unreadThreads(t, seed.handler, "alice"),
+		sorted(seed.decision, seed.comment, seed.message, seed.agent); !slices.Equal(got, want) {
+		t.Fatalf("after Mark all read under Approval, unread = %v, want %v", got, want)
+	}
+
+	if dismissed := dismissedByType(t, seed.handler, "alice", time.Now(), approval); dismissed != 1 {
+		t.Fatalf("a dismissal under Approval took %d threads, want the approval's", dismissed)
+	}
+	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.approval}; !slices.Equal(got, want) {
+		t.Fatalf("after the dismissal under Approval, the Dismissed view holds %v, want the approval's thread %v", got, want)
+	}
+}
+
 // Each route by type refuses, by status and code, a body that names no type - none at all, an empty
 // list - and a type the Inbox draws no thread row as: reply, which is a kind, and the empty one. Each
 // needs its read mark, and a session, for whom the Inbox is nobody's, is refused.

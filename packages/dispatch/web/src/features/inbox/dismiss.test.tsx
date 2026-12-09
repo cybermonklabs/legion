@@ -836,6 +836,41 @@ test("Select all in the paged Dismissed view under Comment sends the narrowing b
   expect(byKind).not.toHaveBeenCalled();
 });
 
+// A server that serves no route by type answers 404, and the press is refused: the rows it took
+// are back where they stood and the page says what did not happen. It is never sent to the route
+// by kind, which would put back every thread of the kind.
+test("an old server's 404 refuses the Move to Inbox by type and puts the rows back", async () => {
+  const user = userEvent.setup();
+  const byKind = answerInboxDismisses();
+  const byType = answerInboxDismissesByType();
+  byType.mockRejectedValue(
+    new ApiError(404, {
+      code: "NOT_FOUND",
+      error: "no route for POST /api/v1/me/inbox/dismiss-by-type",
+    })
+  );
+  const client = seeded([]);
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+  });
+  renderInbox(client, "/?show=dismissed&type=comment");
+
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+  await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await screen.findByText("Every row selected");
+  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
+      "Could not move 2 threads back to the Inbox"
+    )
+  );
+  expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+  expect(byKind).not.toHaveBeenCalled();
+});
+
 /** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
  *  short rows beside a reading column, below it cards. */
 const testWindow = window as unknown as {
