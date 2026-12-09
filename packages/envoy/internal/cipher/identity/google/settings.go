@@ -450,6 +450,17 @@ func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
 	return built, nil
 }
 
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
 // WithShared is this configuration carrying what the broker's own settings know: the Workspace
 // domain a person signs in from, and whether any setting names a Google account as a caller,
 // which Check reads.
