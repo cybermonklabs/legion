@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "natives.go",
         "omp.go",
+        "ompdir.go",
         "testbin.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbin",
@@ -12,6 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/testtmp",
     ],
 )
 
@@ -19,8 +21,13 @@ go_test(
     name = "testbin_test",
     srcs = [
         "natives_test.go",
+        "ompdir_test.go",
         "testbin_test.go",
     ],
     embed = [":testbin"],
-    deps = ["//packages/envoy/testexec"],
+    deps = [
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testtmp",
+        "//packages/envoy/testexec",
+    ],
 )

@@ -9,6 +9,9 @@ go_library(
 
 go_test(
     name = "testtmp_test",
-    srcs = ["placement_test.go"],
+    srcs = [
+        "placement_test.go",
+        "without_test.go",
+    ],
     embed = [":testtmp"],
 )
