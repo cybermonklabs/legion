@@ -172,7 +172,8 @@ require (
 // versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
 // release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
 // personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
-// their features.
+// their features. This cut adds a document-local report of state-split readiness attempts for
+// first-sync work checks, with no callback installed in production.
 //
 // This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
 // for GO-2026-6278), so the replacement below holds it even though require selects a later version.
@@ -193,7 +194,7 @@ require (
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.19
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

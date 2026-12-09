@@ -1,0 +1,5 @@
+kind: Changed
+body: Use ygo v1.55.1-legion.19 for document synchronization, matching the Dispatch server in workspace and standalone builds.
+time: 2026-12-09T22:28:08.432326051Z
+custom:
+    Issue: document-sync-release
