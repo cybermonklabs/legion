@@ -233,7 +233,11 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 			return err
 		}
 	}
-	execErr := l.execWatched(ctx, conn, migration, signIn)
+	// A build's own statement alone outlives ctx's cancellation where BuildOutlivesCancel says so;
+	// the leftover's drop above and a drop migration's drop keep it (l.outliveCancel is false there).
+	statementLocking := l
+	statementLocking.outliveCancel = l.BuildOutlivesCancel && !statement.Drop
+	execErr := statementLocking.execWatched(ctx, conn, migration, signIn)
 	// execWatched knows the migration and not its statement, so a drop's timed-out wait is marked
 	// here, and LockTimeoutError names its bound as the concurrent drop's.
 	var timedOut *LockTimeoutError

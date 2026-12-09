@@ -60,9 +60,12 @@ body: |-
   before it serves where `search_items` is at most 64 MiB (`pg_total_relation_size`), which holds
   every test, development and browser-harness database, and otherwise in a background task once
   it serves, which tries again each minute while another session holds the lock and stops once all
-  eleven are valid. A pod killed in mid-build leaves its backend building and holding the lock, so
-  the next process waits for that backend to end, then drops the INVALID index it left and builds it
-  again. The build's lock watch, which reads what a build waits for from 12 s into its statement, and a
+  eleven are valid. A pod that stops or is killed in mid-build leaves its backend building: at a
+  shutdown the build's `CREATE INDEX CONCURRENTLY` reads on with no `CancelRequest` sent, its
+  connection leaves the pool, and the build's session keeps `client_connection_check_interval` at 0,
+  so the backend finishes the index and holds the lock until it has, and the next process finds the
+  lock held and then the index built: a deploy in mid-build costs the build nothing. The
+  build's lock watch, which reads what a build waits for from 12 s into its statement, and a
   holder's diagnosis after a wait that timed out, read on a second connection of the shared pool
   (`pgmigrate.Locking.WatchConn`), so a build that waits long opens no connection beyond
   `store.ConnectionsPerProcess`; a watch that gets none within 5 s counts that reading as failed

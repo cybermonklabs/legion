@@ -3483,7 +3483,8 @@ The eleven indexes a search of the present reads on `search_items` (Search, belo
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
-`pg_cancel_backend` and `pg_terminate_backend` do not stop it, and a pod killed in mid-build leaves its backend building and holding its locks until the scan is over, when the backend aborts and leaves the index `INVALID`.
+`pg_cancel_backend` and `pg_terminate_backend` stop it only once the scan is over, when the backend aborts and leaves the index `INVALID`.
+A pod that stops or is killed in mid-build sends neither, and its backend finishes the build (below).
 
 After the migrations, a boot that finds every index valid builds nothing.
 Otherwise it reads `pg_total_relation_size('search_items')`.
@@ -3495,12 +3496,14 @@ A read or a build that fails before serving leaves them to that task too, logged
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`):
-the runner's build settings, each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed or was killed.
+the runner's build settings, each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
-The lock is held on the builds' own connection, so it outlives a process killed in mid-build:
-the killed process's backend goes on building and holding the lock, and every other process's try finds it held until that backend ends.
+A process that stops in mid-build leaves the build running, as a killed one does: when its context ends, as the shutdown ends it, the build's `CREATE INDEX CONCURRENTLY` reads on with no `CancelRequest` sent (`pgmigrate.Locking.BuildOutlivesCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
+pgx sends a `CancelRequest` whenever a statement's read breaks, at a context's end or a closed connection alike (pgconn's `asyncClose`), and that would stop the build and leave its index `INVALID`, so nothing of the process breaks that read: the process's exit closes the socket.
+The build's session sets `client_connection_check_interval` to 0 whatever a default says, so Postgres reads that close only once the build has committed; with the check on, Postgres would end the build at the close and leave the index `INVALID`.
+The lock is held on the builds' own connection, so it outlives the process: the backend finishes the index, then ends and frees the lock, and every other process's try finds it held until then.
 The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
-Once the backend has ended, the next try drops the `INVALID` index it left and builds it again.
+Once the backend has ended, the next try finds that index built.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
