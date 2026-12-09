@@ -1217,7 +1217,7 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
 }
 
-// unchangedCredit is the credit a browser update the room's update observer measured as no change
+// unchangedCredit is the credit a browser update whose commit note recorded no markdown change
 // carries for the room's shadow (documentUpdateClass.roomCredit): the peers connected as the room
 // took it, the authors creditContentChange would credit the same commit to, recorded only while a
 // live write is open, whose shadow may measure the update a change once the write is stored before

@@ -11,6 +11,8 @@ body: |-
   An edit or an upload made through the API no longer keeps the document as it stood before that
   write once its request has ended, committed or not: an idle database connection kept that copy
   until it served another query.
+  Load-test code-path tables attribute room-observer work to the same row for builds that keep a
+  rendered document copy and builds that classify commits directly on the live document.
 time: 2026-12-03T05:28:34Z
 custom:
     Issue: INFRA-7452

@@ -663,8 +663,9 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 
 // A tree a read of a resident room returns is its reader's to change, and a later change to the
 // room's own values changes no tree a read returned. Each read takes an owned snapshot inside
-// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. A room's values are
-// the ones its updates encode, so a list in it is []any, never a typed []string.
+// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. This test uses
+// encodable []any lists. TestReadsInAViewEqualTheLockingReads in pmdoc checks native []string
+// ownership without encoding.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -678,7 +679,7 @@ Which transport should we expose?
 See [link](https://example.com/) for details.
 `)
 	ctx := context.Background()
-	// Start the room with a real room update. Wire updates decode arrays as []any.
+	// Apply edits the live document directly, then encodes the update.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		ask := doc.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -698,15 +699,6 @@ See [link](https://example.com/) for details.
 		t.Fatal(err)
 	}
 	live := service.srv.GetDoc(artifactID)
-	held := func(element int, key string) (value any) {
-		t.Helper()
-		if err := service.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
-			value, _ = view.XMLAttribute(view.XMLChildren(fragment)[element].(*crdt.YXmlElement), key)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
 	tree, err := service.liveTree(live)
 	if err != nil {
 		t.Fatal(err)
@@ -744,7 +736,14 @@ See [link](https://example.com/) for details.
 	}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatal(err)
 	}
-	if list, _ := held(1, "futureList").([]any); len(list) != 1 || list[0] != "carried after" {
+	var list []any
+	if err := service.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+		value, _ := view.XMLAttribute(view.XMLChildren(fragment)[1].(*crdt.YXmlElement), "futureList")
+		list, _ = value.([]any)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0] != "carried after" {
 		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
 	}
 	token, err := after.TokenJSON()

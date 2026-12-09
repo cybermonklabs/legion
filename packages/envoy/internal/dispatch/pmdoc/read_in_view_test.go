@@ -239,6 +239,8 @@ func scribble(tree *Node) int {
 // slice of the owned tree (scribble) leaves a second read inside a view, and Read, as the first
 // read was; the control at the end shows the same writes reach the document through a tree read
 // without the copy.
+// A native []string in an unencoded document also stays private to its owned read when the
+// document's retained list is changed later.
 func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 	t.Parallel()
 	type document struct {
@@ -345,14 +347,14 @@ func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 		t.Fatal("no owned tree held a map or a slice a read without a copy shares with its document, so no write tested the copy")
 	}
 
-	// Control: the same writes into a block read without ownedValue's copy reach the document, so
-	// a read inside a view that shared the document's values fails the rows above. The block holds
-	// a list under an attribute pmdoc does not declare, and a link whose mark carries a map, the
-	// values a read carries as the document holds them.
+	// This document has no update observer or log, so its commits need not encode its values.
+	// It can retain a native []string, which ygo's update encoder does not support.
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	paragraph := crdt.NewYXmlElement("paragraph")
 	paragraph.SetAttributeValue(nil, "futureList", []any{"original"})
+	nativeList := []string{"native before"}
+	paragraph.SetAttributeValue(nil, "futureStrings", nativeList)
 	text := crdt.NewYXmlText()
 	text.Insert(nil, 0, "link", crdt.Attributes{
 		"link": map[string]any{"href": "https://a.example/", "futureMap": map[string]any{"label": "original"}},
@@ -360,6 +362,32 @@ func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 	paragraph.InsertText(nil, 0, text)
 	doc.Transact(func(txn *crdt.Transaction) { frag.InsertElement(txn, 0, paragraph) })
 	element := frag.Children()[0].(*crdt.YXmlElement)
+	var owned *Node
+	var ownedErr error
+	doc.View(func(view *crdt.ApplyView) {
+		owned, ownedErr = ReadOwnedInView(view, frag)
+	})
+	if ownedErr != nil {
+		t.Fatal(ownedErr)
+	}
+	snapshotList, ok := owned.Children[0].Attrs.carried["futureStrings"].([]string)
+	if !ok || len(snapshotList) != 1 || snapshotList[0] != "native before" {
+		t.Fatalf("the owned read holds futureStrings %v (%T), want the native []string it read", snapshotList, owned.Children[0].Attrs.carried["futureStrings"])
+	}
+	// Mutate the retained native list, not a value converted from []any by a read. Check that
+	// the document really changed while the owned snapshot kept its earlier value.
+	doc.Transact(func(*crdt.Transaction) { nativeList[0] = "native after" })
+	if held, ok := element.GetAttributeValues()["futureStrings"].([]string); !ok || len(held) != 1 || held[0] != "native after" {
+		t.Fatalf("the document holds futureStrings %v, want the native list changed in place", held)
+	}
+	if snapshotList[0] != "native before" {
+		t.Errorf("the earlier owned read holds futureStrings %v after the document's native list changed, want [native before]", snapshotList)
+	}
+
+	// Control: the same writes into a block read without ownedValue's copy reach the document,
+	// so a read inside a view that shared the document's values fails the rows above. The block
+	// holds lists under attributes pmdoc does not declare, and a link whose mark carries a map,
+	// the values a read carries as the document holds them.
 	unowned, err := ReadBlockForRendering(element)
 	if err != nil {
 		t.Fatal(err)

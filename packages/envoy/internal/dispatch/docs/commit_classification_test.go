@@ -1770,16 +1770,12 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			// The hook appends one task list after the fixture's blocks, with a block id it mints:
 			// read from the room's last top-level block.
-			live := room.live(t)
-			fragment := live.GetXmlFragment(fragmentName)
-			var appended string
-			live.View(func(view *crdt.ApplyView) {
-				children := view.XMLChildren(fragment)
-				if last, ok := children[len(children)-1].(*crdt.YXmlElement); ok {
-					value, _ := view.XMLAttribute(last, pmdoc.BlockIDAttr)
-					appended, _ = value.(string)
-				}
-			})
+			tree, err := room.liveTree(t)
+			if err != nil {
+				t.Fatalf("read the room after the hook appended its task list: %v", err)
+			}
+			ids := topBlockIDs(tree)
+			appended := ids[len(ids)-1]
 			if appended == "" {
 				t.Fatal("the room's last top-level block carries no block id after the hook appended its task list")
 			}
