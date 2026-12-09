@@ -85,15 +85,17 @@ type KeyValue struct {
 // (ownBucketReadTimeout).
 const RequestTimeout = 10 * time.Second
 
-// WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, for one send of
-// a bucket read on the client's connection whose caller holds no deadline of its own, in place of
-// RequestTimeout: a handle's open (wrapKeyValue), ReadStreamState, a read from the stream's leader
-// (leaderMessage) and the stream read behind a too-large write (tooLarge). A d of zero or less
-// keeps RequestTimeout. It is for a test build of a program that connects through this package,
-// whose process no clock or option of a test reaches: cmd/listener's main sets it only from its
-// test-build variable (storeRequestWaitBuild), which is empty in every deployed build. A test's own
-// client holds that bound on its clock instead (WithClock), and one that must keep the real clock,
-// as a client whose server the row stops and starts must, sets the time left to its give-up here.
+// WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, in place of
+// RequestTimeout, for a bucket read on the client's connection whose caller holds no deadline of
+// its own. The bound is one send's for a handle's open (wrapKeyValue), ReadStreamState, a read from
+// the stream's leader (leaderMessage) and the stream read behind a too-large write (tooLarge). It is
+// the whole read's for the listing of a bucket's keys and entries (StoredKeys, HeldEntries), whose
+// sends share it. A d of zero or less keeps RequestTimeout. It is for a test build of a program
+// that connects through this package, whose process no clock or option of a test reaches:
+// cmd/listener's main sets it only from its test-build variable (storeRequestWaitBuild), which is
+// empty in every deployed build. A test's own client holds that bound on its clock instead
+// (WithClock), and one that must keep the real clock, as a client whose server the row stops and
+// starts must, sets the time left to its give-up here.
 // No deployment sets it, and production keeps RequestTimeout's 10 s.
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
@@ -686,21 +688,30 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 }
 
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the
-// context it is handed (a nats.Context option of the legacy JetStream context), in the caller's
-// goroutine: it answers request's own answer, ctx's error when ctx ends first, and an error
-// wrapping ErrRequestLostWithConnection as soon as the connection is lost (replaced, closed, or
+// context it is handed (a nats.Context option of the legacy JetStream context): it answers
+// request's own answer, ctx's error when ctx ends first, and an error wrapping
+// ErrRequestLostWithConnection as soon as the connection is lost (replaced, closed, or
 // reconnected in place) before the answer comes, so a caller that retries sends it again on the
 // connection that came back at once rather than at the request's deadline. A close, and so the
 // replacement that follows one, and a ForceReconnect are the exception: nats.go fails the waiting
 // request itself before it runs the callback the watch hears, with nats.ErrConnectionClosed after
 // a close and nats.ErrDisconnected after a ForceReconnect (BoundedOn), and this answers that error
-// when it comes before the watch sees the event. The context request is handed ends at that loss,
-// and request returns when its context ends, so nothing it sent waits on past this call. It takes
-// no deadline of its own: a deadline ctx carries is request's bound, and a request on a context
-// without one waits the JetStream context's MaxWait, as it does without this. A client with no
-// connection hands request ctx itself. The watch's read of the connection waits for nats.go's
-// connection lock, so it is made within ctx (watchConnectionWithin): a read ctx ends first sends
-// nothing and answers as a wait for a reconnecting connection that ctx ended.
+// when it comes before the watch sees the event. The context request is handed ends with ctx and
+// at that loss.
+//
+// request is waited for within ctx as Bounded waits for a call on a nil conn.
+// After its context ends, a nats.go request takes the connection lock to remove its reply entry
+// (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock during a reconnect's dial and
+// handshake, and during a write to a socket whose peer has stopped reading. request may still
+// run after RequestOnConnection returns, so it must not change state its caller can then read or
+// reuse.
+//
+// It takes no deadline of its own: a deadline ctx carries is request's bound, and a request on a
+// context without one waits the JetStream context's MaxWait, as it does without this. A client with
+// no connection hands request ctx itself, on the caller's goroutine. The watch's read of the
+// connection waits for nats.go's connection lock, so it is made within ctx
+// (watchConnectionWithin): a read ctx ends first sends nothing and answers as a wait for a
+// reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
@@ -712,7 +723,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	value, err := request(requestCtx)
+	value, _, err := Bounded(ctx, nil, func() (T, error) { return request(requestCtx) })
 	if err != nil && ctx.Err() == nil && lostWithConnection(requestCtx) {
 		var zero T
 		return zero, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
@@ -1034,8 +1045,9 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
 // handle that must also end at its connection's loss is BoundedOn, which waits for the connection
 // as this does before it starts the call.
-// A stored JetStream publish (sendStored) and a legacy JetStream read (namedRead) pass a nil conn
-// too: nats.go takes its connection lock to remove the request's reply entry when ctx ends.
+// A stored JetStream publish (sendStored), a legacy JetStream read (namedRead) and the request
+// RequestOnConnection makes pass a nil conn too: nats.go takes its connection lock to remove the
+// request's reply entry when ctx ends.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was
@@ -1128,44 +1140,69 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key
 // with its history included (WatchKeys), the watch nats.go's History runs on the legacy watcher
-// (KeyValue says why that one never runs). ctx bounds the whole read, the watch's create included:
-// nats.go ends the watch's subscription when ctx ends. A key with no revision is nats.ErrKeyNotFound,
-// as nats.go's History answers. A watch that ends before it has delivered every revision -- ctx
-// ended, or its subscription did -- is an error rather than the revisions that arrived, which is
-// what nats.go's History would return: a caller that takes the last one for the key's latest would
-// take an older revision for it. Once complete, the watch is stopped and read until it closes, since
-// nats.go's delivery blocks on a full 256-entry buffer holding the watcher's lock.
+// (KeyValue says why that one never runs), read through firstDelivery. ctx bounds the whole read,
+// the watch's create included: nats.go ends the watch's subscription when ctx ends. A key with no
+// revision is nats.ErrKeyNotFound, as nats.go's History answers. A watch that ends before it has
+// delivered every revision -- ctx ended, or its subscription did -- is an error rather than the
+// revisions that arrived, which is what nats.go's History would return: a caller that takes the
+// last one for the key's latest would take an older revision for it.
 func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.KeyValueEntry, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, key, jetstream.IncludeHistory())
+	var entries []jetstream.KeyValueEntry
+	complete, err := kv.firstDelivery(ctx, key, func(entry jetstream.KeyValueEntry) {
+		entries = append(entries, entry)
+	}, jetstream.IncludeHistory())
 	if err != nil {
 		return nil, err
 	}
-	var entries []jetstream.KeyValueEntry
+	if !complete {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read the history of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
+		}
+		return nil, fmt.Errorf("read the history of key %s of KV bucket %s: the watch ended after %d revisions, before it had delivered them all", key, kv.Bucket(), len(entries))
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("read the history of key %s: %w", key, nats.ErrKeyNotFound)
+	}
+	return entries, nil
+}
+
+// firstDelivery reads the first delivery of one watch of the KV key pattern keys (WatchKeys, with
+// opts), handing take each entry it delivers, in order, up to the nil entry nats.go ends that
+// delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
+// for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
+// derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
+// watch's context until it ends (WatchKeys). At the nil entry the watch is stopped and read until
+// its updates close (DrainWatcher), on a goroutine of its own so the caller has its answer without
+// waiting for the subscription's end: nats.go's delivery blocks on a full 256-entry buffer holding
+// the watcher's lock, so a watcher stopped and left unread parks its subscription's goroutine for
+// good. It answers WatchKeys' error unchanged, and complete false with no error where the updates
+// close before the nil entry, because ctx ended or the watch's subscription did. The caller reads
+// its own ctx to tell the two apart, since the watch's context ends before the read returns only
+// when ctx does, and words its own error, naming what it read and how much of it arrived.
+func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jetstream.KeyValueEntry), opts ...jetstream.WatchOpt) (complete bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watcher, err := kv.WatchKeys(ctx, keys, opts...)
+	if err != nil {
+		return false, err
+	}
 	for entry := range watcher.Updates() {
 		if entry != nil {
-			entries = append(entries, entry)
+			take(entry)
 			continue
 		}
 		_ = watcher.Stop()
 		go DrainWatcher(watcher)
-		if len(entries) == 0 {
-			return nil, fmt.Errorf("read the history of key %s: %w", key, nats.ErrKeyNotFound)
-		}
-		return entries, nil
+		return true, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("read the history of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
-	}
-	return nil, fmt.Errorf("read the history of key %s of KV bucket %s: the watch ended after %d revisions, before it had delivered them all", key, kv.Bucket(), len(entries))
+	return false, nil
 }
 
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
 // subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
 // watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good. ReadHistory, kvwatch's scans and the watchers kvwatch stops
-// all read theirs through it.
+// subscription's goroutine for good. firstDelivery (the reads of ReadHistory and HeldEntries),
+// kvwatch's scans and the watchers kvwatch stops all read theirs through it.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {
 	}

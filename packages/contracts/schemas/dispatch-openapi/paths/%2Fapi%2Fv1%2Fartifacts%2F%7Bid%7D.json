@@ -1,0 +1,161 @@
+{
+  "get": {
+    "description": "Read a document's metadata and current version. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "operationId": "getApiV1ArtifactsById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ArtifactWithTrees"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  },
+  "delete": {
+    "description": "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when; it answers 204 and no body, and appends artifact.removed to the issue's history, or to a project document's own events. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. A second delete of a deleted document answers 204 and appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews, check results and references, which answer as for a live document; POST /api/v1/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+    "operationId": "deleteApiV1ArtifactsById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      }
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "project"
+  },
+  "patch": {
+    "description": "Correct a document's title: {name}. It writes the name alone - the slug, the reference key it gives and the role the document plays do not move - and answers the document as it now is. The owner's name it already holds is 409 ARTIFACT_NAME_TAKEN, a name whose slug is one of the documents Dispatch makes itself, on a document that is not that one, 400 ARTIFACT_ROLE_NAME, a name whose slug is a decisions document's, on an issue's document that is not one, 409 DECISIONS_ARE_NODES (a later upload of that name would find it), the issue's spec 400 ARTIFACT_PRIMARY, an artifact that is no document 400 ARTIFACT_KIND_MISMATCH, and a name that is empty or too long 400 INVALID_ARTIFACT.",
+    "operationId": "patchApiV1ArtifactsById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/RenameArtifactInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-write-scope": "project"
+  }
+}

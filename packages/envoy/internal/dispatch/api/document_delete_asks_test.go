@@ -386,8 +386,8 @@ func TestTheRestoreOnAClosedIssueLeavesTheAsksToTheReopen(t *testing.T) {
 
 	restoredDocument(t, handler, design.ID)
 	ask := requireAskReads(t, handler, waiting, "the ask on the closed issue after the restore", "resolved", model.AskResolutionWithdrawn)
-	if ask.Resolution.Reason != withdrawnReason(issue) {
-		t.Fatalf("the restore withdrew the ask with %q, want the close's reason %q", ask.Resolution.Reason, withdrawnReason(issue))
+	if ask.Resolution.Reason != WithdrawnReason(issue) {
+		t.Fatalf("the restore withdrew the ask with %q, want the close's reason %q", ask.Resolution.Reason, WithdrawnReason(issue))
 	}
 	setIssueStatus(t, handler, issue, "backlog")
 	requireAskReads(t, handler, waiting, "the ask after the reopen", "open", "")
@@ -631,7 +631,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 		}
 		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
 			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after delete then close then restore, "+ask.name)
-			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != withdrawnReason(issue) || got.Resolution.Actor.ID != "bob" {
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != WithdrawnReason(issue) || got.Resolution.Actor.ID != "bob" {
 				t.Fatalf("after delete then close then restore, %s reads %s %+v, want withdrawn by bob", ask.name, got.State, got.Resolution)
 			}
 		}
@@ -652,7 +652,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 		}
 		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
 			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after close then delete then restore, "+ask.name)
-			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != withdrawnReason(issue) || got.Resolution.Actor.ID != "carol" {
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != WithdrawnReason(issue) || got.Resolution.Actor.ID != "carol" {
 				t.Fatalf("after close then delete then restore, %s reads %s %+v, want withdrawn by carol", ask.name, got.State, got.Resolution)
 			}
 		}
@@ -755,7 +755,7 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 				}
 			},
 			kind:   model.AskResolutionWithdrawn,
-			reason: withdrawnReason,
+			reason: WithdrawnReason,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

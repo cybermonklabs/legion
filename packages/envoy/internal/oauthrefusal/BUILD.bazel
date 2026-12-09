@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oauthrefusal",
+    srcs = [
+        "oauthrefusal.go",
+        "record.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/oauthrefusal",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "oauthrefusal_test",
+    srcs = [
+        "oauthrefusal_test.go",
+        "record_test.go",
+    ],
+    deps = [
+        ":oauthrefusal",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)

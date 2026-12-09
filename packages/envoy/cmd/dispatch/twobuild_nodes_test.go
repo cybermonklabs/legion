@@ -9,9 +9,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -117,9 +115,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 
 	t.Run("this build makes a document and the previous build removes it", func(t *testing.T) {
 		skipBesideADelete(t)
-		document := makeUntouchedDocument(t, current, issue, "Removed by the previous build.md")
+		document := makeTypedDocument(t, current, builds.currentName(), issue, "Removed by the previous build.md")
 		requireDocumentNodeState(t, builds, document.ref, graphstore.StateLive)
-		deleteDocument(t, previous, document)
+		removeTypedDocument(t, previous, builds.previousName(), document)
 		if writesNodes {
 			requireDocumentNodeState(t, builds, document.ref, graphstore.StateGone)
 			census := runTwoBuildStoreCensus(t, builds)
@@ -139,8 +137,8 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 	})
 
 	t.Run("this build deletes a document, and its row and its live node stay", func(t *testing.T) {
-		deleted := makeUntouchedDocument(t, current, issue, "Deleted here.md")
-		deleteDocument(t, current, deleted)
+		deleted := makeTypedDocument(t, current, builds.currentName(), issue, "Deleted here.md")
+		removeTypedDocument(t, current, builds.currentName(), deleted)
 		requireDocumentMarkedDeleted(t, builds, deleted.id)
 		requireDocumentNodeState(t, builds, deleted.ref, graphstore.StateLive)
 		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), deleted.ref)
@@ -148,9 +146,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 
 	t.Run("the previous build removes this build's document and this build makes it again", func(t *testing.T) {
 		skipBesideADelete(t)
-		document := makeUntouchedDocument(t, current, issue, "Made again here.md")
-		deleteDocument(t, previous, document)
-		again := makeUntouchedDocument(t, current, issue, "Made again here.md")
+		document := makeTypedDocument(t, current, builds.currentName(), issue, "Made again here.md")
+		removeTypedDocument(t, previous, builds.previousName(), document)
+		again := makeTypedDocument(t, current, builds.currentName(), issue, "Made again here.md")
 		if again.ref != document.ref {
 			t.Fatalf("this build made the document at %s, want the removed one's address %s, so this row proves nothing", again.ref, document.ref)
 		}
@@ -160,9 +158,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 
 	t.Run("the previous build removes this build's document and makes it again", func(t *testing.T) {
 		skipBesideADelete(t)
-		document := makeUntouchedDocument(t, current, issue, "Made again there.md")
-		deleteDocument(t, previous, document)
-		again := makeUntouchedDocument(t, previous, issue, "Made again there.md")
+		document := makeTypedDocument(t, current, builds.currentName(), issue, "Made again there.md")
+		removeTypedDocument(t, previous, builds.previousName(), document)
+		again := makeTypedDocument(t, previous, builds.previousName(), issue, "Made again there.md")
 		if again.ref != document.ref {
 			t.Fatalf("the %s made the document at %s, want the removed one's address %s, so this row proves nothing",
 				builds.previousName(), again.ref, document.ref)
@@ -272,9 +270,9 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	project := uniqueProjectKey(t, "NWR")
 	previous.createProject(t, project, "Which build the previous build is")
 	issue, _ := createDocument(t, previous, project, "A document the previous build makes and deletes alone", "The spec.\n")
-	probe := makeUntouchedDocument(t, previous, issue, "Which build the previous build is.md")
+	probe := makeTypedDocument(t, previous, builds.previousName(), issue, "Which build the previous build is.md")
 	made := documentNodeState(t, builds, probe.ref)
-	deleteDocument(t, previous, probe)
+	removeTypedDocument(t, previous, builds.previousName(), probe)
 	left := documentNodeState(t, builds, probe.ref)
 	stands, marked := documentRow(t, builds, probe.id)
 	switch {
@@ -289,35 +287,6 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	t.Fatalf("the %s left the node of a document it made %s, and %s once it deleted the document, its row standing %t and marked deleted %t; want no node both times and no row, from a build before document nodes, the node live then gone and no row, from one that writes them before the deleted mark, or the node live both times and the row marked deleted, from one of the deleted mark",
 		builds.previousName(), made, left, stands, marked)
 	return ""
-}
-
-// untouchedDocument is a document made by typing a title and never written in, the one kind the
-// removal of a build before the deleted mark removes: its id and the address its node is written
-// under.
-type untouchedDocument struct{ id, ref string }
-
-// makeUntouchedDocument makes one of the issue's documents through p by typing its title.
-func makeUntouchedDocument(t *testing.T, p *dispatchProcess, issue, name string) untouchedDocument {
-	t.Helper()
-	made := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]string{"name": name}), http.StatusCreated)
-	var answer struct {
-		Artifact struct {
-			ID     string `json:"id"`
-			RefKey string `json:"ref_key"`
-		} `json:"artifact"`
-	}
-	if err := json.Unmarshal(made, &answer); err != nil || answer.Artifact.ID == "" || answer.Artifact.RefKey == "" {
-		t.Fatalf("make %q on %s: %v: %s", name, issue, err, made)
-	}
-	return untouchedDocument{id: answer.Artifact.ID, ref: answer.Artifact.RefKey}
-}
-
-// deleteDocument sends the delete of the document through p (DELETE /api/v1/artifacts/{id}),
-// which answers 204: a build before the deleted mark removes the row, and this build, as every
-// build of the mark, keeps the row and marks it deleted.
-func deleteDocument(t *testing.T, p *dispatchProcess, document untouchedDocument) {
-	t.Helper()
-	p.call(t, http.MethodDelete, "/api/v1/artifacts/"+document.id, "", http.StatusNoContent)
 }
 
 // documentRow reads whether the artifacts row of the document id stands, and whether it carries

@@ -96,6 +96,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                answer410,
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   answer410,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":              answer410,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":  answer410,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":           answer410,
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                   answer410,
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            answer410,
@@ -162,28 +163,37 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 
 	// The writes that reach a document through what they name, which answer 410 where that
 	// document is deleted. An ask's transition (an answer, a change of answer, a decline, a
-	// resolution) writes the document that holds the ask's block (transitionAskTx), and an ask's
-	// reword rewrites that block (rewordAsk). A comment create or an ask create whose anchor names a
-	// document writes its mark into that document (resolveAnchor).
-	"POST /api/v1/asks/{id}/answer":      answer410,
-	"POST /api/v1/asks/{id}/decline":     answer410,
-	"POST /api/v1/asks/{id}/resolve":     answer410,
-	"PUT /api/v2/asks/{id}/state":        answer410,
-	"PATCH /api/v1/asks/{id}":            answer410,
-	"PATCH /api/v2/asks/{id}":            answer410,
-	"POST /api/v1/issues/{key}/comments": answer410,
-	"POST /api/v2/issues/{key}/comments": answer410,
-	"POST /api/v1/issues/{key}/asks":     answer410,
-	"POST /api/v2/issues/{key}/asks":     answer410,
+	// resolution) writes the document that holds the ask's block (transitionAskTx), an ask's
+	// reword rewrites that block (rewordAsk), and its Rewrite would (startAskRewrite). A comment
+	// create or an ask create whose anchor names a document writes its mark into that document
+	// (resolveAnchor). A lens invoked on a document, and a finding or a risk under a lens that
+	// stands on one or on one of its blocks, is a node written under that document
+	// (refuseDeletedDocumentParents).
+	"POST /api/v1/asks/{id}/answer":                 answer410,
+	"POST /api/v1/asks/{id}/decline":                answer410,
+	"POST /api/v1/asks/{id}/resolve":                answer410,
+	"PUT /api/v2/asks/{id}/state":                   answer410,
+	"PATCH /api/v1/asks/{id}":                       answer410,
+	"PATCH /api/v2/asks/{id}":                       answer410,
+	"POST /api/v1/asks/{id}/rewrites":               answer410,
+	"POST /api/v2/asks/{id}/rewrites":               answer410,
+	"POST /api/v1/issues/{key}/comments":            answer410,
+	"POST /api/v2/issues/{key}/comments":            answer410,
+	"POST /api/v1/issues/{key}/asks":                answer410,
+	"POST /api/v2/issues/{key}/asks":                answer410,
+	"POST /api/v1/issues/{key}/lenses":              answer410,
+	"POST /api/v1/issues/{key}/nodes/{id}/findings": answer410,
+	"POST /api/v1/issues/{key}/risks":               answer410,
 }
 
 // documentReachingRoutes is every route whose pattern names no document, by its id or its slug,
 // though its answer reaches one: the lists and the uploads of an issue's and a project's
 // documents, the issue reads that list them, a suggestion's settlement, the decision reads and a
 // decision's state, a reader's mark of a document, the reference reads, an issue's comment, ask
-// and check lists, the search and related reads, an ask's transitions and its reword, and an
-// issue's comment and ask creates, whose anchor can name a document. The walk takes each of them
-// as it takes a route keyedByADocument.
+// and check lists, the search and related reads, an ask's transitions, its reword and its
+// Rewrite, an issue's comment and ask creates, whose anchor can name a document, and the writes
+// of a lens, a finding and a risk, which can stand on one. The walk takes each of them as it takes
+// a route keyedByADocument.
 //
 // GET /ws/doc/{room}, which server.go mounts beside the table rather than in it, is left out, and
 // so are the duplicate reads, which are the near-copy gate an issue create runs (duplicateGate)
@@ -241,10 +251,15 @@ var documentReachingRoutes = []string{
 	"PUT /api/v2/asks/{id}/state",
 	"PATCH /api/v1/asks/{id}",
 	"PATCH /api/v2/asks/{id}",
+	"POST /api/v1/asks/{id}/rewrites",
+	"POST /api/v2/asks/{id}/rewrites",
 	"POST /api/v1/issues/{key}/comments",
 	"POST /api/v2/issues/{key}/comments",
 	"POST /api/v1/issues/{key}/asks",
 	"POST /api/v2/issues/{key}/asks",
+	"POST /api/v1/issues/{key}/lenses",
+	"POST /api/v1/issues/{key}/nodes/{id}/findings",
+	"POST /api/v1/issues/{key}/risks",
 }
 
 // keyedByADocument reports whether a route, written "<method> <pattern>", names a document by its

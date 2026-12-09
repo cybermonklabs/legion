@@ -20,7 +20,7 @@ import (
 // under the document's advisory lock and before an append of its own, every update of the
 // instance through the position it read the room at that no writer has stored yet (flushThrough).
 // The room's own persistence is one such writer, through the position its batch takes, its own
-// update's at least (roomBatchThrough, StoreUpdateContext), so the order ygo hands it updates in
+// update's at least (roomBatchThrough, StoreUpdateStored), so the order ygo hands it updates in
 // never decides the stored order.
 
 // roomPoint is an exact position in one room instance's commits: cursor names the instance (its
@@ -213,7 +213,7 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 // the highest cutoff flushRun has read the room's queue through for this flush, set before any of
 // that run is written. cut is, for a room's own batch that committed (appendRoomTx), the classes
 // of its run the closed issue's gate cut (gateAppend), left queued and unstored. caller is, for a
-// room's own batch, the class of the update whose call runs it (StoreUpdateContext): the update
+// room's own batch, the class of the update whose call runs it (StoreUpdateStored): the update
 // that call drops when the gate refuses the run or cuts caller from it, in which case appendRoomTx
 // marks the room's instance (roomCursor.dropRefused) while the batch still holds the document's
 // lock. A joined transaction's flush has none. service is the service the flushed room belongs

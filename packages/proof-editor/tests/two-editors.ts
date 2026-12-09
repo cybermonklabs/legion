@@ -26,10 +26,14 @@ export interface Room {
   sync(): void;
 }
 
-interface RoomOptions extends Pick<CreateProofEditorOptions, "blockSchema" | "undo"> {
+interface RoomOptions
+  extends Pick<CreateProofEditorOptions, "blockSchema" | "proofMarks" | "undo"> {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
 }
+
+/** The `withTwoEditors` options that open a room whose editors run shared Undo. */
+export const SHARED_UNDO = { awareness: true, undo: "shared" } as const;
 
 /** Opens separate replicas. The relay holds each update until `sync()`. */
 export async function withTwoEditors(
@@ -79,6 +83,7 @@ export async function withTwoEditors(
             heatMapMode: "hidden",
             onMarkClick: () => {},
             onMarkHover: () => {},
+            proofMarks: options.proofMarks,
             undo: options.undo,
             user: { color: "#0369a1", name },
             ydoc: doc,

@@ -19,10 +19,11 @@ import (
 
 // This file stores a room's browser updates in batches on the room-appends pool
 // (store.Pool.RoomAppends): one transaction stores a run of the room's queued updates in the
-// room's commit order, one row per update. ygo's persistence worker calls StoreUpdateContext with
-// an update; StoreUpdateContext calls AppendRoomFlush, which runs appendRoomTx.
+// room's commit order, one row per update. ygo's persistence worker calls StoreUpdateStored with
+// an update (StoreUpdateContext is the same call without its report); StoreUpdateStored calls
+// AppendRoomFlush, which runs appendRoomTx.
 //
-// The batch. StoreUpdateContext can wait until roomAppendLinger after the room's observer took
+// The batch. StoreUpdateStored can wait until roomAppendLinger after the room's observer took
 // its update for more of the room's updates, then reads the commit position its batch runs
 // through (roomBatchThrough). appendRoomTx reads the run under the document's advisory lock
 // (Service.flushRun): the durable classes of the update's room instance queued at a position
@@ -36,15 +37,24 @@ import (
 // the writes pipeline and its commit have returned without error it records the rest of a flush's
 // run on the flush (RoomFlush.cut); those classes stay queued, not marked stored.
 //
-// A nil return. A nil return from StoreUpdateContext does not mean its update is durable. The
-// call returns nil without storing its update when the room has failed (its roomFailed checks),
-// when the update's class is marked stored or a suppression slot takes an update with no class,
-// which leave the update to another writer, and when the gate refuses the update (ErrIssueClosed)
-// or cuts it (RoomFlush.cut). It fails the room (failRoom) before it returns an error.
+// The report. StoreUpdateStored reports whether a committed transaction holds its update once the
+// call returns, and ygo answers a browser's edit 1 only once what the room integrated of it is
+// reported stored (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo
+// hands the room's persistence only what a commit integrated, and storeParked stores the parked
+// bytes on their own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo
+// answers such a frame on the room's integrated commits alone. StoreUpdateStored reports stored
+// when its own append committed, and when another writer's committed transaction holds the
+// update: the update's class is marked stored, or a suppression slot whose writer stored it takes
+// an update with no class. It reports not stored when the room has failed (its roomFailed
+// checks), when the update took a slot its writer discarded, when its instance has dropped an
+// update the gate refused (roomCursor.refusalDropped), when the gate refuses the update
+// (ErrIssueClosed, ErrDocumentDeleted) or cuts it (RoomFlush.cut), and when its append fails or a
+// fresh copy cannot decode it, which fail the room (failRoom) before the call returns the error.
+// StoreUpdateContext returns only the error, so its nil return is either report.
 
 // roomAppendLinger is how long after the room's observer took an update the update's call can
 // wait for more of the room's updates before it runs its batch (roomBatchThrough,
-// StoreUpdateContext).
+// StoreUpdateStored).
 const roomAppendLinger = 50 * time.Millisecond
 
 // roomAppendBatchUpdates and roomAppendBatchBytes cap the run batchRunLocked takes from the update
@@ -75,9 +85,9 @@ type BrowserUpdate struct {
 // lock, that stores the run of flush's room instance through `through` read off the room's queue
 // (Service.flushRun), or the prefix of it the gate admits (gateAppend). The update bytes are not
 // passed: the queue holds them. It returns the last version the transaction appended, and zero
-// when it appended none or failed, with appendRoomTx's error. StoreUpdateContext calls it, and
+// when it appended none or failed, with appendRoomTx's error. StoreUpdateStored calls it, and
 // credit is the calling update's credit: appendRoomTx lands it once holdRoom has succeeded, and
-// StoreUpdateContext lands it as it returns. A refusal of the run for the delete or the closed
+// StoreUpdateStored lands it as it returns. A refusal of the run for the delete or the closed
 // issue, or a cut of the calling update from it, marks flush's instance under the lock
 // (roomCursor.refusalDropped).
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
@@ -92,7 +102,7 @@ func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *R
 // the prefix the gate admits (gateAppend), in one appendRoomTx transaction gated on the room
 // cursor ctx carries, if any, and returns the version the first was stored at. It returns an
 // error before any transaction when updates is empty or one does not validate.
-// StoreUpdateContext calls it for an update no class holds.
+// StoreUpdateStored calls it for an update no class holds.
 func (p *PgVersioned) AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, updates, true)
 }
@@ -140,19 +150,19 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // A flush whose run the gate refuses for the delete or the closed issue (ErrDocumentDeleted,
 // ErrIssueClosed), or from which it cuts the update whose call runs the flush (RoomFlush.caller),
 // marks the room's instance (roomCursor.dropRefused) before the unlock: the update leaves the
-// room's queue only when its call returns (StoreUpdateContext), so a writer that takes the
+// room's queue only when its call returns (StoreUpdateStored), so a writer that takes the
 // document's lock the unlock gives back finds the mark when it meets the gate. The mark can also
 // be taken with no update dropped: a writer that finds an instance loaded before a delete the
 // document has had since marks it too (Service.dropOutlivedInstance). Whoever took the mark starts
 // the instance's close: the call of the update the instance dropped, when it returns
-// (StoreUpdateContext, appendFailed), or the writer that found the instance outlived, at once. A
+// (StoreUpdateStored, appendFailed), or the writer that found the instance outlived, at once. A
 // run of an instance that has dropped an update the gate refused - a flush's, or the bytes a
 // commit parked (storeParked), which are given with the instance's cursor - is refused by the gate
 // (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
 // the call of the update the instance dropped is dropping it already. That close does not begin
 // before that call returns, so a run of the marked instance can reach the gate, and a writer can
 // take the lock, before the close has begun. The reads of the mark that come
-// before this append (StoreUpdateContext, storeParked) only spare it the connection and the
+// before this append (StoreUpdateStored, storeParked) only spare it the connection and the
 // lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
@@ -297,7 +307,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 				return 0, nil
 			}
 			if flush != nil && (errors.Is(err, ErrIssueClosed) || errors.Is(err, ErrDocumentDeleted)) {
-				// The gate refused the run whole, and its call drops the update (StoreUpdateContext).
+				// The gate refused the run whole, and its call drops the update (StoreUpdateStored).
 				// The instance is marked now, under the document's lock, which finish gives back
 				// only once this returns: the refused update stays in the room's queue until that
 				// call returns, and a writer that takes the lock from here on reads the queue and
@@ -379,8 +389,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 // full, it answers instead the channel to wait on and how long to wait, until roomAppendLinger
 // after class was observed, unless the service is stopping, room is shutting down, the record
 // counts an append waiter (appendWaiters) or its appends were asked to go after class was
-// observed (appendsFlushed). StoreUpdateContext waits, and then returns or calls it again without
-// linger.
+// observed (appendsFlushed). StoreUpdateStored waits, and then calls it again without linger.
 func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool) (through uint64, wake <-chan struct{}, wait time.Duration) {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -492,7 +501,7 @@ func (f *roomAppendFigures) committed(size int) {
 // consumeUpdateClass finds for update, if any, leaves the queue and ends the append the record
 // counts for it (finishUpdateClass), the class leaves its instance's unstored updates, and its
 // credit lands. Left counted, the append would keep the record's count of appends above zero.
-// StoreUpdateContext calls it when the room has failed.
+// StoreUpdateStored calls it when the room has failed.
 func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	class, counted, found := a.service.consumeUpdateClass(room, update)
 	if found {

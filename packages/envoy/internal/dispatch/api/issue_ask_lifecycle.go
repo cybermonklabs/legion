@@ -43,8 +43,10 @@ const askOfLiveDocument = `not exists (
 // document's restore opens what its delete withdrew.
 const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 
-// withdrawnReason is the reason recorded on an ask the close of issueKey withdrew.
-func withdrawnReason(issueKey string) string {
+// WithdrawnReason is the reason recorded on an ask the close of issueKey withdrew
+// (planWithdrawal). cmd/dispatch-seed writes the same reason on an ask it places withdrawn on an
+// issue it writes closed, so a seeded withdrawal reads as a close's.
+func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
 }
 
@@ -83,7 +85,7 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 		return
 	}
 	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
-		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", err)
+		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 
@@ -139,7 +141,7 @@ type withdrawal struct {
 // transaction's read phase, before the close's first write gives the transaction its id;
 // recordWithdrawnAsksTx queues what it planned.
 func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []askWithScope, actor model.Actor) (withdrawal, error) {
-	reason := withdrawnReason(issueKey)
+	reason := WithdrawnReason(issueKey)
 	planned := withdrawal{
 		asks:    make([]askWithScope, len(open)),
 		settled: make([]asks.Settled, len(open)),
@@ -612,7 +614,7 @@ func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *doc
 		return nil, err
 	}
 	if !open {
-		reason := withdrawnReason(*artifact.IssueKey)
+		reason := WithdrawnReason(*artifact.IssueKey)
 		closed := make([]model.Ask, 0, len(withdrawn))
 		// What each withdrawal states on its ask's node waits for that ask's ask.resolved, queued
 		// below.
@@ -689,7 +691,7 @@ func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *doc
 // ctx must not end when the client goes away (outlivingTheClient), and no transaction is open.
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
 	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
-		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", err)
+		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 

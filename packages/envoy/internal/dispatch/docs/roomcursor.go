@@ -310,7 +310,7 @@ type roomCursor struct {
 	// the gate refuses every run of it (gateAppend, errRoomDroppedRefusal), whichever path stores
 	// the run - its persistence's batch, the bytes it parks, a writer's flush, the update a
 	// write derives, a repair - since each reaches the gate with this cursor. A read of it that
-	// comes before the gate only spares the gate its connection and lock (StoreUpdateContext,
+	// comes before the gate only spares the gate its connection and lock (StoreUpdateStored,
 	// storeParked), or chooses what a writer renders from, which the gate does not judge
 	// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate). The call whose append
 	// set it starts the instance's close once it returns, not before (refuseDeletedDocumentAppend,

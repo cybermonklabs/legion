@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests of this file hold what dispatch://INFRA-7790 asks of the writers of a mention's
-// excerpt (refs.excerpt_version, excerpt_block_id, excerpt_text): a write of a document's version
-// writes a mention row only where the row is owed or its excerpt changes (R1), and writes no
-// column of a row whose excerpt it leaves as it was (R2), while every row keeps main's contract (a
-// null excerpt_version is owed; a set one holds the cut of the document's latest version, or of
-// the text a reconciliation read at that version). The version at which this build last checked
-// every mention row of a document is kept once for the document, in reference_excerpt_freshness,
-// rather than stamped on each row.
+// The tests of this file hold the writers of a mention's excerpt (refs.excerpt_version,
+// excerpt_block_id, excerpt_text) to two rules: a write of a document's version writes a mention
+// row only where the row is owed or its excerpt changes (R1), and writes no column of a row whose
+// excerpt it leaves as it was (R2), while every row keeps main's contract (a null excerpt_version is
+// owed; a set one holds the cut of the document's latest version, or of the text a reconciliation
+// read at that version). The version at which this build last checked every mention row of a
+// document is kept once for the document, in reference_excerpt_freshness, rather than stamped on
+// each row.
 
 // stampedExcerpt is what a mention row holds of its excerpt: the version stamped on it, 0 where
 // the row is owed (excerpt_version null), and its block and text, "" for a null one. No row these
@@ -56,7 +56,7 @@ func (row mentionRow) untouched(other mentionRow) bool {
 }
 
 // readMentionRows reads the rows of refs where holds, keyed by the SQL expression key.
-func readMentionRows(t *testing.T, q Queryer, key, where string, args ...any) map[string]mentionRow {
+func readMentionRows(t *testing.T, q store.Queryer, key, where string, args ...any) map[string]mentionRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select `+key+`, r.xmin::text, to_jsonb(r)::text,
@@ -82,13 +82,13 @@ func readMentionRows(t *testing.T, q Queryer, key, where string, args ...any) ma
 }
 
 // refsRows is every row of refs, keyed by its primary key.
-func refsRows(t *testing.T, q Queryer) map[string]mentionRow {
+func refsRows(t *testing.T, q store.Queryer) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.from_kind || '/' || r.from_id || ' -> ' || r.to_kind || '/' || r.to_id`, `true`)
 }
 
 // documentRows is every mention row of the document, keyed by the id of the issue it cites.
-func documentRows(t *testing.T, q Queryer, document string) map[string]mentionRow {
+func documentRows(t *testing.T, q store.Queryer, document string) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.to_id`, `r.from_kind = 'artifact' and r.from_id = $1`, document)
 }
@@ -252,7 +252,7 @@ func writeVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutT
 
 // requireFreshness fails the test unless reference_excerpt_freshness holds one row for document,
 // at version want, or none where want is 0.
-func requireFreshness(t *testing.T, q Queryer, step, document string, want int) {
+func requireFreshness(t *testing.T, q store.Queryer, step, document string, want int) {
 	t.Helper()
 	var rows, version int
 	if err := q.QueryRow(context.Background(), `
@@ -508,15 +508,14 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 }
 
 // The rows of the check that a version which cuts its excerpts writes only the mention rows whose
-// excerpt changes, and changes no column of the others
-// (dispatch://INFRA-7790/artifact/verification-md#b-ce-written-once): a document of 50 mentions
-// of distinct issues, each in a block of its own, recorded at version 1 before the measurement.
-// Each later version is one transaction, and inside it, before the commit, the updates of refs its
-// write phase made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the
-// block that cites nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as
-// it was, and moves the document's freshness to 2, and no mention's stamp. Version 3 rewrites one
-// cited block: it updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts),
-// run on a twin document's version 2, updates all 50 rows, which proves the counter counts.
+// excerpt changes, and changes no column of the others: a document of 50 mentions of distinct
+// issues, each in a block of its own, recorded at version 1 before the measurement. Each later
+// version is one transaction, and inside it, before the commit, the updates of refs its write phase
+// made are read from pg_stat_xact_user_tables (refsUpdatesOf). Version 2 edits the block that cites
+// nothing, so it changes no excerpt: it updates no row, leaves every row's xmin as it was, and moves
+// the document's freshness to 2, and no mention's stamp. Version 3 rewrites one cited block: it
+// updates that row alone, stamped 3. Main's statement (mainQueueRecordExcerpts), run on a twin
+// document's version 2, updates all 50 rows, which proves the counter counts.
 //
 // A version of more than 2,000 blocks, written through the upload path, cannot cut its excerpts in
 // its request. Where a process of the release before lives it sets every mention row null
@@ -1057,9 +1056,11 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 // a rendered version, a replay of it, the reconciliation's record, a version too large to cut
 // (which checks nothing), the block-index pass that records it, a reconciliation's read a newer
 // version passed (which checks nothing), MarkStaleExcerpts over a version written with no record
-// and over a document main wrote, which has none - the document holds one row at the version it
-// was last checked at. rebuild-refs' orphan sweep deletes the row of a document that is gone,
-// leaving every other document's; a delete removes no document now (it marks it).
+// (which owes the rows stamped below it and so checks nothing, leaving the version for the
+// reconciliation's record of it) and over a document main wrote, which has none - the document
+// holds one row at the version it was last checked at. rebuild-refs' orphan sweep deletes the row
+// of a document that is gone, leaving every other document's; a delete removes no document now
+// (it marks it).
 func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1123,7 +1124,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	if _, err := MarkStaleExcerpts(ctx, database.Pool); err != nil {
 		t.Fatalf("mark stale excerpts: %v", err)
 	}
-	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 4)
+	requireFreshness(t, database.Pool, "MarkStaleExcerpts", checked, 3)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", mains, 1)
 	requireFreshness(t, database.Pool, "MarkStaleExcerpts", kept, 1)
 	writeInTx(t, ctx, database.Pool, record(4))

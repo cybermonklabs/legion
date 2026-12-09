@@ -4,7 +4,7 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, `DOCUMENT_DELETED_CLOSE_CODE` and
+ * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE` and
  * `DISPATCH_ASKS_HEADER` here. Most other constants the dashboard reads are in
  * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
  * ones it derives from that module's constants. The dashboard takes a value of this module through
@@ -19,6 +19,30 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Request header a dashboard press sends with value `1` to ask for a timing ID. */
+export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
+
+/** A fresh response UUID, logged as `request_id`, for a timed person request that succeeds
+ * without replay. A timed GET that revalidates with 304 gets a fresh ID too, replacing the ID
+ * on the browser's cached response. */
+export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
+
+/** GET route patterns the dashboard can time when an Inbox press starts a read. */
+export const DISPATCH_TIMING_GET_ROUTES = {
+  ask: "/api/v1/asks/{id}",
+  issueComments: "/api/v1/issues/{key}/comments",
+  issueMessages: "/api/v1/issues/{key}/messages",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
+  live: "/api/v1/agents/{session_id}/messages",
+} as const;
+
+/** POST route patterns the dashboard can time. */
+export const DISPATCH_TIMING_POST_ROUTES = {
+  live: DISPATCH_TIMING_GET_ROUTES.live,
+  askAnswer: "/api/v1/asks/{id}/answer",
+  issueComments: DISPATCH_TIMING_GET_ROUTES.issueComments,
+} as const;
 
 export type AskTurn = (typeof ASK_TURNS)[number];
 

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,8 +47,9 @@ const (
 
 // deletedSubject is one document of a deleted-document fixture: its row, its dispatch:// address,
 // its block ask's block and ask, a suggestion anchored in it (the issue's document alone), the
-// address of the document of the same owner that links to it, and, for decisions.md, the heading
-// block that opens its section, which the /api/v2 Keep names.
+// address of the document of the same owner that links to it, the address of alice's pre-mortem
+// lens on it (the issue's document alone: a lens stands under an issue), and, for decisions.md, the
+// heading block that opens its section, which the /api/v2 Keep names.
 type deletedSubject struct {
 	kind       deletedSubjectKind
 	name       string
@@ -58,13 +60,14 @@ type deletedSubject struct {
 	ask        string
 	suggestion string
 	linkRef    string
+	lens       string
 	latest     int
 }
 
 // deletedFixture is a project, an issue of it, and the documents a test deletes: the issue's and
 // the project's, each written twice, the second version holding a block ask, each with a comment, a
-// review, alice's read mark and a link from another document of its owner, and the issue's
-// decisions.md.
+// review, alice's read mark and a link from another document of its owner, a pre-mortem lens on
+// the issue's, and the issue's decisions.md.
 type deletedFixture struct {
 	handler   http.Handler
 	database  *store.Store
@@ -170,6 +173,12 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		t.Fatalf("suggest a change to design.md: status=%d body=%s", suggestion.Code, suggestion.Body.String())
 	}
 	f.issueDoc.suggestion = decodeBody[writtenRecord](t, suggestion).ID
+	lens := dispatchRequest(t, handler, http.MethodPost, issueOwner+"/lenses",
+		map[string]any{"on": f.issueDoc.ref, "kind": graphstore.LensKindPreMortem}, "alice")
+	if lens.Code != http.StatusCreated {
+		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
+	}
+	f.issueDoc.lens = decodeBody[lensInvoked](t, lens).Address
 	if comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/comments",
 		map[string]any{"body": "The notes read well."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("comment on notes.md: status=%d body=%s", comment.Code, comment.Body.String())
@@ -380,12 +389,16 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/subscribers":                 byID("v2", "/subscribers", nil),
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": byID("v2", "/subscribers/ses-walk-0123456789", nil),
 
-	"GET /api/v1/issues/{key}/artifacts/{slug}":                     bySlug(deletedIssueDocument, "", nil),
-	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              bySlug(deletedIssueDocument, "/blocks", nil),
-	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                bySlug(deletedIssueDocument, "/text", nil),
-	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   bySlug(deletedIssueDocument, "/versions/1", nil),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":              bySlug(deletedIssueDocument, "/edits", fixed(walkEdit)),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":           bySlug(deletedIssueDocument, "/versions", fixed(walkVersion)),
+	"GET /api/v1/issues/{key}/artifacts/{slug}":                   bySlug(deletedIssueDocument, "", nil),
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":            bySlug(deletedIssueDocument, "/blocks", nil),
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":              bySlug(deletedIssueDocument, "/text", nil),
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": bySlug(deletedIssueDocument, "/versions/1", nil),
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":            bySlug(deletedIssueDocument, "/edits", fixed(walkEdit)),
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":         bySlug(deletedIssueDocument, "/versions", fixed(walkVersion)),
+	// A dry run, so the walk writes nothing should the conversion take the document; design.md is
+	// no pre-mortem, and the delete's refusal comes before the document's text is read.
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": bySlug(deletedIssueDocument, "/premortem-convert",
+		fixed(map[string]any{"prevented_by": []any{}, "dry_run": true})),
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                   bySlug(deletedProjectDocument, "", nil),
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            bySlug(deletedProjectDocument, "/blocks", nil),
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              bySlug(deletedProjectDocument, "/text", nil),
@@ -479,6 +492,10 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
+	// A Rewrite is refused for the deleted document before the server reads whether it holds a
+	// model for one (startAskRewrite), so the fixture's server, which holds none, answers it 410.
+	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
+	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
 	// The ask transitions are sent to the document's block ask, which the delete withdrew: each is
 	// refused for the deleted document before the ask's state is read (transitionAskTx).
 	"POST /api/v1/asks/{id}/answer": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/answer" },
@@ -493,6 +510,17 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
 	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
+	// A new lens on the deleted document, and a finding and a risk under the pre-mortem alice
+	// invoked on it before its delete (refuseDeletedDocumentParents).
+	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"on": s.ref, "kind": "trade-off"}
+	}),
+	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v1/issues/" + f.issue + nodePath(s.lens, "findings")
+	}, fixed(map[string]any{"text": "A finding the walk adds."})),
+	"POST /api/v1/issues/{key}/risks": sentAt(issueDocument, issueTarget("v1", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
+	}),
 }
 
 // The search routes' targets, which deletedRoutes names by a placeholder: each reads the

@@ -344,7 +344,7 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 			held := holdRefusal(t, refusal, heldRefusalOptions{
 				keystroke: func(t *testing.T, alice *docstest.Peer) {
 					sendTreeEdit(t, alice, func(tree *pmdoc.Node) *pmdoc.Node {
-						id, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+						id := tree.Children[0].ID()
 						return appendBlockWithCraftedID(t, refusedKeystrokeText+"\n", id)(tree)
 					})
 				},

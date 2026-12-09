@@ -95,17 +95,21 @@ func blockFits(refKey string, nodes []model.ArtifactBlock) ([]bool, int) {
 // The index owns a block's text and its place in its document, not its state or its visibility,
 // so every node it writes restates the block (graphstore.Node's Restates): state is live for a
 // block the version holds and gone for one it dropped, and nothing more. A block already there
-// keeps its visibility, and a block the version holds keeps any state a later release's write
-// marked it with - a requirement marked proposed whose words a version changes stays proposed -
-// while one stored gone, a block a version restores, comes back live. A block the version
-// dropped goes gone whatever it was.
-func blockNode(address string, record IndexedVersion, at time.Time, state, supertag string) graphstore.Node {
+// keeps its visibility, and a block the version holds keeps the state a write marked it with -
+// a proposed requirement whose words a version changes stays proposed - while one stored gone,
+// a block a version restores, comes back live. A block the version dropped goes gone whatever
+// it was.
+//
+// changed marks a block whose words this version added, changed or restored, or which it
+// dropped, so a version written for a run names that block as changed by it (graphstore.Node's
+// Changed); a block the pass writes only because its row names no node yet is not marked.
+func blockNode(address string, record IndexedVersion, at time.Time, state, supertag string, changed bool) graphstore.Node {
 	return graphstore.Node{
 		Kind: BlockNodeKind, ID: address, Supertag: supertag,
 		Visibility: graphstore.VisibilityProject, State: state,
 		Project: record.Project, Parties: record.Parties,
 		MadeAt: at, MadeBy: record.Writer, SourceEvent: graphstore.NoEvent,
-		Restates: true,
+		Restates: true, Changed: changed,
 	}
 }
 
@@ -156,7 +160,7 @@ func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event 
 		return graphstore.Node{}, graphstore.Tuple{}, false
 	}
 	address := blockNodeAddress(record.RefKey, blockID)
-	node = blockNode(address, record, at, graphstore.StateLive, BlockSupertag)
+	node = blockNode(address, record, at, graphstore.StateLive, BlockSupertag, false)
 	node.SourceEvent = event
 	member = membership(address, record.RefKey, at, record.Writer).Tuple
 	member.SourceEvent = event
@@ -167,7 +171,7 @@ func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event 
 // (IndexedVersion), read through q: the document's ref_key, the first actor the version's row
 // records as its writer, the project the document belongs to or the session whose conversation
 // holds it, and the issue that holds it.
-func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, version int) (IndexedVersion, error) {
+func ReadIndexedVersion(ctx context.Context, q store.Queryer, artifactID string, version int) (IndexedVersion, error) {
 	var record IndexedVersion
 	var project, session, issue *string
 	var authors []byte
@@ -225,7 +229,7 @@ type nodelessBlock struct {
 // inserts is dated by.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	stale bool,
 	nodes []model.ArtifactBlock,
 	texts blockTexts,
@@ -245,14 +249,17 @@ func (b *BlockIndexing) planBlockNodes(
 	// planBlockParents states against that node.
 	//
 	// Every node the pass writes restates its block (blockNode): a block this version holds is
-	// written live and keeps a state another write marked it with, so a version that changes a
-	// proposed requirement's words leaves it proposed, and comes back live only from gone.
+	// written live and keeps a state a write marked it with, so a version that changes a
+	// proposed requirement's words leaves it proposed, and comes back live only from gone. A
+	// block whose words this version wrote and a block it dropped are what the version changed,
+	// so each is marked changed, and a version written for a run names it as changed by that run
+	// (graphstore.TupleChangedByRun) where its cause is appended (graphstore.QueueCaused).
 	blockNodes := make([]graphstore.Node, 0, len(b.ids)+len(b.deleted)+len(texts.nodeless))
 	for position, id := range b.ids {
 		if !texts.written[position].fits {
 			continue
 		}
-		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive, typed.supertag(id, b.types[position])))
+		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive, typed.supertag(id, b.types[position]), true))
 	}
 	// Where the store's statement of the document is stale, a block another release's version
 	// dropped has no row left for deleted to name, and its node stands: the store's own
@@ -274,7 +281,8 @@ func (b *BlockIndexing) planBlockNodes(
 	// same rule and no writer of this store states a base attribute of its own. Its node keeps
 	// the supertag it holds, which no version holding the block is left to say. A deleted block
 	// is none of the version's blocks, so blockFits answered nothing of it, and its address is
-	// measured here, once.
+	// measured here, once. A block this version dropped is one it changed (blockNode's changed);
+	// one another release's version dropped is not.
 	gone := b.deleted
 	if len(sinceStated) > 0 {
 		gone = slices.Concat(b.deleted, sinceStated)
@@ -283,7 +291,8 @@ func (b *BlockIndexing) planBlockNodes(
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, id := range gone {
+	goneNodes := make([]string, 0, len(gone))
+	for position, id := range gone {
 		if !blockIDFits(refKey, id) {
 			continue
 		}
@@ -291,7 +300,8 @@ func (b *BlockIndexing) planBlockNodes(
 		if !known {
 			supertag = BlockSupertag
 		}
-		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, supertag))
+		goneNodes = append(goneNodes, blockNodeAddress(refKey, id))
+		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, supertag, position < len(b.deleted)))
 	}
 	// A block the version no longer holds is no copy of an ask either, so the copied_from its node
 	// states (docs' claimCopies) is retracted at this version's time and by its writer, as the
@@ -321,8 +331,10 @@ func (b *BlockIndexing) planBlockNodes(
 			continue
 		}
 		address := blockNodeAddress(refKey, block.id)
+		// A block whose row only learns its node here is no block this version changed: it is
+		// not marked (blockNode).
 		if _, stated := texts.changed[block.id]; !stated {
-			blockNodes = append(blockNodes, blockNode(address, record, versionAt, graphstore.StateLive, typed.supertag(block.id, block.typ)))
+			blockNodes = append(blockNodes, blockNode(address, record, versionAt, graphstore.StateLive, typed.supertag(block.id, block.typ), false))
 		}
 		memberships = append(memberships, membership(address, refKey, block.joined, writer))
 	}
@@ -338,6 +350,14 @@ func (b *BlockIndexing) planBlockNodes(
 	// legacy_source_seq: no legacy row states a node's visibility or its state.
 	b.stated = graphstore.PlanUncaused(append(indexed, unwritten(version.Beside.Nodes, indexed)...), nil)
 	b.stated.Tuples = append(b.stated.Tuples, memberships...)
+	// The pointer tuples at the blocks it states gone go with them (retractGonePointers): read
+	// here, in the plan, and appended beside the facts that node write states, under the same
+	// cause, in the same write phase as the node write that states each block gone.
+	retracted, err := retractGonePointers(ctx, q, goneNodes, versionAt, writer)
+	if err != nil {
+		return nil, nil, fmt.Errorf("retract the pointers at the blocks version %d of %s no longer holds: %w", b.version, b.artifactID, err)
+	}
+	b.stated.Tuples = append(b.stated.Tuples, retracted...)
 	// A block whose row the insert writes afresh joins the document there; one whose row was
 	// already there - a block whose text alone changed - keeps that row and the membership it
 	// already states.
@@ -390,7 +410,7 @@ type blockFarEnd struct{ kind, id string }
 // them takes is the one a pass over the whole version gives it.
 func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	index BlockIndex,
 	nodes []model.ArtifactBlock,
 	fits []bool,
@@ -546,7 +566,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 // A scope (BlockIndexing.scope) limits the rows the reconcile drops to those it reaches: every
 // other link the index holds is held as it stands, whatever the pairs hold, so a pass that read
 // only its own ties drops nothing it did not read.
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
@@ -699,7 +719,7 @@ type citedRef struct {
 
 // documentRefs reads the document's own refs rows, by target, as the insert of a first
 // indexing's pairs joins them.
-func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target]citedRef, error) {
+func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text

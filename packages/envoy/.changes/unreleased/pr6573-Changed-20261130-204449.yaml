@@ -11,7 +11,11 @@ body: |-
   `410 ARTIFACT_DELETED` with `deleted_at` and `deleted_by`, except its events, comments, asks,
   reviews, results and references; the lists and both search arms leave it out, and
   `include_deleted=true` lists it (any value of `include_deleted` but `true` or `false` is
-  `400 INVALID_QUERY`). The delete withdraws the open block asks and approval requests
+  `400 INVALID_QUERY`). A new lens on a deleted document, and a new finding or risk under a lens
+  that stands on one or on one of its blocks, are refused `410 ARTIFACT_DELETED` and write nothing, and
+  so are the pre-mortem conversion of a deleted document and a Rewrite of a question it holds; a
+  lens invoked before the delete stays live and comes back with the restore, since the delete
+  marks no node gone. The delete withdraws the open block asks and approval requests
   of the document (resolution kind `document_deleted`), and a restore on an open issue opens them
   again. On a closed issue, the delete makes each ask the close withdrew `document_deleted` and the
   restore makes it `withdrawn` again, each with an `ask.resolved` marked `quiet` that notifies no

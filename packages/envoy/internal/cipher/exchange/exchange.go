@@ -26,11 +26,13 @@
 // for a pod, the listed workflow for a run, the listed Google account for a machine, the person
 // for a sign-in and for a dev box. A session name belongs to one principal, so a pod's
 // replacement and a workflow's next run keep writing under the name their predecessor held, and
-// a caller of any other principal is refused it, but for a pod of an account the broker pairs
-// with the holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), whose claim
-// takes the name. Instance is the second rule beside it, and the only thing that separates two
-// callers of one principal: the pod uid a registration has to name for a pod of a free-session
-// entry to write under a session name.
+// a caller of any other principal is refused it unless its account is paired with the holder's
+// (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod whose
+// session, holder, account and registrar match a declared handover (BROKER_SESSION_HANDOVERS,
+// oauthstore.Store.BindExchangeSession). Neither exception takes a fixed or reserved name.
+// Instance is the second rule beside it, and the only thing that separates two callers of one
+// principal: the pod uid a registration has to name for a pod of a free-session entry to write
+// under a session name.
 package exchange
 
 import (
@@ -659,7 +661,7 @@ var SessionRule = fmt.Sprintf("a session name is printable, carries no whitespac
 // that named named, where identity names who is asking. An entry that fixes a session answers it
 // and refuses a request that names another, rather than quietly putting the fixed one in its
 // place; an entry that fixes none has nothing to fall back on, so the request must name a usable
-// session.
+// session, and one that is not a Legion daemon's (DaemonNamed).
 //
 // A refused name is described and never repeated: it comes from the request, so its length and
 // its bytes are whatever the caller sent.
@@ -676,7 +678,27 @@ func ResolveSession(fixed, named, identity string) (string, error) {
 	if !ValidSession(named) {
 		return "", fmt.Errorf("%w: %s named a session of %d bytes; %s", ErrSessionInvalid, identity, len(named), SessionRule)
 	}
+	if DaemonNamed(named) {
+		return "", fmt.Errorf("%w: %s named a session %s", ErrSessionInvalid, identity, DaemonSessionRule)
+	}
 	return named, nil
+}
+
+// DaemonSessionRule is the sentence a request naming a Legion daemon's session is refused in, at
+// the exchange (ResolveSession) and at a pod-session registration (the kubernetes provider's
+// Registration) alike.
+const DaemonSessionRule = "that opens " + oauthwire.LegionDaemonSessionPrefix + ", which only a Legion daemon's own entry fixes, so no request names one for itself"
+
+// DaemonNamed reports whether name is a Legion daemon's session (oauthwire.LegionDaemonSessionPrefix).
+// A resource server takes a named-scope token of legion-daemon:<P> with the one project P and the
+// scope oauthwire.ScopeLegionStatus, which the broker grants a daemon's own entry alone
+// (Claims.LegionStatus), for the daemon of P, which may then stop other sessions' registrations at
+// the listener and send uncounted there, so the exchange gives such a name only as an entry's fixed
+// session, which the configuration reserves for that entry's principal from the broker's start. A
+// pod, a workflow, a Google machine and a person each name their own session, and each could
+// otherwise carry project P in the named scope, or take the name before the daemon traded.
+func DaemonNamed(name string) bool {
+	return strings.HasPrefix(name, oauthwire.LegionDaemonSessionPrefix)
 }
 
 // ValidSession reports whether name is usable as a session claim: UTF-8, printable, with no

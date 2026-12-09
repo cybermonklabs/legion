@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -148,7 +149,8 @@ func artifactMissing(err error) bool {
 // shape every ask read has (askReadColumns, with the newest reply beside the row). An ask is open
 // as its node holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the
 // statement reads each of the spec's asks and the scan keeps the open ones. An ask's block is in
-// the spec where the spec's block index holds an ask block under its block id (document_blocks): a
+// the spec where the spec's block index holds a block of a type that waits on a person
+// (pmdoc.WaitingTypes) under its block id (document_blocks): a
 // row that names the spec and a block it no longer holds - one a reopen restored with no block to
 // write, which a later settlement retracts - is no question of it. An ask a stored value of which
 // does not decode - one its node holds, or its row's author, options, anchor, answer, resolution
@@ -166,9 +168,9 @@ func (s *server) specOpenQuestions(
 		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
 		  and exists (
 			select 1 from document_blocks d
-			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = 'ask')
+			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($3::text[]))
 		order by a.created_at, a.id
-	`, key, specID)
+	`, key, specID, pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +308,7 @@ func (s *server) writeDecisionKeep(
 
 // keepDecisionHeading is the Keep of decision, a section of the issue's decisions document opened
 // by its heading block, in tx: the decision_keeps row of that block, which no node projects, and
-// the decision.kept that records it. It takes the issue's owner row first, as keepDecisionNode does
+// the decision.kept that records it. It takes the issue's owner lock first, as keepDecisionNode does
 // and as the decisions step takes it for the whole of its write of the issue, and reads the
 // heading's section again under it, as keptDecision read it (docs' DecisionHeading): a Keep that
 // waited behind the step's conversion of the section, or of the whole document and its
@@ -495,12 +497,12 @@ func (s *server) keptDecision(ctx context.Context, who model.Actor, document mod
 }
 
 // readDecisionNode is the agent's decision whose node is block blockID of document, a document
-// of an issue, as who reads it, and whether the store holds such a node: a live node of the
-// `decision` supertag at that block's address. It is read through decisionread.Decisions, the one
-// reader every read of a decision node answers from, so the Keep compares a posted sum with the
-// sum the Decisions read served, and writes the version its words last changed in: its words
-// are its own (refs.DecisionWords), and no reading it closes with moves its text, its sum or that
-// version.
+// of an issue, as who reads it, and whether the store holds such a node: a node of the `decision`
+// supertag at that block's address, at any state but gone. It is read through
+// decisionread.Decisions, the one reader every read of a decision node answers from, so the Keep
+// compares a posted sum with the sum the Decisions read served, and writes the version its words
+// last changed in: its words are its own (refs.DecisionWords), and no reading it closes with
+// moves its text, its sum or that version.
 func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Actor, document model.Artifact, blockID string) (model.Decision, bool, error) {
 	if document.IssueKey == nil || document.Kind != "doc" {
 		return model.Decision{}, false, nil
