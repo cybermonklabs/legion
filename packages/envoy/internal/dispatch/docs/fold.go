@@ -1,10 +1,11 @@
 package docs
 
 // The fold and decode of a room's stored history: the read of its rows a load and a compaction
-// share (foldRead), which folds rows totalling at most foldBufferBytes from memory once its
-// transaction has ended and streams larger logs inside it; the state the rows make (stateThrough);
-// the document that state decodes into (documentThrough, LoadDocument); the fold itself (fold,
-// readsBackOtherwise); and whether a document holds anything it cannot place (parks).
+// share (foldRead), which takes them out of its transaction - into memory, or past foldBufferBytes
+// into a spool (updateSpool) - and folds them once that transaction has ended; the state the rows
+// make (stateThrough); the document that state decodes into (documentThrough, LoadDocument); the
+// fold itself (fold, readsBackOtherwise); and whether a document holds anything it cannot place
+// (parks).
 
 import (
 	"context"
@@ -14,6 +15,7 @@ import (
 	"maps"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -123,69 +125,167 @@ func mergedThrough(updates updateSource) ([]byte, error) {
 }
 
 // foldBufferBytes is the most stored update bytes a fold reads into memory (foldRead): a load or a
-// compaction whose rows total at most this reads them, ends its read transaction and folds with no
-// connection held, and one past it folds while it streams them inside that transaction, one row at
-// a time. A fold holds its document beside the rows either way, so this bounds what reading the
-// rows first adds to it.
+// compaction whose rows total at most this reads them into memory, and one past it writes them to a
+// spool as its transaction reads them (spoolUpdates) and folds them from there, one row at a time.
+// Either way it folds once that transaction has ended, holding no connection. A fold holds its
+// document beside the rows either way, so this bounds what reading the rows first adds to it.
 const foldBufferBytes = 32 << 20
 
-// bufferedFolds is how many folds of rows read into memory (foldRead) run at once in a process,
-// across its room loads, cold reads and compactions (PgVersioned.foldSlots): each holds up to
-// foldBufferBytes of rows beside its fold's document and the read-back's, so a process holds at most
-// bufferedFolds × foldBufferBytes of buffered rows. It is the rooms pool's size
-// (store.RoomsPoolSize): a load used to fold inside its transaction on that pool, whose connections
-// bounded how many folds ran at once, and a buffered fold that has ended its transaction holds no
-// connection to bound it.
-const bufferedFolds = store.RoomsPoolSize
+// foldsAtOnce is how many folds (foldRead) run at once in a process, across its room loads, cold
+// reads and compactions (PgVersioned.foldSlots): each holds up to foldBufferBytes of rows in
+// memory, or a spool of them, beside its fold's document and the read-back's, so a process holds at
+// most foldsAtOnce × foldBufferBytes of rows in memory and folds at most foldsAtOnce documents at
+// once. It is the rooms pool's size (store.RoomsPoolSize): a load used to fold inside its
+// transaction on that pool, whose connections bounded how many folds ran at once, and a fold that
+// has ended its transaction holds no connection to bound it.
+const foldsAtOnce = store.RoomsPoolSize
 
-// foldRead hands use the room's stored updates through version, the rows of them tx reads, which
-// number rows and total bytes, and ends tx, committing it as what names. Rows within foldBuffer
-// are read into memory and tx commits before use runs, so a fold of them holds no connection while
-// it works; past it use streams them inside tx (storedUpdates), which commits once use returns, so
-// a fold of a log however large holds one row at once beside its document. Either source replays
-// the rows as often as use asks (updateSource), from one snapshot.
+// foldLog is what a fold's read (foldRead) names inside its transaction: the version the rows to
+// fold run through, zero for nothing to fold, and how many rows there are at or below it and how
+// many bytes they total.
+type foldLog struct {
+	through persistence.Version
+	rows    int
+	bytes   int64
+	// compactionRows is the compaction manifest of this snapshot, when the read is a
+	// compaction. It stays local to readFoldRows until that read has a slot and commits.
+	compactionRows []foldedRow
+}
+
+// foldRead extracts the rows read names in one repeatable-read, read-only transaction.
+// It commits that read transaction before use folds, decodes or checks those rows.
+// read names the rows (foldLog). With nothing to fold, it commits without calling use.
+// use receives only the metadata for the snapshot whose rows it folds.
+// An unsuccessful read drops its metadata before waiting for a slot. Rows
+// within foldBuffer are read into memory. Rows past it are written to a spool as the transaction
+// reads them (spoolUpdates), use reads them back from it one row at a time, and the spool is
+// removed once use returns or foldRead fails, ctx's end included. Either source replays the rows
+// of the one snapshot as often as use asks (updateSource).
 //
-// A buffered fold first takes one of the process's foldSlots, waiting within ctx, and gives it back
-// once use returns, so at most bufferedFolds hold their rows at once. The wait cannot close a
-// cycle: a waiter holds tx's connection, of the rooms pool or the compaction pool, but a holder of
-// a slot waits for nothing - it holds only its own transaction's connection while it reads the rows
-// and no connection at all while it folds them - so every holder gives its slot back.
-func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, use func(updateSource) error) error {
-	commit := func() error {
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit %s: %w", what, err)
+// A fold holds one of the process's foldSlots from before it reads its rows until use returns, so
+// at most foldsAtOnce hold their rows and fold them at once. Inside the transaction it takes only
+// a free slot. When none is free it ends the transaction, having read no row and dropped its
+// foldLog, waits for a slot within ctx holding no connection, and then runs read again in a
+// transaction of its own, whose snapshot is the one it folds. A log read names nothing of takes no
+// slot, so a room with nothing to fold waits for no fold. The wait cannot close a cycle: no
+// transaction waits for a slot, and a holder of a slot waits for nothing but a connection of pool,
+// which every transaction gives back.
+func (p *PgVersioned) foldRead(ctx context.Context, pool *pgxpool.Pool, room, what string, read func(pgx.Tx) (foldLog, error), use func(foldLog, updateSource) error) error {
+	slotHeld := false
+	defer func() {
+		if slotHeld {
+			<-p.foldSlots
 		}
-		return nil
-	}
-	if bytes > p.foldBuffer() {
-		if p.beforeFold != nil {
-			p.beforeFold(room)
+	}()
+	var rows *foldRows
+	for {
+		var err error
+		rows, err = p.readFoldRows(ctx, pool, room, what, read, &slotHeld)
+		if !errors.Is(err, errNoFoldSlot) {
+			if err != nil || rows == nil {
+				return err
+			}
+			break
 		}
-		if err := use(storedUpdates(ctx, tx, room, version)); err != nil {
-			return err
+		if p.waitingForFoldSlot != nil {
+			p.waitingForFoldSlot(room)
 		}
-		return commit()
+		select {
+		case p.foldSlots <- struct{}{}:
+			slotHeld = true
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	select {
-	case p.foldSlots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { <-p.foldSlots }()
-	updates := make([][]byte, 0, rows)
-	if err := eachUpdateThrough(ctx, tx, room, version, func(update []byte) error {
-		updates = append(updates, update)
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := commit(); err != nil {
-		return err
-	}
+	defer rows.remove()
 	if p.beforeFold != nil {
 		p.beforeFold(room)
 	}
-	return use(memoryUpdates(ctx, updates))
+	return use(rows.snapshot, rows.replay(ctx))
+}
+
+// errNoFoldSlot tells foldRead to wait for a slot and repeat its read. readFoldRows rolls its
+// transaction back before returning this error.
+var errNoFoldSlot = errors.New("no fold slot is free")
+
+// readFoldRows reads one snapshot. A read that finds work takes a free fold slot without waiting,
+// unless slotHeld already records one taken outside the transaction. When none is free it returns
+// errNoFoldSlot without reading update bytes. A successful read commits before returning its rows.
+func (p *PgVersioned) readFoldRows(ctx context.Context, pool *pgxpool.Pool, room, what string, read func(pgx.Tx) (foldLog, error), slotHeld *bool) (*foldRows, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin %s: %w", what, err)
+	}
+	defer tx.Rollback(ctx)
+	found, err := read(tx)
+	if err != nil {
+		return nil, err
+	}
+	var rows *foldRows
+	if found.through != 0 {
+		if !*slotHeld {
+			select {
+			case p.foldSlots <- struct{}{}:
+				*slotHeld = true
+			default:
+				return nil, errNoFoldSlot
+			}
+		}
+		if rows, err = p.readRows(ctx, tx, room, found); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		rows.remove()
+		return nil, fmt.Errorf("commit %s: %w", what, err)
+	}
+	if rows != nil {
+		rows.snapshot = found
+	}
+	return rows, nil
+}
+
+// readRows reads the rows found names through tx, oldest first: into memory when they total at most
+// foldBuffer, into a spool otherwise.
+func (p *PgVersioned) readRows(ctx context.Context, tx pgx.Tx, room string, found foldLog) (*foldRows, error) {
+	if found.bytes > p.foldBuffer() {
+		spool, err := spoolUpdates(ctx, tx, room, found.through, p.foldSpoolDir, p.logger)
+		if err != nil {
+			return nil, err
+		}
+		return &foldRows{spool: spool}, nil
+	}
+	updates := make([][]byte, 0, found.rows)
+	if err := eachUpdateThrough(ctx, tx, room, found.through, func(update []byte) error {
+		updates = append(updates, update)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return &foldRows{inMemory: updates}, nil
+}
+
+// foldRows owns the rows and metadata of a successful read (foldRead). Update bytes are in memory,
+// or in a spool when they total more than foldBuffer.
+type foldRows struct {
+	snapshot foldLog
+	inMemory [][]byte
+	spool    *updateSpool
+}
+
+// replay replays the rows within ctx (updateSource), from memory or from their spool.
+func (r *foldRows) replay(ctx context.Context) updateSource {
+	if r.spool != nil {
+		return r.spool.replay(ctx)
+	}
+	return memoryUpdates(ctx, r.inMemory)
+}
+
+// remove removes the rows' spool, where they have one; nil rows have none.
+func (r *foldRows) remove() {
+	if r != nil && r.spool != nil {
+		r.spool.remove()
+	}
 }
 
 // foldBuffer is the most stored update bytes foldRead reads into memory: foldBufferBytes, or the
@@ -223,9 +323,10 @@ func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, erro
 var errUnfoldable = errors.New("apply a stored document update")
 
 // updateSource hands use each update of a stored log, oldest first, every time it is called: the
-// fold reads the log a second time when its document parked anything. It replays either the rows
-// a transaction reads (storedUpdates) or rows already read into memory (memoryUpdates), so a load
-// and a compaction fold one way whichever holds the rows.
+// fold reads the log a second time when its document parked anything. It replays the rows a
+// transaction reads (storedUpdates), rows already read into memory (memoryUpdates) or rows written
+// to a spool (updateSpool.replay), so a load and a compaction fold one way whichever holds the
+// rows.
 type updateSource func(use func([]byte) error) error
 
 // storedUpdates replays the room's stored updates through version, reading them one row at a time
@@ -343,12 +444,16 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 	return doc, nil
 }
 
-func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, use func([]byte) error) error {
-	rows, err := q.Query(ctx, `
+// updatesThroughSQL selects the update of each stored row of the room $1 at or below the version
+// $2, oldest first.
+const updatesThroughSQL = `
 		select update from doc_updates
 		where artifact_id = $1 and version <= $2
 		order by version asc
-	`, room, int64(version))
+	`
+
+func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, use func([]byte) error) error {
+	rows, err := q.Query(ctx, updatesThroughSQL, room, int64(version))
 	if err != nil {
 		return fmt.Errorf("read document updates: %w", err)
 	}
@@ -377,11 +482,9 @@ type LoadedDocument struct {
 
 // LoadDocument is the room's document at its head, decoded once, and the stamp of the state it was
 // decoded from, read as Load reads (loadStored): in one repeatable-read transaction on the rooms
-// pool, folded once that transaction has ended when the rows at or below the head total at most
-// foldBufferBytes and while it streams them inside it otherwise (foldRead), and noted once it has
-// read more than one row. Its document is the one Load's state decodes into (documentThrough), so
-// a read of it shows what a room load would. A history that does not decode is
-// ErrDocumentUnloadable.
+// pool, folded once that transaction has ended (foldRead), and noted once it has read more than
+// one row. Its document is the one Load's state decodes into (documentThrough), so a read of it
+// shows what a room load would. A history that does not decode is ErrDocumentUnloadable.
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {

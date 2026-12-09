@@ -2536,6 +2536,13 @@ What the two processes share, and what each keeps to itself:
   The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
   a failed prune is logged and the boot goes on.
 
+Room loads, cold reads and compactions extract their updates from one repeatable-read snapshot before folding.
+They commit that read transaction before reconstruction, encoding or read-back starts.
+Histories up to 32 MiB stay in memory, and larger histories use temporary replay files.
+The process admits at most four folds at once.
+A caller waiting for a slot holds no read transaction or connection.
+Replay files are closed and removed after success, error or cancellation.
+
 **Two processes share a live document session through Postgres.**
 Durable convergence does not depend on it:
 every edit is appended under the document's advisory lock, Yjs updates commute, and the stored history is the union of them, so no edit is lost whichever process took it.

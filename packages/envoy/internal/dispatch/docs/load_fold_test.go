@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,12 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A load of a log within foldBufferBytes reads its rows, ends its transaction and folds them
-// holding no connection of the rooms pool, which every room load and cold read waits on; a load of
-// a larger log folds it while it streams it inside the transaction, holding that one connection.
-// Either way a room's load (Load) and a cold read (LoadDocument) read the state the log makes: a
-// single row as stored, a folded log as its merge reads, a log with parked items keeping them, and
-// a log the fold cannot apply served merged, which a cold read refuses as ErrDocumentUnloadable.
+// A load of a log within foldBufferBytes reads its rows into memory, and a load of a larger log
+// writes them to a spool; either ends its transaction before it folds them, so the fold holds no
+// connection of the rooms pool, which every room load and cold read waits on. Either way a room's
+// load (Load) and a cold read (LoadDocument) read the state the log makes: a single row as stored,
+// a folded log as its merge reads, a log with parked items keeping them, and a log the fold cannot
+// apply served merged, which a cold read refuses as ErrDocumentUnloadable.
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
@@ -33,31 +35,17 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		t.Fatalf("merge the unfoldable log: %v", err)
 	}
 	database := storetest.Open(t)
-	rooms, err := database.Pool.Rooms()
-	if err != nil {
-		t.Fatalf("open the rooms pool: %v", err)
-	}
 	ctx := context.Background()
 	for _, mode := range []struct {
 		name  string
 		limit int64
-		held  int32
 	}{
-		{name: "in memory", held: 0},
-		{name: "streamed", limit: 1, held: 1},
+		{name: "in memory"},
+		{name: "spooled", limit: 1},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			versioned := NewPgVersioned(database)
 			versioned.foldBufferLimit = mode.limit
-			var held []int32
-			versioned.beforeFold = func(string) { held = append(held, rooms.Stat().AcquiredConns()) }
-			requireFoldHeld := func(t *testing.T, what string) {
-				t.Helper()
-				if len(held) != 1 || held[0] != mode.held {
-					t.Fatalf("%s folded holding %v connections of the rooms pool, want one fold holding %d", what, held, mode.held)
-				}
-				held = held[:0]
-			}
 			stored := func(t *testing.T, rows [][]byte) string {
 				t.Helper()
 				artifactID := createDocument(t, database, "history")
@@ -70,7 +58,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				if err != nil {
 					t.Fatalf("load: %v", err)
 				}
-				requireFoldHeld(t, "the load")
 				return loaded.Update
 			}
 			coldRead := func(t *testing.T, artifactID string) []byte {
@@ -79,7 +66,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				if err != nil {
 					t.Fatalf("cold read: %v", err)
 				}
-				requireFoldHeld(t, "the cold read")
 				return crdt.EncodeStateAsUpdateV1(loaded.Doc, nil)
 			}
 
@@ -116,16 +102,16 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				if _, err := versioned.LoadDocument(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 					t.Fatalf("cold read of a log the fold cannot apply: %v, want ErrDocumentUnloadable", err)
 				}
-				requireFoldHeld(t, "the cold read")
 			})
 		})
 	}
 }
 
-// Buffered folds are bounded across the process (foldSlots): with one slot, a second load whose
-// rows it reads into memory waits for the slot, holding its read transaction, while the first is
-// inside its fold, and folds once the first gives the slot back; a waiter whose context ends
-// returns that context's error without folding.
+// Folds are bounded across the process (foldSlots): with one slot, a second load waits for the
+// slot while the first is inside its fold, and folds once the first gives the slot back; a waiter
+// whose context ends returns that context's error without folding. Neither the fold nor a waiter
+// holds a transaction open: the holder committed its read before it folded, and each waiter ended
+// its read's transaction before it waited.
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -139,7 +125,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	held, released := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
 	testcleanup.Add(t, release)
-	var waitedFolds atomic.Int32
+	var waitedFolds, slotWaits atomic.Int32
 	versioned.beforeFold = func(room string) {
 		switch room {
 		case holding:
@@ -147,6 +133,11 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 			<-released
 		case waiting:
 			waitedFolds.Add(1)
+		}
+	}
+	versioned.waitingForFoldSlot = func(room string) {
+		if room == waiting {
+			slotWaits.Add(1)
 		}
 	}
 	ctx := context.Background()
@@ -177,11 +168,12 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		_, err := versioned.Load(cancelled, waiting)
 		third <- err
 	}()
-	// The holder committed its read before its fold, so the two transactions left open are the
-	// waiters', each past its read of the stored log and waiting for the slot.
-	waitFor(t, 30*time.Second, "both later loads to wait for the slot inside their read transactions", func() bool {
-		return idleInTransaction(t, database) == 2
+	waitFor(t, 30*time.Second, "both later loads to wait for the slot", func() bool {
+		return slotWaits.Load() == 2
 	})
+	if open := openTransactions(t, database); open != 0 {
+		t.Fatalf("%d sessions hold a transaction open while one load folds and two wait for its slot, want none", open)
+	}
 	select {
 	case read := <-second:
 		t.Fatalf("the second load returned (%v) while the only slot was held", read.err)
@@ -233,16 +225,17 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	}
 }
 
-// idleInTransaction counts the sessions of the test's database that hold a transaction open
-// without running a statement in it.
-func idleInTransaction(t *testing.T, database *store.Store) int {
+// openTransactions counts the client sessions of the test's database, other than the one that
+// asks, that hold a transaction open, running a statement in it or idle.
+func openTransactions(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var sessions int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from pg_stat_activity
-		where datname = current_database() and state = 'idle in transaction'
+		where datname = current_database() and backend_type = 'client backend'
+			and xact_start is not null and pid <> pg_backend_pid()
 	`).Scan(&sessions); err != nil {
-		t.Fatalf("count the sessions idle in a transaction: %v", err)
+		t.Fatalf("count the sessions that hold a transaction open: %v", err)
 	}
 	return sessions
 }
@@ -301,6 +294,367 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 				len(state), err, applied, context.Canceled)
 		}
 	})
+}
+
+// A load, a cold read and a compaction of a log past foldBufferBytes fold it once their read
+// transaction has ended: while each folds, no session of the database holds a transaction open,
+// and once each returns no spool file is left. Each reads the state a fold of the same rows read
+// into memory reads, byte for byte, and a compaction stores the row that one stores, for a log the
+// fold reads once as for one whose parked items it reads a second time.
+func TestALogPastTheBufferFoldsFromASpoolOnceItsTransactionHasEnded(t *testing.T) {
+	t.Parallel()
+	fixtures := readHistoryFixtures(t)
+	parked, _, _ := parkedHistory(t)
+	database := storetest.Open(t)
+	inMemory := NewPgVersioned(database)
+	spooled := NewPgVersioned(database)
+	spooled.foldBufferLimit = 1
+	spooled.foldSpoolDir = t.TempDir()
+	var open []int
+	spooled.beforeFold = func(string) { open = append(open, openTransactions(t, database)) }
+	requireFoldedOutsideItsTransaction := func(what string) {
+		t.Helper()
+		if len(open) != 1 || open[0] != 0 {
+			t.Fatalf("%s folded seeing %v sessions holding a transaction open, want one fold seeing none", what, open)
+		}
+		open = open[:0]
+		if left := spoolFiles(t, spooled.foldSpoolDir); left != 0 {
+			t.Fatalf("%s left %d spool files behind, want none", what, left)
+		}
+	}
+	ctx := context.Background()
+	for _, history := range []struct {
+		name     string
+		rows     [][]byte
+		compacts bool
+	}{
+		{name: "many rows", rows: documentHistory(t, fixtures[0].update, fixtures[1%len(fixtures)].update), compacts: true},
+		{name: "parked items", rows: parked},
+	} {
+		kept, folded := createDocument(t, database, "in memory"), createDocument(t, database, "spooled")
+		appendUpdates(t, inMemory, kept, history.rows...)
+		appendUpdates(t, spooled, folded, history.rows...)
+
+		want, err := inMemory.Load(ctx, kept)
+		if err != nil {
+			t.Fatalf("%s: load the rows in memory: %v", history.name, err)
+		}
+		got, err := spooled.Load(ctx, folded)
+		if err != nil {
+			t.Fatalf("%s: load the rows from a spool: %v", history.name, err)
+		}
+		requireFoldedOutsideItsTransaction(history.name + ": the load")
+		if !bytes.Equal(got.Update, want.Update) || got.Version != want.Version {
+			t.Fatalf("%s: the load from a spool returned %d bytes at version %d, want the %d bytes at version %d of the load in memory",
+				history.name, len(got.Update), got.Version, len(want.Update), want.Version)
+		}
+
+		wantRead, gotRead := loadDocument(t, inMemory, kept), loadDocument(t, spooled, folded)
+		requireFoldedOutsideItsTransaction(history.name + ": the cold read")
+		if got, want := crdt.EncodeStateAsUpdateV1(gotRead.Doc, nil), crdt.EncodeStateAsUpdateV1(wantRead.Doc, nil); !bytes.Equal(got, want) {
+			t.Fatalf("%s: the cold read from a spool encodes as %d bytes, want the %d bytes of the cold read in memory", history.name, len(got), len(want))
+		}
+
+		wantCompaction := compactAged(t, inMemory, database, kept)
+		gotCompaction := compactAged(t, spooled, database, folded)
+		requireFoldedOutsideItsTransaction(history.name + ": the compaction")
+		if gotCompaction != wantCompaction || (history.compacts && wantCompaction.outcome != compactCompacted) {
+			t.Fatalf("%s: the compaction from a spool = %+v, the compaction in memory = %+v, want them the same and compacted where the log compacts",
+				history.name, gotCompaction, wantCompaction)
+		}
+		wantRows, gotRows := storedRows(t, database, kept), storedRows(t, database, folded)
+		if len(gotRows) != len(wantRows) {
+			t.Fatalf("%s: the compaction from a spool left %d rows, want the %d the compaction in memory left", history.name, len(gotRows), len(wantRows))
+		}
+		for index := range wantRows {
+			if !bytes.Equal(gotRows[index].update, wantRows[index].update) || gotRows[index].contentChanged != wantRows[index].contentChanged {
+				t.Fatalf("%s: row %d after the compaction from a spool differs from the row the compaction in memory left", history.name, index)
+			}
+		}
+	}
+}
+
+// The spool keeps the snapshot's row bytes even after a prune removes them. Hold a cold read
+// before its fold, prune away its parked updates, then let the fold replay its spool twice.
+// Its document must still hold those updates, and its stamp must still name the snapshot it read.
+func TestASpooledColdReadKeepsItsSnapshotWhileTheStoredHistoryIsPruned(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	versioned.foldBufferLimit = 1
+	versioned.foldSpoolDir = t.TempDir()
+	history, lost, gone := parkedHistory(t)
+	artifactID := createDocument(t, database, "parked")
+	appendUpdates(t, versioned, artifactID, history...)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stamp, err := versioned.DocumentStamp(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read the stamp before the prune: %v", err)
+	}
+	held, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	testcleanup.Add(t, release)
+	versioned.beforeFold = func(string) {
+		close(held)
+		<-released
+	}
+	var loaded LoadedDocument
+	done := make(chan struct{})
+	go func() {
+		loaded, err = versioned.LoadDocument(ctx, artifactID)
+		close(done)
+	}()
+	select {
+	case <-held:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the cold read never reached its fold")
+	}
+	if open := openTransactions(t, database); open != 0 {
+		t.Fatalf("%d sessions hold a transaction open while the spooled fold is blocked, want none", open)
+	}
+	if err := NewPgVersioned(database).PruneAfter(ctx, artifactID, 1, nil); err != nil {
+		t.Fatalf("prune the stored history while the cold read is blocked: %v", err)
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the cold read did not return once its fold was released")
+	}
+	if err != nil || loaded.Doc == nil || loaded.Stamp != stamp {
+		t.Fatalf("the cold read returned a document at %+v (%v), want the snapshot at %+v", loaded.Stamp, err, stamp)
+	}
+	requireParkedArrive(t, "the spooled snapshot", crdt.EncodeStateAsUpdateV1(loaded.Doc, nil), lost, gone)
+	if files := spoolFiles(t, versioned.foldSpoolDir); files != 0 {
+		t.Fatalf("the completed cold read left %d spools behind, want none", files)
+	}
+}
+
+// A fold from a spool whose context ends leaves nothing behind: a load, a cold read and a
+// compaction of a log past foldBufferBytes whose context ends once their transaction has committed,
+// before the fold starts, each return the context's error and no state, and then no spool file is
+// left, no session of the database holds a transaction open, and the rows stand as stored.
+func TestAFoldFromASpoolWhoseContextEndsLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	versioned.foldBufferLimit = 1
+	versioned.foldSpoolDir = t.TempDir()
+	writer := newProofHistory(t, 101)
+	artifactID := createDocument(t, database, "cancelled")
+	appendUpdates(t, versioned, artifactID,
+		writer.write("First.\n"), writer.write("First.\n\nSecond.\n"), writer.write("First.\n\nSecond.\n\nThird.\n"))
+	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
+	stored := storedRows(t, database, artifactID)
+	cancelAtFold := func(cancel context.CancelFunc) {
+		versioned.beforeFold = func(string) { cancel() }
+	}
+	requireNothingLeft := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s whose context ended before its fold returned %v, want %v", what, err, context.Canceled)
+		}
+		if left := spoolFiles(t, versioned.foldSpoolDir); left != 0 {
+			t.Fatalf("%s left %d spools behind, want none", what, left)
+		}
+		if open := openTransactions(t, database); open != 0 {
+			t.Fatalf("%s left %d sessions holding a transaction open, want none", what, open)
+		}
+	}
+
+	loadCtx, cancelLoad := context.WithCancel(context.Background())
+	defer cancelLoad()
+	cancelAtFold(cancelLoad)
+	loaded, err := versioned.Load(loadCtx, artifactID)
+	if loaded.Update != nil || loaded.Version != 0 {
+		t.Fatalf("the load whose context ended before its fold returned %d bytes at version %d, want none", len(loaded.Update), loaded.Version)
+	}
+	requireNothingLeft("the load", err)
+
+	readCtx, cancelRead := context.WithCancel(context.Background())
+	defer cancelRead()
+	cancelAtFold(cancelRead)
+	document, err := versioned.LoadDocument(readCtx, artifactID)
+	if document.Doc != nil || document.Stamp != (DocumentStamp{}) {
+		t.Fatalf("the cold read whose context ended before its fold returned %+v, want no document", document.Stamp)
+	}
+	requireNothingLeft("the cold read", err)
+
+	compactCtx, cancelCompact := context.WithCancel(context.Background())
+	defer cancelCompact()
+	cancelAtFold(cancelCompact)
+	result, err := versioned.compactRoom(compactCtx, artifactID, tailRule, false)
+	if result != (compactResult{}) {
+		t.Fatalf("the compaction whose context ended before its fold returned %+v, want no outcome", result)
+	}
+	requireNothingLeft("the compaction", err)
+	requireRowsAsStored(t, database, artifactID, stored)
+}
+
+// A read with nothing to fold takes no fold slot, so it waits for no fold: while the one slot is
+// held by a fold that does not end, a load and a cold read of a document with no stored update
+// return what such a document reads as, and a compaction of a document of one row returns having
+// nothing to fold, none of them waiting for the slot.
+func TestAReadWithNothingToFoldWaitsForNoFoldSlot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	versioned.foldSlots = make(chan struct{}, 1)
+	writer := newProofHistory(t, 101)
+	holding := createDocument(t, database, "holding")
+	appendUpdates(t, versioned, holding, writer.write("First.\n"), writer.write("First.\n\nSecond.\n"))
+	empty, single := createDocument(t, database, "empty"), createDocument(t, database, "single")
+	appendUpdates(t, versioned, single, newProofHistory(t, 102).write("Only.\n"))
+	ageUpdatesThrough(t, database, single, everyVersion, time.Hour)
+	held, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	testcleanup.Add(t, release)
+	var slotWaits atomic.Int32
+	versioned.beforeFold = func(room string) {
+		if room == holding {
+			close(held)
+			<-released
+		}
+	}
+	versioned.waitingForFoldSlot = func(string) { slotWaits.Add(1) }
+	ctx := context.Background()
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := versioned.Load(ctx, holding)
+		first <- err
+	}()
+	select {
+	case <-held:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the first load never reached its fold")
+	}
+	answers := func(what string, call func() error) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s while the only slot was held: %v", what, err)
+			}
+		case <-time.After(roomWait(t)):
+			t.Fatalf("%s waited behind the fold that holds the only slot", what)
+		}
+	}
+	answers("the load of a document with no stored update", func() error {
+		loaded, err := versioned.Load(ctx, empty)
+		if err == nil && (loaded.Update != nil || loaded.Version != 0) {
+			return fmt.Errorf("returned %d bytes at version %d, want none", len(loaded.Update), loaded.Version)
+		}
+		return err
+	})
+	answers("the cold read of a document with no stored update", func() error {
+		document, err := versioned.LoadDocument(ctx, empty)
+		if err == nil && (document.Doc != nil || document.Stamp != (DocumentStamp{})) {
+			return fmt.Errorf("returned a document at %+v, want none", document.Stamp)
+		}
+		return err
+	})
+	answers("the compaction of a document of one row", func() error {
+		result, err := versioned.compactRoom(ctx, single, tailRule, false)
+		if err == nil && result != (compactResult{outcome: compactNothing}) {
+			return fmt.Errorf("returned %+v, want nothing to fold", result)
+		}
+		return err
+	})
+	if waits := slotWaits.Load(); waits != 0 {
+		t.Fatalf("%d reads waited for a fold slot, want none", waits)
+	}
+
+	release()
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatalf("the first load: %v", err)
+		}
+	case <-time.After(roomWait(t)):
+		t.Fatal("the first load did not return once released")
+	}
+}
+
+// A compaction that waited for a fold slot writes back the rows of the snapshot it folded, not of
+// the read that found no slot free: while it waits, every row it would fold is rewritten under a
+// new xmin and the head row comes past the tail, and once the slot is free it reads the rows again,
+// folds every row its new fold point covers and writes them back compacted, the document reading
+// as it did.
+func TestACompactionThatWaitedForAFoldSlotWritesTheSnapshotItFolded(t *testing.T) {
+	t.Parallel()
+	database, versioned, artifactID := newHeldCompactionDocument(t)
+	want := storedReading(t, versioned, artifactID)
+	versioned.foldSlots = make(chan struct{}, 1)
+	holding := createDocument(t, database, "holding")
+	writer := newProofHistory(t, 202)
+	appendUpdates(t, versioned, holding, writer.write("First.\n"), writer.write("First.\n\nSecond.\n"))
+	held, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	testcleanup.Add(t, release)
+	var slotWaits atomic.Int32
+	versioned.beforeFold = func(room string) {
+		if room == holding {
+			close(held)
+			<-released
+		}
+	}
+	versioned.waitingForFoldSlot = func(room string) {
+		if room == artifactID {
+			slotWaits.Add(1)
+		}
+	}
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := versioned.Load(context.Background(), holding)
+		first <- err
+	}()
+	select {
+	case <-held:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the load that holds the only slot never reached its fold")
+	}
+	run := compactAside(versioned, artifactID, false)
+	waitFor(t, roomWait(t), "the compaction to wait for the only slot", func() bool {
+		return slotWaits.Load() == 1
+	})
+	// Ageing every row rewrites each under a new xmin and takes the head row past the tail, so the
+	// snapshot the compaction folds once it has the slot is not the one that found none free.
+	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
+	before := storedRows(t, database, artifactID)
+	cursor := settlementCursor(t, database, artifactID)
+
+	release()
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatalf("the load that held the only slot: %v", err)
+		}
+	case <-time.After(roomWait(t)):
+		t.Fatal("the load that held the only slot did not return once released")
+	}
+	run.await(t, "the compaction never returned once the slot was given back")
+	if run.err != nil || run.result.outcome != compactCompacted {
+		t.Fatalf("the compaction that waited for the slot = (%+v, %v), want the rows it read again compacted", run.result, run.err)
+	}
+	requireCompactedFrom(t, database, artifactID, before, before[len(before)-1].version, cursor)
+	if got := storedReading(t, versioned, artifactID); got != want {
+		t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, want)
+	}
+}
+
+// spoolFiles counts the files in dir, a test's foldSpoolDir.
+func spoolFiles(t *testing.T, dir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("list the fold spools in %s: %v", dir, err)
+	}
+	return len(entries)
 }
 
 // roomLoadService is a service on a database of its own whose room loads record each stored state

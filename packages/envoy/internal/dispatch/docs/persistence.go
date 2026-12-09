@@ -70,16 +70,25 @@ type PgVersioned struct {
 	// takes the room's lock to write the fold back. Nil outside tests; tests use it to hold a
 	// compaction inside its fold while another writer changes the document.
 	duringCompactionFold func(room string)
-	// beforeFold runs as a load or a compaction starts to fold a room's rows (foldRead): once its
-	// read transaction has committed when it read them into memory, inside that transaction when
-	// it streams them. Nil outside tests; tests use it to see which connection a fold holds.
+	// beforeFold runs as a load or a compaction starts to fold a room's rows (foldRead), once the
+	// read transaction that took them out, into memory or into a spool, has committed. Nil outside
+	// tests; tests use it to see what a fold holds while it folds.
 	beforeFold func(room string)
+	// waitingForFoldSlot runs when a load's or a compaction's read found rows to fold and no free
+	// fold slot (foldRead), once it has ended that read's transaction and before it waits for a
+	// slot. Nil outside tests; tests use it to see a fold wait for a slot.
+	waitingForFoldSlot func(room string)
 	// foldBufferLimit is the most stored update bytes a fold reads into memory (foldBuffer), zero
-	// for foldBufferBytes. Zero outside tests; tests lower it to fold a small log while it streams.
+	// for foldBufferBytes. Zero outside tests; tests lower it to fold a small log from a spool.
 	foldBufferLimit int64
-	// foldSlots holds a token for each buffered fold under way (foldRead), so at most its capacity,
-	// bufferedFolds, hold their rows in memory at once across every load and compaction of the
-	// process. NewPgVersioned sizes it; tests replace it with a smaller one before any fold.
+	// foldSpoolDir is the directory a fold's spool is made in (spoolUpdates), empty for
+	// os.TempDir. Empty outside tests; a test names a directory of its own to see each spool
+	// there while its fold runs and gone once it ends.
+	foldSpoolDir string
+	// foldSlots holds a token for each fold under way (foldRead), so at most its capacity,
+	// foldsAtOnce, hold their rows, in memory or in a spool, and fold them at once across every
+	// load and compaction of the process. NewPgVersioned sizes it; tests replace it with a smaller
+	// one before any fold.
 	foldSlots chan struct{}
 	// maxPendingItems is the pending queue this store's decodes of a room's stored history take -
 	// its fold, that fold's read-back and the document the state decodes into (fold,
@@ -131,7 +140,7 @@ type roomLock struct {
 func NewPgVersioned(database *store.Store) *PgVersioned {
 	return &PgVersioned{
 		store:           database,
-		foldSlots:       make(chan struct{}, bufferedFolds),
+		foldSlots:       make(chan struct{}, foldsAtOnce),
 		maxPendingItems: maxUpdateItems,
 		closeMargin:     closeMargin,
 	}
@@ -139,11 +148,10 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 
 // Load returns the room's state at its head (stateThrough), constrained by a pending prune
 // checkpoint when one exists, read as every document load reads (loadStored): in one
-// repeatable-read transaction on the rooms pool, folded once that transaction has committed when
-// the rows total at most foldBufferBytes, so a fold holds no connection a room load waits for, and
-// inside it while it streams them when they total more; and noted once it has read more than one
-// row. A room's load decodes the state it returns once more, in the room's load hook
-// (onLoadDocument).
+// repeatable-read transaction on the rooms pool, folded once that transaction has committed, so a
+// fold holds no connection a room load waits for and no transaction open while it works; and noted
+// once it has read more than one row. A room's load decodes the state it returns once more, in the
+// room's load hook (onLoadDocument).
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	var update []byte
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
@@ -157,13 +165,13 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 }
 
 // loadStored is the read every document load (Load, LoadDocument) makes of the room's stored
-// updates: in one repeatable-read read-only transaction on the rooms pool, the stamp of the state
-// at their head and the count and bytes of the rows at or below it (readStoredLog), then those
-// rows, which it hands use with the head to fold (foldRead): once the transaction has committed
-// when they total at most foldBufferBytes, while it streams them inside it when they total more. A
-// room with no stored update commits and hands use nothing. It returns the stamp it read, and once
-// its transaction has ended it notes the room (noted) when it read more than one row: one row has
-// nothing to fold, and any later append notes the room itself.
+// updates (foldRead): in one repeatable-read read-only transaction on the rooms pool, the stamp of
+// the state at their head and the count and bytes of the rows at or below it (readStoredLog), then
+// those rows, into memory or, past foldBufferBytes, into a spool; once that transaction has
+// committed it hands use the rows and the head to fold. A room with no stored update commits and
+// hands use nothing, waiting for no fold slot. It returns the stamp of the snapshot whose rows it
+// folded, and once its transaction has ended it notes the room (noted) when it read more than one
+// row: one row has nothing to fold, and any later append notes the room itself.
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
@@ -172,29 +180,20 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err != nil {
 		return DocumentStamp{}, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	stored, err := readStoredLog(ctx, tx, room)
-	if err != nil {
-		return DocumentStamp{}, err
-	}
-	head := persistence.Version(stored.stamp.Version)
-	if head == 0 {
-		if err := tx.Commit(ctx); err != nil {
-			return DocumentStamp{}, fmt.Errorf("commit document load: %w", err)
+	var stored storedLog
+	if err := p.foldRead(ctx, rooms, room, "document load", func(tx pgx.Tx) (foldLog, error) {
+		var err error
+		if stored, err = readStoredLog(ctx, tx, room); err != nil {
+			return foldLog{}, err
 		}
-		return stored.stamp, nil
-	}
-	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", func(updates updateSource) error {
-		return use(head, updates)
+		return foldLog{through: persistence.Version(stored.stamp.Version), rows: stored.rows, bytes: stored.bytes}, nil
+	}, func(snapshot foldLog, updates updateSource) error {
+		return use(snapshot.through, updates)
 	}); err != nil {
 		return DocumentStamp{}, err
 	}
 	if stored.rows > 1 {
-		p.noted(room, int64(head))
+		p.noted(room, stored.stamp.Version)
 	}
 	return stored.stamp, nil
 }
