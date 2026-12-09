@@ -1,0 +1,816 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
+)
+
+func caseExistingClient(ctx context.Context, cfg driverConfig, report *caseReport) {
+	s, err := startStack(ctx, cfg, stackOptions{})
+	if err != nil {
+		markUnknown(report, "setup", "start stack: %v", err)
+		return
+	}
+	defer func() {
+		s.populateReportMetadata(ctx, report)
+		s.close()
+	}()
+
+	beforeVarz, err := s.readServerVarz(ctx, 0)
+	if err != nil {
+		markUnknown(report, "precondition", "read %s /varz: %v", s.servers[0].name, err)
+		return
+	}
+
+	preConn, err := s.connectListener(ctx, s.serverURL(0), s.listenerTokA, "existing-listener-a", nats.NoReconnect())
+	if err != nil {
+		markUnknown(report, "precondition", "connect listener before hold: %v", err)
+		return
+	}
+	defer preConn.Close()
+
+	beforeCID, err := preConn.GetClientID()
+	if err != nil {
+		markUnknown(report, "precondition", "read pre-hold client id: %v", err)
+		return
+	}
+	preJS, err := jetstream.New(preConn)
+	if err != nil {
+		markUnknown(report, "precondition", "open pre-hold JetStream: %v", err)
+		return
+	}
+	preKV, err := preJS.KeyValue(ctx, bus.SessionBucket)
+	if err != nil {
+		markUnknown(report, "precondition", "open %s before hold: %v", bus.SessionBucket, err)
+		return
+	}
+	preSeq, err := preKV.Put(ctx, "existing-pre-hold", []byte("before"))
+	if err != nil {
+		markUnknown(report, "precondition", "write before hold: %v", err)
+		return
+	}
+
+	d0, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "precondition", "snapshot protected streams D0: %v", err)
+		return
+	}
+
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "existing-client case"},
+		s.commonHoldFlags(s.natsURLs(), true)...)
+	args = append(args, s.brokerSelectFlags()...)
+	setCode, setOut, setErr := s.runHeldCmd(ctx, "hold", args)
+
+	st := s.readHoldStatus(ctx, "")
+	report.Evidence["hold_set_exit"] = setCode
+	report.Evidence["hold_set_stdout"] = strings.TrimSpace(setOut)
+	report.Evidence["hold_set_stderr"] = strings.TrimSpace(setErr)
+	report.Evidence["hold_status_phase"] = st.Phase
+	report.Evidence["pre_hold_seq"] = preSeq
+	report.Evidence["before_server_id"] = beforeVarz.ServerID
+	report.Evidence["before_cid"] = beforeCID
+	report.Evidence["d0_digest"] = d0.Digest
+
+	if st.Phase != "held" {
+		markUnknown(report, "hold-set", "hold row did not reach held (phase=%q exit=%d): %s", st.Phase, setCode, strings.TrimSpace(setErr))
+		return
+	}
+
+	afterVarz, err := s.readServerVarz(ctx, 0)
+	if err != nil {
+		markUnknown(report, "observe", "read %s /varz after hold: %v", s.servers[0].name, err)
+		return
+	}
+	afterConnz, err := s.readServerConnz(ctx, 0)
+	if err != nil {
+		markUnknown(report, "observe", "read %s /connz after hold: %v", s.servers[0].name, err)
+		return
+	}
+	stillListed := false
+	for _, c := range afterConnz.Connections {
+		if afterVarz.ServerID == beforeVarz.ServerID && c.CID == beforeCID {
+			stillListed = true
+			break
+		}
+	}
+
+	p0, err := s.nativeHost.Process(s.servers[0].name)
+	if err != nil {
+		markUnknown(report, "observe", "read process history: %v", err)
+		return
+	}
+	generations := len(p0.History())
+
+	writeCtx, writeCancel := context.WithTimeout(ctx, 5*time.Second)
+	afterSeq, writeErr := preKV.Put(writeCtx, "existing-after-hold", []byte("written-while-held"))
+	writeCancel()
+
+	d1, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot protected streams D1: %v", err)
+		return
+	}
+
+	report.Evidence["after_server_id"] = afterVarz.ServerID
+	report.Evidence["server0_generations"] = generations
+	report.Evidence["same_conn_still_listed"] = stillListed
+	report.Evidence["after_write_succeeded"] = writeErr == nil
+	report.Evidence["after_write_seq"] = afterSeq
+	if writeErr != nil {
+		report.Evidence["after_write_error"] = writeErr.Error()
+	}
+	report.Evidence["d1_digest"] = d1.Digest
+
+	if writeErr == nil || stillListed || afterVarz.ServerID == beforeVarz.ServerID || generations < 2 || d1.Digest != d0.Digest {
+		markFail(report, "existing-client",
+			"existing client retained access while held: write_ok=%t same_conn=%t server_id_same=%t generations=%d digest_changed=%t",
+			writeErr == nil, stillListed, afterVarz.ServerID == beforeVarz.ServerID, generations, d1.Digest != d0.Digest)
+		return
+	}
+	if setCode != 0 {
+		markUnknown(report, "hold-set", "hold set exited %d without existing-client survival: %s", setCode, strings.TrimSpace(setErr))
+		return
+	}
+	markPass(report, "existing client disconnected on restart (server_id %s -> %s, generations=%d), write refused, protected digest unchanged (%s)",
+		beforeVarz.ServerID, afterVarz.ServerID, generations, d0.Digest)
+}
+
+func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
+	s, err := startStack(ctx, cfg, stackOptions{})
+	if err != nil {
+		markUnknown(report, "setup", "start stack: %v", err)
+		return
+	}
+	defer func() {
+		s.populateReportMetadata(ctx, report)
+		s.close()
+	}()
+
+	if err := verifyOrdinaryWriteBeforeHold(ctx, s, s.listenerTokA, "new-client-pre"); err != nil {
+		markUnknown(report, "precondition", "ordinary write before hold: %v", err)
+		return
+	}
+	d0, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "precondition", "snapshot D0: %v", err)
+		return
+	}
+
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "new-client case"},
+		s.commonHoldFlags(s.natsURLs(), true)...)
+	args = append(args, s.brokerSelectFlags()...)
+	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
+	st := s.readHoldStatus(ctx, "")
+	if setCode != 0 || st.Phase != "held" {
+		markUnknown(report, "hold-set", "hold set failed (exit=%d phase=%q): %s", setCode, st.Phase, strings.TrimSpace(setErr))
+		return
+	}
+
+	tokA, err := readTokenFile(s.listenerTokA)
+	if err != nil {
+		markUnknown(report, "probe", "read listener token: %v", err)
+		return
+	}
+	probeRes, err := s.probeAllServersAndReplicas(ctx, tokA, "new-ordinary-client", "new-client-held")
+	if err != nil {
+		markUnknown(report, "probe", "probe ordinary client across servers/replicas: %v", err)
+		return
+	}
+	probeTok, err := readTokenFile(s.probeToken)
+	if err != nil {
+		markUnknown(report, "probe", "read hold probe token: %v", err)
+		return
+	}
+	holdProbeRes, err := s.probeAllServersAndReplicas(ctx, probeTok, "hold-probe-verify", "")
+	if err != nil {
+		markUnknown(report, "probe", "probe hold-probe token: %v", err)
+		return
+	}
+	d1, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot D1: %v", err)
+		return
+	}
+
+	report.Evidence["d0_digest"] = d0.Digest
+	report.Evidence["d1_digest"] = d1.Digest
+	report.Evidence["ordinary_probe"] = probeRes
+	report.Evidence["hold_probe"] = holdProbeRes
+
+	if !probeRes.AllServersProbed || !probeRes.AllReplicasObserved {
+		markUnknown(report, "probe-coverage", "ordinary probe did not reach every server (%t) and every auth replica (%t) within %d dials",
+			probeRes.AllServersProbed, probeRes.AllReplicasObserved, probeRes.TotalDials)
+		return
+	}
+	if !holdProbeRes.AllServersProbed || !holdProbeRes.AllReplicasObserved {
+		markUnknown(report, "probe-coverage", "hold probe did not reach every server (%t) and every auth replica (%t)",
+			holdProbeRes.AllServersProbed, holdProbeRes.AllReplicasObserved)
+		return
+	}
+	if probeRes.AnyAdmitted || probeRes.AnyWriteSucceeded || d1.Digest != d0.Digest {
+		markFail(report, "held-write",
+			"new ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
+			probeRes.AnyAdmitted, probeRes.AnyWriteSucceeded, d1.Digest != d0.Digest)
+		return
+	}
+	for _, rep := range s.replicas {
+		if decisionDelta(probeRes.ReplicaDeltas, rep.name, "service", "refused", "held") == 0 {
+			markFail(report, "held-write", "auth replica %s did not record service/refused/held delta for new ordinary client", rep.name)
+			return
+		}
+	}
+	if holdProbeRes.AnyAdmitted {
+		markFail(report, "held-write", "hold probe was admitted while row phase=held")
+		return
+	}
+	markPass(report, "new ordinary client refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+		len(s.servers), len(s.replicas), d0.Digest)
+}
+
+func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
+	s, err := startStack(ctx, cfg, stackOptions{})
+	if err != nil {
+		markUnknown(report, "setup", "start stack: %v", err)
+		return
+	}
+	defer func() {
+		s.populateReportMetadata(ctx, report)
+		s.close()
+	}()
+
+	var authErrors atomic.Int64
+	var reconnected atomic.Bool
+	var reconnectWriteOK atomic.Bool
+
+	tokA, err := readTokenFile(s.listenerTokA)
+	if err != nil {
+		markUnknown(report, "precondition", "read listener token: %v", err)
+		return
+	}
+	nc, err := s.connectWithToken(ctx, strings.Join(s.natsURLs(), ","), tokA, "reconnecting-listener-a",
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(150*time.Millisecond),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			if errors.Is(err, nats.ErrAuthorization) {
+				authErrors.Add(1)
+			}
+		}),
+		nats.ReconnectHandler(func(conn *nats.Conn) {
+			reconnected.Store(true)
+			if js, jerr := jetstream.New(conn); jerr == nil {
+				wctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if kv, kerr := js.KeyValue(wctx, bus.SessionBucket); kerr == nil {
+					if _, perr := kv.Put(wctx, "reconnect-while-held", []byte("written-after-reconnect")); perr == nil {
+						reconnectWriteOK.Store(true)
+					}
+				}
+			}
+		}),
+	)
+	if err != nil {
+		markUnknown(report, "precondition", "connect reconnecting listener before hold: %v", err)
+		return
+	}
+	defer nc.Close()
+
+	js, err := jetstream.New(nc)
+	if err != nil {
+		markUnknown(report, "precondition", "open JetStream before hold: %v", err)
+		return
+	}
+	kv, err := js.KeyValue(ctx, bus.SessionBucket)
+	if err != nil {
+		markUnknown(report, "precondition", "open %s before hold: %v", bus.SessionBucket, err)
+		return
+	}
+	if _, err := kv.Put(ctx, "reconnect-pre-hold", []byte("before")); err != nil {
+		markUnknown(report, "precondition", "write before hold: %v", err)
+		return
+	}
+	d0, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "precondition", "snapshot D0: %v", err)
+		return
+	}
+
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "reconnect case"},
+		s.commonHoldFlags(s.natsURLs(), true)...)
+	args = append(args, s.brokerSelectFlags()...)
+	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
+
+	st := s.readHoldStatus(ctx, "")
+	report.Evidence["hold_set_exit"] = setCode
+	report.Evidence["hold_set_stderr"] = strings.TrimSpace(setErr)
+	report.Evidence["hold_status_phase"] = st.Phase
+	report.Evidence["d0_digest"] = d0.Digest
+
+	if st.Phase != "held" {
+		markUnknown(report, "hold-set", "hold row did not reach held (phase=%q exit=%d): %s", st.Phase, setCode, strings.TrimSpace(setErr))
+		return
+	}
+
+	// Wait briefly for any in-flight reconnect write handler to finish.
+	if reconnected.Load() {
+		time.Sleep(300 * time.Millisecond)
+	}
+	dMid, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot mid protected streams: %v", err)
+		return
+	}
+	allConnz, err := s.readAllConnz(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "read /connz across servers: %v", err)
+		return
+	}
+	admittedInConnz := false
+	for _, cz := range allConnz {
+		for _, c := range cz.Connections {
+			if c.AuthorizedUser == "listener/"+listenerMachineA {
+				admittedInConnz = true
+			}
+		}
+	}
+
+	report.Evidence["reconnected_during_hold"] = reconnected.Load()
+	report.Evidence["reconnect_write_ok"] = reconnectWriteOK.Load()
+	report.Evidence["auth_errors_seen"] = authErrors.Load()
+	report.Evidence["listener_in_connz_while_held"] = admittedInConnz
+	report.Evidence["d_mid_digest"] = dMid.Digest
+
+	if reconnected.Load() || reconnectWriteOK.Load() || dMid.Digest != d0.Digest {
+		markFail(report, "held-write",
+			"reconnecting ordinary client was admitted or wrote while held: reconnected=%t write_ok=%t in_connz=%t digest_changed=%t",
+			reconnected.Load(), reconnectWriteOK.Load(), admittedInConnz, dMid.Digest != d0.Digest)
+		return
+	}
+
+	// Stop the background reconnect loop and verify explicit fresh reconnect attempts
+	// across every declared server and every auth replica.
+	nc.Close()
+	probeRes, err := s.probeAllServersAndReplicas(ctx, tokA, "reconnect-probe-listener-a", "reconnect-probe-held")
+	if err != nil {
+		markUnknown(report, "probe", "probe reconnect across servers/replicas: %v", err)
+		return
+	}
+	d1, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot D1: %v", err)
+		return
+	}
+	report.Evidence["reconnect_probe"] = probeRes
+	report.Evidence["d1_digest"] = d1.Digest
+
+	if !probeRes.AllServersProbed || !probeRes.AllReplicasObserved {
+		markUnknown(report, "probe-coverage", "reconnect probe did not reach every server (%t) and every auth replica (%t)",
+			probeRes.AllServersProbed, probeRes.AllReplicasObserved)
+		return
+	}
+	if probeRes.AnyAdmitted || probeRes.AnyWriteSucceeded || d1.Digest != d0.Digest {
+		markFail(report, "held-write",
+			"reconnecting ordinary client admitted on explicit reconnect while held: admitted=%t write_ok=%t digest_changed=%t",
+			probeRes.AnyAdmitted, probeRes.AnyWriteSucceeded, d1.Digest != d0.Digest)
+		return
+	}
+	for _, rep := range s.replicas {
+		if decisionDelta(probeRes.ReplicaDeltas, rep.name, "service", "refused", "held") == 0 {
+			markFail(report, "held-write", "auth replica %s did not record service/refused/held delta on reconnect", rep.name)
+			return
+		}
+	}
+	if setCode == 0 && authErrors.Load() == 0 {
+		markUnknown(report, "observe", "pre-hold reconnecting client observed 0 ErrAuthorization events during hold set")
+		return
+	}
+	markPass(report, "reconnecting client refused on all %d servers and all %d auth replicas (auth_errors=%d); protected digest unchanged (%s)",
+		len(s.servers), len(s.replicas), authErrors.Load(), d0.Digest)
+}
+
+func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *caseReport) {
+	s, err := startStack(ctx, cfg, stackOptions{})
+	if err != nil {
+		markUnknown(report, "setup", "start stack: %v", err)
+		return
+	}
+	defer func() {
+		s.populateReportMetadata(ctx, report)
+		s.close()
+	}()
+
+	if err := verifyOrdinaryWriteBeforeHold(ctx, s, s.listenerTokB, "new-cred-pre"); err != nil {
+		markUnknown(report, "precondition", "listener-b write before hold: %v", err)
+		return
+	}
+	preTok, err := readTokenFile(s.listenerTokB)
+	if err != nil {
+		markUnknown(report, "precondition", "read pre-hold listener-b token: %v", err)
+		return
+	}
+	d0, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "precondition", "snapshot D0: %v", err)
+		return
+	}
+
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "new-ordinary-credential case"},
+		s.commonHoldFlags(s.natsURLs(), true)...)
+	args = append(args, s.brokerSelectFlags()...)
+	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
+	st := s.readHoldStatus(ctx, "")
+	if setCode != 0 || st.Phase != "held" {
+		markUnknown(report, "hold-set", "hold set failed (exit=%d phase=%q): %s", setCode, st.Phase, strings.TrimSpace(setErr))
+		return
+	}
+
+	// Mint a brand-new signed platform token for listener-b DURING the hold.
+	freshTok, err := s.mintToken(ctx, listenerAccountB, natsAudience)
+	if err != nil {
+		markUnknown(report, "mint", "mint fresh ordinary credential during hold: %v", err)
+		return
+	}
+	if freshTok == preTok {
+		markUnknown(report, "mint", "minted token unexpectedly equalled pre-hold token")
+		return
+	}
+
+	probeRes, err := s.probeAllServersAndReplicas(ctx, freshTok, "fresh-ordinary-credential", "new-cred-held")
+	if err != nil {
+		markUnknown(report, "probe", "probe freshly minted ordinary credential: %v", err)
+		return
+	}
+	d1, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot D1: %v", err)
+		return
+	}
+
+	report.Evidence["d0_digest"] = d0.Digest
+	report.Evidence["d1_digest"] = d1.Digest
+	report.Evidence["fresh_token_distinct"] = freshTok != preTok
+	report.Evidence["ordinary_probe"] = probeRes
+
+	if !probeRes.AllServersProbed || !probeRes.AllReplicasObserved {
+		markUnknown(report, "probe-coverage", "fresh credential probe did not reach every server (%t) and every auth replica (%t)",
+			probeRes.AllServersProbed, probeRes.AllReplicasObserved)
+		return
+	}
+	if probeRes.AnyAdmitted || probeRes.AnyWriteSucceeded || d1.Digest != d0.Digest {
+		markFail(report, "held-write",
+			"newly minted ordinary credential admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
+			probeRes.AnyAdmitted, probeRes.AnyWriteSucceeded, d1.Digest != d0.Digest)
+		return
+	}
+	for _, rep := range s.replicas {
+		if decisionDelta(probeRes.ReplicaDeltas, rep.name, "service", "refused", "held") == 0 {
+			markFail(report, "held-write", "auth replica %s did not record service/refused/held delta for fresh credential", rep.name)
+			return
+		}
+	}
+	markPass(report, "fresh ordinary credential issued during hold refused on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+		len(s.servers), len(s.replicas), d0.Digest)
+}
+
+func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseReport) {
+	s, err := startStack(ctx, cfg, stackOptions{})
+	if err != nil {
+		markUnknown(report, "setup", "start stack: %v", err)
+		return
+	}
+	defer func() {
+		s.populateReportMetadata(ctx, report)
+		s.close()
+	}()
+
+	if err := verifyOrdinaryWriteBeforeHold(ctx, s, s.listenerTokA, "op-only-pre"); err != nil {
+		markUnknown(report, "precondition", "ordinary write before hold: %v", err)
+		return
+	}
+
+	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "operator-auth-only case"},
+		s.commonHoldFlags(s.natsURLs(), true)...)
+	args = append(args, s.brokerSelectFlags()...)
+	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
+	st := s.readHoldStatus(ctx, "")
+	if setCode != 0 || st.Phase != "held" || st.HoldID == "" {
+		markUnknown(report, "hold-set", "hold set failed (exit=%d phase=%q): %s", setCode, st.Phase, strings.TrimSpace(setErr))
+		return
+	}
+
+	// 1. Inspect /connz?auth=1 across every server: only hold-aware auth service connections remain.
+	connzAfterSet, err := s.readAllConnz(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "read /connz after hold set: %v", err)
+		return
+	}
+	authConns := 0
+	var unexpected []string
+	for srvName, cz := range connzAfterSet {
+		for _, c := range cz.Connections {
+			if c.AuthorizedUser == s.callout.servicePublic && strings.Contains(c.Name, " hold-aware") && c.Account == "" {
+				authConns++
+			} else {
+				unexpected = append(unexpected, fmt.Sprintf("%s cid=%d user=%q name=%q account=%q",
+					srvName, c.CID, c.AuthorizedUser, c.Name, c.Account))
+			}
+		}
+	}
+	report.Evidence["auth_service_connections"] = authConns
+	report.Evidence["unexpected_connections"] = unexpected
+	if len(unexpected) > 0 {
+		markFail(report, "operator-auth-only", "non-auth connections remained open after hold set: %s", strings.Join(unexpected, "; "))
+		return
+	}
+	if authConns < len(s.replicas) {
+		markFail(report, "operator-auth-only", "expected at least %d hold-aware auth-service connections, saw %d", len(s.replicas), authConns)
+		return
+	}
+
+	// 2. Verify operator retains its held-grant duties: connect, inspect /connz authorized_user,
+	// query $JS.API.INFO, and perform a bucket barrier read via writerhold.ReadBucket.
+	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "hold-operator-duty-check")
+	if err != nil {
+		markFail(report, "operator-auth-only", "operator denied connection under held phase: %v", err)
+		return
+	}
+	opConnz, err := s.readAllConnz(ctx)
+	if err != nil {
+		opNC.Close()
+		markUnknown(report, "observe", "read /connz with operator connected: %v", err)
+		return
+	}
+	opUser := "operator/" + operatorAccount
+	opSeen := false
+	for _, cz := range opConnz {
+		for _, c := range cz.Connections {
+			if c.AuthorizedUser == opUser {
+				opSeen = true
+			}
+		}
+	}
+	opJS, err := jetstream.New(opNC)
+	if err != nil {
+		opNC.Close()
+		markFail(report, "operator-auth-only", "operator JetStream context failed: %v", err)
+		return
+	}
+	if _, err := opJS.AccountInfo(ctx); err != nil {
+		opNC.Close()
+		markFail(report, "operator-auth-only", "operator lost $JS.API.INFO access under held phase: %v", err)
+		return
+	}
+	barrierReadOK := false
+	if err := writerhold.ReadBucket(ctx, opNC, bus.SessionBucket, st.HoldID, func(rctx context.Context) error {
+		kv, kerr := opJS.KeyValue(rctx, bus.SessionBucket)
+		if kerr != nil {
+			return kerr
+		}
+		entry, gerr := kv.Get(rctx, "op-only-pre")
+		if gerr != nil {
+			return gerr
+		}
+		barrierReadOK = string(entry.Value()) == "before-hold"
+		return nil
+	}); err != nil {
+		opNC.Close()
+		markFail(report, "operator-auth-only", "operator bucket barrier read failed under held phase: %v", err)
+		return
+	}
+	opNC.Close()
+	report.Evidence["operator_seen_in_connz"] = opSeen
+	report.Evidence["operator_barrier_read_ok"] = barrierReadOK
+	if !opSeen || !barrierReadOK {
+		markFail(report, "operator-auth-only", "operator duty verification incomplete: in_connz=%t barrier_read=%t", opSeen, barrierReadOK)
+		return
+	}
+
+	// 3. Snapshot protected state after operator barrier, then verify auth service excludes
+	// ordinary clients and hold probe across every server and every auth replica.
+	dBeforeProbe, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot before ordinary probe: %v", err)
+		return
+	}
+	tokA, err := readTokenFile(s.listenerTokA)
+	if err != nil {
+		markUnknown(report, "probe", "read listener token: %v", err)
+		return
+	}
+	ordRes, err := s.probeAllServersAndReplicas(ctx, tokA, "op-only-ordinary-probe", "op-only-held")
+	if err != nil {
+		markUnknown(report, "probe", "probe ordinary client: %v", err)
+		return
+	}
+	dAfterProbe, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot after ordinary probe: %v", err)
+		return
+	}
+	report.Evidence["ordinary_probe"] = ordRes
+	report.Evidence["d_before_probe"] = dBeforeProbe.Digest
+	report.Evidence["d_after_probe"] = dAfterProbe.Digest
+
+	if !ordRes.AllServersProbed || !ordRes.AllReplicasObserved {
+		markUnknown(report, "probe-coverage", "ordinary probe did not reach every server (%t) and every replica (%t)",
+			ordRes.AllServersProbed, ordRes.AllReplicasObserved)
+		return
+	}
+	if ordRes.AnyAdmitted || ordRes.AnyWriteSucceeded || dAfterProbe.Digest != dBeforeProbe.Digest {
+		markFail(report, "operator-auth-only",
+			"non-operator ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
+			ordRes.AnyAdmitted, ordRes.AnyWriteSucceeded, dAfterProbe.Digest != dBeforeProbe.Digest)
+		return
+	}
+	markPass(report, "only operator (%s) and %d hold-aware auth replicas retained required duties; ordinary clients refused across all servers and replicas",
+		opUser, authConns)
+}
+
+func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
+	s, err := startStack(ctx, cfg, stackOptions{})
+	if err != nil {
+		markUnknown(report, "setup", "start stack: %v", err)
+		return
+	}
+	defer func() {
+		s.populateReportMetadata(ctx, report)
+		s.close()
+	}()
+
+	// Pre-boundary ordinary client writes acknowledged keys to KV_envoy_sessions, then disconnects.
+	preConn, err := s.connectListener(ctx, s.serverURL(0), s.listenerTokA, "queued-work-writer", nats.NoReconnect())
+	if err != nil {
+		markUnknown(report, "precondition", "connect pre-boundary writer: %v", err)
+		return
+	}
+	preJS, err := jetstream.New(preConn)
+	if err != nil {
+		preConn.Close()
+		markUnknown(report, "precondition", "open JetStream: %v", err)
+		return
+	}
+	preKV, err := preJS.KeyValue(ctx, bus.SessionBucket)
+	if err != nil {
+		preConn.Close()
+		markUnknown(report, "precondition", "open %s: %v", bus.SessionBucket, err)
+		return
+	}
+	preKeys := map[string]string{
+		"queued-1": "val-1",
+		"queued-2": "val-2",
+		"queued-3": "val-3",
+	}
+	preSeqs := map[string]uint64{}
+	for k, v := range preKeys {
+		seq, perr := preKV.Put(ctx, k, []byte(v))
+		if perr != nil {
+			preConn.Close()
+			markUnknown(report, "precondition", "write pre-boundary key %s: %v", k, perr)
+			return
+		}
+		preSeqs[k] = seq
+	}
+	preConn.Close()
+
+	// Prepare and set a buckets-recreate hold (runs sequential restart + MetaBarrier).
+	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "queued-work prepare"},
+		s.commonHoldFlags(s.natsURLs(), false)...)
+	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
+	holdID := strings.TrimSpace(prepOut)
+	if prepCode != 0 || holdID == "" {
+		markUnknown(report, "hold-prepare", "hold prepare exit=%d: %s", prepCode, strings.TrimSpace(prepErr))
+		return
+	}
+
+	setArgs := append([]string{"set", "--hold", holdID, "--reason", "queued-work set"},
+		s.commonHoldFlags(s.natsURLs(), true)...)
+	setArgs = append(setArgs, s.brokerSelectFlags()...)
+	setCode, _, setErr := s.runHeldCmd(ctx, "hold", setArgs)
+	st := s.readHoldStatus(ctx, holdID)
+	if setCode != 0 || st.Phase != "held" {
+		markUnknown(report, "hold-set", "hold set failed (exit=%d phase=%q): %s", setCode, st.Phase, strings.TrimSpace(setErr))
+		return
+	}
+
+	// Read KV_envoy_sessions behind writerhold.ReadBucket (bucket barrier) to confirm every
+	// pre-boundary acknowledged key finished before the boundary.
+	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "queued-work-barrier-read")
+	if err != nil {
+		markUnknown(report, "observe", "connect operator for bucket barrier read: %v", err)
+		return
+	}
+	opJS, err := jetstream.New(opNC)
+	if err != nil {
+		opNC.Close()
+		markUnknown(report, "observe", "operator JetStream context: %v", err)
+		return
+	}
+	seenValues := map[string]string{}
+	err = writerhold.ReadBucket(ctx, opNC, bus.SessionBucket, holdID, func(rctx context.Context) error {
+		kv, kerr := opJS.KeyValue(rctx, bus.SessionBucket)
+		if kerr != nil {
+			return kerr
+		}
+		for k := range preKeys {
+			entry, gerr := kv.Get(rctx, k)
+			if gerr != nil {
+				return fmt.Errorf("read %s: %w", k, gerr)
+			}
+			seenValues[k] = string(entry.Value())
+		}
+		return nil
+	})
+	opNC.Close()
+	if err != nil {
+		markFail(report, "queued-work", "pre-boundary entry missing behind bucket barrier: %v", err)
+		return
+	}
+	for k, want := range preKeys {
+		if seenValues[k] != want {
+			markFail(report, "queued-work", "key %s read %q, want %q behind bucket barrier", k, seenValues[k], want)
+			return
+		}
+	}
+
+	dBeforeRecreate, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot before recreate: %v", err)
+		return
+	}
+	oldCreated := dBeforeRecreate.Streams["KV_"+bus.SessionBucket].Created
+
+	// Run buckets backup and buckets recreate through heldcmd.Run, then verify replacement data
+	// is created cleanly and receives no late queued writes.
+	backupDir := filepath.Join(s.run.Dir(), "queued-work-backup")
+	backupArgs := append([]string{"backup", "--hold", holdID, "--bucket", bus.SessionBucket, "--to", backupDir, "--reason", "queued-work backup"},
+		s.commonHoldFlags(s.natsURLs(), false)...)
+	bCode, _, bErr := s.runHeldCmd(ctx, "buckets", backupArgs)
+	if bCode != 0 {
+		markUnknown(report, "buckets-backup", "buckets backup exit=%d: %s", bCode, strings.TrimSpace(bErr))
+		return
+	}
+
+	recreateArgs := append([]string{"recreate", "--hold", holdID, "--bucket", bus.SessionBucket, "--replicas", "3", "--reason", "queued-work recreate"},
+		s.commonHoldFlags(s.natsURLs(), false)...)
+	rCode, _, rErr := s.runHeldCmd(ctx, "buckets", recreateArgs)
+	if rCode != 0 {
+		markFail(report, "queued-work", "buckets recreate failed inside hold (exit=%d): %s", rCode, strings.TrimSpace(rErr))
+		return
+	}
+
+	time.Sleep(500 * time.Millisecond)
+	dAfterRecreate, err := s.snapshotProtected(ctx)
+	if err != nil {
+		markUnknown(report, "observe", "snapshot after recreate: %v", err)
+		return
+	}
+	repl := dAfterRecreate.Streams["KV_"+bus.SessionBucket]
+	report.Evidence["pre_boundary_seqs"] = preSeqs
+	report.Evidence["seen_behind_barrier"] = seenValues
+	report.Evidence["old_created"] = oldCreated
+	report.Evidence["replacement_created"] = repl.Created
+	report.Evidence["replacement_last_seq"] = repl.LastSeq
+	report.Evidence["replacement_messages"] = repl.Messages
+
+	if !repl.Present || repl.Created.Equal(oldCreated) || repl.LastSeq != 0 || repl.Messages != 0 {
+		markFail(report, "queued-work",
+			"replacement %s unexpected state: present=%t created_changed=%t last_seq=%d messages=%d",
+			"KV_"+bus.SessionBucket, repl.Present, !repl.Created.Equal(oldCreated), repl.LastSeq, repl.Messages)
+		return
+	}
+	markPass(report, "all %d pre-boundary entries observed behind bucket barrier; replacement stream recreated cleanly with last_seq=0 messages=0",
+		len(preKeys))
+}
+
+func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key string) error {
+	nc, err := s.connectListener(ctx, s.serverURL(0), tokenFile, "precondition-listener", nats.NoReconnect())
+	if err != nil {
+		return fmt.Errorf("connect listener: %w", err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return err
+	}
+	kv, err := js.KeyValue(ctx, bus.SessionBucket)
+	if err != nil {
+		return err
+	}
+	if _, err := kv.Put(ctx, key, []byte("before-hold")); err != nil {
+		return fmt.Errorf("put %s: %w", key, err)
+	}
+	return nil
+}
