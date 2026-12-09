@@ -111,6 +111,9 @@ func basisTold(t *testing.T, pool *pgxpool.Pool) int {
 // ask-100 (pendingBasisCue), and then read under id-read, the read of Dispatch the pending-basis
 // seed the event queued makes. The event queues that one seed (theSeed) and moves nothing: the step
 // still waits on ask-100 at version 4, and nobody is told anything of it. The read then decides.
+// The event reaches the engine with no copy of Dispatch before it (blockers.Mirror), so an event of
+// the ancestor's issue finds no reading of it there and ends nothing itself (endPendingOnLeave), as
+// one delivered late finds the copy's later reading: each such case tests the seed's path alone.
 func cueThenRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, id string, fact intake.Fact, read intake.PendingBasisRead) {
 	t.Helper()
 	seeds, told := pendingSeeds(t, pool, gatedRoot), basisTold(t, pool)
@@ -119,7 +122,7 @@ func cueThenRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fac
 
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" ||
 		gate.Basis.Version != 4 || record.GateOpen(gate) {
-		t.Fatalf("the spec step after %s = %#v, want it still closed and pending on ask-100 at version 4: an event opens and ends nothing", id, gate)
+		t.Fatalf("the spec step after %s = %#v, want it still closed and pending on ask-100 at version 4: an event the copy of Dispatch shows no acceptance of opens and ends nothing", id, gate)
 	}
 	if queued := pendingSeeds(t, pool, gatedRoot); len(queued) != len(seeds)+1 || queued[len(queued)-1] != theSeed {
 		t.Fatalf("pending-basis seeds after %s = %#v, want the %d before it and the cue's %#v", id, queued, len(seeds), theSeed)
@@ -215,7 +218,12 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 // basis-ended notice that names the act and who made it, and the ancestor's architect a
 // resting-root notice of the end: also where the ancestor is the root of its own tree, set done,
 // whose tree lingers once the seed reads. An ancestor the daemon records no tree of is told
-// nothing, of the registration or of the end.
+// nothing, of the registration or of the end. The ancestor's retro row applies its event with no
+// copy of Dispatch before the engine (cueThenRead), so the event ends nothing itself and the seed's
+// read ends the wait: it holds the seed's verdict on that read, the path of a retro the copy does
+// not show. A person's retro that the copy shows ends the wait at its own event, with the same act
+// (TestACueQueuesThePendingBasisSeedAndChangesNothing); a done, which nothing writes back over,
+// ends at the seed's read either way.
 func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 	t.Parallel()
 	session := dispatch.Actor{Kind: "session", ID: "session-other"}
