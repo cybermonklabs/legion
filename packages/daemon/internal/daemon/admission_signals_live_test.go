@@ -77,6 +77,9 @@ type admissionSignalsLive struct {
 	states                     int
 	reopenMark                 int
 	created                    map[string]scratchIssue
+	// ended is each claimant whose issue a person ended (endByPerson), its connection closed and
+	// its session kept: a re-admitted run's launch resumes that session (readmittedArchitect).
+	ended                      map[claim.Token]*stepClaimant
 	promptMu                   sync.Mutex
 	prompts                    map[claim.Token][]shimwire.Prompt
 	pods                       *signalsPodRuntime
@@ -157,7 +160,8 @@ func newAdmissionSignalsLive(t *testing.T) *admissionSignalsLive {
 	h.cfg.DispatchURL, h.cfg.DispatchTokenFile, h.cfg.DispatchTokenBroker = b.url, "", true
 	h.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	h.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
-	r := &admissionSignalsLive{admissionProject: admissionProjectOn(t, b.dispatch, brokerURL, trace, h), broker: b, created: map[string]scratchIssue{}}
+	r := &admissionSignalsLive{admissionProject: admissionProjectOn(t, b.dispatch, brokerURL, trace, h), broker: b, created: map[string]scratchIssue{},
+		ended: map[claim.Token]*stepClaimant{}}
 	// Each row runs as a subtest of t: the daemon a row restarts and each pane a row dials, the
 	// planner's turn open across rows among them, stay up until t ends (stackTest).
 	r.root = t
@@ -531,8 +535,30 @@ func (r *admissionSignalsLive) endByPerson(issue scratchIssue) {
 		if c.issue == issue.Key {
 			c.closeConn()
 			delete(r.claims, token)
+			r.ended[token] = c
 		}
 	}
+}
+
+// readmittedArchitect is issue's architect once admission starts the issue again after a person
+// ended it (endByPerson): the daemon's launch resumes the session that architect ran in, so the
+// pane of that session comes up on it (attach) and works the new start's task alone. A pane of a
+// new session is refused (Worker respawn must resume the same agent session). An issue nobody
+// ended has no such pane, and its architect comes up as any first one does (architect).
+func (r *admissionSignalsLive) readmittedArchitect(issue scratchIssue) *stepClaimant {
+	r.t.Helper()
+	token := r.tokenOf(issue.Key, claim.RoleArchitect)
+	c, ok := r.ended[token]
+	if !ok {
+		return r.architect(issue)
+	}
+	r.on(issue.Key)
+	delete(r.ended, token)
+	before := c.workedAlone()
+	c.attach(lastLaunch(r.t, r.rt, token))
+	r.claims[token] = c
+	c.awaitAlone(before + 1)
+	return c
 }
 
 // launchChanged says whether the daemon's latest launch of c's claim carries a boot token c's pane
@@ -1154,7 +1180,7 @@ func (r *admissionSignalsLive) settings() {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
 		})
 	})
-	r.architect(actual)
+	r.readmittedArchitect(actual)
 	r.delivered(r.worker(claim.RoleArchitect))
 	for i := 1; i < len(started.Admission.SignalChanges); i++ {
 		if started.Admission.SignalChanges[i-1].ID != started.Admission.SignalChanges[i].ID+1 {
