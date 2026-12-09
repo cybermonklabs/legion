@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -264,7 +265,8 @@ func TestASecondTryOfALandedCallAnswersItsLanding(t *testing.T) {
 
 // TestRewriteAndDefinePlanCallsReplayTheirCommittedResponses holds the initial acceptance or
 // private create fixed even after the asynchronous work changes what a fresh GET answers.
-// The handlers must snapshot these responses before their transaction commits.
+// The handlers must snapshot these responses before their transaction commits. The row a replay
+// records names no delivery: neither tool stores a message.
 func TestRewriteAndDefinePlanCallsReplayTheirCommittedResponses(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{"dispatch_rewrite_ask", "dispatch_define_words"} {
@@ -317,6 +319,9 @@ func TestRewriteAndDefinePlanCallsReplayTheirCommittedResponses(t *testing.T) {
 			}
 			if got := rig.count(t, `select count(*) from going_landings where run_id = $1::uuid and phase = 'do'`, run); got != 1 {
 				t.Fatalf("one approved request made %d landings", got)
+			}
+			if said := rowDeliveries(rig.plan(t, run)); !slices.Equal(said, []string{"nothing"}) {
+				t.Fatalf("the replayed request's row says its message was %v, want nothing", said)
 			}
 		})
 	}

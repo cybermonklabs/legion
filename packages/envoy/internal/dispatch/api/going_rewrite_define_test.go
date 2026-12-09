@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +70,8 @@ func goingAnswerDefinitionSideQuestion(t *testing.T, rig *rewriteRig, id, body s
 
 // TestRewriteAndDefineWaitForThePersonInBothModes holds approval at an observable boundary:
 // even a review that approves every row makes no request, record, model call or side question.
-// After a person approves, each write runs as that person and keeps the route's actual status.
+// After a person approves, each write runs as that person and keeps the route's actual status,
+// and its row names no delivery: neither tool stores a message whose delivery it could say.
 func TestRewriteAndDefineWaitForThePersonInBothModes(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{goingModeAsk, goingModeAutoReview} {
@@ -130,6 +133,9 @@ func TestRewriteAndDefineWaitForThePersonInBothModes(t *testing.T) {
 				row := rig.plan(t, run).Rows[0]
 				if row.State != "done" || row.Result == nil || row.Result.Status != status {
 					t.Fatalf("the approved request lost its status %d: %+v", status, row)
+				}
+				if row.Result.Delivery != nil {
+					t.Fatalf("the approved request's row says its message was %s, want no delivery", *row.Result.Delivery)
 				}
 				if tool == "dispatch_rewrite_ask" {
 					var by model.Actor
@@ -235,7 +241,9 @@ func TestDefinitionToolsKeepPrivateOwnershipAndReaderRestrictions(t *testing.T) 
 
 // TestRewriteAndDefineToolsPreserveModelFailures checks the real asynchronous failure path:
 // Rewrite is accepted and later fails without changing wording, and Define records its model
-// failure with no fabricated meaning or session answer.
+// failure with no fabricated meaning or session answer. A request its route refuses - a Rewrite
+// of an answered ask, a Define of an ask that does not exist - fails its row. No row of either
+// names a delivery: neither tool stores a message whose delivery it could say.
 func TestRewriteAndDefineToolsPreserveModelFailures(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{"dispatch_rewrite_ask", "dispatch_define_words"} {
@@ -266,6 +274,9 @@ func TestRewriteAndDefineToolsPreserveModelFailures(t *testing.T) {
 			if record := rig.ended(t, run, time.Minute); record.state != "done" {
 				t.Fatalf("the approved request: %s %s", record.state, record.reason)
 			}
+			if said := rowDeliveries(rig.plan(t, run)); !slices.Equal(said, []string{"nothing"}) {
+				t.Fatalf("the approved request's row says its message was %v, want nothing", said)
+			}
 			if tool == "dispatch_rewrite_ask" {
 				rw.waitRewrite(ask, model.RewriteFailed)
 				read := goingDefinitionRead(t, rig.goingAgentRig, "alice", "dispatch_read_ask", map[string]any{"ask": ask})
@@ -283,6 +294,26 @@ func TestRewriteAndDefineToolsPreserveModelFailures(t *testing.T) {
 				if err := json.Unmarshal(read.Body, &definition); err != nil || definition.Failure == "" || len(definition.Definitions) != 0 || definition.Agent.State != definitionAgentNone {
 					t.Fatalf("the failed definition invented a meaning or answer: %s (%v)", read.Body, err)
 				}
+			}
+			refused, status := map[string]any{"ask_id": uuid.NewString(), "words": []any{"node"}}, http.StatusNotFound
+			if tool == "dispatch_rewrite_ask" {
+				answeredAsk := rw.ask(rewriteQuestion)
+				rig.fixture(t, "alice", http.MethodPost, "/api/v1/asks/"+answeredAsk+"/answer", map[string]any{
+					"selected": []string{"Ship it"}, "expected_edited_at": nil,
+				})
+				refused, status = map[string]any{"ask": answeredAsk}, http.StatusConflict
+			}
+			refusedRun, token := rig.working(t, "alice", "Request a refused "+tool)
+			rig.approve(t, refusedRun, tool, refused)
+			if answer, err := rig.call(goingRouteCall(refusedRun, token, 1, 1, tool, refused)); err != nil || answer.Status != status {
+				t.Fatalf("the refused request: %d %s (%v), want its route's %d", answer.Status, answer.Body, err, status)
+			}
+			plan := rig.plan(t, refusedRun)
+			if len(plan.Rows) != 1 || plan.Rows[0].State != "failed" || plan.Rows[0].Result == nil || plan.Rows[0].Result.Status != status {
+				t.Fatalf("the refused request's rows are %+v, want its one row failed with %d", plan.Rows, status)
+			}
+			if said := rowDeliveries(plan); !slices.Equal(said, []string{"nothing"}) {
+				t.Fatalf("the refused request's row says its message was %v, want nothing", said)
 			}
 		})
 	}

@@ -208,6 +208,10 @@ type goingWriteTool struct {
 	UndoRoutes []string
 	// Class is the kind of change the write is.
 	Class goingWriteClass
+	// NoDelivery is a tool of the message class whose write stores no message of its own: its
+	// row waits for the person as a message's does, and its result names no delivery
+	// (goingRowDelivery).
+	NoDelivery bool
 	// Event is the event type (model.Event.Type) the tool's route appends, goingNoEvent for a
 	// route that appends none.
 	Event string
@@ -992,9 +996,18 @@ var goingWriteTools = map[string]goingWriteTool{
 	"dispatch_decline_ask": {Undo: goingUndoNotUndone, Class: goingClassAskAnswer, Event: "ask.resolved"},
 	// Both may question the asking session, so neither runs without the person's approval.
 	// Rewrite records acceptance, not a completed wording change. Neither has a safe reverse.
-	"dispatch_rewrite_ask": {Observe: goingObserver.rewriteRequested, Undo: goingUndoNotUndone, Class: goingClassMessage, Event: "ask.rewriting"},
+	// Neither stores a message whose delivery its row could say: Rewrite's side question goes
+	// out from its run after the route answered, and a Define's, where it asks one, is a frame
+	// with no message row.
+	"dispatch_rewrite_ask": {
+		Observe: goingObserver.rewriteRequested, Undo: goingUndoNotUndone,
+		Class: goingClassMessage, NoDelivery: true, Event: "ask.rewriting",
+	},
 	// Define keeps a caller-private record and appends no issue or document event.
-	"dispatch_define_words": {Observe: goingObserver.definitionCreated, Undo: goingUndoNotUndone, Class: goingClassMessage, Event: goingNoEvent},
+	"dispatch_define_words": {
+		Observe: goingObserver.definitionCreated, Undo: goingUndoNotUndone,
+		Class: goingClassMessage, NoDelivery: true, Event: goingNoEvent,
+	},
 	// A thread the run reopened is resolved again by its undo, while it is still open.
 	"dispatch_reopen_comment": {
 		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse, UndoRoutes: []string{goingCommentResolve},

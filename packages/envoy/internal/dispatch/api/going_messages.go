@@ -151,20 +151,20 @@ const (
 )
 
 // goingRowDelivery is what became of the message the row of request sent, as the answer of its
-// write says, "" for a tool that sends neither a message nor a broadcast: refused where the call or
-// its route refused it (failed), or where a message it sent failed its last delivery; queued where
-// a delivery is still to be made - the listener stored the message for a session that is not
-// running, which gets it when it runs again, or the attempt was not yet confirmed when the route
-// answered, as a broadcast's are, which it sends once it answered; and sent where each message
-// reached its session, or targets none, a message posted on an issue for whoever reads it. A
-// replayed answer (agentwire.CallAnswer.Replayed) is what the route recorded in the transaction that
-// stored the message, before its first delivery attempt, so it says nothing of a delivery: the
-// deliveries are read from the store, for each message the call's landings name
-// (goingLandedDeliveries), and a read that fails says queued.
+// write says, "" for a tool that sends neither a message nor a broadcast and for a tool of the
+// message class whose write stores no message (goingWriteTool.NoDelivery), whatever its call came
+// to: refused where the call or its route refused it (failed), or where a message it sent failed
+// its last delivery; queued where a delivery is still to be made - the listener stored the message
+// for a session that is not running, which gets it when it runs again, or the attempt was not yet
+// confirmed when the route answered, as a broadcast's are, which it sends once it answered; and
+// sent where each message reached its session, or targets none, a message posted on an issue for
+// whoever reads it. A replayed answer (agentwire.CallAnswer.Replayed) is what the route recorded
+// in the transaction that stored the message, before its first delivery attempt, so it says
+// nothing of a delivery: the deliveries are read from the store, for each message the call's
+// landings name (goingLandedDeliveries), and a read that fails says queued.
 func (s *server) goingRowDelivery(ctx context.Context, request agentwire.CallRequest, answer agentwire.CallAnswer, failed bool) string {
-	switch goingWriteTools[request.Tool].Class {
-	case goingClassMessage, goingClassBroadcast:
-	default:
+	tool := goingWriteTools[request.Tool]
+	if tool.NoDelivery || (tool.Class != goingClassMessage && tool.Class != goingClassBroadcast) {
 		return ""
 	}
 	if failed {
