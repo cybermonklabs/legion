@@ -27,9 +27,10 @@ func startedAsSystemctlSleeper() bool {
 	return len(os.Args) > 1 && os.Args[1] == systemctlChildArg
 }
 
-// sleepAsSystemctlChild reads until its owner closes the connection. It has no timer: the
-// command cannot finish on its own and supply the timeout error the test expects. The kernel
-// closes the owner end when the test binary exits, so a sleeper cannot outlive that binary.
+// sleepAsSystemctlChild reads until its owner closes the connection. It has no timer and never
+// finishes on its own, so it cannot exit early before install's timeout and only install's
+// timeout ends the command. The kernel closes the owner end when the test binary exits, so a
+// sleeper cannot outlive that binary.
 func sleepAsSystemctlChild() error {
 	owner, err := net.Dial("unix", os.Getenv(systemctlChildSocket))
 	if err != nil {

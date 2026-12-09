@@ -752,9 +752,10 @@ func TestInstallUndrainsWhenTheRestartLeavesTheSameMainProcess(t *testing.T) {
 // TestInstallUndrainsWhenTheRestartOutlivesItsTimeout: a restart still running at its timeout
 // (helper.InstallRestartTimeout) is one install stops waiting for; with no job left queued for
 // the unit and its main process unchanged, install sends undrain and returns an error naming the
-// timeout. The stand-in never answers on its own and ends when the test closes its lifetime,
-// so its completion cannot supply the expected timeout error. The named wait uses the test's
-// give-up; install is not timed, since a loaded machine can be slow to start its systemctl reads.
+// timeout. The sleeper has no timer and never ends on its own, so it cannot exit before install's
+// timeout, and install returning proves that it stopped at its timeout. The named wait uses the
+// test's give-up; install is not timed, since a loaded machine can be slow to start its systemctl
+// reads.
 func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 	r := newInstallRig(t)
 	shortenRestartTimeout(t)
@@ -774,10 +775,11 @@ func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 }
 
 // TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued: killing systemctl at the timeout
-// leaves systemd's restart job queued for the unit. An undrain then would let a session register
-// on the helper that job is about to stop, and lose its grants when it does, which is what the
-// drain is for; so install sends no undrain while a job for the unit is queued, says so, and
-// leaves the drain to end with the restart or at the helper's own bound.
+// leaves systemd's restart job queued for the unit. The test writes job 7 to .job before install
+// runs so the queued state holds even when cancellation precedes shell startup. An undrain then
+// would let a session register on the helper that job is about to stop, and lose its grants when
+// it does, which is what the drain is for; so install sends no undrain while a job for the unit
+// is queued, says so, and leaves the drain to end with the restart or at the helper's own bound.
 func TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued(t *testing.T) {
 	r := newInstallRig(t)
 	shortenRestartTimeout(t)
