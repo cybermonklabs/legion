@@ -110,9 +110,6 @@
       "bun": "./src/wait.ts"
     }
   },
-  "//": [
-    "test: --timeout 30000. The readings that follow are historical, not the cost of the package's current tests: in a build-cluster pod (7 CPUs, gVisor) on 2026-11-23, the package's slowest rows then, rows since deleted whose child spent a 4500 ms span and then waited out its 7000 ms deadline (a file's afterEach that follows a row, a describe's beforeAll that follows a row, a later file's beforeAll), took 11,511.81 to 11,512.89 ms in three runs of this command; 30000 holds that 2.61 times. Most of each such row was its child's own wait to that deadline, a span and a deadline the row set; with each child stalled 1500 ms before each span, the file that held them still passed, in 84 s."
-  ],
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",
