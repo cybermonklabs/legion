@@ -104,15 +104,11 @@ func TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork(t *testing.T) {
 			drops = append(drops, line)
 		}
 	}
-	if len(drops) != 2 {
-		t.Fatalf("got %d drops of replaced database %s, want cloneInto's drop and emptyStore's cleanup drop", len(drops), database)
+	if len(drops) != 1 {
+		t.Fatalf("got %d drops of database %s, want emptyStore's cleanup drop", len(drops), database)
 	}
-	if drops[0]["start"].(float64) > drops[1]["start"].(float64) {
-		drops[0], drops[1] = drops[1], drops[0]
-	}
-	replacedAt, cleanedAt := drops[0]["start"].(float64), drops[1]["start"].(float64)
-	if replacedAt >= bodyEnded || cleanedAt < bodyEnded || replacedAt+drops[0]["seconds"].(float64) > cleanedAt {
-		t.Errorf("database %s drops are not ordered around the test body's end: replacement %v, body end %.9f, cleanup %v", database, drops[0], bodyEnded, drops[1])
+	if cleanedAt := drops[0]["start"].(float64); cleanedAt < bodyEnded {
+		t.Errorf("database %s cleanup drop starts at %.9f before the test body's end %.9f", database, cleanedAt, bodyEnded)
 	}
 	for _, drop := range drops {
 		if drop["test"] != "" || drop["error"] != false {

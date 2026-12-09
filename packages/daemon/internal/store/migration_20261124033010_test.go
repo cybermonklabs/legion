@@ -87,7 +87,10 @@ func TestMigrationPlanEarlierGivers(t *testing.T) {
 func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	givers := wayBackOf(t, planEarlierGiversVersion, "the givers of a plan version")
 	plans := ownerStepsWayBack(t)
 	for _, project := range []string{"LEGION", "OTHER"} {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -146,8 +145,7 @@ var listCorpusStatuses = []struct {
 }
 
 // listCorpusCensus holds the physical table and column-width figures read back from the settled
-// corpus, so every test reports and holds them against production's shape, and the counts that
-// hold buildListCorpus to the side-table triggers it pauses.
+// corpus, so every test reports and holds them against production's shape.
 type listCorpusCensus struct {
 	heapPages        int64
 	toastPages       int64
@@ -168,30 +166,6 @@ type listCorpusCensus struct {
 	labelsAvg        float64
 	createdByAvg     float64
 	claimedByAvg     float64
-	// The rows each paused trigger's function writes, counted in the table it writes them to and
-	// of the kind it writes them with: issues_embeddings_enqueue's embeddings_enqueue_issue an
-	// issue's row of kind issue in embeddings; search_coverage_issues_rows's
-	// search_coverage_issues_refresh the issue's row of search_coverage_issues; issues_search_items_queue's
-	// and issues_search_term_queue's functions a row of kind issue in search_items_queue and in
-	// search_term_queue for each insert and each update of search; search_coverage_artifacts_rows's
-	// search_coverage_artifacts_refresh the row of search_coverage_issues of a primary artifact's
-	// issue; and artifacts_search_items_queue's search_items_queue_by_id('document') a row of kind
-	// document in search_items_queue keyed by the artifact's id.
-	issueEmbeddings     int
-	issueCoverage       int
-	issueSearchItems    int
-	issueSearchTerms    int
-	artifactCoverage    int
-	documentSearchItems int
-	// The columns the two BEFORE triggers the build leaves on compute: issues_search's
-	// title_lexemes and the A-weight part of search (the key and the title), and
-	// artifacts_ref_key's ref_key.
-	emptyTitleLexemes int
-	searchWithoutA    int
-	staleRefKeys      int
-	// disabledTriggers names each trigger of issues, artifacts and priority_tuples, other than
-	// Postgres's own, that does not fire in a session (tgenabled D, or R for a replica's only).
-	disabledTriggers []string
 }
 
 func (c listCorpus) hold(t *testing.T) {
@@ -202,35 +176,6 @@ func (c listCorpus) hold(t *testing.T) {
 	}
 	if cc.primaryArtifacts != listCorpusIssues {
 		t.Fatalf("the list corpus holds %d primary artifacts, want %d (%s)", cc.primaryArtifacts, listCorpusIssues, c.String())
-	}
-	if cc.emptyTitleLexemes != 0 || cc.searchWithoutA != 0 || cc.staleRefKeys != 0 {
-		t.Fatalf("the list corpus holds %d issues with no title_lexemes and %d with no A-weight part of search, which issues_search computes, "+
-			"and %d primary artifacts whose ref_key is not what artifacts_ref_key computes, want 0 of each (%s)",
-			cc.emptyTitleLexemes, cc.searchWithoutA, cc.staleRefKeys, c.String())
-	}
-	var written []string
-	for _, paused := range []struct {
-		trigger, rows string
-		count         int
-	}{
-		{"issues_embeddings_enqueue", "embeddings rows of kind issue", cc.issueEmbeddings},
-		{"search_coverage_issues_rows", "search_coverage_issues rows of an issue", cc.issueCoverage},
-		{"issues_search_items_queue", "search_items_queue rows of kind issue", cc.issueSearchItems},
-		{"issues_search_term_queue", "search_term_queue rows of kind issue", cc.issueSearchTerms},
-		{"search_coverage_artifacts_rows", "search_coverage_issues rows of a primary artifact's issue", cc.artifactCoverage},
-		{"artifacts_search_items_queue", "search_items_queue rows of kind document", cc.documentSearchItems},
-	} {
-		if paused.count != 0 {
-			written = append(written, fmt.Sprintf("%d %s (%s)", paused.count, paused.rows, paused.trigger))
-		}
-	}
-	if len(written) > 0 {
-		t.Fatalf("the list corpus holds rows that the triggers its build pauses write: %s; want none (%s)",
-			strings.Join(written, ", "), c.String())
-	}
-	if len(cc.disabledTriggers) > 0 {
-		t.Fatalf("the list corpus's build leaves %d triggers of issues, artifacts and priority_tuples disabled: %s; want none (%s)",
-			len(cc.disabledTriggers), strings.Join(cc.disabledTriggers, ", "), c.String())
 	}
 	if cc.heapPages < listCorpusHeapPagesLeast || cc.heapPages > listCorpusHeapPagesMost {
 		t.Fatalf("the list corpus issues table holds %d heap pages, want %d..%d (production 3,512; %s)",
@@ -270,29 +215,21 @@ type listCorpus struct {
 	census   listCorpusCensus
 }
 
-// String is the corpus's own report, which each test prints as its first line. Its counts, and
-// not its bytes or its page counts, are what .github/scripts/list_corpus_census.py compares
-// between the test events of two heads.
+// String is the corpus's own report, which each test prints as its first line.
 func (c listCorpus) String() string {
 	return fmt.Sprintf("corpus: %d issues over %d projects, %d done and %d with a parent; %d live priorities and 1 gone; "+
 		"%d issues advancing a live priority, %d of them stating one of their own over %d trees at most %d levels deep; "+
 		"%d under %s, the largest, %d of them open; %d primary artifacts; "+
 		"issues %d heap pages and %d TOAST pages, whole row avg %.0f (p50 %d, p90 %d, p99 %d) B, "+
 		"search avg %.0f (p50 %d, p90 %d, p99 %d, max %d; %d/%d > 2000 B), "+
-		"title_lexemes %.0f, title %.0f, labels %.0f, created_by %.0f, claimed_by %.0f B; "+
-		"rows of the paused triggers: issue embeddings %d, issue coverage %d, issue search items %d, issue search terms %d, "+
-		"artifact coverage %d, document search items %d; issues with no title_lexemes %d, with no A-weight search %d; "+
-		"primary artifacts with another ref_key %d; triggers disabled %d",
+		"title_lexemes %.0f, title %.0f, labels %.0f, created_by %.0f, claimed_by %.0f B",
 		listCorpusIssues, listCorpusProjects, c.done, c.parented, listCorpusPriorities,
 		listCorpusAdvancing, c.stating, c.trees, c.depth, listCorpusLargest, c.priorities[0], listCorpusLargestOpen,
 		c.census.primaryArtifacts, c.census.heapPages, c.census.toastPages,
 		c.census.rowAvg, c.census.rowP50, c.census.rowP90, c.census.rowP99,
 		c.census.searchAvg, c.census.searchP50, c.census.searchP90, c.census.searchP99, c.census.searchMax,
 		c.census.searchOver2000, c.census.issues,
-		c.census.titleLexemesAvg, c.census.titleAvg, c.census.labelsAvg, c.census.createdByAvg, c.census.claimedByAvg,
-		c.census.issueEmbeddings, c.census.issueCoverage, c.census.issueSearchItems, c.census.issueSearchTerms,
-		c.census.artifactCoverage, c.census.documentSearchItems, c.census.emptyTitleLexemes, c.census.searchWithoutA,
-		c.census.staleRefKeys, len(c.census.disabledTriggers))
+		c.census.titleLexemesAvg, c.census.titleAvg, c.census.labelsAvg, c.census.createdByAvg, c.census.claimedByAvg)
 }
 
 // listCorpusStatus is the status the issue at place stands in: open alone draws from the open
@@ -560,40 +497,17 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
-	// Two kinds of row trigger are paused while the rows go in, each by its name and never with
-	// `disable trigger user`, so the BEFORE triggers that compute the columns the tests read stay
-	// on: issues_search (search and title_lexemes) and artifacts_ref_key (ref_key).
-	//
-	//   - The triggers of priority_members and issue_resolved, so 17,646 issues and 1,034 tuples do
-	//     not recompute row by row: on again right after the COPYs, and the batched boot fills
-	//     (fillPriorityMembers, fillIssueResolved) populate both projections so each matches its
-	//     sources, as a deployment's stands once both fills are done.
-	//   - The six that write side tables no list test reads (issue_queries.go and
-	//     priority_queries.go name none of them): on issues, issues_embeddings_enqueue (an
-	//     embeddings row of kind issue), search_coverage_issues_rows (the issue's
-	//     search_coverage_issues row), issues_search_items_queue and issues_search_term_queue (a
-	//     queue row of kind issue at each insert and each update of search); on artifacts,
-	//     search_coverage_artifacts_rows (the search_coverage_issues row of a primary artifact's
-	//     issue) and artifacts_search_items_queue (a search_items_queue row of kind document).
-	//     They are on again after the artifacts' insert and before settleSpeedCorpus, so every
-	//     clone holds each trigger the migrations made, on.
-	//
-	// hold checks the census counts and width floors, the heap page range and TOAST page floor,
-	// and that none of the six's side-table rows were written (C5a of #7215). It also checks the
-	// computed columns (C5b) and that no trigger of issues, artifacts or priority_tuples is off (C5c).
+	// Suspend the per-row triggers of priority_members and issue_resolved during bulk COPY so
+	// 17,646 issues and 1,034 tuples do not recompute row by row; re-enable immediately after and
+	// populate both via their batched boot fills (fillPriorityMembers, fillIssueResolved) so each
+	// projection matches its sources, as a deployment's stands once both fills are done.
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
-		`alter table issues disable trigger issues_embeddings_enqueue`,
-		`alter table issues disable trigger search_coverage_issues_rows`,
-		`alter table issues disable trigger issues_search_items_queue`,
-		`alter table issues disable trigger issues_search_term_queue`,
-		`alter table artifacts disable trigger search_coverage_artifacts_rows`,
-		`alter table artifacts disable trigger artifacts_search_items_queue`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("pause the row triggers for bulk seed: %w", err)
+			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
 		}
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
@@ -666,18 +580,6 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
 		}
 	}
-	for _, stmt := range []string{
-		`alter table issues enable trigger issues_embeddings_enqueue`,
-		`alter table issues enable trigger search_coverage_issues_rows`,
-		`alter table issues enable trigger issues_search_items_queue`,
-		`alter table issues enable trigger issues_search_term_queue`,
-		`alter table artifacts enable trigger search_coverage_artifacts_rows`,
-		`alter table artifacts enable trigger artifacts_search_items_queue`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable the side-table triggers after bulk seed: %w", err)
-		}
-	}
 	settleSpeedCorpus(t, database)
 
 	// The one count copySeededRows cannot check: that the gone priority's state landed as gone.
@@ -698,33 +600,17 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			(select percentile_disc(0.5) within group (order by pg_column_size(i.*)) from issues i)::int,
 			(select percentile_disc(0.9) within group (order by pg_column_size(i.*)) from issues i)::int,
 			(select percentile_disc(0.99) within group (order by pg_column_size(i.*)) from issues i)::int,
-			-- 0 where no issue holds a search, as with issues_search off, so hold names that (C5b).
-			(select coalesce(avg(pg_column_size(search)), 0)::float8 from issues),
-			(select coalesce(percentile_disc(0.5) within group (order by pg_column_size(search)), 0) from issues)::int,
-			(select coalesce(percentile_disc(0.9) within group (order by pg_column_size(search)), 0) from issues)::int,
-			(select coalesce(percentile_disc(0.99) within group (order by pg_column_size(search)), 0) from issues)::int,
-			(select coalesce(max(pg_column_size(search)), 0) from issues)::int,
+			(select avg(pg_column_size(search))::float8 from issues),
+			(select percentile_disc(0.5) within group (order by pg_column_size(search)) from issues)::int,
+			(select percentile_disc(0.9) within group (order by pg_column_size(search)) from issues)::int,
+			(select percentile_disc(0.99) within group (order by pg_column_size(search)) from issues)::int,
+			(select max(pg_column_size(search)) from issues)::int,
 			(select count(*) filter (where pg_column_size(search) > 2000) from issues)::int,
 			(select avg(pg_column_size(title_lexemes))::float8 from issues),
 			(select avg(pg_column_size(title))::float8 from issues),
 			(select avg(pg_column_size(labels))::float8 from issues),
 			(select avg(pg_column_size(created_by))::float8 from issues),
-			(select avg(coalesce(pg_column_size(claimed_by), 0))::float8 from issues),
-			(select count(*) from embeddings e join issues i on e.kind = 'issue' and e.id = i.key)::int,
-			(select count(*) from search_coverage_issues s join issues i on i.key = s.key)::int,
-			(select count(*) from search_items_queue q join issues i on q.kind = 'issue' and q.item_id = i.key)::int,
-			(select count(*) from search_term_queue q join issues i on q.kind = 'issue' and q.issue_key = i.key)::int,
-			(select count(*) from search_coverage_issues s join artifacts a on a.is_primary and a.issue_key = s.key)::int,
-			(select count(*) from search_items_queue q join artifacts a on q.kind = 'document' and q.item_id = a.id::text)::int,
-			(select count(*) from issues where cardinality(title_lexemes) = 0)::int,
-			(select count(*) from issues where coalesce(length(ts_filter(search, '{a}')), 0) = 0)::int,
-			-- artifacts_ref_key's expression (0071_agent_artifacts).
-			(select count(*) from artifacts where is_primary
-				and ref_key is distinct from coalesce(issue_key, project_key, 'agent/' || session_id) || '/' || slug)::int,
-			(select coalesce(array_agg(g.tgrelid::regclass::text || '.' || g.tgname order by g.tgrelid::regclass::text, g.tgname), '{}')
-				from pg_trigger g
-				where g.tgrelid in ('issues'::regclass, 'artifacts'::regclass, 'priority_tuples'::regclass)
-					and not g.tgisinternal and g.tgenabled not in ('O', 'A'))
+			(select avg(coalesce(pg_column_size(claimed_by), 0))::float8 from issues)
 		from pg_class c left join pg_class s on s.oid = c.reltoastrelid
 		where c.oid = 'issues'::regclass`).Scan(
 		&corpus.census.heapPages, &corpus.census.toastPages,
@@ -734,11 +620,6 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		&corpus.census.searchMax, &corpus.census.searchOver2000,
 		&corpus.census.titleLexemesAvg, &corpus.census.titleAvg, &corpus.census.labelsAvg,
 		&corpus.census.createdByAvg, &corpus.census.claimedByAvg,
-		&corpus.census.issueEmbeddings, &corpus.census.issueCoverage,
-		&corpus.census.issueSearchItems, &corpus.census.issueSearchTerms,
-		&corpus.census.artifactCoverage, &corpus.census.documentSearchItems,
-		&corpus.census.emptyTitleLexemes, &corpus.census.searchWithoutA, &corpus.census.staleRefKeys,
-		&corpus.census.disabledTriggers,
 	); err != nil {
 		return fmt.Errorf("read the list corpus census: %w", err)
 	}

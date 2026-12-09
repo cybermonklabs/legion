@@ -73,7 +73,6 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
-          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -256,7 +255,6 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
-          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -419,7 +417,6 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
-          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -573,7 +570,6 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
-          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -742,7 +738,6 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
-          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
