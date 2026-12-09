@@ -48,6 +48,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -539,7 +540,7 @@ type TagSet struct {
 //     whole to its model, and a cut instruction is not the one its owner wrote.
 //   - ReasonServiceOwnerHumanTier: only agent tier can have a service owner.
 //   - ReasonAzureLoginJudgeTier: the unchanged Azure adapter releases only human-tier grants.
-//   - ReasonGuidanceRequired: judge tier needs nonblank guidance.
+//   - ReasonGuidanceRequired: judge tier needs nonblank guidance (blankGuidance).
 //   - ReasonJudgeMaxGrantRequired: judge tier needs a max-grant from 1s through 15m.
 //
 // The first matching condition below determines the refusal.
@@ -576,10 +577,24 @@ func TagRules(t TagSet) string {
 	if utf8.RuneCountInString(t.Guidance) > MaxGuidanceRunes {
 		return ReasonGuidanceTooLong
 	}
-	if t.Tier == TierJudge && strings.TrimSpace(t.Guidance) == "" {
+	if t.Tier == TierJudge && blankGuidance(t.Guidance) {
 		return ReasonGuidanceRequired
 	}
 	return ""
+}
+
+// blankGuidance says whether guidance holds no character a reader sees: each of its characters
+// is Unicode white space (unicode.IsSpace, which strings.TrimSpace trims) or a format character
+// (category Cf, such as U+200B, U+2060 and U+FEFF), which renders as nothing. A tag of only such
+// characters gives the model judge no instruction, so a judge-tier key with it is refused as
+// one with no guidance; a format character beside visible text leaves the text guidance.
+func blankGuidance(guidance string) bool {
+	for _, r := range guidance {
+		if !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // tagSet is the shared tag rules' input for one effective source or profile.

@@ -466,7 +466,10 @@ func (source Secret) asProfile(profile *Profile) Secret {
 // proxied holds the profile at index i, served from source as secret, to Cipher's proxy
 // (ProxyFaults), refusing it for the first fault, and otherwise writes into secret the kind it is
 // behind, its way, its source's proxy-narrowed tag and its fingerprint (servedDigest), which holds
-// its source's scopes tag where the profile mints at it, having no google block of its own.
+// its source's scopes tag where the profile mints at it, having no google block of its own, and
+// its tier and cap where the profile itself is judge tier: the judge decides only such a profile,
+// so its source's tier moving to or from judge leaves a profile of another tier, and its grants,
+// as they were.
 func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail string) {
 	profile := &p.list[i]
 	if faults := p.proxyFaults(profile, &source, secret); len(faults) > 0 {
@@ -477,7 +480,7 @@ func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail 
 		scopes = source.Scopes
 	}
 	served := servedAs{scopes: scopes}
-	if source.Tier == TierJudge || secret.Tier == TierJudge {
+	if secret.Tier == TierJudge {
 		served.tier, served.maxGrant = secret.Tier, secret.MaxGrant
 	}
 	if kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy)); kind != nil {

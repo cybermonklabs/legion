@@ -265,8 +265,9 @@ func onlyCall(t *testing.T, row map[string]any) map[string]any {
 }
 
 // TestAModelThatGivesNoVerdictHandsTheRequestOver: a model endpoint that fails, an answer that is
-// no JSON object, and an answer outside the two words are no verdict at all. Each hands the
-// request to its person, once — one row carrying the error, and no refusal — and never grants.
+// no JSON object, an answer outside the two words, and an answer that names a member twice, as
+// written or in an escaped spelling, are no verdict at all. Each hands the request to its person,
+// once — one row carrying the error, and no refusal — and never grants.
 // The row says so: its verdict is handed to the person, and its one call failed, with the error;
 // nothing in it reads deny, since nobody refused the request. The failing endpoint answers 503, an
 // outage, naming a 3 s Retry-After, which agentloop's transport waits on the judge's clock before
@@ -288,6 +289,8 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 		{name: "an answer outside the two words", reply: verdictReply("refer", "for a person")},
 		{name: "a missing purpose", reply: `{"reason":"yes","verdict":"grant"}`},
 		{name: "an unknown purpose", reply: purposeReply(Grant, "yes", "unknown")},
+		{name: "a member named twice", reply: `{"reason":"no","purpose":"ordinary","verdict":"deny","verdict":"grant"}`},
+		{name: "a member named twice in an escaped spelling", reply: `{"reason":"no","purpose":"ordinary","verdict":"deny","verd\u0069ct":"grant"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, c.reply), newRequests()

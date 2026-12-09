@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -95,17 +96,38 @@ func TestTheJudgesReplySchemaReachesTheModelWithReasonBeforeVerdict(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			if len(keys) != 3 || slices.Index(keys, "reason") < 0 || slices.Index(keys, "reason") >= slices.Index(keys, "verdict") || !slices.Contains(keys, "purpose") {
-				t.Fatalf("schema properties = %v; reason must precede verdict, with required purpose", keys)
+			if !slices.Equal(keys, replyOrder) {
+				t.Fatalf("schema properties = %v; want %v, so the reason and the purpose come before the verdict", keys, replyOrder)
 			}
-			slices.Sort(schema.Required)
-			if !slices.Equal(schema.Required, []string{"purpose", "reason", "verdict"}) {
-				t.Fatalf("required members = %v", schema.Required)
+			if !slices.Equal(schema.Required, replyOrder) {
+				t.Fatalf("required members = %v; want %v", schema.Required, replyOrder)
 			}
 			if bytes.Contains(bodies[0], []byte("cache_control")) || bytes.Contains(bodies[0], []byte("prompt_cache_breakpoint")) {
 				t.Fatal("one-shot judge call carries cache marks")
 			}
 		})
+	}
+}
+
+// replyOrder is the order of the members of the judge's reply: the reason, then the purpose, then
+// the verdict, so the model says why and classifies the stated use before it decides.
+var replyOrder = []string{"reason", "purpose", "verdict"}
+
+// TestTheSystemPromptListsTheReplyMembersInTheSchemasOrder: the sentence of the system prompt
+// that says what to answer with names the reply's members in the one order the schema sends.
+func TestTheSystemPromptListsTheReplyMembersInTheSchemasOrder(t *testing.T) {
+	const answer = "Answer with the required object and nothing else: "
+	at := strings.Index(systemPrompt, answer)
+	if at < 0 {
+		t.Fatalf("the system prompt holds no sentence %q", answer)
+	}
+	sentence, last := systemPrompt[at+len(answer):], -1
+	for _, member := range replyOrder {
+		i := strings.Index(sentence, member+", ")
+		if i <= last {
+			t.Fatalf("the system prompt's answer sentence %q does not name %v in that order", sentence, replyOrder)
+		}
+		last = i
 	}
 }
 

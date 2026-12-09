@@ -16,5 +16,5 @@
 -	}
 +	// MUTANT: a profile with no google block is fingerprinted without the scopes it mints at.
  	served := servedAs{scopes: scopes}
- 	if source.Tier == TierJudge || secret.Tier == TierJudge {
+ 	if secret.Tier == TierJudge {
  		served.tier, served.maxGrant = secret.Tier, secret.MaxGrant

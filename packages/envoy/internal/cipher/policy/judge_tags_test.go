@@ -27,8 +27,16 @@ func TestJudgeTierRequiresGuidanceAndExplicitCap(t *testing.T) {
 		{"guidance-absent", "guidance", "", "guidance-required", true},
 		{"guidance-empty", "guidance", "", "guidance-required", false},
 		{"guidance-whitespace", "guidance", " \t\n\u2003\u00a0", "guidance-required", false},
+		// A format character (category Cf) renders as nothing, so guidance of only such
+		// characters, or of them and white space, is blank; beside visible text it is guidance.
+		{"guidance-zero-width-space", "guidance", "\u200b", "guidance-required", false},
+		{"guidance-byte-order-mark", "guidance", "\ufeff", "guidance-required", false},
+		{"guidance-word-joiner", "guidance", "\u2060", "guidance-required", false},
+		{"guidance-format-and-spaces", "guidance", " \u200b\t\ufeff\u00a0\u2060\n\u2003", "guidance-required", false},
+		{"guidance-format-beside-text", "guidance", "\u200bgrant\u2060 for the release job\ufeff", "", false},
 		{"guidance-2000", "guidance", strings.Repeat("é", 2000), "", false},
 		{"guidance-2001", "guidance", strings.Repeat("é", 2001), "guidance-too-long", false},
+		{"guidance-2000-and-a-format-character", "guidance", strings.Repeat("é", 2000) + "\u200b", "guidance-too-long", false},
 		{"cap-absent", "max-grant", "", "judge-max-grant-required", true},
 		{"cap-malformed", "max-grant", "private-rejected-duration", "max-grant-malformed", false},
 		{"cap-zero", "max-grant", "0s", "max-grant-malformed", false},
