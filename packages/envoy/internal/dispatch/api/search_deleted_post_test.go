@@ -83,11 +83,16 @@ const searchPostProbeEstimateBound = 0.9
 // planner's estimate of the rows the count's scan keeps as it is, within
 // searchPostProbeEstimateBound, on a table that is mostly comments. The count stops at
 // searchTotalCap matches, so a scan estimated to keep fewer rows is estimated to read further and
-// to cost more: asked as `(select post.deleted_at ...) is null`, which Postgres takes to hold for
-// 0.5% of rows, the keyword statement's custom plans of `the -spec` on production's shape were
-// estimated past its generic plan, and the statement pgx prepares ran that generic plan from its
-// sixth run on, its count reading the GIN index for the negation whole: 1.9 s at its median
-// against 66 ms. The control is that form of the probe, which the check fails.
+// to cost more. The control is the probe asked as `(select post.deleted_at ...) is null`, which
+// Postgres takes to hold for 0.5% of rows, and which the check fails. On production's shape
+// (701,617 items) that form had the count's scan of `the -spec` estimated to keep 26,101 rows
+// where it keeps 115,328, its estimated cost grew from 54k to 690k, past the 323k of the keyword
+// statement's generic plan, and the statement pgx prepares ran that generic plan from its sixth
+// run on (11 generic plans of 16, pg_prepared_statements). That plan's count reads the GIN index
+// for the negation, 204,744 entries, so the keyword statement took 1.9 s at its median and 2.2 s
+// at its slowest against 66 ms with this form or with no probe, past the 1 s the fallback after a
+// meaning statement's timeout leaves it, and 3.2 s at its median on a machine loaded past 400,
+// past the 3 s a hedge leaves it.
 func TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -135,9 +140,9 @@ func requireProbeKeepsEstimate(tb testing.TB, name string, with, without float64
 }
 
 // countScanEstimate is the planner's estimate of the rows the scan of search_items under the
-// counted CTE keeps, in the plan of statement, a keyword statement of the present, planned with the
-// values of parameters' search (pgx.QueryExecModeDescribeExec, an unnamed statement Postgres plans
-// with its values), from the bm25 read of parameters.
+// counted CTE keeps (planNode's Rows), in the plan of statement, a keyword statement of the
+// present, planned with the values of parameters' search (pgx.QueryExecModeDescribeExec, an
+// unnamed statement Postgres plans with its values), from the bm25 read of parameters.
 func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, statement string) float64 {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -154,35 +159,19 @@ func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store,
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the keyword statement of %q: %v", parameters.text, err)
 	}
-	type node struct {
-		Relation string  `json:"Relation Name"`
-		Subplan  string  `json:"Subplan Name"`
-		Rows     float64 `json:"Plan Rows"`
-		Plans    []node  `json:"Plans"`
-	}
-	var root node
+	var root planNode
 	if err := json.Unmarshal(explaintest.OnePlan(t, raw), &root); err != nil {
 		t.Fatalf("read the keyword statement's plan: %v", err)
 	}
-	var find func(n node, counted bool) (float64, bool)
-	find = func(n node, counted bool) (float64, bool) {
-		counted = counted || n.Subplan == "CTE counted"
-		if counted && n.Relation == "search_items" {
-			return n.Rows, true
-		}
-		for _, child := range n.Plans {
-			if rows, found := find(child, counted); found {
-				return rows, true
-			}
-		}
-		return 0, false
+	var scan *planNode
+	if counted := root.find(func(node planNode) bool { return node.SubplanName == "CTE counted" }); counted != nil {
+		scan = counted.find(func(node planNode) bool { return node.Relation == "search_items" })
 	}
-	rows, found := find(root, false)
-	if !found {
+	if scan == nil {
 		t.Fatalf("the keyword statement's plan of %q holds no scan of search_items under the counted CTE:\n%s",
 			parameters.text, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
 	}
-	return rows
+	return scan.Rows
 }
 
 // requireNoDeletedPost fails t where a search of queries answers one of posts, kind to id, all of

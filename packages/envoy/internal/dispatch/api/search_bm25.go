@@ -141,17 +141,15 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 //
 // A post whose row is gone, which the worker has not removed yet, is left out too, as the arms
 // leave it out. The probe asks whether the standing row's id is there (`is not null`), not
-// whether its deleted_at is missing (`is null`): Postgres has no statistics of a subquery's
-// value, and takes a test of it for null to hold for 0.5% of rows and a test for not null for
-// 99.5%. Asked as `is null`, the count of the keyword and meaning statements, which stops at
-// searchTotalCap matches, was estimated to keep under a quarter of the rows it keeps, and so to
-// read four times as far before it stops: on production's shape its estimated cost for `the
-// -spec` grew from 54k to 690k, past the 323k of the statement's generic plan, and a statement
-// pgx prepares (it keeps each one a connection runs) ran that generic plan from its sixth run on.
-// That plan's count reads the GIN index for the negation, 204,744 entries, so the keyword
-// statement of `the -spec` took 1.9 s at its median and 2.2 s at its slowest against 66 ms, past
-// the 1 s the fallback after a meaning statement's timeout leaves it, and 3.2 s at its median on
-// a machine loaded past 400, past the 3 s a hedge leaves it.
+// whether its deleted_at is missing (`is null`), for the planner's sake: Postgres has no
+// statistics of a subquery's value, and takes a test of it for null to hold for a small share of
+// rows and a test for not null for nearly every row. The count of the keyword and meaning
+// statements stops at searchTotalCap matches, so a probe asked as `is null` has the count's scan
+// estimated to keep few of its rows and so to read far before it stops. That estimate can put
+// the statement's custom plan past its generic plan, which a statement pgx prepares (it keeps
+// each one a connection runs) then runs from its sixth run on, and whose count reads the GIN
+// index for a negation whole. Asked as `is not null`, the probe leaves the estimate as it is
+// (TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs, which gives what the other form cost).
 //
 // The probe reads the post's row through the table's primary key. The index of deleted posts
 // (comments_deleted, messages_deleted), which the read at a cut probes, holds no heap fetch, but a

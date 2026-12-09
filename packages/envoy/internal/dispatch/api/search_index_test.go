@@ -570,7 +570,9 @@ func seesEveryRow(nodeType string) bool {
 // bitmap heap scan makes, or a filter - and the issue arm's test below asks which, so all three
 // are read, with the join filter a node that names no relation of its own carries. Relation is
 // the table a scan reads, which is how a test asks what stands inside an arm's own limit
-// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it.
+// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it. Rows is the planner's
+// estimate of the rows the node answers, which TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs
+// reads of the count's scan.
 type planNode struct {
 	NodeType    string     `json:"Node Type"`
 	Alias       string     `json:"Alias,omitempty"`
@@ -581,6 +583,7 @@ type planNode struct {
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
 	SubplanName string     `json:"Subplan Name,omitempty"`
+	Rows        float64    `json:"Plan Rows,omitempty"`
 	Plans       []planNode `json:"Plans,omitempty"`
 }
 
