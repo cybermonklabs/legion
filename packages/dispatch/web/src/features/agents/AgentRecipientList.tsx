@@ -342,7 +342,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
         open={open}
         optionAvatar={(target) => {
           const actor = byTarget.get(target)?.actor;
-          return actor === undefined ? null : <AskAvatar actor={actor} tone="page" />;
+          return actor === undefined ? null : <AskAvatar actor={actor} text={text} tone="page" />;
         }}
         optionDetail={(target) => {
           const state = byTarget.get(target)?.state;

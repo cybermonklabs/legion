@@ -53,6 +53,7 @@ Conversation, documents and other views keep that floor, including an outline dr
 Threads uses the shared agent chooser in single-choice mode.
 Its open panel keeps 288 px on desktop and 201 px on a phone, capped by available viewport space.
 Loading, empty and failed states keep that height.
+The chooser shares its current name resolver with its avatars, which update when the registry renames an agent.
 A registry failure stays beside the search field above any available issue or retained agents.
 Agent names keep a trailing issue key whole.
 Message rows, record heads, source lines and To lines name a recipient by one resolver: the listed session or role holder's current title from the cached registry.

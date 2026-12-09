@@ -293,11 +293,12 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
     }
   });
 
-  test("the registry read again with new last_seen times, a session gone and one come, moves no option and keeps the marked option marked", async () => {
+  test("the registry read again with new last_seen times, a renamed session, a session gone and one come, moves no option and keeps the marked option marked", async () => {
     const at = drawWithAgents();
     const user = userEvent.setup();
     try {
       await openNewThread(user);
+      expect(option(WRITER_TARGET)?.querySelector("[data-ask-avatar]")).toHaveTextContent("A");
       await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
       const before = targetsOffered();
       const active = marked();
@@ -310,11 +311,14 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
         ...REGISTRY.filter((agent) => agent !== NO_ROLE).map((agent, index) => ({
           ...agent,
           last_seen: now + index * 1_000,
+          title: agent === WRITER ? "Renamed writer" : agent.title,
         })),
         newcomer,
       ]);
       await readRegistryAgain(at.drawn.client);
       await waitFor(() => expect(option("session:newcomer")).toBeDefined());
+      expect(option(WRITER_TARGET)).toHaveAccessibleName("Renamed writer, Running");
+      expect(option(WRITER_TARGET)?.querySelector("[data-ask-avatar]")).toHaveTextContent("RW");
       expect(at.agents).toHaveBeenCalledTimes(2);
       expect(targetsOffered(), "an option moved").toEqual([...before, "session:newcomer"]);
       expect(option(NO_ROLE_TARGET), "the session gone is not running").toHaveAccessibleName(

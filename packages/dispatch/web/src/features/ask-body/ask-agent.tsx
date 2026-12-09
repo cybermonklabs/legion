@@ -5,7 +5,13 @@ import { usePageWords } from "../../components/tooltips";
 import { pageAvatar, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "../refs/AgentName";
+import {
+  AgentName,
+  type AgentText,
+  AskResolutionLine,
+  askResolutionParts,
+  useAgentText,
+} from "../refs/AgentName";
 import { ASK_CARD_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
@@ -23,6 +29,12 @@ const AVATAR_TONES = {
  *  (the design's Part 2, 9.2 row 4; the second picture round, `doc-boot-test-envs` tile 19). */
 const UNNAMED_AGENT_GLYPH = "✦";
 
+interface AskAvatarProps {
+  actor: Actor;
+  /** The palette the tile draws in (`AVATAR_TONES`). */
+  tone?: AskPalette;
+}
+
 /**
  * The avatar of a byline: the asker's over the question and a replier's over the reply (the
  * design's Part 2, 9.2 rows 4 and 8; CR-4 of
@@ -32,15 +44,30 @@ const UNNAMED_AGENT_GLYPH = "✦";
  * draws the neutral agent glyph in place of the first letter of its address. A screen reader
  * skips it: the name stands beside it, and reads the author once.
  */
-export function AskAvatar({
-  actor,
-  tone = "main",
-}: {
-  actor: Actor;
-  /** The palette the tile draws in (`AVATAR_TONES`). */
-  tone?: AskPalette;
-}): ReactNode {
+export function AskAvatar(
+  props: AskAvatarProps & {
+    /** A host's live `useAgentText` resolver, shared instead of observing the registry here.
+     *  The host must pass its current resolver when the registry or page words change. */
+    text?: AgentText;
+  }
+): ReactNode {
+  return props.text === undefined ? (
+    <ObservedAskAvatar {...props} />
+  ) : (
+    <AskAvatarBody {...props} text={props.text} />
+  );
+}
+
+function ObservedAskAvatar(props: AskAvatarProps): ReactNode {
   const text = useAgentText();
+  return <AskAvatarBody {...props} text={text} />;
+}
+
+function AskAvatarBody({
+  actor,
+  text,
+  tone = "main",
+}: AskAvatarProps & { text: AgentText }): ReactNode {
   // Inside `NoTooltips` the initials are the author's name in short, so they carry the page's
   // mark of a value, as the name beside them does (`page-structure.ts`'s `authorText`, R21).
   const page = usePageWords();
