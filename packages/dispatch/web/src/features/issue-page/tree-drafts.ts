@@ -16,7 +16,7 @@ import { isDecisionEntry, personDecisionAsk, wordsHeld } from "../issue/decision
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { blockWordsOf, wordsOf } from "../refs/tree-fragment";
+import { checkTextOf, wordsOf } from "../refs/tree-fragment";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts, standingResultFacts } from "./check-node-facts";
 import {
@@ -1037,9 +1037,7 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     draft.reference = check.ref;
     draft.state = checkStanding(check).state;
     if ("words_omitted" in check && check.words_omitted === true) draft.wordsOmitted = true;
-    draft.text =
-      check.text ??
-      (check.text_tree === undefined ? (held?.text ?? "") : blockWordsOf(check.text_tree));
+    draft.text = checkTextOf(check) ?? held?.text ?? "";
     const tree = check.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;

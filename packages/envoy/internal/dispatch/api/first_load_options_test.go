@@ -418,17 +418,23 @@ func (w *firstLoadWorld) read(t *testing.T, caller firstLoadCaller, target strin
 	return firstLoadAnswer{status: response.Code, etag: response.Header().Get("ETag"), body: bytes.Clone(response.Body.Bytes())}
 }
 
+// readOK reads target as the person with headers, failing t unless it is a 200.
+func (w *firstLoadWorld) readOK(t *testing.T, target string, headers map[string]string) []byte {
+	t.Helper()
+	answer := w.read(t, firstLoadPerson, target, headers)
+	if answer.status != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, answer.status, answer.body)
+	}
+	return answer.body
+}
+
 // decoded reads target as the person and answers its body decoded, failing t unless it is a 200.
 // Read-only worlds keep the response bytes, but every call decodes fresh mutable objects.
 func (w *firstLoadWorld) decoded(t *testing.T, target string) any {
 	t.Helper()
 	body, held := w.baselines[target]
 	if !held {
-		answer := w.read(t, firstLoadPerson, target, nil)
-		if answer.status != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", target, answer.status, answer.body)
-		}
-		body = answer.body
+		body = w.readOK(t, target, nil)
 		if w.baselines != nil {
 			w.baselines[target] = body
 		}
@@ -1189,11 +1195,7 @@ func firstLoadResultsCheckAs(results string, headers map[string]string, expect f
 		if headers == nil {
 			read = w.decoded(t, results)
 		} else {
-			answer := w.read(t, firstLoadPerson, results, headers)
-			if answer.status != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%s", results, answer.status, answer.body)
-			}
-			read = firstLoadDecode(t, results, answer.body)
+			read = firstLoadDecode(t, results, w.readOK(t, results, headers))
 		}
 		whole := firstLoadObject(t, "the default results", read)
 		want := firstLoadCopy(whole)

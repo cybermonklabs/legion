@@ -7,6 +7,7 @@ import type {
   Artifact,
   Comment,
   DispatchEvent,
+  DisplayTree,
   HandoffSummary,
   IssueSteps,
   MessageRead,
@@ -1028,6 +1029,34 @@ const BLOCKS = historyBlocks(
     },
   ]
 );
+
+test("a history check keeps its text, otherwise reads its tree, and leaves missing words empty", () => {
+  const tree: DisplayTree = {
+    content: [{ content: [{ text: "tree's words", type: "text" }], type: "paragraph" }],
+    type: "doc",
+  };
+  for (const [words, expected] of [
+    [{ text: "written words" }, "written words"],
+    [{ text: "written words", text_tree: tree }, "written words"],
+    [{ text: "", text_tree: tree }, ""],
+    [{ text_tree: tree }, "tree's words"],
+    [{}, ""],
+  ] as const) {
+    const blocks = historyBlocks(
+      KEY,
+      [],
+      [
+        {
+          artifact_id: "verification-artifact",
+          block_id: "c1",
+          ref: `dispatch://${KEY}/artifact/verification-md#b-c1`,
+          ...words,
+        },
+      ]
+    );
+    expect(blocks.get("c1")?.node.text).toBe(expected);
+  }
+});
 
 /** The lines the history draws of `events` with the blocks `blocks`, newest first: each line's
  *  text, and the block it names by its node's one line, whose part of the line it checks holds

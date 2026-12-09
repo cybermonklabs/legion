@@ -20,7 +20,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { blockWordsOf } from "../refs/tree-fragment";
+import { checkTextOf } from "../refs/tree-fragment";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
@@ -247,7 +247,7 @@ export function historyBlocks(
       node: {
         id: check.block_id,
         source: textSourceOf("artifact", check.artifact_id, issueKey),
-        text: check.text ?? (check.text_tree === undefined ? "" : blockWordsOf(check.text_tree)),
+        text: checkTextOf(check) ?? "",
         tree: check.text_tree,
         type: "check",
       },

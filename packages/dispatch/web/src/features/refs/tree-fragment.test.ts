@@ -4,7 +4,7 @@ import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import type { DisplayTree } from "../../api/types";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { blockWordsOf, firstWordedBlock, wordsOf } from "./tree-fragment";
+import { blockWordsOf, checkTextOf, firstWordedBlock, wordsOf } from "./tree-fragment";
 
 /** One run of text, with the marks it is drawn in. */
 function run(text: string, marks: readonly string[] = []): DisplayTree {
@@ -106,6 +106,16 @@ test("a block's words keep the server's own split and drop each word that writes
   );
   expect(wordsOf(headline)).toBe("Blocked on dispatch://CORE-2/ask/a1, see dispatch://CORE-3");
   expect(blockWordsOf(holding("doc", []))).toBe("");
+});
+
+test("a check keeps its text, otherwise reads its tree, and leaves missing words undefined", () => {
+  const tree = holding("doc", [holding("paragraph", [run("tree's words")])]);
+  expect(checkTextOf({ text: "written words" })).toBe("written words");
+  expect(checkTextOf({ text: "written words", text_tree: tree })).toBe("written words");
+  expect(checkTextOf({ text: "", text_tree: tree })).toBe("");
+  expect(checkTextOf({ text_tree: tree })).toBe("tree's words");
+  expect(checkTextOf({ text_tree: holding("doc", []) })).toBe("");
+  expect(checkTextOf({})).toBeUndefined();
 });
 
 test("a bulleted list reads its first item alone", () => {

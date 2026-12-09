@@ -7,10 +7,11 @@
  * still makes, for a view that shows the head of a text it already holds whole.
  */
 
+import { GO_SPACE_CLASS } from "@legion/contracts/go-blank";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { cutText } from "@legion/contracts/text-cut";
 
-import type { DisplayTree } from "../../api/types";
+import type { CheckBlock, DisplayTree } from "../../api/types";
 
 /** A node's own characters, or `undefined` for a node that holds children instead. */
 function textOf(node: DisplayTree): string | undefined {
@@ -79,9 +80,9 @@ export function bodyWordsOf(node: DisplayTree): string {
   return joinedRuns(node, (current) => textOf(current) ?? htmlOf(current));
 }
 
-/** What Go's `strings.Fields` splits at (`unicode.IsSpace`), spelled out: JavaScript's `\s` also
- *  matches U+FEFF, which Go's does not, and leaves out U+0085, which Go's splits at. */
-const GO_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
+/** What Go's `strings.Fields` splits at (`unicode.IsSpace`); `goBlankPattern`'s comment in
+ * `@legion/contracts/go-blank` names the set and its differences from JavaScript's. */
+const GO_SPACE = new RegExp(`[${GO_SPACE_CLASS}]+`, "u");
 
 /** What Go's `holdsURL` trims off both ends of a word before it reads the word as the bare
  *  Dispatch scheme, which is prose and no URL. */
@@ -135,6 +136,13 @@ export function blockWordsOf(tree: DisplayTree): string {
   };
   read(tree);
   return words.join(" ");
+}
+
+/** A check's text, read from its tree where a narrowed read sends the words only there. */
+export function checkTextOf(
+  check: Partial<Pick<CheckBlock, "text" | "text_tree">>
+): string | undefined {
+  return check.text ?? (check.text_tree === undefined ? undefined : blockWordsOf(check.text_tree));
 }
 
 /** Whether a node holds any words, its children's included: whether `wordsOf(node)` holds
