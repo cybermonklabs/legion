@@ -648,8 +648,11 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// A no-op once the transaction has committed. It runs on the beat's context, which
+	// heartbeatTimeout bounds and Deregister's stop ends, so Deregister never waits on a rollback
+	// the database does not answer: once that context has ended, pgx closes the connection, and
+	// Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}

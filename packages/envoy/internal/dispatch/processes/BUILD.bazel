@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "counts_in_documents_test.go",
         "excerpt_registration_test.go",
+        "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
         "parallel_rule_test.go",
         "processes_test.go",
@@ -43,6 +44,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

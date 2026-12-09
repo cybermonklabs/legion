@@ -51,6 +51,7 @@ go_test(
         "reread_bench_test.go",
         "reread_plan_test.go",
         "reread_test.go",
+        "rollback_cancellation_test.go",
         "specvectors_test.go",
     ],
     args = [
@@ -86,6 +87,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
