@@ -2062,12 +2062,13 @@ func TestReaperGraceWindow(t *testing.T) {
 
 // A session that heartbeats every 90 seconds and then pauses keeps its interest row as it did when
 // every heartbeat wrote the row: the unchanged row is not rewritten for up to InterestRefreshAge,
-// so its UpdatedAt lags the last heartbeat, but the listener's reaper (InterestReapGrace, plus
-// InterestRefreshAge in Reap) changes nothing within InterestReapGrace of that heartbeat, long
-// after the session row's 5-minute TTL has made the session dead. A session back under the same
-// id at 6 or at 9 minutes finds its row and topics. The one that does not come back has its
-// row stopped past the allowance and finds its kept topic when it comes back 55 minutes after
-// its last heartbeat.
+// so its UpdatedAt lags the last heartbeat, but the listener's reaper counts its grace
+// (InterestReapGrace, plus InterestRefreshAge in Reap) from the later of the row's last write and
+// the session's last heartbeat, and changes nothing within that grace, long after the session
+// row's 5-minute TTL has made the session dead. A session back under the same id at 6 or at 9
+// minutes finds its row and topics. The one that does not come back has its row stopped once the
+// grace from its last heartbeat has passed, stamped with that heartbeat, and finds its kept topic
+// when it comes back 55 minutes after its last heartbeat.
 func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	const sessionTTL = 5 * time.Minute // the session bucket's MaxAge, the liveness clock
 	start := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
@@ -2084,9 +2085,10 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	isAlive := func(sessionID string) (bool, error) {
 		return clock.Now().Sub(lastHeartbeat[sessionID]) < sessionTTL, nil
 	}
+	heartbeatAt := func(sessionID string) int64 { return lastHeartbeat[sessionID].UnixMilli() }
 	reapNothing := func(when string) {
 		t.Helper()
-		sweep, err := reg.Reap(isAlive, rowHeartbeat(reg), InterestReapGrace)
+		sweep, err := reg.Reap(isAlive, heartbeatAt, InterestReapGrace)
 		if err != nil {
 			t.Fatalf("%s: Reap: %v", when, err)
 		}
@@ -2139,10 +2141,13 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 		}
 	}
 
-	// The reaper stops the row that never came back once it is InterestReapGrace plus
-	// InterestRefreshAge past its last write. It clears the machine and keeps the topic.
-	clock.Set(start.Add(InterestReapGrace + InterestRefreshAge + time.Millisecond))
-	sweep, err := reg.Reap(isAlive, rowHeartbeat(reg), InterestReapGrace)
+	// The reaper keeps the row that never came back until it is InterestReapGrace plus
+	// InterestRefreshAge past its session's last heartbeat, and then stops it with that heartbeat
+	// as its UpdatedAt. It clears the machine and keeps the topic.
+	clock.Set(last.Add(InterestReapGrace + InterestRefreshAge))
+	reapNothing("the reap grace after the last heartbeat")
+	clock.Set(last.Add(InterestReapGrace + InterestRefreshAge + time.Millisecond))
+	sweep, err := reg.Reap(isAlive, heartbeatAt, InterestReapGrace)
 	if err != nil {
 		t.Fatalf("final Reap: %v", err)
 	}
@@ -2157,8 +2162,8 @@ func TestAPausedSessionKeepsItsInterestThroughTheReapGrace(t *testing.T) {
 	if err := json.Unmarshal(entry.Value(), &stopped); err != nil {
 		t.Fatalf("decode ses_gone's row: %v", err)
 	}
-	if !stopped.Stopped || stopped.MachineID != "" || stopped.Dir != "/work/ses_gone" || stopped.UpdatedAt != start.UnixMilli() || !slices.Equal(stopped.Topics, []string{github}) {
-		t.Fatalf("ses_gone after the final Reap = %+v, want it stopped with %s, its directory and its last write's time", stopped, github)
+	if !stopped.Stopped || stopped.MachineID != "" || stopped.Dir != "/work/ses_gone" || stopped.UpdatedAt != last.UnixMilli() || !slices.Equal(stopped.Topics, []string{github}) {
+		t.Fatalf("ses_gone after the final Reap = %+v, want it stopped with %s, its directory and its last heartbeat's time", stopped, github)
 	}
 	clock.Set(last.Add(55 * time.Minute))
 	if got, want := heartbeat("ses_gone", "notifications.agent.ses_gone"), []string{"notifications.agent.ses_gone", github}; !slices.Equal(got.Topics, want) || got.Stopped || got.MachineID != "m1" {

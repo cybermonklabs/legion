@@ -14,29 +14,40 @@ import (
 
 const (
 	// InterestReapGrace is the grace window the listener passes to StartReaper: a dead
-	// session's interest row stays as it is at least this long after its last write, plus
-	// InterestRefreshAge, before the reaper stops or deletes it.
+	// session's interest row stays as it is at least this long, plus InterestRefreshAge, after
+	// the later of the row's last write and the session's last heartbeat, before the reaper
+	// stops or deletes it.
 	InterestReapGrace = 10 * time.Minute
 	// InterestRefreshAge is the most an interest row's UpdatedAt may lag its session's last
 	// heartbeat: a writer may skip rewriting an unchanged row younger than this, and must
-	// rewrite it once it reaches this age. Reap adds it to the grace window, so a skipped
-	// rewrite never shortens the grace a paused session gets after its last heartbeat.
+	// rewrite it once it reaches this age. Reap adds it to the grace window, so where the
+	// listener knows no heartbeat of the session and the grace counts from the row's last write
+	// alone, a skipped rewrite never shortens the grace a paused session gets after its last
+	// heartbeat.
 	InterestRefreshAge = 5 * time.Minute
-	// StoppedInterestRetention is the session's life as Envoy counts it. Reap keeps a stopped
-	// session's subscriptions until the row's last write is more than this value plus
-	// InterestRefreshAge in the past. Neither stopping the row nor unsubscribing from some of
-	// its topics restarts that clock. It is the known-session record's retention too
-	// (session.KnownSessionRetention); both outlast the 72 hours the stream keeps a message.
-	// A Legion pod's idle release, whose backstop wakes it within the hour, is well inside it.
+	// StoppedInterestRetention is the session's life as Envoy counts it. Reap stops a dead
+	// session's row, keeping its subscriptions, while the later of the row's last write and the
+	// session's last heartbeat is at most this value plus InterestRefreshAge in the past, and the
+	// stop writes that later time as the row's UpdatedAt. Where the listener knows no heartbeat
+	// of the session, Reap stops the row however old its last write is, and the stop writes its
+	// own time. Reap keeps the stopped row until its UpdatedAt is more than this value plus
+	// InterestRefreshAge in the past. Neither a later heartbeat, a later pass nor unsubscribing
+	// from some of its topics moves that time. It is the known-session record's retention too
+	// (session.KnownSessionRetention); both outlast the 72 hours the stream keeps a message. A
+	// Legion pod's idle release, whose backstop wakes it within the hour, is well inside it.
 	StoppedInterestRetention = 30 * 24 * time.Hour
 )
 
-// InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest:
-// grace, the window the row's session is given after its last write, plus InterestRefreshAge,
-// the most that write may lag the session's last heartbeat. A row exactly that old is left as
-// it is. The session cache keeps a departed session's last heartbeat for session.LastSeenMemory
-// (2 hours) unless the listener sets another retention (session.WithLastSeenRetention), which
-// outlasts this allowance, so every row the reaper has not yet stopped or deleted has one.
+// InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest
+// row that is not stopped, counted from the later of the row's last write and the session's last
+// heartbeat: grace, the window the session is given after its last heartbeat, plus
+// InterestRefreshAge, the most the row's last write may lag that heartbeat. A row exactly that
+// old is left as it is. The session copy keeps a departed session's last heartbeat for
+// session.LastSeenMemory (2 hours) unless the listener sets another retention
+// (session.WithLastSeenRetention), which outlasts this allowance, so the reaper knows the last
+// heartbeat of a session that left while the listener ran. A listener that started after the
+// session's entry left the session bucket knows none, and Reap then counts from the row's last
+// write alone.
 func InterestReapAllowance(grace time.Duration) time.Duration {
 	return grace + InterestRefreshAge
 }
@@ -48,24 +59,41 @@ type InterestSweep struct {
 	Stopped int
 }
 
-// Reap stops the interest rows of sessions that are gone and whose UpdatedAt is past the grace
-// window plus InterestRefreshAge (InterestReapAllowance); a row exactly that old is left as it is.
-// A row it stops keeps the session's subscriptions (keptTopics) for its next registration. The
-// reaper deletes a row with nothing to keep, a row it cannot stop because the bucket refuses
-// it, or one past the session's life (StoppedInterestRetention plus InterestRefreshAge),
-// stopped or not. A stopped row exactly at that lifetime is kept.
+// Reap stops the interest rows of sessions that are gone once the later of the row's UpdatedAt
+// and the session's last heartbeat is past the grace window plus InterestRefreshAge
+// (InterestReapAllowance); a row exactly that old is left as it is. heartbeat answers the
+// session's last heartbeat in Unix ms, or 0 where the listener knows none, and then the grace
+// counts from the row's UpdatedAt alone. A row it stops keeps the session's subscriptions
+// (keptTopics) for its next registration. The reaper deletes a row with nothing to keep, a row it
+// cannot stop because the bucket refuses it, a row not yet stopped whose later time is past the
+// session's life (StoppedInterestRetention plus InterestRefreshAge), and a stopped row whose own
+// UpdatedAt is past that life. A row exactly at that lifetime is kept.
+//
+// A row not yet stopped whose session's heartbeat the listener does not know is stopped however
+// old its UpdatedAt is: on a listener that started after the session's entry left the session
+// bucket, that age says nothing of when the session last heartbeat, and a delete could cut the
+// life a listener that knew the heartbeat would keep. Its stop writes the pass's time, so such a
+// row keeps its subscriptions at most one life more, and no row loses them sooner.
 //
 // A stopped row names no listener (Interest.MachineID), so no listener's Match fans a topic out
 // to it and every listener answers for the session's inbox, as for a session with no row. Its
-// UpdatedAt is left as the session's own last write, so the life of the subscriptions is counted
-// from that write, not from the pass or a later partial unsubscribe.
+// UpdatedAt is the time its stop wrote (stopInterest): the later of its last write and its
+// session's last heartbeat, or the pass's time where the heartbeat was unknown. The life of the
+// subscriptions is counted from that time and from nothing later, not a later heartbeat, pass or
+// partial unsubscribe, so repeated passes cannot extend a stopped row's retention.
 //
-// Reap collects the interests due from the cache under its read lock, asking nothing of
-// any session there, and only then asks live of each, outside every lock. live answers from the
-// session's own record (the listener's reads the session's key in the session bucket when its
-// cache does not hold it): a session missing from a session copy that is reading its bucket
-// again, or has not read it yet, is not gone. live's error is a read that did not answer, and
-// keeps the interest for the next pass, as does an interest written again since it was collected.
+// Reap collects the interests due by their own UpdatedAt from the cache under its read lock,
+// asking nothing of any session there: a row younger than the allowance by its last write is
+// younger by the later time too. Only then, outside every lock, since either may read this
+// registry, does it ask heartbeat of each row not yet stopped, keeping one still inside the
+// allowance of the later time with no question asked of its session, and then live of the rest.
+// So a session whose heartbeat is inside the allowance, as the heartbeat of a session the
+// listener's copy holds live is (contracts.SessionLiveWindow), is never asked about. live answers
+// from the session's own record (the listener's reads the session's key in the session bucket
+// when its cache does not hold it): a session missing from a session copy that is reading its
+// bucket again, or has not read it yet, is not gone. live's error is a read that did not answer,
+// and keeps the interest for the next pass, as does an interest written again since it was
+// collected.
 // A role claim is intentionally not an interest: it remains available for its holder to
 // re-register after a listener restart, and the role delivery path drops it if that holder never
 // becomes live again.
@@ -98,6 +126,18 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 
 	var sweep InterestSweep
 	for _, c := range candidates {
+		// basis is the time the row's age counts from. A row not yet stopped counts from the later
+		// of its last write and its session's last heartbeat, and inside the allowance of that time
+		// it is kept with no question asked of its session. A stopped row counts from the time its
+		// stop wrote, whatever heartbeat answers.
+		basis, heartbeatKnown := c.updatedAt, false
+		if !c.stopped {
+			last := heartbeat(c.sessionID)
+			basis, heartbeatKnown = max(c.updatedAt, last), last > 0
+			if now-basis <= allowanceMs {
+				continue
+			}
+		}
 		alive, err := live(c.sessionID)
 		if err != nil {
 			r.logger().Warn("reaper kept the interest of a session whose record it could not read", slog.String("session_id", c.sessionID), slog.String("error", err.Error()))
@@ -112,10 +152,18 @@ func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat fun
 		}
 		ctx := context.Background()
 		var stopRefusal error
-		if now-c.updatedAt <= lifetimeMs && slices.ContainsFunc(item.Topics, func(topic string) bool {
+		// A row not yet stopped with subscriptions to keep is stopped while basis is inside the
+		// session's life, and always where its session's heartbeat is unknown, since the row's age
+		// then says nothing of the session's. The stop writes basis, or the pass's time where the
+		// heartbeat is unknown.
+		if !c.stopped && (!heartbeatKnown || now-basis <= lifetimeMs) && slices.ContainsFunc(item.Topics, func(topic string) bool {
 			return keepsTopic(c.sessionID, topic)
 		}) {
-			stopped, err := r.stopInterest(ctx, c.sessionID, c.updatedAt)
+			stamp := now
+			if heartbeatKnown {
+				stamp = basis
+			}
+			stopped, err := r.stopInterest(ctx, c.sessionID, c.updatedAt, stamp)
 			if err == nil {
 				if stopped {
 					sweep.Stopped++
@@ -198,8 +246,9 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 // stopInterest stops sessionID's interest row, which this pass judged past its allowance at
 // judged, its UpdatedAt when the pass collected it, and reports whether the bucket took the
 // write. The row the bucket holds is written again naming no listener, marked stopped, its topics
-// cut to the session's subscriptions (keptTopics), and its UpdatedAt and directory left as they
-// are. Its caller sends a row with no subscription to keep to reapInterest instead.
+// cut to the session's subscriptions (keptTopics), its UpdatedAt set to stamp, the time Reap
+// counts the row's life from, and its directory left as it is. Its caller sends a row with no
+// subscription to keep to reapInterest instead.
 //
 // The row is read whole from the bucket with its revision and chunk layout (readRow). Only the
 // row this pass judged is written under that revision: a row the bucket answers with another
@@ -210,7 +259,7 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 // kept, counted nowhere. A successful write removes the chunks of the old layout. The one
 // bucket read is the cost of building the stopped row from the row the bucket holds rather
 // than a copy that may trail it, and a session's row is stopped once per registration.
-func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged int64) (bool, error) {
+func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, stamp int64) (bool, error) {
 	read, revision, err := r.readRow(ctx, sessionID, readBucket)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, ErrMalformedInterest):
@@ -227,6 +276,7 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged in
 	}
 	item.MachineID = ""
 	item.Stopped = true
+	item.UpdatedAt = stamp
 	buf, err := encodeInterest(item)
 	if err != nil {
 		return false, err

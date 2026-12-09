@@ -225,7 +225,11 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 	return true, err
 }
 
-// sessionLastHeartbeat reads the session entry before the memory of a departed entry.
+// sessionLastHeartbeat is the interest reaper's heartbeat of a session (store.Registry.Reap): the
+// UpdatedAt of the entry the session copy holds for it, in any state, else the last heartbeat the
+// copy keeps for a departed session (session.SessionRegistry.LastSeen), else 0, where this
+// listener knows none. It reads the entry first because LastSeen answers 0 for a session whose
+// entry the copy still holds, a gone one included.
 func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		if entry, err := sessions.Get(id); err == nil {
@@ -1712,10 +1716,13 @@ func main() {
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
 	// outlasts both the gone horizon, so a caller told a session is gone can still be told when
 	// it last registered, and the interest reaper's allowance
-	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so /v1/interests/ can
-	// report the real last heartbeat (the row's updated_at lags it by up to
-	// store.InterestRefreshAge) of every row the reaper has not yet stopped. A stopped row, which
-	// the reaper keeps for the session's life, carries its session's last write as its updated_at.
+	// (store.InterestReapAllowance(store.InterestReapGrace), 15 minutes), so the reaper counts a
+	// departed session's grace from that heartbeat (sessionLastHeartbeat) and /v1/interests/ can
+	// report it (the row's updated_at lags it by up to store.InterestRefreshAge) for the row of a
+	// session that left while this listener ran, until the reaper stops the row. A stopped row,
+	// which the reaper keeps for the session's life, carries as its updated_at the time that life
+	// counts from: the later of its last write and its session's last heartbeat, or the stop's own
+	// time where the listener knew no heartbeat.
 	//
 	// The windows every reader of the registry judges a record's age against. Each defaults to
 	// the compiled constant (session.LiveWindow, session.GoneHorizon). The live window's is the
@@ -2168,11 +2175,13 @@ func main() {
 
 	// Phase 6b: Start interest reaper for stale KV cleanup.
 	// Cross-references envoy_sessions with envoy_interests (permanent) to stop the rows of dead
-	// sessions, keeping their subscriptions for their next registration. It deletes rows with
-	// nothing to keep and rows past the session's life (store.StoppedInterestRetention plus
-	// store.InterestRefreshAge). Each of these loops lists a bucket through
-	// watchers whose consumers nats.go creates and deletes, so the shutdown stops them and waits for
-	// a pass in flight before it drains NATS (kvLoopsDone).
+	// sessions, keeping their subscriptions for their next registration. It counts each row's age
+	// from the later of the row's last write and the session's last heartbeat in this listener's
+	// session copy (sessionLastHeartbeat), so a row no heartbeat rewrites lives from its session's
+	// heartbeat. It deletes rows with nothing to keep and rows past the session's life
+	// (store.StoppedInterestRetention plus store.InterestRefreshAge). Each of these loops lists a
+	// bucket through watchers whose consumers nats.go creates and deletes, so the shutdown stops
+	// them and waits for a pass in flight before it drains NATS (kvLoopsDone).
 	//
 	// The live window is what the role claim reaper weighs a claim against twice, because the
 	// two grants it makes are both that long. A restored claim's holder gets one live window
