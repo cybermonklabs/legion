@@ -130,6 +130,11 @@ filegroup(
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
         # imports, which the web lane runs and the dashboard's typecheck compiles.
         "fixtures/agent-stream-stop.json",
+        # The words the web writes for a value, which board-model.test.ts and Timestamp.test.tsx
+        # import, and the answers MarkdownBody.rendered-answers.test.tsx renders; the web lane runs
+        # them and the dashboard's typecheck compiles them.
+        "fixtures/shown-values.json",
+        "fixtures/rendered-answers.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
