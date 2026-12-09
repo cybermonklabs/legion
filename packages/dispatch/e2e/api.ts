@@ -5,7 +5,6 @@ import {
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
-  type paths,
 } from "@legion/contracts";
 import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
 import type { APIRequestContext, Cookie } from "@playwright/test";
@@ -15,6 +14,7 @@ import {
   type Op,
   type PathParams,
   type PathsOf,
+  type paths,
   type Query,
   type QueryParams,
   type RequestBody,
