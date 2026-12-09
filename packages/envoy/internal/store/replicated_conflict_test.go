@@ -221,7 +221,23 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
 	t.Parallel()
 	logs, logger := ownLogs()
-	cluster, reg := openReplicatedRegistry(t, WithLogger(logger), WithClock(clocktest.New(registryClockStart).Now))
+	// The pass (ReapRoleClaims) and the scan after it (roleClaimsUntil) use the role bucket alone,
+	// so the registry holds that bucket, at three copies led by member 0 as in
+	// openReplicatedRegistry, and starts no watcher; its clock and timer clock are one fake that
+	// nothing moves (Registry.now, Registry.timers).
+	cluster := testnats.StartCluster(t, 3)
+	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	roleKV, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 3, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
+	}
+	cluster.MoveStreamLeader(t, "KV_"+bus.RoleClaimBucket, 0)
+	fake := clocktest.New(registryClockStart)
+	reg := &Registry{requestWait: untilGiveUp(t), roleKV: roleKV, log: logger, now: fake.Now, timers: fake}
 	_, role := testnats.LegacyKeys(bus.RoleClaimBucket, "u")
 	claim, err := json.Marshal(RoleClaim{HolderSessionID: "ses_gone", ClaimedAt: reg.now().Add(-time.Hour).UnixMilli()})
 	if err != nil {
