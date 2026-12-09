@@ -7,8 +7,9 @@ import { expect, type Page, test } from "./test";
 
 /** The closed issue's document: a paragraph, then a heading whose fold hides one paragraph and a
  *  list, so the selection's end sits inside the fold. It is written here because the harness's
- *  Bazel data holds no file of pmdoc's corpus, and every Playwright listing loads this module. It
- *  tests no markdown shape; pmdoc's corpus keeps those (docs/testing/a-dispatch-browser-row.md). */
+ *  Bazel data holds no file of pmdoc's corpus, and the harness's default Playwright listing loads
+ *  this module. It tests no markdown shape; pmdoc's corpus keeps those
+ *  (docs/testing/a-dispatch-browser-row.md). */
 const MARKDOWN = [
   "The surfaces that show what a person or an agent wrote all read this document, and none of them may print a markdown character of it.",
   "",
