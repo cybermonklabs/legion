@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
-
 import (
 	"bytes"
 	"context"

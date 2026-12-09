@@ -1,23 +1,10 @@
 name: CI job dispatch-memory
 
-# The steps of `.github/workflows/ci.yaml#dispatch-memory` and `.github/workflows/ci.yaml#dispatch-memory-group`
-# jobs, in a file of their own. ci.yaml's job of each id calls this file and passes its own id as
-# `job`, and the jobs of this file for that caller run while the others are skipped. Each caller
-# keeps `needs: changes` and the whole `if:` that decides whether its jobs run, so the `if:` here
-# only picks which caller's jobs those are. The callers share a file because ci.yaml already calls
-# as many reusable workflows as .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-#
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these jobs alone, where a change to ci.yaml selects every job.
-#
-# Each job runs every one of its steps wherever it runs. The dispatch-memory caller runs two jobs
-# beside each other: dispatch-memory, the Dispatch server's memory tests, on Postgres, and
-# dispatch-memory-cistore, the CI store's memory test. That suite is slow: its `dispatch_memory`
-# output is held back on a pull request without the label lane:dispatch_memory, so it runs in the
-# merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-# dispatch-memory-group runs the one memory-group test, which takes minutes, so a pull request
-# runs it wherever its paths select it (.github/ci-notes/ci.md#the-memory-group-test).
+# The steps of ci.yaml's dispatch-memory and dispatch-memory-group callers share this file.
+# Each caller passes its id as job. Each sub-job tests its caller and its Bazel unit's presence.
+# The memory suite runs on arm64 under its lane label or in the merge queue.
+# The memory-group proof runs on amd64 on ordinary pull requests when Bazel reaches its unit.
+# why: .github/ci-notes/ci.md#the-memory-group-test
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -50,7 +37,7 @@ env:
 
 jobs:
   dispatch-memory:
-    if: inputs.job == 'dispatch-memory'
+    if: inputs.job == 'dispatch-memory' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     services:
@@ -71,6 +58,10 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-memory/dispatch-memory
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //.github/ci/jobs:dispatch-memory_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,8 +73,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -107,21 +96,28 @@ jobs:
       - id: service-address
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-memory
+          export-go-env: 'true'
+      # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so the filter
+      # comes from go-tagged-tests.sh at run time.
+      - name: List the memory-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/cmd/dispatch)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./cmd/dispatch)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: dispatch-memory
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-memory
+          flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=3600 --local_test_jobs=1 --test_env=DISPATCH_TEST_DATABASE_URL
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -133,49 +129,46 @@ jobs:
 
   # The CI store's memory test, in a job of its own so it runs beside the server's memory tests
   # rather than after them. The test runs its own NATS server in a child process and uses no
-  # database, so the job has no Postgres service.
+  # database, so the job has no Postgres service. Bazel builds the test binary. The host Go
+  # converts the test's log with test2json. The job restores no Go family.
   dispatch-memory-cistore:
-    if: inputs.job == 'dispatch-memory'
+    if: inputs.job == 'dispatch-memory' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['cistore'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-memory/cistore
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/cistore:cistore_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: dispatch-memory
+      # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so the
+      # filter comes from go-tagged-tests.sh at run time.
+      - name: List the memory-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/internal/cistore)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./internal/cistore)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory-cistore.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: dispatch-memory
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: cistore
+          flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2400
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -186,7 +179,7 @@ jobs:
           job-status: ${{ job.status }}
 
   dispatch-memory-group:
-    if: inputs.job == 'dispatch-memory-group'
+    if: inputs.job == 'dispatch-memory-group' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory-group']['dispatch-memory-group'] != null
     # amd64, as production is: the test's 50 ms margin is a measurement of this architecture.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -209,6 +202,10 @@ jobs:
           --health-retries 5
     env:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
+      BAZEL_UNIT: dispatch-memory-group/dispatch-memory-group
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //.github/ci/jobs:dispatch-memory-group_steps
       # The test skips with its reason unless this is set, so envoy-go's untagged run leaves it be.
       DISPATCH_TEST_MEMORY_GROUP: "1"
     steps:

@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "reason": {
+      "enum": [
+        "stopped",
+        "superseded"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

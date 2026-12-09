@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "method": {
+      "type": "string"
+    },
+    "pattern": {
+      "type": "string"
+    },
+    "undo": {
+      "$ref": "#/components/schemas/GoingUndo"
+    }
+  },
+  "required": [
+    "method",
+    "pattern",
+    "undo"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "after": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "before": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "rank": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "rank",
+    "after",
+    "before"
+  ],
+  "type": "object"
+}

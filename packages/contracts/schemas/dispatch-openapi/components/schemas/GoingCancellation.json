@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "cancelled_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "cancelled_at"
+  ],
+  "type": "object"
+}

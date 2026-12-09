@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "block": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "project",
+    "issue",
+    "block"
+  ],
+  "type": "object"
+}

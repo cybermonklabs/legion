@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "configured": {
+      "type": "boolean"
+    },
+    "model": {
+      "type": "string"
+    },
+    "reachable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "configured",
+    "model",
+    "reachable"
+  ],
+  "type": "object"
+}

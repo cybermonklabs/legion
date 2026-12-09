@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "agent_unavailable": {
+      "type": "string"
+    },
+    "answer": {
+      "$ref": "#/components/schemas/GoingAnswerCapability"
+    },
+    "decision": {
+      "$ref": "#/components/schemas/GoingDecisionCapability"
+    },
+    "label": {
+      "$ref": "#/components/schemas/GoingSettingCapability"
+    },
+    "model_configured": {
+      "type": "boolean"
+    },
+    "session": {
+      "$ref": "#/components/schemas/GoingSettingCapability"
+    }
+  },
+  "required": [
+    "model_configured",
+    "answer",
+    "decision",
+    "session",
+    "label"
+  ],
+  "type": "object"
+}

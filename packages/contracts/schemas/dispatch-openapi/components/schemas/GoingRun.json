@@ -1,0 +1,137 @@
+{
+  "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "continues": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "conversation": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "level": {
+      "enum": [
+        "fast",
+        "standard",
+        "deep"
+      ],
+      "type": "string"
+    },
+    "line": {
+      "enum": [
+        "ask",
+        "do",
+        "file",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    },
+    "standing_count": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "queued",
+        "working",
+        "waiting",
+        "done",
+        "stopped",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "stop_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "undoable": {
+      "type": "boolean"
+    },
+    "undoable_count": {
+      "type": "integer"
+    },
+    "undone_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "undone_count": {
+      "type": "integer"
+    },
+    "used": {
+      "$ref": "#/components/schemas/GoingRunUsed"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "conversation",
+    "continues",
+    "words",
+    "context",
+    "level",
+    "mode",
+    "line",
+    "state",
+    "stop_reason",
+    "issues",
+    "used",
+    "created_at",
+    "finished_at",
+    "undoable",
+    "undone_at",
+    "undoable_count",
+    "undone_count",
+    "standing_count"
+  ],
+  "type": "object"
+}

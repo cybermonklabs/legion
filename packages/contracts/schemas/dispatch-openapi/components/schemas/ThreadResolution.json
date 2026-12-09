@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "resolved": {
+      "type": "boolean"
+    },
+    "resolved_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "resolved",
+    "resolved_by",
+    "resolved_at"
+  ],
+  "type": "object"
+}

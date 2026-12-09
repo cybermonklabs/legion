@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "mode": {
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode"
+  ],
+  "type": "object"
+}

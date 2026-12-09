@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "lines": {
+      "items": {
+        "$ref": "#/components/schemas/GoingUndoLine"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "lines"
+  ],
+  "type": "object"
+}

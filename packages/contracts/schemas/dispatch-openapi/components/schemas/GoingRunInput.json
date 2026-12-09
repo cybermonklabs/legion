@@ -1,0 +1,53 @@
+{
+  "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingContextInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "continues": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "new_issue"
+      ],
+      "type": "string"
+    },
+    "level": {
+      "enum": [
+        "fast",
+        "standard",
+        "deep"
+      ],
+      "type": "string"
+    },
+    "line": {
+      "enum": [
+        "ask",
+        "do",
+        "file"
+      ],
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "words"
+  ],
+  "type": "object"
+}

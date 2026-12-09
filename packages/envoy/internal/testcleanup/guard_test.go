@@ -1,9 +1,5 @@
 package testcleanup
 
-//ci:reads packages/envoy/internal/dispatch/api/** TestTheGuardedTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/api and parses every Go file under it
-//ci:reads packages/envoy/internal/dispatch/docs/** TestTheGuardedTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/docs and parses every Go file under it
-//ci:reads packages/envoy/internal/dispatch/store/storetest/** TestTheGuardedTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/store/storetest and parses every Go file under it
-
 import (
 	"bytes"
 	"go/ast"

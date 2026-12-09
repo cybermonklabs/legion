@@ -1,0 +1,39 @@
+{
+  "get": {
+    "description": "The catalogue of operations an agent may propose on Dispatch's graph: the dispatch tools that write and that the command bar's decision offers, of the tool specs agents operate Dispatch with, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, each with how a write of it is undone (undo {kind, routes}: kind reverse, write_back, close_created or not_undone, routes the rows of this table the undo writes through), and the graph relations its verbs write. dispatch_review, dispatch_answer and dispatch_project_update are not among them, on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off, and the decision that chooses from this catalogue must never name any of them; a command-bar run proposes each only as a row of its plan, which waits for the person in every mode. Nor are dispatch_follow and dispatch_unfollow: every row of each binds the calling session, and a command-bar run acts as a person with no session, so its plan refuses them; both stay tools a session calls. A command-bar run's own tools are another set, whose rows hold every route a person may call but the ones it leaves out, each with its reason. The /api/v2 successor, GET /api/v2/going-actions, serves another set again, the tools that write of /api/v2's freeze. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1GoingCatalogue",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/GoingCatalogueBody"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

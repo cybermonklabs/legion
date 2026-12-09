@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "blocks": {
+      "$ref": "#/components/schemas/GoingBlocks"
+    },
+    "configured": {
+      "type": "boolean"
+    },
+    "model": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "configured",
+    "model",
+    "blocks"
+  ],
+  "type": "object"
+}
