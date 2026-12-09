@@ -123,9 +123,6 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
-// testHookDeadline reads a test-only deadline into target, leaving it unchanged when unset.
-// It accepts clock.Deadline's String form: an RFC 3339 moment, or "none" for no end.
-// A set value requires DISPATCH_TEST_HOOKS=1.
 func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {

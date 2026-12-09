@@ -50,8 +50,6 @@ const (
 // verdict and the head's check suite all write. The stand-in serves no listing of open pull
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
 // head before the process starts, so the record read is a write of this process.
-// The loop runs each second, but each pass ends at the test's give-up moment instead of that
-// short interval. This test waits for a complete read, not an interval-bound pass.
 // Under -timeout 0, the pass has no deadline of its own.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
