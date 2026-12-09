@@ -1,7 +1,5 @@
 package pgmigrate
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes globs ../dispatch/store/migrations/*.up.sql and reads each file whose first line is the non-transactional marker
-
 import (
 	"errors"
 	"fmt"

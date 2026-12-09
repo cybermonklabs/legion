@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // This file holds the apply-order test. The runner applies every version schema_migrations
@@ -1845,44 +1846,55 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 }
 
 // The base the run's tree lands onto, DISPATCH_MIGRATION_BASE (CI's migration-base step sets it
-// from .github/scripts/edited-migrations-base.sh), and the set this test binary embeds agree in
-// both orders over the seed's rows. The base's migrations are read with git from the checkout the
-// test runs in: go test runs a package's tests in the package's directory, so git finds the
-// checkout there, and the CI step has fetched the base into it. With the variable unset the test
-// skips naming it, and on GitHub Actions it fails, since the legs that run it set it.
+// from .github/scripts/edited-migrations-base.sh), and DISPATCH_MIGRATION_HEAD agree in both
+// orders over the seed's rows. Outside GitHub Actions an unset DISPATCH_MIGRATION_HEAD defaults
+// to HEAD; on GitHub Actions both variables are required so a dropped workflow env fails loudly.
+// Both sets are read with git from the real checkout, not Bazel's runfiles tree; the CI step
+// fetches the base there and passes both commits through the test's environment.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	commit := os.Getenv("DISPATCH_MIGRATION_BASE")
 	if commit == "" {
 		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE names no commit: set it to the base the run's tree lands onto, the commit .github/scripts/edited-migrations-base.sh prints (in a checkout, git merge-base HEAD origin/main)")
 	}
+	head := os.Getenv("DISPATCH_MIGRATION_HEAD")
+	if head == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal("DISPATCH_MIGRATION_HEAD names no commit on GitHub Actions: pass the checked-out commit so the comparison reads the run's head explicitly")
+		}
+		head = "HEAD"
+	}
 	ctx := context.Background()
-	// docs/testing.md has a test name the directory every git child stands in, one the test made.
-	// This test cannot make the repository it reads: it compares the run's own base commit with the
-	// tree the binary embeds. So the child stands in the package's directory, named here, and only
-	// reads (rev-parse here, ls-tree and cat-file in gitfs.Read); it writes nothing in the checkout.
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("find the package's directory: %v", err)
+	// This comparison reads the fetched commits, so every git child stands in the checkout
+	// rather than Bazel's runfiles directory and writes nothing there.
+	gitRevParse := func(dir string, args ...string) string {
+		var stderr strings.Builder
+		cmd := exec.Command("git", append([]string{"rev-parse"}, args...)...)
+		cmd.Dir = dir
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git rev-parse %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(string(out))
 	}
-	find := exec.Command("git", "rev-parse", "--show-toplevel")
-	find.Dir = here
-	toplevel, err := find.Output()
-	if err != nil {
-		t.Fatalf("find the checkout this test runs in: git rev-parse --show-toplevel: %v", err)
-	}
-	root := strings.TrimSpace(string(toplevel))
+	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
+	head = gitRevParse(root, "--verify", head+"^{commit}")
 	const dir = "packages/envoy/internal/dispatch/store"
-	files, err := gitfs.Read(root, commit, dir+"/migrations")
-	if err != nil {
-		t.Fatalf("read the base's migrations: %v", err)
+	migrationsAt := func(which, revision string) fs.FS {
+		files, err := gitfs.Read(root, revision, dir+"/migrations")
+		if err != nil {
+			t.Fatalf("read the %s's migrations: %v", which, err)
+		}
+		set, err := fs.Sub(files, dir)
+		if err != nil {
+			t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
+		}
+		return set
 	}
-	base, err := fs.Sub(files, dir)
-	if err != nil {
-		t.Fatalf("serve the base's migrations as migrations/: %v", err)
-	}
-	t.Logf("apply order: the base is %s (DISPATCH_MIGRATION_BASE), its migrations read with git from %s/migrations", commit, dir)
-	result := compareApplyOrders(t, ctx, base, migrationFiles, seedEveryTable(t.Logf), nil)
+	base, headSet := migrationsAt("base", commit), migrationsAt("head", head)
+	t.Logf("apply order: base %s (DISPATCH_MIGRATION_BASE), head %s; both sets read with git from %s/migrations", commit, head, dir)
+	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}

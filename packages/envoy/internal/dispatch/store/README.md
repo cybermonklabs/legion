@@ -13,7 +13,7 @@ one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
 `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
-It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE`, which legs 5 and 6 of `envoy-go-race` fetch with `.github/scripts/edited-migrations-base.sh`), and pairs each migration the tree adds with each migration of the base above it.
+It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE`, which the store unit of `envoy-go-race` fetches with `.github/scripts/edited-migrations-base.sh`) and the checked-out head (`DISPATCH_MIGRATION_HEAD`), logs both commits, and pairs each migration the head adds with each migration of the base above it.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
@@ -71,7 +71,7 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
 **A cold migration of the whole set stays under 20 s.**
-Leg 5 of `envoy-go-race` builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres, prints the time and the binary's `go version -m`, and fails above 20 s; the store's tests build their templates from such a migration in the same legs.
+Leg 1 of `envoy-go-race`'s store unit, on `ubuntu-24.04-arm`, builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres before its tests, prints the time and the binary's `go version -m`, and fails above 20 s; the delivery target is at most 10 s, and the store's tests build their templates from such a migration in that same unit.
 Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **A table past the census limit still takes a new index.**

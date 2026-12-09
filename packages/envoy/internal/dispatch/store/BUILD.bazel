@@ -225,7 +225,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0]),
     ],  # keep
-    data = glob(["testdata/search-corpus/**"]) + [
+    data = glob(["testdata/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
@@ -263,6 +263,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -295,6 +296,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

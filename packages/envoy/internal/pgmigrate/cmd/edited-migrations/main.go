@@ -19,10 +19,10 @@
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //
-// The base is the commit the change is merged onto: its merge base with main, or, in CI, the first
-// parent of the commit the run checked out, or the bypass run's migration-base. The command reads
-// the base's files with git, so the base commit must be in the repository (CI fetches it). It
-// exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
+// The base is the commit edited-migrations-base.sh picks: the first parent of a pull request's
+// test merge, the merge base with main for a merge group or a branch dispatch, or the bypass
+// run's migration-base. The command reads the base's files with git, so CI fetches that commit.
+// It exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
 // or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
 package main
