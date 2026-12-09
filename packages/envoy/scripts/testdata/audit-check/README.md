@@ -4,9 +4,9 @@ This directory holds three sets of fixtures: Cloud Storage API responses, `/proc
 
 ## Cloud Storage API response fixtures
 
-Captured from the public `cloud-samples-data` bucket on 2026-12-06, starting at
-17:01:29 UTC. No credentials were used. These are read-only response-shape fixtures,
-not evidence that an upload reached production.
+Captured from the public `cloud-samples-data` bucket with the commands under "Capture commands" below.
+No credentials were used. These are read-only response-shape fixtures, not evidence that an upload
+reached production.
 
 | Body | HTTP status file | Request |
 | --- | --- | --- |

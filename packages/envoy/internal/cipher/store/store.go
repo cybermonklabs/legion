@@ -78,6 +78,12 @@ func WithTokenMinter(mint TokenMinter) Option {
 // DSNSetting names the setting the broker's DSN comes from, as Open's refusals name it (pgdsn).
 const DSNSetting = "BROKER_DATABASE_URL"
 
+// idleInTransactionTimeout is how long a backend may sit idle inside a transaction before
+// PostgreSQL ends it: each pool connection's session default where the database URL sets none
+// (Open), and the bound each audit source transaction sets for itself whatever the session holds
+// (boundIdleSource). A live transaction is never idle that long.
+const idleInTransactionTimeout = "30s"
+
 // Open opens the pool databaseURL names, configured by opts, and pings it. A URL holding an "@"
 // after its user part, where a password holding an "@" or a "/" leaves part of itself, is refused
 // by DSNSetting alone before anything connects (pgdsn.Refusal), and every failure to parse, open
@@ -96,7 +102,7 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	}
 	// A URL override wins. Config copies for LISTEN, work and migration watches keep it.
 	if _, set := config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]; !set {
-		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "30s"
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = idleInTransactionTimeout
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

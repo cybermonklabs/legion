@@ -97,6 +97,23 @@ aggregate_status() { # <status>...
 	echo "$result"
 }
 
+# group_properties prints the union of the groups' property lists, comma-separated: each property
+# once, in the order it first appears.
+group_properties() { # <name>=<properties>...
+	local group property joined=""
+	local -a listed
+	local -A seen=()
+	for group in "$@"; do
+		IFS=, read -r -a listed <<<"${group#*=}"
+		for property in "${listed[@]}"; do
+			[[ -z "${seen[$property]:-}" ]] || continue
+			seen[$property]=1
+			joined="${joined:+$joined,}$property"
+		done
+	done
+	printf '%s\n' "$joined"
+}
+
 # A declaration names the verdict each of its properties must show. A patch names at least
 # one must-fail property. A seed names seed-fault-observed, the run's own observation that
 # its fault was injected and reached the code under test, as must-pass, and at least one
@@ -684,7 +701,7 @@ scenario_mode() {
 	local binaries="" driver="" controls="" out="" previous="" check test properties child_timeout=15m
 	local catalog="" compat_base="" compat_previous="" capture="" source_check="" architecture_manifest="" inventory_record=""
 	# groups, where a mode names them, splits its head into runs of the unchanged driver, each
-	# `<name>=<properties>`; properties is then their union.
+	# `<name>=<properties>`; properties is then their union (group_properties).
 	local -a groups=()
 	case "$mode" in
 	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused ;;
@@ -696,7 +713,7 @@ scenario_mode() {
 	facts) check=c-frozen-facts; test=TestAuditRuntimeFacts; properties=facts-at-append,facts-unchanged,facts-legacy-null,facts-factless-empty,facts-atomic,facts-expansion-identity,facts-previous-writer,xid-before-clock,facts-reader-contract ;;
 	# The head's 2,000,000-row copied corpus is built, logically copied, expanded and backfilled
 	# four times in one child (TestAuditRuntimeBackfill's logical-copy-two-million-row-timing),
-	# which outlasted 15 minutes in CI at aaf6e00b; its phases are recorded as they end.
+	# which outlasts 15 minutes in CI; its phases are recorded as they end.
 	backfill) check=c-legacy-backfill; test=TestAuditRuntimeBackfill; child_timeout=60m; properties=backfill-projection,backfill-redaction,backfill-winner,backfill-null-eligibility,backfill-rollout-row,backfill-completion,backfill-authority,backfill-cancel,backfill-batch-atomicity,backfill-byte-cut-single-walk,backfill-generation-tie-single-walk,backfill-original-bytes,backfill-archive-v1,backfill-reader-contract,backfill-database-only,backfill-partitioned,backfill-copied-timing ;;
 	generation-lock) check=c-generation-lock; test=TestAuditRuntimeGenerationLock; properties=rc-rotation-race,rr-stale-snapshot,generation-lock-order,generation-rotation-retry,generation-timeout,generation-release-no-value ;;
 	partitions) check=c-keep-rows; test=TestAuditRuntimePartitions; properties=partition-keeps-rows,partition-parent-key,partition-secondary-index,partition-privileges,sequence-progress,every-partition-refuses,partition-runtime-paths,partition-backfill-immutable ;;
@@ -713,7 +730,7 @@ scenario_mode() {
 			connections=work-connection-release,work-pool-no-fallback,admitted-burst,source-xact-within-premise,source-xact-no-xid
 			judged=judged-large-reference,source-xact-within-premise,source-xact-no-xid
 		)
-		properties=container-isolation,native-piece-bound,rss-delta,replay-reference-bytes,rewind-same-portal,one-selection-per-row,continuity-check,no-source-during-output,deep-malformed-refused,source-error-no-progress,uncertain-connection-discarded,idle-orphan-bounded,orphan-cleanup,orphan-no-eligibility-delay,backend-resource-observations,source-xact-within-premise,source-xact-no-xid,work-connection-release,work-pool-no-fallback,admitted-burst,archive-v1-immutable,verifier-process-bound,ordinary-releases-continue,judged-large-reference,native-source-contract,native-cancellation-observed ;;
+		properties="$(group_properties "${groups[@]}")" ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do

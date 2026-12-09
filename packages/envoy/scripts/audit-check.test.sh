@@ -2,14 +2,14 @@
 # No broker, database or builds: run the shared parsers against real test2json captures, and the
 # release-inventory, image-label and capture-slot helpers against git repositories and an image
 # label of the test's own.
-# Captured in audit-fixture on 2026-12-06 with go test -json -count=1
+# Captured in audit-fixture with go test -json -count=1
 # -run '^TestPasses$|^TestSkips$|^TestFails$' . (exit 1), and
 # -run '^TestMissingName$' . (exit 0). Tests log/pass, skip, and fail respectively.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites \
+for name in test_verdict property_status head_property_status aggregate_status group_properties declaration_valid control_verdict patch_headers failure_sites \
 	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit \
 	binary_matches capacity_required capacity_broker control_capacity_broker; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
@@ -114,12 +114,10 @@ check 'FAIL in any listing group wins over UNKNOWN' test "$(aggregate_status UNK
 check 'a missing listing group leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-missing.jsonl" unknown shared)")" = UNKNOWN
 check 'a listing group pass without its scenario-complete leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-unfinished.jsonl" pass shared)")" = UNKNOWN
 check 'a property no group judged is UNKNOWN' test "$(aggregate_status)" = UNKNOWN
-# reader-resources' head properties are the union of its groups' (scenario_mode), so a renamed
-# property is renamed in both.
-mode_block() { sed -n "/^\t$1) check=/,/;;\$/p" "$script_dir/audit-check.sh"; }
-listed="$(mode_block reader-resources | sed -n 's/^\t\tproperties=\([a-z0-9,-]*\) ;;$/\1/p' | tr ',' '\n' | sort)"
-grouped="$(mode_block reader-resources | sed -n 's/^\t\t\t[a-z-]*=\([a-z0-9,-]*\)$/\1/p' | tr ',' '\n' | sort -u)"
-check "reader-resources' properties are the union of its groups'" test "${listed:-none listed}" = "$grouped"
+# A mode's head properties are the union of its groups' lists: each property once, in the order it
+# first appears, so a property several groups list is judged once, across all of them.
+check 'group_properties lists each property once, in first-appearance order' \
+	test "$(group_properties a=one,two b=two,three c=one,four)" = one,two,three,four
 # A failed test's failure sites keep its own output lines' file:line and none of their text.
 cat >"$work/failed-setup.jsonl" <<'EOF'
 {"Action":"run","Test":"TestParent/setup"}

@@ -56,8 +56,10 @@ type rotationLine struct {
 // (store.RotateAuditGeneration), the step a database move or restore runs on its destination
 // before any writer or exporter resumes. It reads no broker setting but BROKER_DATABASE_URL
 // (config.LoadDatabase) and signs in to that database as the server does (openStore), as the
-// login the migrations run as: the fence takes the audit table in a mode only its owner may. It
-// binds no listener and migrates nothing. SIGINT or SIGTERM cancels it.
+// login the migrations run as: the fence locks the audit table in SHARE ROW EXCLUSIVE mode, which
+// PostgreSQL grants a login that owns the table, is a superuser, or holds UPDATE, DELETE, TRUNCATE
+// or MAINTAIN on it, and the migrations' login owns it. It binds no listener and migrates nothing.
+// SIGINT or SIGTERM cancels it.
 //
 // It exits exitRotated with one JSON line, {"result":"rotated"|"already-active","generation":…,
 // "predecessor":…}, or another exit with nothing on standard output and one line on standard

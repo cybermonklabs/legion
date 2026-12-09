@@ -237,40 +237,50 @@ type SessionRelease struct {
 	Command    Command    `source:"session"`
 }
 
-func (e GrantUsed) Row() (Row, error) {
-	var detail any
+// grantUsedField is one key and value of a release's own fields, which its grant.used row's
+// detail and its ReleasedMessage line both hold.
+type grantUsedField struct {
+	key   string
+	value any
+}
+
+// fields are the release's own fields in the order its line writes them: names and reason, then
+// airlock=true for the proxy's release, or call_reason where it is set and command for the
+// session's. Row and Attrs both write exactly these, so a field added here reaches both, redacted
+// alike.
+func (e GrantUsed) fields() []grantUsedField {
+	fields := []grantUsedField{{"names", e.Names}, {"reason", e.Reason.String()}}
 	if e.Session == nil {
-		detail = struct {
-			Airlock bool     `json:"airlock"`
-			Names   []string `json:"names"`
-			Reason  string   `json:"reason"`
-		}{true, e.Names, e.Reason.String()}
-	} else {
-		detail = struct {
-			CallReason string   `json:"call_reason,omitempty"`
-			Command    []string `json:"command"`
-			Names      []string `json:"names"`
-			Reason     string   `json:"reason"`
-		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Names, e.Reason.String()}
+		return append(fields, grantUsedField{"airlock", true})
+	}
+	if callReason := e.Session.CallReason.String(); callReason != "" {
+		fields = append(fields, grantUsedField{"call_reason", callReason})
+	}
+	return append(fields, grantUsedField{"command", e.Session.Command.Args()})
+}
+
+// Row writes the fields as a map, whose JSON holds its keys sorted, as every grant.used row's
+// detail holds them.
+func (e GrantUsed) Row() (Row, error) {
+	fields := e.fields()
+	detail := make(map[string]any, len(fields))
+	for _, field := range fields {
+		detail[field.key] = field.value
 	}
 	return row(keys{kind: KindGrantUsed, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindGrantUsed}, detail)
 }
 
 // Attrs is the release's ReleasedMessage line (requests.ReleasedMessage) as slog takes it: grant,
-// request and enrollment, then the fields of Row's detail in the order the line writes them:
-// names and reason, then airlock=true for the proxy's release, or call_reason where it is set and
-// command for the session's. Row and Attrs change together, so a field the detail gains reaches
-// the line too, redacted alike.
+// request and enrollment, then the release's fields in their order.
 func (e GrantUsed) Attrs() []any {
-	attrs := []any{"grant", e.GrantID, "request", e.RequestID, "enrollment", e.EnrollmentID, "names", e.Names, "reason", e.Reason.String()}
-	if e.Session == nil {
-		return append(attrs, "airlock", true)
+	fields := e.fields()
+	attrs := make([]any, 0, 6+2*len(fields))
+	attrs = append(attrs, "grant", e.GrantID, "request", e.RequestID, "enrollment", e.EnrollmentID)
+	for _, field := range fields {
+		attrs = append(attrs, field.key, field.value)
 	}
-	if callReason := e.Session.CallReason.String(); callReason != "" {
-		attrs = append(attrs, "call_reason", callReason)
-	}
-	return append(attrs, "command", e.Session.Command.Args())
+	return attrs
 }
 
 // RequestCreated is the request.created row of request RequestID.

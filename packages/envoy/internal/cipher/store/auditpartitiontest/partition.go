@@ -964,8 +964,8 @@ func preparedStatements(t *testing.T, ctx context.Context, st *store.Store) []st
 
 // RunCodeOnAMonthPartitionedTable is TestTheAuditCodeRunsOnAMonthPartitionedTable. It applies the
 // future conversion (testdata/audit_partition_by_month.sql) with psql, in a session fourteen hours
-// ahead of UTC, and holds the converted table to INFRA-7123 R7 by its catalogs and by the broker's
-// own writer (AppendAudit) and grant-log reader (ReadGrantLog):
+// ahead of UTC, and holds the converted table to the keep-every-row rule by its catalogs and by the
+// broker's own writer (AppendAudit) and grant-log reader (ReadGrantLog):
 //
 //   - At the default bound, over current-month history, an expansion-shaped schema and a row
 //     dated past the next month: history is the original relation, unrewritten, holding every row

@@ -188,7 +188,7 @@ type grantUse struct {
 // event is this release of grantID, which checked read, as its grant.used row, whose detail
 // names the reason of the grant's request beside what use records, each text redacted by the
 // release's redactor. Its ReleasedMessage line writes the same fields (audit.GrantUsed.Attrs,
-// kept beside Row so the two change together), redacted alike. A call's reason that
+// which writes the field list Row writes), redacted alike. A call's reason that
 // record.Sanitize may have cut, at its whole length, is held to the rule at the cut
 // (audit.Redactor.CutText); the request's own reason was signed whole. The event carries the
 // redactor itself too, which redacts the reason and the decision's detail the row's facts freeze

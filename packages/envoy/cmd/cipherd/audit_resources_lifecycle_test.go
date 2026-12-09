@@ -468,7 +468,7 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 		// The headroom report needs each orphan's memory, lifetime and retry overlap; a missing read
 		// of its memory is UNKNOWN, never a pass.
 		verdict, why = resourceOrphanCostVerdict(point, cost)
-		resourceRecord(e, selected, "backend-resource-observations", "orphan-"+row.name, verdict, why, "the orphan backend's RssAnon and RssShmem while it lived, its lifetime and its retry overlap, for INFRA-8223's headroom inequality", observed)
+		resourceRecord(e, selected, "backend-resource-observations", "orphan-"+row.name, verdict, why, "the orphan backend's RssAnon and RssShmem while it lived, its lifetime and its retry overlap, for the staging headroom check's inequality", observed)
 		// A deliberately unbounded omission-mutant backend is fixture-owned. Terminate it only after
 		// its failed lifetime assertion is recorded, so teardown cannot manufacture a pass.
 		if last.Present {
@@ -480,8 +480,9 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 }
 
 // resourceOrphanCost reads one source backend's /proc status, for the anonymous and shared
-// resident memory that INFRA-8223's headroom inequality counts for an orphan's whole lifetime. It
-// runs in a relay hook too, so an exec the daemon refuses is its error, never a failed t.
+// resident memory that the staging headroom check's inequality counts for an orphan's whole
+// lifetime. It runs in a relay hook too, so an exec the daemon refuses is its error, never a
+// failed t.
 func resourceOrphanCost(pid uint32) (procStatus, error) {
 	service, err := auditPGService()
 	if err != nil {

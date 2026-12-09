@@ -70,8 +70,9 @@ of the audit table, sealing the one active before it: the step a database move o
 its destination, once the data is in place and before any writer or exporter resumes, so the
 destination's later rows belong to a generation no other history holds.
 It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
-applies no migration, and signs in as the migrations' login, since its fence takes the audit table
-in a mode only the table's owner may.
+applies no migration, and signs in as the migrations' login, which owns the audit table: the
+SHARE ROW EXCLUSIVE lock below is one PostgreSQL grants only a login that owns the table, is a
+superuser, or holds `UPDATE`, `DELETE`, `TRUNCATE` or `MAINTAIN` on it.
 In one READ COMMITTED transaction with a five-second `lock_timeout`, it locks `audit` in SHARE ROW
 EXCLUSIVE mode, which waits for every writer already appending, holds off every later one and
 serializes two rotations, then the registry row, then the active generation and its export

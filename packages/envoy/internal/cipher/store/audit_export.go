@@ -53,10 +53,10 @@ const (
 
 // boundIdleSource is the first statement of each read-only source transaction of the exporter,
 // and of each projection fill (AuditProjection): a backend left idle inside it, its client gone,
-// ends after 30 seconds, whatever the pool's own default or the database URL says, rather than
-// when TCP keepalive notices. A live transaction is never idle that long. It adds no statement
-// timeout.
-const boundIdleSource = `select set_config('idle_in_transaction_session_timeout', '30s', true)`
+// ends after idleInTransactionTimeout, whatever the pool's own default or the database URL says,
+// rather than when TCP keepalive notices. A live transaction is never idle that long. It adds no
+// statement timeout; the lag sample sets its own in the same statement (SampleAuditExportLag).
+const boundIdleSource = `select set_config('idle_in_transaction_session_timeout', '` + idleInTransactionTimeout + `', true)`
 
 var (
 	// ErrAuditExportCursorAhead is an active generation whose committed cursor names a
@@ -394,7 +394,7 @@ func SampleAuditExportLag(ctx context.Context, pool *pgxpool.Pool, from map[audi
 		return 0, fmt.Errorf("begin the audit export lag sample: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', '30s', true)`, auditLagStatementTimeout); err != nil {
+	if _, err := tx.Exec(ctx, boundIdleSource+`, set_config('statement_timeout', $1, true)`, auditLagStatementTimeout); err != nil {
 		return 0, fmt.Errorf("bound the audit export lag sample: %w", err)
 	}
 	rows, err := tx.Query(ctx, `select source_generation, phase, xact_id::text, last_id from audit_export_cursor`)
