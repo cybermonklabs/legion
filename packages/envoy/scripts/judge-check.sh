@@ -202,6 +202,7 @@ kill_extra_brokers() {
 }
 
 cleanup() {
+	kill -CONT "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" 2>/dev/null || true
 	kill_extra_brokers
 	if [ "$KEEP_STACK" = true ] && [ -n "$STACK_PID" ]; then
 		echo "judge-check: the stack is still up (dev-airlock.sh pid $STACK_PID, log $STACK_LOG);" >&2

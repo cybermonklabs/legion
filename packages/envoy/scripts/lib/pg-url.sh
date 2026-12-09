@@ -199,6 +199,75 @@ pg_url_decode() {
   printf -v "$1" '%s' "$pg_url_decode_out$pg_url_decode_in"
 }
 
+# pg_identity URL prints each server and database a libpq client of a postgres:// URL connects
+# to, one "<host>|<port>|<database>" line per host of the URL, and fails, printing nothing, for a
+# URL it cannot read. It reads the URL as libpq does: the hosts run from past the credentials to
+# the first / or ?, each with its own :port, and a host=, port= or dbname= in the query string
+# wins over what the URL's body says; the database is the path past the hosts, percent-decoded,
+# else the user, libpq's default; the port is 5432 where none is named. A loopback name or address
+# and a Unix socket directory (a host that starts with /, or no host at all) all read as one host,
+# "local": a machine's socket and its loopback port can be one server, and two spellings of one
+# server are one identity here, so the comparison below errs towards a refusal. Every other host
+# is lowercased. The password plays no part and is printed nowhere.
+pg_identity() { # <url>
+  local LC_ALL=C rest query="" param key value user="" path="" db hosts qhost="" qport="" entry host i
+  local -a host_list port_list
+  case "$1" in postgres://* | postgresql://*) ;; *) return 1 ;; esac
+  rest="${1#*://}"
+  if [[ "$rest" == *\?* ]]; then
+    query="${rest#*\?}"
+    rest="${rest%%\?*}"
+  fi
+  if [[ "${rest%%/*}" == *@* ]]; then
+    user="${rest%%@*}"
+    pg_url_decode user "${user%%:*}" || return 1
+    rest="${rest#*@}"
+  fi
+  hosts="${rest%%/*}"
+  if [[ "$rest" == */* ]]; then path="${rest#*/}"; fi
+  pg_url_decode db "$path" || return 1
+  while [ -n "$query" ]; do
+    param="${query%%&*}"
+    if [[ "$query" == *\&* ]]; then query="${query#*&}"; else query=""; fi
+    pg_url_decode key "${param%%=*}" || return 1
+    pg_url_decode value "${param#*=}" || return 1
+    case "$key" in
+      host) qhost="$value" ;;
+      port) qport="$value" ;;
+      dbname) db="$value" ;;
+      user) user="$value" ;;
+    esac
+  done
+  db="${db:-$user}"
+  host_list=()
+  port_list=()
+  IFS=, read -r -a host_list <<<"$hosts"
+  for ((i = 0; i < ${#host_list[@]}; i++)); do
+    entry="${host_list[i]}"
+    if [[ "$entry" == \[* ]]; then
+      host="${entry%%]*}"
+      host="${host:1}"
+      entry="${entry#*]}"
+      port_list[i]="${entry#:}"
+    else
+      host="${entry%%:*}"
+      if [[ "$entry" == *:* ]]; then port_list[i]="${entry#*:}"; else port_list[i]=""; fi
+    fi
+    pg_url_decode host_list[i] "$host" || return 1
+  done
+  if [ -n "$qhost" ]; then IFS=, read -r -a host_list <<<"$qhost"; fi
+  [ "${#host_list[@]}" -gt 0 ] || host_list=("")
+  if [ -n "$qport" ]; then IFS=, read -r -a port_list <<<"$qport,"; fi
+  for ((i = 0; i < ${#host_list[@]}; i++)); do
+    host="$(printf '%s' "${host_list[i]}" | tr '[:upper:]' '[:lower:]')"
+    case "$host" in
+      "" | /* | localhost | localhost.localdomain | 127.* | ::1 | 0:0:0:0:0:0:0:1) host=local ;;
+    esac
+    if [ "${#port_list[@]}" -eq 1 ]; then entry="${port_list[0]}"; else entry="${port_list[i]:-}"; fi
+    printf '%s|%s|%s\n' "$host" "${entry:-5432}" "$db"
+  done
+}
+
 # pg_url_refuse REASON names a refused URL's fault on standard error, and nothing of the URL.
 pg_url_refuse() {
   printf '%s: refused a Postgres URL: %s (the URL is not printed)\n' "${0##*/}" "$1" >&2

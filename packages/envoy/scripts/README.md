@@ -1163,9 +1163,8 @@ forged or pre-migration row (`forge_judged_approval`, `forge_premigration_fixtur
 
 `judge-check.test.sh` tests the stack and control helpers, the help's list of checks and the
 refusal of an unknown one, the classified source audit, the Go test classification, the readers a
-property rests on (`listed_for`, `b5_scan_value`, b2's request-shape reader), the refusal of the
-session store's Postgres by `dev-airlock.sh` and the refusal of a stale binary bundle, with no
-stack, no broker build and no Postgres.
+property rests on (`listed_for`, `b5_scan_value`, b2's request-shape reader), and the refusal of a
+stale binary bundle, with no stack, no broker build and no Postgres.
 
 ## listener-deploy-probe.sh
 

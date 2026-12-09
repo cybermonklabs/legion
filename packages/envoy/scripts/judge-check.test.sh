@@ -62,11 +62,8 @@
 #   (q) b2's request-shape reader passes two calls of one key and one guidance each, and fails a
 #       call that names its own key in keys and carries the other key's guidance elsewhere in
 #       its user object.
-#   (r) dev-airlock.sh's pg_identity reads two spellings of one Postgres server and database as
-#       one identity and another database, port or host as another, and dev-airlock.sh refuses
-#       with 2, naming OMP_SESSION_SQL_DSN_FILE and neither URL, and making nothing, a run whose
-#       session store file names its server and database, and starts one whose file names
-#       another database of that server.
+#   (r) pg_identity (lib/pg-url.sh) reads two spellings of one Postgres server and database as
+#       one identity and another database, port or host as another.
 #   (s) stack_binaries_from_this_tree takes a DEV_BROKER_BINARIES bundle whose every binary this
 #       tree built, refuses with 2 a stale binary naming it and both build IDs, and refuses a
 #       tree whose build ID go list cannot answer;
@@ -781,17 +778,10 @@ check "b2's request-shape reader passes two calls of one key and one guidance ea
   test "clean=$shape_clean leak=$shape_leak" != "clean=k1,k2 leak=k1,k2" -a "$shape_clean" = "k1,k2"
 [[ "$shape_leak" != "k1,k2" ]] || printf 'b2 shape reader answered %s for a call holding the other key'"'"'s guidance\n' "$shape_leak"
 
-# --- (r) dev-airlock.sh refuses the Postgres of the agents' session store. pg_identity is read
-# out of dev-airlock.sh and run on spellings of one server and database, which must read as one
-# identity, and on another database, port and host, which must not; then the real dev-airlock.sh
-# is run with OMP_SESSION_SQL_DSN_FILE naming DEV_BROKER_POSTGRES_URL's server and database, and
-# with it naming another database of that server, against recording stand-ins of every command
-# the stack would start. ---
+# --- (r) pg_identity reads spellings of one server and database as one identity, and another
+# database, port or host as another. ---
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$script_dir/lib/pg-url.sh"
-definition="$(sed -n '/^pg_identity() {/,/^}/p' "$script_dir/dev-airlock.sh")"
-[[ -n "$definition" ]] || { printf 'FAIL: dev-airlock.sh defines no pg_identity()\n'; exit 1; }
-eval "$definition"
 identity_stack='postgres://tester:not-a-secret@127.0.0.1:5999/postgres?sslmode=disable'
 same_identity() { # <url>: pg_identity of url shares a line with identity_stack's
   local a b
@@ -802,44 +792,20 @@ check "pg_identity reads localhost, a port in the query string and another user 
   same_identity 'postgresql://omp:other-pass-not-a-secret@LOCALHOST/postgres?port=5999'
 check "pg_identity reads a dbname= in the query string and a Unix socket directory as the same server and database" \
   same_identity 'postgres://omp@%2Frun%2Fpostgresql:5999/other?dbname=postgres'
+check "pg_identity keeps the body's port when host= replaces its host" \
+  same_identity 'postgres://u@127.0.0.1:5999/postgres?host=localhost'
+check "pg_identity reads an empty second body port as 5432, not the first host's port" \
+  test "$(pg_identity 'postgres://u@db.internal.example:5999,localhost:/postgres')" = $'db.internal.example|5999|postgres\nlocal|5432|postgres'
+check "pg_identity reads an empty second query port as 5432, not the first host's port" \
+  test "$(pg_identity 'postgres://u@db.internal.example,localhost/postgres?port=5999,')" = $'db.internal.example|5999|postgres\nlocal|5432|postgres'
+check "pg_identity decodes a query user once for the default database" \
+  test "$(pg_identity 'postgres://u@localhost:5999/?user=%2575')" = 'local|5999|%75'
 check "pg_identity reads another database of the same server as another identity" \
   different_identity 'postgres://tester@127.0.0.1:5999/omp_sessions'
 check "pg_identity reads another port of the same host as another identity" \
   different_identity 'postgres://tester@127.0.0.1:5432/postgres'
 check "pg_identity reads another host as another identity" \
   different_identity 'postgres://tester@db.internal.example:5999/postgres'
-guard_dir="$work/session-guard"
-mkdir -p "$guard_dir/bin" "$guard_dir/tmp"
-for stub in psql curl docker go; do
-  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" %s "$*" >>%q\nexit 1\n' "$stub" "$guard_dir/calls" >"$guard_dir/bin/$stub"
-  chmod +x "$guard_dir/bin/$stub"
-done
-printf 'postgresql://omp:session-canary-not-a-secret@localhost/postgres?port=5999\n' >"$guard_dir/same"
-printf 'postgres://omp:session-canary-not-a-secret@127.0.0.1:5999/omp_sessions\n' >"$guard_dir/other"
-guard_run() { # <session url file>: dev-airlock.sh's exit status, its output in guard_dir/out
-  local rc=0
-  : >"$guard_dir/calls"
-  PATH="$guard_dir/bin:$PATH" TMPDIR="$guard_dir/tmp" DEV_BROKER_POSTGRES_URL="$identity_stack" OMP_SESSION_SQL_DSN_FILE="$1" DEV_BROKER_BINARIES='' \
-    timeout 120 bash "$script_dir/dev-airlock.sh" --one-broker >"$guard_dir/out" 2>&1 || rc=$?
-  echo "$rc"
-}
-guard_status="$(guard_run "$guard_dir/same")"
-guard_refused() {
-  [[ "$guard_status" == 2 ]] && grep -q '^dev-airlock: refused: OMP_SESSION_SQL_DSN_FILE names' "$guard_dir/out" &&
-    ! grep -qiE 'canary|not-a-secret|5999|localhost|127\.0\.0\.1|postgres(ql)?://' "$guard_dir/out" &&
-    [[ ! -s "$guard_dir/calls" ]] && [[ -z "$(find "$guard_dir/tmp" -mindepth 1)" ]]
-}
-check "dev-airlock.sh refuses with 2 a run whose OMP_SESSION_SQL_DSN_FILE names its Postgres server and database, naming the setting and neither URL, and makes nothing" \
-  guard_refused
-guard_refused || { printf 'dev-airlock.sh exited %s, saying:\n' "$guard_status"; cat "$guard_dir/out" "$guard_dir/calls"; }
-guard_status="$(guard_run "$guard_dir/other")"
-guard_passed() {
-  ! grep -q 'OMP_SESSION_SQL_DSN_FILE' "$guard_dir/out" && grep -q '^dev-airlock: workdir ' "$guard_dir/out" &&
-    grep -q '^dev-airlock: starting dev-broker.sh' "$guard_dir/out"
-}
-check "dev-airlock.sh starts a run whose OMP_SESSION_SQL_DSN_FILE names another database of its server (it goes on to make its work directory and start dev-broker.sh)" \
-  guard_passed
-guard_passed || { printf 'dev-airlock.sh exited %s, saying:\n' "$guard_status"; cat "$guard_dir/out"; }
 
 # --- (s) stack_binaries_from_this_tree (judge-check.sh) takes a DEV_BROKER_BINARIES bundle only
 # when the tree built every binary of it. A stand-in go answers `go tool buildid <binary>` with

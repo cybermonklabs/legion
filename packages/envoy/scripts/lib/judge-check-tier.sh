@@ -1198,9 +1198,11 @@ check_a4() {
 		"a4 denied project changed between the result and use: the proxy refuses the grant it served before" "before=$pu_before after=$pu_after"
 	ok=0
 	step "a4: make the Dispatch stand's project read fail (503)" dispatch_answers '{"access_fail_status":503}' || ok=1
+	stop_control_brokers
+	start_gen_broker a4-proj-unread "${a4_broker_env[@]}"
 	ask 10m "a4 unread project" "$s_proj"
 	observe "a4 unread project at creation: exit=$ASK_STATUS state=$ASK_STATE err='$ASK_ERR'"
-	assert "$([ "$ok" = 0 ] && [ "$ASK_STATE" != granted ] && [ "$ASK_STATUS" != 0 ] && echo 0 || echo 1)" \
+	assert "$([ "$ok" = 0 ] && [ "$ASK_STATE" != granted ] && [ "$ASK_STATUS" != 0 ] && [[ "$ASK_ERR" == *PROJECT_ACCESS_UNAVAILABLE* ]] && echo 0 || echo 1)" \
 		"a4 unread project at creation: the request is refused, not granted" "exit=$ASK_STATUS state=$ASK_STATE"
 	step "a4: reset the Dispatch stand" dispatch_answers '{"reset_defaults":true}'
 	step "a4: turn project A4PUB public at the Dispatch stand" dispatch_answers "$public_project"
