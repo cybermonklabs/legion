@@ -522,12 +522,187 @@ _tool_pins_test = rule(
 
 def tool_pins_check(name, bindings = "//bazel/quality:consumer_bindings", additional_tools = [], **kwargs):
     """Run all required bindings; integrations add their real tool_attributes roles, never a subset."""
-    held = tool_attributes(["actionlint", "conftest", "golangci_lint", "shellcheck", "go", "gofmt", "bun"] + additional_tools)
+    held = tool_attributes(["actionlint", "conftest", "golangci_lint", "shellcheck", "go", "gofmt", "bun", "biome"] + additional_tools)
     _tool_pins_test(
         name = name,
         bindings = bindings,
         tools = {tool.executable: role for role, tool in held.native_tools.items()},
         resolutions = {tool.resolution: role for role, tool in held.native_tools.items() if tool.resolution},
+        platform = _host_platform(),
+        exec_compatible_with = HOST_CONSTRAINTS,
+        **kwargs
+    )
+
+_PAYLOAD_ENV = {
+    "PATH": "",
+    "LANG": "C",
+    "LC_ALL": "C",
+    "NO_COLOR": "1",
+    "DO_NOT_TRACK": "1",
+    "CGO_ENABLED": "0",
+    "GOENV": "off",
+    "GOFLAGS": "-mod=readonly",
+    "GOPROXY": "off",
+    "GOSUMDB": "off",
+    "GOTOOLCHAIN": "local",
+    "GOTELEMETRY": "off",
+    "GOMAXPROCS": "2",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_ATTR_NOSYSTEM": "1",
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_OPTIONAL_LOCKS": "0",
+    "LEGION_RUN_FUZZ_ITERS": "2000",
+    "LEGION_KEPT_PROPERTY_RUNS": "8",
+}
+
+def _native_payload_impl(ctx):
+    runtime = ctx.toolchains["//bazel/tools:posix_runtime_type"]
+    if runtime.programs["bash"] not in ctx.attr._shell[DefaultInfo].files.to_list():
+        fail("payload shell differs from its execution toolchain")
+    if sorted([file.path for file in runtime.files.to_list()]) != sorted([file.path for file in ctx.attr._posix_files[DefaultInfo].files.to_list()]):
+        fail("payload runtime differs from its execution toolchain")
+    targets = {role: target for target, role in ctx.attr.tools.items()}
+    resolutions = {role: target for target, role in ctx.attr.resolutions.items()}
+    tools = {role: target[DefaultInfo].files.to_list()[0] for role, target in targets.items()}
+    spec = ctx.actions.declare_file(ctx.label.name + ".spec.json")
+    log = ctx.actions.declare_file(ctx.label.name + ".log")
+    report = ctx.actions.declare_file(ctx.label.name + ".junit.xml") if ctx.attr.check == "guides" else None
+    commands = {
+        "biome": [[tools["bun"].path, "--version"], [tools["node"].path, tools["biome"].path, "check", ".", "--colors=off", "--max-diagnostics=none"]] if ctx.attr.check == "biome" else [],
+        "gofmt": [[tools["gofmt"].path, "-l", "packages/daemon", "tools", "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go", ".github/scripts/ci_citations_code.go"]] if ctx.attr.check == "gofmt" else [],
+        "boundary": [
+            [tools["dispatch_modules"].path, "check"],
+            [tools["dispatch_modules"].path, "check", "--exact"],
+            [tools["dispatch_modules"].path, "prove", "--golangci-lint", tools["golangci_lint"].path, "--expected-version"],
+            [tools["dispatch_modules"].path, "patterns"],
+            [tools["golangci_lint"].path, "run", "-c", ".golangci-boundaries.yml"],
+            [tools["go"].path, "list", "-e", "-json", "-deps"],
+        ] if ctx.attr.check == "boundary" else [],
+        "actionlint": [[tools["actionlint"].path, "-config-file", ".github/actionlint.yaml", "-shellcheck=" + tools["shellcheck"].path, "-pyflakes=", "-verbose"]] if ctx.attr.check == "actionlint" else [],
+        "guides": [[tools["bun"].path, "test", "scripts/semantic-line-breaks.guides.test.ts", "--reporter=junit", "--reporter-outfile=" + report.path]] if report else [],
+    }[ctx.attr.check]
+    ctx.actions.write(spec, json.encode_indent({
+        "schema": 1,
+        "check": ctx.attr.check,
+        "shell": runtime.programs["bash"].path,
+        "files": {_input_path(file): file.path for file in ctx.files.inputs + ctx.files.data},
+        "tools": {role: file.path for role, file in tools.items()},
+        "resolutions": {role: target[DefaultInfo].files.to_list()[0].path for role, target in resolutions.items()},
+        "bun_install": ctx.file.bun_install.path if ctx.file.bun_install else "",
+        "biome_native": ctx.file.biome_native.path if ctx.file.biome_native else "",
+        "modules": ctx.file.modules.path if ctx.file.modules else "",
+        "report": report.path if report else "",
+    }, indent = "  ") + "\n")
+    script = ctx.actions.declare_file(ctx.label.name + ".check.sh")
+    shell_argv = native_posix_argv(runtime, "bash")
+    launcher = shell_argv + [ctx.executable.runner.path, "payload", spec.path]
+    fixed = dict(_PAYLOAD_ENV)
+    if ctx.attr.check == "actionlint":
+        fixed["SHELLCHECK_OPTS"] = "--severity=warning"
+    ctx.actions.write(script, """
+%s
+export PATH="$PWD/%s"
+export LD_LIBRARY_PATH="$PWD/%s"
+scratch="$PWD/%s.work"
+trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
+native_mkdir -p "$scratch/home" "$scratch/tmp"
+export HOME="$scratch/home" TMPDIR="$scratch/tmp"
+status=0
+%s > %s 2>&1 || status=$?
+native_cat %s
+exit "$status"
+""" % (native_posix_functions(runtime), runtime.programs["bash"].dirname, runtime.library_root.dirname, log.path, " ".join([shell.quote(arg) for arg in launcher]), shell.quote(log.path), shell.quote(log.path)))
+    dependencies = ctx.attr.runtime + ctx.attr.data + targets.values() + resolutions.values() + [ctx.attr.runner]
+    files = depset(
+        [script, spec, ctx.executable.runner] + ctx.files.inputs + ctx.files.bun_install + ctx.files.biome_native + ctx.files.modules + ctx.files.sdk_identity,
+        transitive = [runtime.files] + [depset(transitive = [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files]) for target in dependencies],
+    )
+    command = shell_argv + ["-euo", "pipefail", script.path]
+    ctx.actions.run(
+        executable = runtime.loader if "bash" in runtime.dynamic else runtime.programs["bash"],
+        arguments = command[1:],
+        inputs = files,
+        outputs = [log] + ([report] if report else []),
+        env = fixed,
+        use_default_shell_env = False,
+        toolchain = "//bazel/tools:posix_runtime_type",
+        mnemonic = "NativeLint",
+        progress_message = "Checking %s with declared native tools" % ctx.label,
+    )
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(executable, native_posix_receipt(runtime, log), is_executable = True)
+    bindings = {
+        role: quality_tool(target, tools[role], ctx.attr.kinds[role], resolution = resolutions.get(role), runtime = ctx.attr.runtime + [ctx.attr._posix_files])
+        for role, target in targets.items()
+    }
+    bindings["adapter"] = quality_tool(ctx.attr.runner, ctx.executable.runner, "first_party", runtime = [ctx.attr._posix_files])
+    bindings["shell"] = quality_tool(ctx.attr._shell, runtime.programs["bash"], "runtime", runtime = [ctx.attr._posix_files])
+    return [
+        DefaultInfo(executable = executable, files = depset([executable, log] + ([report] if report else [])), runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files)),
+        QualityCheckInfo(
+            schema = 1,
+            check = ctx.attr.check,
+            projection = str(ctx.attr.inputs.label),
+            comparison = "P" if ctx.attr.check == "boundary" else "none",
+            missing_comparison = "not_applicable",
+            tools = bindings,
+            command = command,
+            tool_commands = struct(argv = [launcher] + commands, append_each = "workflow paths" if ctx.attr.check == "actionlint" else "prove --expected-version reads resolutions.golangci_lint.version; lint appends patterns" if ctx.attr.check == "boundary" else "", projection = "boundary.json" if ctx.attr.check == "boundary" else "tree.tar"),
+            environment = struct(fixed = fixed, path_from = runtime.programs["bash"], private = ["HOME", "TMPDIR", "GOCACHE", "GOMODCACHE", "GOPATH", "BUN_INSTALL_CACHE_DIR"], inherit = []),
+            action_environment = fixed,
+            platform = ctx.attr.platform,
+            inputs = files,
+        ),
+    ]
+
+_native_payload_test = rule(
+    implementation = _native_payload_impl,
+    test = True,
+    attrs = {
+        "check": attr.string(mandatory = True, values = ["biome", "gofmt", "boundary", "actionlint", "guides"]),
+        "inputs": attr.label(mandatory = True, allow_files = True),
+        "tools": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec"),
+        "resolutions": attr.label_keyed_string_dict(allow_files = True, cfg = "exec"),
+        "kinds": attr.string_dict(mandatory = True),
+        "runtime": attr.label_list(allow_files = True, cfg = "exec"),
+        "data": attr.label_list(allow_files = True),
+        "bun_install": attr.label(allow_single_file = True),
+        "biome_native": attr.label(allow_single_file = True, cfg = "exec"),
+        "modules": attr.label(allow_single_file = True),
+        "sdk_identity": attr.label(allow_single_file = True),
+        "platform": attr.string(mandatory = True),
+        "runner": attr.label(default = "//tools/bazelci/cmd/lint-inputs", executable = True, cfg = "exec"),
+        "_shell": attr.label(default = "@native_posix_runtime//:bash", allow_single_file = True, cfg = "exec"),
+        "_posix_files": attr.label(default = "@native_posix_runtime//:files", cfg = "exec"),
+    },
+    toolchains = ["//bazel/tools:posix_runtime_type"],
+)
+
+def native_payload_check(name, check, **kwargs):
+    """Run the retained check against the complete committed H snapshot."""
+    roles = {"biome": ["biome", "bun", "node"], "gofmt": ["gofmt"], "boundary": ["go", "golangci_lint"], "actionlint": ["actionlint", "shellcheck"], "guides": ["bun"]}[check]
+    held = tool_attributes(roles)
+    tools = {tool.executable: role for role, tool in held.native_tools.items()}
+    kinds = {role: tool.kind for role, tool in held.native_tools.items()}
+    if check == "boundary":
+        tools["//packages/envoy/cmd/dispatch-modules"] = "dispatch_modules"
+        kinds["dispatch_modules"] = "first_party"
+    _native_payload_test(
+        name = name,
+        check = check,
+        inputs = "@lint_inputs//:tree",
+        tools = tools,
+        resolutions = {tool.resolution: role for role, tool in held.native_tools.items() if tool.resolution},
+        kinds = kinds,
+        runtime = held.data,
+        data = (["//:bun_frozen_install_inputs"] if check in ["biome", "guides"] else []) + (["@lint_inputs//:boundary"] if check == "boundary" else []),
+        bun_install = "@bun_deps//:install.tar" if check in ["biome", "guides"] else None,
+        biome_native = "@bun_deps//:biome_native" if check == "biome" else None,
+        modules = "@go_modules//:gomodcache.tar.gz" if check == "boundary" else None,
+        sdk_identity = "@go_modules//:sdk.json" if check == "boundary" else None,
         platform = _host_platform(),
         exec_compatible_with = HOST_CONSTRAINTS,
         **kwargs

@@ -64,14 +64,20 @@
     "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "1.4.2",
+    "@types/mdast": "4.0.4",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-frontmatter": "2.0.1",
     "mdast-util-gfm": "3.1.0",
+    "mdast-util-to-string": "4.0.0",
     "micromark-extension-frontmatter": "2.0.0",
     "micromark-extension-gfm": "3.0.0",
     "prosemirror-model": "catalog:",
-    "typescript": "^5.3.0"
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "typescript": "^5.3.0",
+    "unified": "11.0.5",
+    "unist-util-visit": "5.1.0"
   },
   "patchedDependencies": {
     "@milkdown/preset-gfm@7.22.1": "patches/@milkdown%2Fpreset-gfm@7.22.1.patch",

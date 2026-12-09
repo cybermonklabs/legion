@@ -380,6 +380,8 @@ exports_files(
         "package.json",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
+        "//scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//scripts/e2e/lib:__pkg__",

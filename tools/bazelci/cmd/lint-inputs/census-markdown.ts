@@ -1,17 +1,13 @@
-// Standard mdast class-table reader for check:census.
-// Reads declared committed Markdown from census.json (no runtime Git or working-tree reads)
-// and emits source-bound AST facts so Conftest Rego makes every policy decision.
+// A remark plugin emits committed class-table facts, not lint decisions.
+// Conftest Rego makes every refusal from these source-bound Markdown facts.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
-
-interface MdastNode {
-  type: string;
-  value?: string;
-  children?: MdastNode[];
-}
+import type { Root } from "mdast";
+import { toString } from "mdast-util-to-string";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { EXIT, SKIP, visit } from "unist-util-visit";
 
 interface CensusClassCell {
   nodes: string[];
@@ -26,14 +22,31 @@ interface CensusMarkdownFacts {
   rows: CensusClassCell[];
 }
 
-function plainText(node: MdastNode): string {
-  if (typeof node.value === "string") {
-    return node.value;
-  }
-  if (!Array.isArray(node.children)) {
-    return "";
-  }
-  return node.children.map(plainText).join("");
+function censusMarkdown(facts: CensusMarkdownFacts) {
+  return (tree: Root) => {
+    visit(tree, (node, _index, parent) => {
+      if (parent?.type !== "root") return;
+      if (node.type === "heading") {
+        if (facts.heading_found) return EXIT;
+        facts.heading_found = toString(node) === "File classes";
+        return SKIP;
+      }
+      if (node.type !== "table" || !facts.heading_found) return SKIP;
+      facts.table_found = true;
+      visit(node, "tableRow", (row, index) => {
+        if (index === 0) return SKIP;
+        const firstCell = row.children[0];
+        facts.rows.push({
+          nodes: (firstCell?.children ?? []).map((child) =>
+            child.type === "inlineCode" ? "CodeSpan" : child.type,
+          ),
+          text: firstCell ? toString(firstCell) : "",
+        });
+        return SKIP;
+      });
+      return EXIT;
+    });
+  };
 }
 
 function extractFacts(source: string): CensusMarkdownFacts {
@@ -44,45 +57,11 @@ function extractFacts(source: string): CensusMarkdownFacts {
     table_found: false,
     rows: [],
   };
-
-  const tree = fromMarkdown(source, {
-    extensions: [gfm()],
-    mdastExtensions: [gfmFromMarkdown()],
-  }) as unknown as MdastNode;
-
-  for (const child of tree.children ?? []) {
-    if (child.type === "heading") {
-      if (facts.heading_found) {
-        break;
-      }
-      if (plainText(child) === "File classes") {
-        facts.heading_found = true;
-      }
-      continue;
-    }
-
-    if (child.type === "table" && facts.heading_found) {
-      facts.table_found = true;
-      const bodyRows = (child.children ?? []).slice(1);
-      for (const row of bodyRows) {
-        const firstCell = (row.children ?? [])[0];
-        if (!firstCell) {
-          facts.rows.push({ nodes: [], text: "" });
-          continue;
-        }
-        const cellChildren = firstCell.children ?? [];
-        const nodes = cellChildren.map((n) =>
-          n.type === "inlineCode" ? "CodeSpan" : n.type,
-        );
-        facts.rows.push({
-          nodes,
-          text: plainText(firstCell),
-        });
-      }
-      break;
-    }
-  }
-
+  const processor = unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(censusMarkdown, facts);
+  processor.runSync(processor.parse(source));
   return facts;
 }
 

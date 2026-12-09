@@ -26,7 +26,7 @@ _ConfiguredConsumerBindingInfo = provider(fields = ["record", "inputs", "nodes"]
 
 # Follow executable/helper/runtime attributes, not unrelated product source deps.
 # Their DefaultInfo runfiles and the provider's inputs retain the complete Files.
-_TRAVERSED_ATTRIBUTES = ["tool", "tools", "resolution", "resolutions", "runtime", "runner", "helpers", "go_root", "_go", "_shell", "_posix_files"]
+_TRAVERSED_ATTRIBUTES = ["tool", "tools", "resolution", "resolutions", "runtime", "runner", "helpers", "go_root", "bun", "bun_install", "markdown_reader", "biome_native", "_go", "_shell", "_posix_files"]
 
 def _configured_consumer_impl(target, ctx):
     dependencies = []

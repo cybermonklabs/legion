@@ -1,6 +1,6 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
-load("//bazel/quality:defs.bzl", "quality_check")
+load("//bazel/quality:defs.bzl", "native_payload_check", "quality_check")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
 # named after its file, its data what the harness's own lines source, run, copy or read (the
@@ -1136,15 +1136,10 @@ step_test(
 )
 
 # "Check the whole tree with Biome": check-biome-tree.sh, with the Biome of @bun_deps' install.
-step_test(
+native_payload_check(
     name = "biome_tree_check",
-    command = [".github/scripts/check-biome-tree.sh"],
-    data = ["//:tree"],
-    tags = [
-        "manual",
-        "no-sandbox",
-    ],
-    tools = _LINT_TOOLS,
+    check = "biome",
+    tags = ["manual"],
     visibility = ["//bazel/quality:__pkg__"],
 )
 
@@ -1414,119 +1409,21 @@ harness_test(
     ],
 )
 
-# "Check the Go daemon's formatting": the gofmt of the Go SDK the target holds, first on its PATH,
-# over packages/daemon, the tools module and the two Go files of no module (the skill-scenario
-# rig's daemon-pane.go and the citation check's scanner).
-step_test(
+# SDK gofmt over committed daemon/tools sources and all three loose Go inputs.
+native_payload_check(
     name = "gofmt_check",
-    command = [
-        "bash",
-        "-c",
-        "unformatted=$$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go " +
-        ".github/scripts/ci_citations_code.go tools) && " +
-        "if [ -n \"$$unformatted\" ]; then " +
-        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:' >&2; " +
-        "printf '%s\\n' \"$$unformatted\" >&2; exit 1; fi && " +
-        "echo 'gofmt -l lists no file of packages/daemon, tools, daemon-pane.go or ci_citations_code.go'",
-    ],
-    data = [
-        "ci_citations_code.go",
-        "//packages/daemon:tree",
-        "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",
-        "//tools:tree",
-    ],
-    tags = [
-        "manual",
-        "no-sandbox",
-    ],
-    tools = ["gofmt"],
+    check = "gofmt",
+    tags = ["manual"],
     visibility = ["//bazel/quality:__pkg__"],
 )
 
-# "Dispatch reaches Envoy through public packages": lint's boundary step, with the same
-# golangci-lint pin and commands, run from packages/envoy
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
-# The tool builds from the pinned module's own tree, found as forced-order.sh finds nats-server's
-# (`go list -m`, which may fetch version metadata, then `go mod download` on a cold cache), with its go.mod and
-# go.sum read-only. `go install <package>@<version>` would also look up the module's latest version
-# for a deprecation notice, which no module cache answers under GOPROXY=off. A build from a module
-# tree reports the version (devel), and dispatch-modules prove refuses a golangci-lint whose
-# `version --short` is not the pinned release, so the build stamps it: -X main.version, beside
-# -X main.date, without which golangci-lint reports the module's version. The binary stays in
-# TEST_TMPDIR, not the quality report's cache.
-# Then dispatch-modules-mode.sh chooses check or check --exact from the event, GITHUB_EVENT_NAME,
-# which the target inherits, so the event is in this target's key and in no other's, and on a pull
-# request from the diff from the checked-out commit's first parent, the base, which it fetches
-# through fetch-depth-if-shallow.sh; the lint-base configuration passes CI_BASE_SHA, so the key
-# follows that base. go run ./cmd/dispatch-modules runs that check, prove and patterns, and
-# golangci-lint runs with .golangci-boundaries.yml over the patterns. The target records each of
-# those commands' statuses and fails at its end when any failed; the version read, the build and
-# the mode script fail it at once.
-# Its data is the list of what the target reads, with a comment on each entry whose name does not
-# say why, and the ci.md section above says why it reads them. prove runs golangci-lint over two
-# scratch trees before the lint itself, so the target takes the long timeout.
-step_test(
+# Compiled check/prove/patterns and release golangci-lint with frozen modules.
+# The committed-input producer, not the action's environment, chooses the mode.
+native_payload_check(
     name = "dispatch_envoy_boundary",
     timeout = "long",
-    command = [
-        "bash",
-        "-euc",
-        "version=$$(sed -n 's/^\"aqua:golangci\\/golangci-lint\" = \"\\([0-9][0-9.]*\\)\"$$/v\\1/p' " +
-        "../../mise.toml) || true; " +
-        "[ -n \"$$version\" ] || { echo '::error file=mise.toml::" +
-        "mise.toml names no pinned golangci-lint version'; exit 1; }; " +
-        "module=github.com/golangci/golangci-lint/v2; " +
-        "dir=$$(cd \"$$TEST_TMPDIR\" && GOWORK=off go list -m -f '{{.Dir}}' \"$$module@$$version\" 2>/dev/null) || dir=; " +
-        "if [ -z \"$$dir\" ]; then " +
-        "(cd \"$$TEST_TMPDIR\" && GOWORK=off go mod download \"$$module@$$version\"); " +
-        "dir=$$(cd \"$$TEST_TMPDIR\" && GOWORK=off go list -m -f '{{.Dir}}' \"$$module@$$version\"); fi; " +
-        "[ -d \"$$dir\" ] || { echo \"::error::the module cache holds no tree of $$module@$$version\"; exit 1; }; " +
-        "golangci=\"$$TEST_TMPDIR/golangci-lint\"; " +
-        "(cd \"$$dir\" && GOWORK=off GOFLAGS=-mod=readonly go build " +
-        "-ldflags \"-X main.version=$${version#v} -X main.date=unknown\" -o \"$$golangci\" ./cmd/golangci-lint); " +
-        "mode=$$(../../.github/scripts/dispatch-modules-mode.sh); " +
-        "status=0; " +
-        "go run ./cmd/dispatch-modules $$mode || status=1; " +
-        "go run ./cmd/dispatch-modules prove --golangci-lint \"$$golangci\" || status=1; " +
-        "patterns=$$(go run ./cmd/dispatch-modules patterns) || status=1; " +
-        "if [ -n \"$$patterns\" ]; then \"$$golangci\" run -c .golangci-boundaries.yml $$patterns || status=1; " +
-        "else echo '::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing'; status=1; fi; " +
-        "exit \"$$status\"",
-    ],
-    directory = "packages/envoy",
-    data = [
-        "dispatch-modules-mode.sh",
-        # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
-        "fetch-depth-if-shallow.sh",
-        # The module notes, which check and prove read and prove copies whole.
-        "//:dispatch_architecture",
-        # The workspace and module files the host go reads, packages/envoy/go.mod among them, whose
-        # ignore lines check reads.
-        "//:go_work",
-        "//packages/envoy:.golangci-boundaries.yml",
-        # The go_files (bazel/go/defs.bzl) of the module's packages, which check reads, and the
-        # files those packages embed and the sources of the packages they import, which
-        # golangci-lint loads and `go run ./cmd/dispatch-modules` builds.
-        "//packages/envoy:go_tree",
-        # This tree and internal/dispatch's, below, every file of Dispatch's server: where a denied
-        # import or a raw NATS handle would be written, and the list of the packages golangci-lint
-        # loads, internal/dispatch/tables/lint-packages.txt.
-        "//packages/envoy/cmd/dispatch:tree",
-        "//packages/envoy/cmd/dispatch-modules:baseline.txt",
-        "//packages/envoy/internal/dispatch:tree",
-        # Each move's manifest and registry_test.go, which dispatch-modules-mode.sh reads to tell a
-        # move from another change, so a cached result's check is the one its head chooses.
-        "//tools/moves/registry:moves",
-        # The existing pin prove_golangci.go reads too.
-        "//:mise.toml",
-    ],
-    env_inherit = ["GITHUB_EVENT_NAME"],
-    tags = [
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = ["go"],
+    check = "boundary",
+    tags = ["manual"],
     visibility = ["//bazel/quality:__pkg__"],
 )
 
@@ -1728,29 +1625,10 @@ harness_test(
     ],
 )
 
-# Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
-# actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
-# over the checkout. The unit passes that copy's reference with
-# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>, so the pin is written in the job's
-# workflow, where .github/scripts/check-ci-images.sh reads it.
-step_test(
+# Native actionlint over committed workflows, with explicit warning-level ShellCheck.
+native_payload_check(
     name = "actionlint",
-    command = [
-        "bash",
-        "-c",
-        "docker run --rm -e SHELLCHECK_OPTS=--severity=warning -v \"$$PWD:/repo\" -w /repo \"$$ACTIONLINT_IMAGE\" " +
-        "-verbose -format '{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
-        "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}'",
-    ],
-    data = [
-        "//:.github/actionlint.yaml",
-        "//:github_workflows",
-        "//.github/actions:tree",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    check = "actionlint",
     visibility = ["//bazel/quality:__pkg__"],
 )
 

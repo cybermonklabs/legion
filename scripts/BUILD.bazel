@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/quality:defs.bzl", "native_payload_check")
 
 # Job daemon-go (unit daemon-go/legs): the Stage 1 live proof (`bash
 # scripts/e2e/stage1-skeleton.sh`). It builds the daemon's legion with the go of the Go SDK it
@@ -103,22 +104,10 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
-# test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
-bun_test(
+# The retained guide test reads the complete committed recursive guide inventory.
+native_payload_check(
     name = "bun_test_semantic_line_breaks_guides",
-    srcs = ["semantic-line-breaks.guides.test.ts"],
-    bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
-    data = [
-        "e2e/README.md",
-        "semantic-line-breaks.ts",
-        ":e2e_files",
-        "//:reads_scripts_guides",
-        "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-    ] + glob(["e2e/docs/**/*.md"]),
-    directory = "",
-    script = None,
+    check = "guides",
     visibility = ["//bazel/quality:__pkg__"],
 )
 

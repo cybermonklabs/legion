@@ -22,17 +22,10 @@ import (
 // planted file loads, runs depguard over each run's fixture packages, and holds the report to each
 // row's expected set.
 
-// golangciPinFile is the root mise.toml, whose [tools] pins the release of golangci-lint that
-// the repository runs, the one `mise install --locked` installs and check:golangci-boundaries runs.
-const golangciPinFile = "mise.toml"
-
 // golangciName is the executable that prove takes from PATH where no --golangci-lint names one.
 const golangciName = "golangci-lint"
 
 var (
-	// golangciPinLine is the line of golangciPinFile that pins golangci-lint, with the version as
-	// mise writes it, with no leading v.
-	golangciPinLine = regexp.MustCompile(`(?m)^"aqua:golangci/golangci-lint" = "([0-9]+\.[0-9]+\.[0-9]+)"$`)
 	// releaseNumber reads the release number of what version --short prints: 2.15.0, v2.15.0, or
 	// a build of it such as custom-gcl's v2.15.0-custom-gcl-<hash>.
 	releaseNumber = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)(?:[-+].*)?$`)
@@ -45,34 +38,20 @@ type golangci struct {
 	path, version string
 }
 
-// golangciPin reads the release of golangci-lint from the checkout's golangciPinFile, by its line
-// "aqua:golangci/golangci-lint" = "<version>".
-func golangciPin(root string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(golangciPinFile)))
-	if err != nil {
-		return "", fmt.Errorf("read the pin of golangci-lint: %w", err)
+// findGolangci resolves the requested executable and checks its release against the
+// explicit version supplied by the caller's native tool resolution.
+func findGolangci(repo repository, flagPath, expectedVersion, pathList string) (golangci, error) {
+	expected := releaseNumber.FindStringSubmatch(expectedVersion)
+	if expected == nil {
+		return golangci{}, fmt.Errorf("--expected-version must name a golangci-lint release, got %q", expectedVersion)
 	}
-	m := golangciPinLine.FindSubmatch(data)
-	if m == nil {
-		return "", fmt.Errorf("%s holds no line \"aqua:golangci/golangci-lint\" = \"<version>\", which pins golangci-lint's release", golangciPinFile)
-	}
-	return string(m[1]), nil
-}
-
-// findGolangci takes the executable that flagPath names, relative to packages/envoy where it is
-// relative, and with no flag golangci-lint from pathList, a PATH; it runs <executable> version
-// --short and refuses an executable that fails, or whose release number is not the pin's, naming
-// both.
-func findGolangci(repo repository, flagPath, pathList string) (golangci, error) {
-	pin, err := golangciPin(repo.root)
-	if err != nil {
-		return golangci{}, err
-	}
+	pin := expected[1]
 	exe := flagPath
+	var err error
 	switch {
 	case exe == "":
 		if exe, err = lookPath(golangciName, pathList); err != nil {
-			return golangci{}, fmt.Errorf("%w; prove runs golangci-lint at the release that %s pins, %s: put it on PATH or name it with --golangci-lint <path>", err, golangciPinFile, pin)
+			return golangci{}, fmt.Errorf("%w; prove requires release %s: put it on PATH or name it with --golangci-lint <path>", err, pin)
 		}
 	case !filepath.IsAbs(exe):
 		exe = filepath.Join(repo.envoy, exe)
@@ -87,10 +66,10 @@ func findGolangci(repo repository, flagPath, pathList string) (golangci, error) 
 	version := strings.TrimSpace(string(stdout))
 	m := releaseNumber.FindStringSubmatch(version)
 	if m == nil {
-		return golangci{}, fmt.Errorf("golangci-lint at %s prints the version %q, which holds no release number, and %s pins %s", exe, version, golangciPinFile, pin)
+		return golangci{}, fmt.Errorf("golangci-lint at %s prints the version %q, which holds no release number; expected release %s", exe, version, pin)
 	}
 	if m[1] != pin {
-		return golangci{}, fmt.Errorf("golangci-lint at %s is the release %s (it prints %q), and %s pins %s: prove runs the pinned release", exe, m[1], version, golangciPinFile, pin)
+		return golangci{}, fmt.Errorf("golangci-lint at %s is the release %s (it prints %q); expected release %s", exe, m[1], version, pin)
 	}
 	return golangci{path: exe, version: version}, nil
 }

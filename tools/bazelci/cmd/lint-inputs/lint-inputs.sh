@@ -806,6 +806,17 @@ cmd_collect() {
   ' > "$stage/boundary.json"
   printf 'boundary.json\tboundary\n' >> "$scratch/manifest_rows.tsv"
 
+  # git archive normally obeys export-ignore/export-subst. This snapshot must
+  # contain every committed byte, including Bazel-ignored paths and fixtures.
+  # info/attributes is private to this preparation and is never a caller input.
+  mkdir -p "$git_dir/info"
+  printf '* -export-ignore -export-subst\n' > "$git_dir/info/attributes"
+  git_priv -c tar.umask=0022 archive --format=tar "$head" > "$stage/tree.tar"
+  cp "$git_dir/index" "$stage/git-index"
+  printf '%s\n' "$head" > "$stage/git-head"
+  cp "$git_dir/config" "$stage/git-config"
+  printf 'tree.tar\ttree\ngit-index\ttree\ngit-head\ttree\ngit-config\ttree\n' >> "$scratch/manifest_rows.tsv"
+
   # Write sources.json.
   "$jq_bin" -n \
     --argjson schema "$SCHEMA" \
@@ -1117,12 +1128,148 @@ cmd_check() {
   exit "$status"
 }
 
-[ "$#" -gt 0 ] || die "usage: lint-inputs collect|check|shellcheck [flags]"
+payload_tool() {
+  local file
+  file=$(jq -er --arg role "$1" '.tools[$role]' "$payload_spec") || return
+  printf '%s/%s\n' "$payload_root" "$file"
+}
+
+cmd_payload() {
+  [ "$#" -eq 1 ] || die "payload requires SPEC"
+  local payload_root=$PWD payload_spec="$PWD/$1"
+  local payload_shell
+  payload_shell="$payload_root/$(jq -er '.shell' "$payload_spec")"
+  local kind tree scratch install
+  kind=$(jq -er '.check' "$payload_spec")
+  tree=$(jq -er '.files["tree.tar"]' "$payload_spec")
+  scratch=$(mktemp -d "$TMPDIR/native-payload.XXXXXX")
+  trap "rm -rf -- $(printf '%q' "$scratch")" EXIT
+  mkdir -p "$scratch/workspace" "$scratch/home" "$scratch/tmp"
+  tar -xf "$payload_root/$tree" -C "$scratch/workspace"
+  export HOME="$scratch/home" TMPDIR="$scratch/tmp"
+  export BUN_INSTALL_CACHE_DIR="$scratch/bun-cache"
+  install=$(jq -r '.bun_install' "$payload_spec")
+  if [ "$kind" = guides ]; then
+    tar -xf "$payload_root/$install" -C "$scratch/workspace"
+  fi
+  # Only H's prepared index/HEAD/config is imported, never caller Git state.
+  mkdir -p "$scratch/workspace/.git/objects" "$scratch/workspace/.git/refs"
+  local part source
+  for part in index head config; do
+    source=$(jq -er --arg name "git-$part" '.files[$name]' "$payload_spec")
+    case "$part" in head) part=HEAD ;; esac
+    cp "$payload_root/$source" "$scratch/workspace/.git/$part"
+  done
+  cd "$scratch/workspace"
+  case "$kind" in
+    biome)
+      local bun node biome native
+      bun=$(payload_tool bun)
+      node=$(payload_tool node)
+      biome=$(payload_tool biome)
+      native=$(jq -er '.biome_native' "$payload_spec")
+      export BIOME_BINARY="$payload_root/$native"
+      "$bun" --version
+      # The retained wrapper executes the actual patched launcher with Node.
+      mkdir -p node_modules/.bin
+      rm -f node_modules/.bin/biome
+      printf '#!%s\nexec %q %q "$@"\n' "$payload_shell" "$node" "$biome" > node_modules/.bin/biome
+      chmod +x node_modules/.bin/biome
+      "$payload_shell" .github/scripts/check-biome-tree.sh
+      ;;
+    gofmt)
+      local gofmt unformatted
+      gofmt=$(payload_tool gofmt)
+      unformatted=$("$gofmt" -l packages/daemon tools \
+        packages/pi-legion/scripts/skill-scenarios/daemon-pane.go \
+        packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go \
+        .github/scripts/ci_citations_code.go)
+      if [ -n "$unformatted" ]; then
+        printf 'gofmt -l lists files that are not formatted:\n%s\n' "$unformatted" >&2
+        return 1
+      fi
+      printf 'gofmt -l lists no unformatted file\n'
+      ;;
+    boundary)
+      local go dispatch golangci modules resolution expected mode status=0 rc patterns
+      go=$(payload_tool go)
+      dispatch=$(payload_tool dispatch_modules)
+      golangci=$(payload_tool golangci_lint)
+      modules=$(jq -er '.modules' "$payload_spec")
+      gzip -dc "$payload_root/$modules" | tar -xf - -C "$scratch"
+      export GOROOT="${go%/bin/go}" GOPATH="$scratch/gopath"
+      export GOMODCACHE="$scratch/gomodcache" GOCACHE="$scratch/gocache"
+      export GOTMPDIR="$TMPDIR" GOWORK="$scratch/workspace/go.work"
+      resolution=$(jq -er '.resolutions.golangci_lint' "$payload_spec")
+      expected=$(jq -er '.version | select(type == "string" and length > 0)' "$payload_root/$resolution") \
+        || die "boundary preparation: missing golangci-lint resolution version"
+      source=$(jq -er '.files["boundary.json"]' "$payload_spec")
+      mode=$(jq -er '.mode | select(. == "check" or . == "check_exact")' "$payload_root/$source") \
+        || die "boundary preparation: missing or invalid normalized mode"
+      cd packages/envoy
+      rc=0
+      if [ "$mode" = check_exact ]; then
+        "$dispatch" check --exact || rc=$?
+      else
+        "$dispatch" check || rc=$?
+      fi
+      printf 'dispatch-modules check: exit %d\n' "$rc"
+      [ "$rc" -eq 0 ] || status=1
+      rc=0
+      "$dispatch" prove --golangci-lint "$golangci" --expected-version "$expected" || rc=$?
+      printf 'dispatch-modules prove: exit %d\n' "$rc"
+      [ "$rc" -eq 0 ] || status=1
+      rc=0
+      patterns=$("$dispatch" patterns) || rc=$?
+      printf 'dispatch-modules patterns: exit %d\n' "$rc"
+      local -a package_patterns=()
+      while IFS= read -r part; do
+        [ -z "$part" ] || package_patterns+=("$part")
+      done <<< "$patterns"
+      if [ "$rc" -ne 0 ] || [ "${#package_patterns[@]}" -eq 0 ]; then
+        printf 'dispatch-modules patterns failed or printed no pattern; no lint pass\n' >&2
+        status=1
+      else
+        rc=0
+        "$golangci" run -c .golangci-boundaries.yml "${package_patterns[@]}" || rc=$?
+        printf 'golangci-lint boundaries: exit %d\n' "$rc"
+        [ "$rc" -eq 0 ] || status=1
+      fi
+      return "$status"
+      ;;
+    actionlint)
+      local actionlint shellcheck
+      actionlint=$(payload_tool actionlint)
+      shellcheck=$(payload_tool shellcheck)
+      [ -x "$shellcheck" ] || die "actionlint's declared ShellCheck helper is absent"
+      "$shellcheck" --version
+      local -a workflows=()
+      [ -d .github/workflows ] || die "workflow inventory is absent"
+      while IFS= read -r -d '' part; do workflows+=("$part"); done \
+        < <(find .github/workflows -type f \( -name '*.yml' -o -name '*.yaml' \) -print0)
+      [ "${#workflows[@]}" -gt 0 ] || die "workflow inventory is empty"
+      "$actionlint" -config-file .github/actionlint.yaml \
+        "-shellcheck=$shellcheck" -pyflakes= -verbose "${workflows[@]}"
+      ;;
+    guides)
+      local bun report
+      bun=$(payload_tool bun)
+      report=$(jq -er '.report' "$payload_spec")
+      "$bun" test scripts/semantic-line-breaks.guides.test.ts \
+        --reporter=junit "--reporter-outfile=$payload_root/$report"
+      [ -s "$payload_root/$report" ] || die "Bun wrote no guide test report"
+      ;;
+    *) die "unknown native payload $kind" ;;
+  esac
+}
+
+[ "$#" -gt 0 ] || die "usage: lint-inputs collect|check|shellcheck|payload [flags]"
 subcmd=$1
 shift
 case "$subcmd" in
   collect) cmd_collect "$@" ;;
   check) cmd_check "$@" ;;
   shellcheck) cmd_shellcheck "$@" ;;
+  payload) cmd_payload "$@" ;;
   *) die "unknown command \"$subcmd\"" ;;
 esac

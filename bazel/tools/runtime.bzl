@@ -54,7 +54,10 @@ def _native_posix_runtime_repository_impl(rctx):
     if not linux and rctx.os.name not in ["mac os x", "darwin"]:
         fail("native POSIX runtime requires Linux or macOS, not " + rctx.os.name)
     # The lint launcher uses these only through this repository's declared bin/.
-    programs = {name: _system_tool(rctx, name) for name in _EXECUTABLES + ["sh", "find", "sort", "touch", "jq", "tr", "mv", "ln", "dirname", "basename", "mktemp", "env"]}
+    programs = {name: _system_tool(rctx, name) for name in _EXECUTABLES + ["sh", "find", "sort", "touch", "jq", "tr", "mv", "ln", "dirname", "basename", "mktemp", "env", "git", "tee", "grep"]}
+    sdk = rctx.path(rctx.attr.sdk_root).dirname
+    # PATH resolves only these declared SDK/runtime files, never host namesakes.
+    programs.update({"go": sdk.get_child("bin/go"), "bun": rctx.path(rctx.attr.bun), "node": rctx.path(rctx.attr.node)})
     if linux:
         rctx.watch("/usr/bin/ldd")
         rctx.watch("/etc/ld.so.cache")
@@ -76,8 +79,7 @@ def _native_posix_runtime_repository_impl(rctx):
 
     # SDK tools are declared separately by go_sdk_tool; include any system
     # libraries their prebuilt executables need in this same platform closure.
-    sdk = rctx.path(rctx.attr.sdk_root).dirname
-    sdk_programs = [sdk.get_child("bin/go"), sdk.get_child("bin/gofmt")]
+    sdk_programs = [sdk.get_child("bin/go"), sdk.get_child("bin/gofmt"), rctx.path(rctx.attr.biome_native)]
     tool_directory = sdk.get_child("pkg/tool")
     rctx.watch_tree(tool_directory)
     for platform in tool_directory.readdir():
@@ -136,6 +138,9 @@ native_posix_runtime_repository = repository_rule(
     implementation = _native_posix_runtime_repository_impl,
     attrs = {
         "sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
+        "bun": attr.label(default = "@bun//:bun", allow_single_file = True),
+        "node": attr.label(default = "@node//:node", allow_single_file = True),
+        "biome_native": attr.label(default = "@bun_deps//:biome_native", allow_single_file = True),
     },
     local = True,
     configure = True,

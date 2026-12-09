@@ -4,7 +4,8 @@
 //	go run ./cmd/dispatch-modules write
 //	go run ./cmd/dispatch-modules check [--exact]
 //	go run ./cmd/dispatch-modules patterns
-//	go run ./cmd/dispatch-modules prove [--golangci-lint <path> | --rows]
+//	go run ./cmd/dispatch-modules prove --expected-version <version> [--golangci-lint <path>]
+//	go run ./cmd/dispatch-modules prove --rows
 //
 // write prints the depguard rules that the module notes and the source tree make, and an exclusion
 // for each line of cmd/dispatch-modules/baseline.txt, between the marker comments of
@@ -28,11 +29,11 @@
 // expected set from Refusals. It checks with go list that each planted file loads, runs
 // golangci-lint's depguard over each tree's fixture packages, and fails where the report and a row's
 // expected set differ, or where a named row's literal, Rules and write's rules, or a planted file
-// disagree. It takes golangci-lint from PATH, or the executable that --golangci-lint names (the
-// golangci-lint of check:golangci-boundaries), and refuses one whose release is not the one that
-// the root mise.toml pins, whether that executable is the stock build or a custom build of that
-// release. prove --rows prints the rows and runs neither go list nor golangci-lint. prove writes
-// nothing in the checkout.
+// disagree. It takes golangci-lint from PATH, or the executable that --golangci-lint names,
+// and requires --expected-version from the caller's resolved tool record.
+// Stock and custom builds of that release are accepted.
+// prove --rows prints the rows and runs neither go list nor golangci-lint.
+// prove writes nothing in the checkout.
 package main
 
 import (
@@ -54,8 +55,9 @@ commands:
                   --exact also compares their bytes
   patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's
-                  depguard over them and hold its report to each row's expected refusals; --golangci-lint
-                  <path> names the executable (else golangci-lint on PATH), and --rows only prints the rows
+                  depguard over them and hold its report to each row's expected refusals;
+                  --expected-version <version> is required, --golangci-lint <path> names the
+                  executable (else golangci-lint on PATH), and --rows alone only prints the rows
 `
 
 // commands are the subcommands, each run with the working directory and its own arguments.

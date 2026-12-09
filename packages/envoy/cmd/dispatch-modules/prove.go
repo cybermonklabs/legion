@@ -174,13 +174,11 @@ func (p *proof) rows() []*proofRow {
 // modules gives the ids of the checkout's module notes, in their order.
 func (p *proof) modules() []string { return p.moduleIDs }
 
-// runProve is prove. With no flag, or with --golangci-lint <path>, it finds golangci-lint at the
-// pinned release, plants the proof in a temporary directory, runs the load check and the lint over
-// each run's tree, prints each row with its expected set, the targets it left out and the counts,
-// and fails, after the table, on each problem it found. prove --rows runs neither the load check
-// nor golangci-lint.
+// runProve requires the expected release before executing golangci-lint, plants
+// the proof, runs the load check and lint, and reports every problem.
+// prove --rows runs neither the load check nor golangci-lint.
 func runProve(dir string, args []string, stdout io.Writer) error {
-	rowsOnly, exeFlag, err := proveArgs(args)
+	rowsOnly, exeFlag, expectedVersion, err := proveArgs(args)
 	if err != nil {
 		return err
 	}
@@ -190,7 +188,7 @@ func runProve(dir string, args []string, stdout io.Writer) error {
 	}
 	var lint golangci
 	if !rowsOnly {
-		if lint, err = findGolangci(repo, exeFlag, os.Getenv("PATH")); err != nil {
+		if lint, err = findGolangci(repo, exeFlag, expectedVersion, os.Getenv("PATH")); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "golangci-lint: %s, version %s\n", lint.path, lint.version)
@@ -220,20 +218,39 @@ func runProve(dir string, args []string, stdout io.Writer) error {
 	return nil
 }
 
-// proveArgs reads prove's command line: --rows alone, or no argument, or --golangci-lint <path>
-// (also --golangci-lint=<path>).
-func proveArgs(args []string) (rowsOnly bool, exe string, err error) {
-	switch {
-	case len(args) == 0:
-		return false, "", nil
-	case len(args) == 1 && args[0] == "--rows":
-		return true, "", nil
-	case len(args) == 2 && args[0] == "--golangci-lint" && args[1] != "":
-		return false, args[1], nil
-	case len(args) == 1 && strings.HasPrefix(args[0], "--golangci-lint=") && args[0] != "--golangci-lint=":
-		return false, strings.TrimPrefix(args[0], "--golangci-lint="), nil
+// proveArgs accepts --rows alone, or an expected release and optional executable.
+func proveArgs(args []string) (rowsOnly bool, exe, expectedVersion string, err error) {
+	if len(args) == 1 && args[0] == "--rows" {
+		return true, "", "", nil
 	}
-	return false, "", fmt.Errorf("%w: prove takes no argument, --golangci-lint <path> or --rows, and got %q", errUsage, args)
+	for i := 0; i < len(args); i++ {
+		name, value, inline := strings.Cut(args[i], "=")
+		if name != "--golangci-lint" && name != "--expected-version" {
+			return false, "", "", fmt.Errorf("%w: unexpected prove argument %q", errUsage, args[i])
+		}
+		if !inline && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		if value == "" || strings.HasPrefix(value, "--") {
+			return false, "", "", fmt.Errorf("%w: %s requires a value", errUsage, name)
+		}
+		if name == "--golangci-lint" {
+			if exe != "" {
+				return false, "", "", fmt.Errorf("%w: duplicate %s", errUsage, name)
+			}
+			exe = value
+		} else {
+			if expectedVersion != "" {
+				return false, "", "", fmt.Errorf("%w: duplicate %s", errUsage, name)
+			}
+			expectedVersion = value
+		}
+	}
+	if expectedVersion == "" {
+		return false, "", "", fmt.Errorf("%w: prove requires --expected-version <version> unless --rows is used", errUsage)
+	}
+	return false, exe, expectedVersion, nil
 }
 
 // print writes the row table: one line for each import of each row, then the targets left out,

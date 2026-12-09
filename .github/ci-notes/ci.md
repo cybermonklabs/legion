@@ -1020,6 +1020,24 @@ Each process records its exact status, and a missing result counts as 2 and name
 The script exits with the highest recorded status rather than xargs's aggregate status.
 With no changed `shell` file, xargs runs nothing and the check passes.
 
+## Native checks of committed files
+
+`//.github/scripts:biome_tree_check`, `gofmt_check`, `actionlint`, `dispatch_envoy_boundary` and `//scripts:bun_test_semantic_line_breaks_guides` run native Bazel actions, not checkout wrappers.
+The `lint-inputs collect` preparation writes `tree.tar` from every committed H path, with `export-ignore` and `export-subst` disabled for that private archive.
+This includes paths that `.bazelignore` excludes from package discovery.
+The schema version remains 1; the `tree` input group also holds H's private Git index, HEAD and configuration, with no object alternate.
+The actions extract those declared files into private directories.
+They read neither the caller's Git state nor an ambient `node_modules`.
+Their PATH contains only the declared native runtime's `bin/`, including the selected Go, Bun and Node programs.
+The runtime holds their executable and shared-library bytes.
+
+Biome runs the retained `check-biome-tree.sh` with the patched launcher and native binary from the frozen Bun install.
+It still fails on ordinary errors, size skips and a missing or zero checked-file summary; existing warnings stay warnings.
+Gofmt uses `//bazel/tools:gofmt` over `packages/daemon`, `tools`, the two skill-scenario Go files and `.github/scripts/ci_citations_code.go`.
+Actionlint receives every committed workflow, `.github/actionlint.yaml`, an explicit ShellCheck executable and `SHELLCHECK_OPTS=--severity=warning`; pyflakes is disabled because no workflow uses a Python run shell.
+The guide action runs the existing Bun test with its full recursive committed guide, E2E document, testing-rule, rollback and anchor inputs, and keeps its JUnit report.
+No action installs a tool, downloads a module, uses Docker or inherits a secret.
+
 ## Dispatch reaches Envoy through public packages
 
 The `lint-base` configuration's `//.github/scripts:dispatch_envoy_boundary` target runs from `packages/envoy` with the configuration `packages/envoy/.golangci-boundaries.yml`.
@@ -1043,20 +1061,20 @@ While `run.tests` is false, the `path` scope rule matches no finding (and `path-
 It is a target of the existing lint job, not a job of its own, so it adds no checkout or runner.
 The plan requests it on pull requests and merge groups, and Bazel's cache decides whether it runs.
 An audit-mode run runs it again, as it does the other lint targets.
-It is in `lint-base`, whose `--test_env=CI_BASE_SHA` makes its key follow the base (#the-commit-a-change-is-measured-against), and it inherits `GITHUB_EVENT_NAME` from the Bazel command's environment (`env_inherit`), so the event is in its key and in no other target's: the mode script below reads both, the event and, on a pull request, the base.
+Its comparison mode is a declared `boundary.json` input from committed preparation, not an inherited event or base variable.
+Preparation runs `dispatch-modules-mode.sh` with the explicit event and required comparison objects.
+The action accepts only `check` or `check_exact`.
 
-The target reads golangci-lint's existing release pin from the root `mise.toml`, as `cmd/dispatch-modules/prove_golangci.go` does, and refuses a missing version with an `::error` on that file.
-It finds the pinned module's tree in the module cache with `go list -m`, which may fetch version metadata.
-When that names no tree, it runs `go mod download` and looks up the tree again, as `packages/envoy/scripts/forced-order.sh` finds nats-server's.
-It then builds `./cmd/golangci-lint` there with the Go SDK the target holds, `GOWORK=off` and `GOFLAGS=-mod=readonly`, so the module's own go.mod and go.sum pin every dependency and nothing writes to the cache.
-`go install <package>@<version>` would also look up the module's latest version for a deprecation notice, and no module cache answers that under `GOPROXY=off`.
-A build from a module tree reports its version as `(devel)`, and `prove` (below) refuses a golangci-lint whose `version --short` is not the pinned release, so the build stamps the release with `-X main.version`, beside `-X main.date`, without which golangci-lint reports the module's version.
-The binary goes in the test's temporary directory.
-The target is listed among the runtime fetchers in `bazel/fetch/targets.json` and holds its outage-drill marker.
+The target executes the compiled `//packages/envoy/cmd/dispatch-modules` binary and the release golangci-lint resolved from `.github/ci-tools.yaml`.
+The same configured files and commands supply `QualityCheckInfo` for `//:check_tool_pins`.
+The action extracts the frozen `@go_modules` preparation into private scratch and sets read-only Go module mode, `GOPROXY=off`, `GOSUMDB=off` and `GOTOOLCHAIN=local`.
+It never builds the checker from source or downloads at action time.
 
-Next, the target runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"` with the binary it built, and that `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
-It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the target prints an `::error` and does not run the lint.
-A failure of the version read, the build or the mode script fails the target before those commands run.
+From `packages/envoy`, it runs `dispatch-modules check` or `check --exact`, then `prove --golangci-lint <resolved executable> --expected-version <resolved version>`.
+It obtains nonempty package patterns from `dispatch-modules patterns` and runs the release linter with `.golangci-boundaries.yml`.
+It records every part's status and continues after a failed check or proof, then fails the aggregate.
+A failed or empty patterns result never becomes a lint pass.
+Missing mode, version or prepared inputs fail before the corresponding command can pass.
 `prove` runs golangci-lint over two scratch trees before the lint itself, so the target takes Bazel's long timeout.
 
 Each Dispatch Go package belongs to one module note, `.dispatch/architecture/dispatch-<module>.md`: the most specific claim of the note's `paths`, or of a note under it, holds the package, and the note's `depends_on` names the modules that its packages may import, directly or through their own `depends_on`.
@@ -1066,7 +1084,7 @@ It fails on the notes' order problems, on a Go file that does not parse, on a Go
 It warns, and its status stays, on what a move leaves and the next `write` drops: a pattern of the list that covers no package that the lint must load, and a line of the baseline that no import needs.
 `check --exact` also fails where a byte of a generated section, of the list or of the sorted baseline differs from `write`'s.
 `prove` plants the proof's rows, each a fixture package of one import (an import for each ordered pair of modules, each nest of claims and each fixed rule among them), in two scratch trees copied from the notes and the tracked files of `packages/envoy`, makes each tree's rules with `write`'s code, checks with `go list` that each planted file loads, runs the given `golangci-lint` over the fixture packages, and fails where a reported refusal differs from the one its row expects.
-It refuses a `golangci-lint` of another release than the existing root pin, and takes both the stock version string and a custom-gcl build's, so the proof runs the linter that the lint runs.
+It requires an explicit expected version when executing a linter and accepts stock and custom builds of that release; `prove --rows` still executes no linter.
 The lint runs over the patterns of the list that cover a package: for a pattern whose directory a move left absent, `go list` gives an error package, which golangci-lint would report as a load error.
 
 The mode script chooses the check by the event and by the diff from the first parent of the commit the run checked out, which on a pull request is GitHub's merge commit, whose first parent is the base, the commit CI_BASE_SHA names (#the-commit-a-change-is-measured-against):

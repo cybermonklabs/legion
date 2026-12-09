@@ -5,7 +5,7 @@ Prepare with //tools/bazelci/cmd/lint-inputs collect, then pass
 reproducible repository-contents-cache result. DIR never enters any imported file.
 """
 
-_PURPOSES = ["census", "shellcheck", "boundary", "sources", "provenance"]
+_PURPOSES = ["census", "shellcheck", "boundary", "sources", "tree", "provenance"]
 
 def _build(rctx, groups):
     lines = ['package(default_visibility = ["//visibility:public"])']
