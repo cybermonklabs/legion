@@ -45,9 +45,15 @@ func TestPauseStopPodsAddsAndMergesEachPodOnceInOrderAndKeepsEitherUnbound(t *te
 	if want := []string{"pod-a", "pod-b", "pod-c"}; !slices.Equal(stops.Pods, want) || stops.Unbound {
 		t.Fatalf("adding pods = %+v, want %q, bound", stops, want)
 	}
-	if !(PauseStopPods{}).Empty() || stops.Empty() || (PauseStopPods{}).With("").Empty() {
-		t.Errorf("Empty of no stops, of %+v and of a stop that names no pod = %t, %t and %t, want true, false and false: a stop of a pod or of no pod yet is a stop",
-			stops, (PauseStopPods{}).Empty(), stops.Empty(), (PauseStopPods{}).With("").Empty())
+	// A value a caller keeps reads the same after With, whatever spare capacity its pods have: an
+	// insert in place there would shift the pods of the value kept.
+	kept := PauseStopPods{Pods: append(make([]string, 0, 4), "pod-a", "pod-c")}
+	grown := kept.With("pod-b")
+	if want := []string{"pod-a", "pod-c"}; !slices.Equal(kept.Pods, want) {
+		t.Errorf("the kept stops after With(%q) = %+v, want %q: With wrote the kept value's pods", "pod-b", kept, want)
+	}
+	if want := []string{"pod-a", "pod-b", "pod-c"}; !slices.Equal(grown.Pods, want) || grown.Unbound {
+		t.Errorf("With(%q) of the kept stops = %+v, want %q, bound", "pod-b", grown, want)
 	}
 	for _, unboundLeft := range []bool{false, true} {
 		for _, unboundRight := range []bool{false, true} {

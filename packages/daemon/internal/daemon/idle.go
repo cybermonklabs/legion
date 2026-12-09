@@ -157,30 +157,22 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 	return reason != ""
 }
 
-// issueOwedStops reads the pods covered by pause stops the issue's supervised machines owe the
-// store, including retired claims (issueStopViews). The release passes merge them with the store's
-// stopped rows, so a stop protects its pod before its record lands.
-func (s *supervision) issueOwedStops(issue string) pods.PauseStopPods {
-	return s.issueStopViews(issue).owed
-}
-
-// stopViews is one reading of an issue's supervised machines: the pods their owed pause stops
-// cover, and the token and role of the first claim whose machine is in a decision. That decision
-// can be a pause's stop not yet published as owed or recorded.
+// stopViews is one issue's part of a reading of the supervised machines (claimStops.of): the pods
+// their owed pause stops cover, and the token and role of the first claim whose machine is in a
+// decision. That decision can be a pause's stop not yet published as owed or recorded.
 type stopViews struct {
 	owed         pods.PauseStopPods
 	deciding     claim.Token
 	decidingRole claim.Role
 }
 
-// issueStopViews is one reading of the machines for issue alone (claimStopViews, which every read
-// of the pause's holds makes for every issue at once, podPauseHolds), and no reading for issue "".
-// The release passes (issueOwedStops) and a release's teardown (outbox.pauseStopViews) read it.
+// issueStopViews is one reading of the machines for issue alone (claimStopViews), and no reading
+// for issue "".
 func (s *supervision) issueStopViews(issue string) stopViews {
 	if issue == "" {
 		return stopViews{}
 	}
-	return s.claimStopViews(issue, "").issues[issue]
+	return s.claimStopViews(issue, "").of(issue)
 }
 
 // owedClaimStops keeps the identity of one claim beside the pause stops its machine owes, for
@@ -191,10 +183,44 @@ type owedClaimStops struct {
 	stops []supervise.PauseStop
 }
 
-// claimStops keeps the per-issue protection and the per-claim owed stops from the same reading.
+// decidingClaim is the first claim of an issue whose machine was in a decision at a reading of the
+// machines (claimStops.deciding).
+type decidingClaim struct {
+	token claim.Token
+	role  claim.Role
+}
+
+// claimStops is one reading of the supervised machines (claimStopViews), each fact of it held
+// once: by issue, the pods the pause stops its machines owe cover (covers, which holds only an
+// issue that owes a stop) and the first claim whose machine is in a decision (deciding, which
+// holds only an issue with one); and by claim, the stops its machine owes (owed). An issue's part
+// of it is of.
 type claimStops struct {
-	issues map[string]stopViews
-	owed   map[claim.Token]owedClaimStops
+	covers   map[string]pods.PauseStopPods
+	deciding map[string]decidingClaim
+	owed     map[claim.Token]owedClaimStops
+}
+
+// of is issue's part of the reading: the zero stopViews where its machines owe no stop and none is
+// in a decision.
+func (r claimStops) of(issue string) stopViews {
+	deciding := r.deciding[issue]
+	return stopViews{owed: r.covers[issue], deciding: deciding.token, decidingRole: deciding.role}
+}
+
+// issues yields each issue the reading names once: one whose machines owe a stop or one of whose
+// machines is in a decision.
+func (r claimStops) issues(yield func(string) bool) {
+	for issue := range r.covers {
+		if !yield(issue) {
+			return
+		}
+	}
+	for issue := range r.deciding {
+		if _, owes := r.covers[issue]; !owes && !yield(issue) {
+			return
+		}
+	}
 }
 
 // claimStopViews reads every supervised machine whose published claim names issue, including
@@ -205,13 +231,7 @@ type claimStops struct {
 // Each machine is asked Deciding before OwedPauseStops, without waiting on its decision. A
 // machine publishes what it owes before its decision ends: a decision still in flight is seen by
 // the first question, and one that ended has published its stop by the second. Every caller reads
-// this before the store's stopped rows, so a repair between those reads is found in one of them: a
-// read of the pause's holds, before the store's holds and stopped rows (podPauseHolds), whose
-// round clock carries each issue's part of this reading, from which a replacement reads a decision
-// in flight (roundClock.machines); a launch, for its issue and without its own claim's decision
-// (decidingSiblingWhilePaused), before the stopped rows (pauseStopCovers) or before the read of
-// the holds that reads them (launchReadAgain); and the release passes and a release's teardown
-// (issueStopViews), before the transaction that reads the stopped rows.
+// this before the store's stopped rows, so a repair between those reads is found in one of them.
 func (s *supervision) claimStopViews(issue string, except claim.Token) claimStops {
 	var read claimStops
 	for _, m := range s.supervisor.supervised() {
@@ -221,44 +241,44 @@ func (s *supervision) claimStopViews(issue string, except claim.Token) claimStop
 		}
 		deciding := m.Deciding()
 		owed := m.OwedPauseStops()
-		if deciding == nil && len(owed) == 0 {
+		if c.Token != except && deciding != nil {
+			if _, found := read.deciding[c.Issue]; !found {
+				if read.deciding == nil {
+					read.deciding = map[string]decidingClaim{}
+				}
+				read.deciding[c.Issue] = decidingClaim{token: c.Token, role: c.Role}
+			}
+		}
+		if len(owed) == 0 {
 			continue
 		}
-		if read.issues == nil {
-			read.issues = map[string]stopViews{}
+		if read.owed == nil {
+			read.owed, read.covers = map[claim.Token]owedClaimStops{}, map[string]pods.PauseStopPods{}
 		}
-		views := read.issues[c.Issue]
-		if c.Token != except && views.deciding == "" && deciding != nil {
-			views.deciding, views.decidingRole = c.Token, c.Role
+		read.owed[c.Token] = owedClaimStops{issue: c.Issue, role: c.Role, stops: owed}
+		covers := read.covers[c.Issue]
+		for _, stop := range owed {
+			covers = covers.With(stop.PodUID)
 		}
-		if len(owed) > 0 {
-			if read.owed == nil {
-				read.owed = map[claim.Token]owedClaimStops{}
-			}
-			read.owed[c.Token] = owedClaimStops{issue: c.Issue, role: c.Role, stops: owed}
-			for _, stop := range owed {
-				views.owed = views.owed.With(stop.PodUID)
-			}
-		}
-		read.issues[c.Issue] = views
+		read.covers[c.Issue] = covers
 	}
 	return read
 }
 
 // owedPauseStops is what the pause stops the machines of issue's claims owe the store say of the
-// issue's pods (idleOwedStops), where pod, the issue's pod as the runtime reads it, is named, and
-// none where it is not or the runtime wired no reading of them: a stop covers a pod, so a view that
-// names no pod reads as covered by no stop whatever the stops say (pods.IdleView.PauseStopCovers),
-// and the reading would decide nothing.
+// issue's pods, read through the outbox's one reading of those machines (outbox.stopViewsOf), where
+// pod, the issue's pod as the runtime reads it, is named, and none where it is not or no outbox is
+// attached: a stop covers a pod, so a view that names no pod reads as covered by no stop whatever
+// the stops say (pods.IdleView.PauseStopCovers), and the reading would decide nothing.
 //
 // A pass reads it before its transaction reads the store's stopped rows, as the update round reads
 // the owed stops before the store's (podPauseHolds): a stop whose record lands between the two
 // reads is then in one of them, where the other order could find it in neither.
 func (w *workflowRuntime) owedPauseStops(issue, pod string) pods.PauseStopPods {
-	if pod == "" || w.idleOwedStops == nil {
+	if pod == "" || w.outbox == nil {
 		return pods.PauseStopPods{}
 	}
-	return w.idleOwedStops(issue)
+	return w.outbox.stopViewsOf(issue).owed
 }
 
 // tickIdle decides every pod of the project on the daemon's own period (idleTickInterval),

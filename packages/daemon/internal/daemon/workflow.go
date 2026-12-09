@@ -218,13 +218,6 @@ type workflowRuntime struct {
 	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
 	// reads as no drift.
 	idleRepositoryDrifted func(ctx context.Context, issue string) bool
-	// idleOwedStops is what the pause stops the machines of an issue's claims owe the store say of
-	// the issue's pods (supervision.issueOwedStops), which the two release passes add to the stops
-	// the store's rows name before a rule reads the view (pods.IdleView.PauseStops). It is a
-	// function and not the supervisor for the reason idleRepositoryDrifted is one: the answer is a
-	// reading of the claims' machines, and the pass wants the reading. Nil where release is off and
-	// in a test that builds the runtime by hand, which reads as no stop owed.
-	idleOwedStops func(issue string) pods.PauseStopPods
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -3008,12 +3001,13 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
 // never left reading an issue whose record nothing can answer for.
 //
-// The release passes and the update round share one reader of every supervised machine,
-// including retired claims (claimStopViews, through issueOwedStops). They merge its owed pause
-// stops with the store's stopped rows (pods.IdleView.PauseStops). A release's teardown reads the
-// same machines again for owed stops and a decision in flight (issueStopViews), just before the
-// transaction that commits the release reads the store's stopped rows itself
-// (outbox.releaseIssue, store.Store.CommitIssueRelease).
+// The release passes and a release's teardown read the claims' machines through the outbox's one
+// reading of them (outbox.stopViewsOf, supervision.issueStopViews), the update round's reader of
+// every supervised machine, including retired claims (claimStopViews). The passes merge the owed
+// pause stops it reads with the store's stopped rows (pods.IdleView.PauseStops); the teardown
+// reads it again, for owed stops and a decision in flight, just before the transaction that
+// commits the release reads the store's stopped rows itself (outbox.releaseIssue,
+// store.Store.CommitIssueRelease).
 //
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
@@ -3040,7 +3034,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
 		return record.ReadWorkerClaim(ctx, w.records, tx, project, issue, role)
 	})
-	w.idleRepositoryDrifted, w.idleOwedStops = supervision.podRepositoryDrifted, supervision.issueOwedStops
+	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
 	// before the start's role (outbox.idleReleases).

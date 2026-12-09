@@ -148,8 +148,10 @@ type outbox struct {
 	// (supervision.issueStopViews): the stops of a project's pauses they owe the store, and the
 	// first claim whose machine is in a decision. A release's teardown reads it under the
 	// runtime's pod lock, just before the transaction that commits the release, which reads the
-	// store's stopped rows itself (releaseIssue). attachIdleRelease sets it with idleReleases; a
-	// runner a test builds by hand leaves it nil, which reads no stop owed and no machine deciding.
+	// store's stopped rows itself (releaseIssue), and the release passes read its owed stops before
+	// their own transaction (workflowRuntime.owedPauseStops). attachIdleRelease sets it with
+	// idleReleases; a runner a test builds by hand leaves it nil, which reads no stop owed and no
+	// machine deciding.
 	pauseStopViews func(issue string) stopViews
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it; applyMergeability applies what that read
@@ -5444,9 +5446,9 @@ const pauseStoppedAfterCheckLine = "outbox: " + pauseStoppedAfterCheck + "; the 
 // (issuePodKept).
 const teardownDecidingWait = "the release's teardown takes nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
 
-// stopViewsOf is the daemon's one reading of the machines of issue's claims for a release's teardown
-// (pauseStopViews, supervision.issueStopViews), and none where no reading is wired: no stop owed
-// and no machine deciding.
+// stopViewsOf is the daemon's one reading of the machines of issue's claims (pauseStopViews,
+// supervision.issueStopViews), and none where no reading is wired: no stop owed and no machine
+// deciding.
 func (r *outbox) stopViewsOf(issue string) stopViews {
 	if r.pauseStopViews == nil {
 		return stopViews{}

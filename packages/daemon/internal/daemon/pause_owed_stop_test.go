@@ -624,7 +624,7 @@ func TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged(t
 	}
 	readHolds := func() {
 		t.Helper()
-		if _, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now()); err != nil {
+		if _, err := rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now()); err != nil {
 			t.Fatalf("read the pause's holds: %v", err)
 		}
 	}
@@ -667,7 +667,7 @@ func TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain(t *testi
 	}
 	readHolds := func() {
 		t.Helper()
-		if _, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now()); err != nil {
+		if _, err := rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now()); err != nil {
 			t.Fatalf("read the pause's holds: %v", err)
 		}
 	}
@@ -756,4 +756,86 @@ func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t 
 	}
 	rig.wantRefusedUnderTurn(backgroundNotDueLine, "the machine of the reviewer is in a decision")
 	release()
+}
+
+// A read of the pause's holds over one issue's claims, as a replacement's last word and the
+// controller's request make it (clockWithHoldsNow, requestPodUpdate), answers the stops of that
+// issue alone. A pause of LEGION stops the rig's implementer, in P, and the implementer of a second
+// issue, in that issue's pod Q, and each stop's transaction fails, so each machine owes its stop.
+// An earlier pause's row of the rig's issue names no pod, and the issue's Sandbox holds R when the
+// holds are read. The read over the rig's issue's claims answers P, from the owed stop, and R, the
+// row bound to the issue's live pod, which it logs once (pauseStopsBoundLine); it answers no stop
+// of the second issue, and Q in no stop of the rig's issue. A read over every issue's claims
+// answers the second issue's owed stop of Q too, and binds nothing again. A read for the second
+// issue over none of its claims, as a last word reads it once every claim of the issue has retired
+// (roundGroup leaves retired claims out), answers Q all the same.
+//
+// Where every owed stop is merged into the answer whichever issues the read is over, the read over
+// the rig's issue's claims answers the second issue's stop of Q. Where the read leaves out the
+// issue it is for when its claims name none of it, the read for the second issue answers no stop.
+func TestAReadOfOneIssuesPauseStopsAnswersNoStopAnotherIssuesMachineOwes(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	const other, otherPod, livePod = defaultChangeSecondIssue, defaultChangeSecondPod, podUpdateReplacementPod
+	rig, flag, _ := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+	otherToken := rig.secondIssue(other, otherPod)
+	rig.stoppedInPod(stopped, "")
+
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	otherMachine, ok := rig.sup.Machine(otherToken)
+	if !ok {
+		t.Fatalf("the implementer of %s is not supervised", other)
+	}
+	if err := stopForPause(rig.ctx, otherMachine, otherToken, pause); err == nil {
+		t.Fatalf("the pause's stop of the implementer of %s answered nil, want the failure of its transaction", other)
+	}
+	if owed := otherMachine.OwedPauseStops(); len(owed) != 1 || owed[0].PodUID != otherPod {
+		t.Fatalf("the implementer of %s owes the stops %+v, want the one stop in its pod %s", other, owed, otherPod)
+	}
+	rig.resumeLegion(flag, pause)
+	rig.rt.ScriptIssuePod(podUpdateIssue, livePod)
+
+	claims, err := rig.sup.Claims(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOwnStops := func(read string, holds map[string]podPause) {
+		t.Helper()
+		if stops := holds[podUpdateIssue].stops; !stops.Covers(podUpdatePod) || !stops.Covers(livePod) || stops.Covers(otherPod) || stops.Unbound {
+			t.Errorf("%s: the stops say %+v of the rig's issue's pods, want P (%s) from the owed stop and R (%s) from the bound row, and not %s's pod Q (%s)",
+				read, stops, podUpdatePod, livePod, other, otherPod)
+		}
+	}
+	holds, err := rig.s.podPauseHolds(rig.ctx, podUpdateIssue, claimsOf(claims, podUpdateIssue), rig.clock.Now())
+	if err != nil {
+		t.Fatalf("read the pause's holds over the rig's issue's claims: %v", err)
+	}
+	wantOwnStops("the read over the rig's issue's claims", holds)
+	if stops := holds[other].stops; len(stops.Pods) != 0 || stops.Unbound {
+		t.Errorf("the read over the rig's issue's claims says %+v of %s's pods, want no stop: the read is not over that issue", stops, other)
+	}
+
+	holds, err = rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now())
+	if err != nil {
+		t.Fatalf("read the pause's holds over every issue's claims: %v", err)
+	}
+	wantOwnStops("the read over every issue's claims", holds)
+	if stops := holds[other].stops; !slices.Equal(stops.Pods, []string{otherPod}) || stops.Unbound {
+		t.Errorf("the read over every issue's claims says %+v of %s's pods, want its owed stop of Q (%s) alone", stops, other, otherPod)
+	}
+
+	holds, err = rig.s.podPauseHolds(rig.ctx, other, nil, rig.clock.Now())
+	if err != nil {
+		t.Fatalf("read the pause's holds for %s over none of its claims: %v", other, err)
+	}
+	if stops := holds[other].stops; !slices.Equal(stops.Pods, []string{otherPod}) || stops.Unbound {
+		t.Errorf("the read for %s over none of its claims says %+v of its pods, want its owed stop of Q (%s): the read is for that issue", other, stops, otherPod)
+	}
+	if pods := rig.stopRowPods(); !slices.Equal(pods, []string{livePod}) {
+		t.Errorf("the rig's issue's stop rows name %q, want the one row bound to R (%s)", pods, livePod)
+	}
+	if bound := loggedMessages(t, rig.logs.String(), pauseStopsBoundLine); len(bound) != 1 || bound[0]["issue"] != podUpdateIssue || bound[0]["pod"] != livePod {
+		t.Errorf("the bind of the stop rows was logged %+v, want once, naming the rig's issue and R (%s)", bound, livePod)
+	}
 }

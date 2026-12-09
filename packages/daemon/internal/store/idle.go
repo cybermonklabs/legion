@@ -724,7 +724,6 @@ func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pod
 // declineControllerTold is pods.IdleDecline.ControllerTold of the decline row d
 // (idle_release_declines): the row's role is the controller, and the pod it told of (told_pod,
 // which recordDecline writes) is the pod it names, or either is one the runtime could not name.
-// readIdleDecline and PausePodHoldsSince select it.
 var declineControllerTold = `d.role = '` + string(claim.RoleController) + `' and d.told_pod is not null
 	and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid)`
 

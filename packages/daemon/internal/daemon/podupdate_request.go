@@ -197,7 +197,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(ctx, group, now)
+	holds, err := s.podPauseHolds(ctx, issue, group, now)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}

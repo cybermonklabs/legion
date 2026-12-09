@@ -333,7 +333,7 @@ func TestTheUnownedReleaseReadsEveryHeadOfAPodAPauseStoppedARoleInAfterItsHoldEn
 
 // A pause's stop that the claim's machine owes the store covers the pod it stopped its role in
 // from the moment the machine makes it (supervise.Machine.OwedPauseStops), so the release passes
-// add it to the stops the store's rows name (supervision.issueOwedStops, pods.PauseStopPods.Merge). The tester
+// add it to the stops the store's rows name (outbox.stopViewsOf, pods.PauseStopPods.Merge). The tester
 // ran in P beside the implementer; the pause's stop of the tester failed with a connection failure,
 // so the store holds neither its row nor P's hold, and the pause ended. The idle release then
 // reads P whole. The control is the same pass with no reading of the owed stops wired, which reads
@@ -373,7 +373,7 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 				t.Fatalf("the store holds %d stopped rows of the issue, %v; want none: the stop is owed", stops, err)
 			}
 			if wired {
-				rig.w.idleOwedStops = (&supervision{supervisor: rig.sup}).issueOwedStops
+				rig.w.outbox, rig.runner.pauseStopViews = rig.runner, (&supervision{supervisor: rig.sup}).issueStopViews
 			}
 
 			rig.w.releaseIdlePod(ctx, rig.issue.Key)
@@ -417,12 +417,12 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 const stoppedReleaseOtherPod = "8a6d2c4e-1f3b-4e7a-9c5d-0b2e4f6a8c1d"
 
 // wireStopReads has the rig's daemon read the stops of the project's pauses as attachIdleRelease
-// wires it: the teardown's reading of the claims' machines (outbox.pauseStopViews) and the idle
-// pass's reading of the stops those machines owe (workflowRuntime.idleOwedStops), each
-// supervision's over the rig's supervisor, store and runtime.
+// wires it: the outbox's one reading of the claims' machines (outbox.pauseStopViews), which the
+// teardown and the idle pass (workflowRuntime.outbox) both read, a supervision's over the rig's
+// supervisor, store and runtime.
 func (r *idleRig) wireStopReads() {
 	s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: r.sup, runtime: r.rt, log: quietLogger()}
-	r.runner.pauseStopViews, r.w.idleOwedStops = s.issueStopViews, s.issueOwedStops
+	r.runner.pauseStopViews, r.w.outbox = s.issueStopViews, r.runner
 }
 
 // stopRowIn has a pause of LEGION stop the tester in pod as the stop transaction records it

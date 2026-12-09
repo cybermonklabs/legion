@@ -716,7 +716,7 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	pause, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now())
+	pause, err := rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

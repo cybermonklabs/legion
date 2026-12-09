@@ -28,7 +28,7 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holds, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now())
+	holds, err := rig.s.podPauseHolds(rig.ctx, "", claims, rig.clock.Now())
 	if err != nil || len(holds[podUpdateIssue].holds) != 1 {
 		t.Fatalf("round's pause holds = %+v, %v", holds, err)
 	}

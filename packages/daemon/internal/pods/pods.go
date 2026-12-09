@@ -522,12 +522,14 @@ type PauseStopPods struct {
 	Unbound bool
 }
 
-// With adds pod once in sorted order, or marks the stops Unbound when pod is unknown ("").
+// With adds pod once in sorted order, or marks the stops Unbound when pod is unknown (""). It never
+// writes p's array, which a caller may still hold: the insert is into the pods clipped to their
+// length, which leaves it no spare capacity to write in place.
 func (p PauseStopPods) With(pod string) PauseStopPods {
 	if pod == "" {
 		p.Unbound = true
 	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
-		p.Pods = slices.Insert(p.Pods, at, pod)
+		p.Pods = slices.Insert(slices.Clip(p.Pods), at, pod)
 	}
 	return p
 }
@@ -545,11 +547,6 @@ func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
 // yet (Unbound).
 func (p PauseStopPods) Covers(pod string) bool {
 	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
-}
-
-// Empty is whether no stop is here: no pod is named and Unbound is false, so the stops cover no pod.
-func (p PauseStopPods) Empty() bool {
-	return len(p.Pods) == 0 && !p.Unbound
 }
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
@@ -671,8 +668,7 @@ const DeclineUnreadRetry = time.Hour
 // one the runtime could not name (store's recordDecline, which queues the controller's
 // update-stalled notice in the transaction that writes such a row). Every other decline told the
 // controller nothing, the silent keep of a read of every head (internal/daemon's
-// silentKeptDecline), which told nobody, among them. The idle rules do not read it; the update
-// rounds' sweep does (internal/daemon's reconcileIssuePodUpdate and podHolds.keptForWaitingLaunch).
+// silentKeptDecline), which told nobody, among them.
 type IdleDecline struct {
 	At             time.Time
 	CheckedAt      time.Time
