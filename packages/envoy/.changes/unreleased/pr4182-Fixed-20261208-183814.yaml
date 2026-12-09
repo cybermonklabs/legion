@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'Keep the published Inbox row and owner schema names and the compact open-asks response declaration. Full-card reads with `thread=1` keep their fields and threads, and the past-time guide names `rewrite` among their absent members. Expert-press seed accounting counts the stored source-level references without an extra row for the session identity mention, which the real item index records in the graph. State-filtered Inbox reads no longer group the page with a walk of every relation, without changing Inbox entries, validation, or page bounds.'
+body: 'Keep the published Inbox row and owner schema names and the compact open-asks response declaration. Full-card reads with `thread=1` keep their fields and threads, and the past-time guide names `rewrite` among their absent members. Expert-press seed accounting counts the stored source-level references without an extra row for the session identity mention, which the real item index records in the graph. State-filtered Inbox reads no longer group the page with a walk of every relation, without changing Inbox entries, validation, or page bounds. The statement rule counts each SQL statement in a batch instead of treating the whole batch as one statement.'
 time: 2026-12-08T18:38:14Z
 custom:
     Issue: pr4182

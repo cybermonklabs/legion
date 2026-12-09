@@ -269,7 +269,9 @@ func requireOneInboxWriteBoundsMatchPaths(t *testing.T) {
 func bootOneInboxHere(t *testing.T) *oneInboxHere {
 	t.Helper()
 	database := jitOffStore(t, "this build's database", storetest.Open(t))
-	statements := &meInboxStatements{}
+	// Count each statement, not round trips, so countOneInboxMoves detects a batch that grows
+	// with the asks moved.
+	statements := &meInboxStatements{eachOfABatch: true}
 	reads := &oneInboxTracer{meInboxStatements: statements}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, reads, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
