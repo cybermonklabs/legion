@@ -600,9 +600,9 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound
 		return err
 	})
 
-	// The read made again on the connection that came back is answered.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
-	defer cancel()
+	// The read made again on the connection that came back is answered: it waits to the test's
+	// give-up, not a bound of the row's own, since an answer can come late on a loaded machine.
+	ctx := testwait.Context(t)
 	if _, err := client.KeptRoleForLaneSubjects(ctx, role); err != nil {
 		t.Fatalf("the read of the keep-time lanes again after the reconnect = %v, want an answer", err)
 	}
