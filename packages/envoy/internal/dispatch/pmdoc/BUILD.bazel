@@ -66,6 +66,7 @@ go_library(
         "refusals.go",
         "removal.go",
         "render.go",
+        "render_html_line.go",
         "render_inline.go",
         "render_list_spacing.go",
         "render_scope.go",

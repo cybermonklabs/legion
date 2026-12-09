@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "modelpace",
+    srcs = ["modelpace.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/modelpace",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@org_golang_x_time//rate"],
+)

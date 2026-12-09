@@ -1,0 +1,3 @@
+kind: Fixed
+body: The BlockPath coverage test resolves the declared module file before it builds its counted child under Bazel. Its build target includes the current test sources, embeds and host-tool requirements. Coverage, allocation and visit limits remain unchanged.
+time: 2026-12-08T23:28:22Z
