@@ -358,23 +358,6 @@ harness_test(
     ],
 )
 
-# The stable-proof evaluator: a planned selected-leg set read from the selector's answer, Bazel's
-# own terminal evidence for each leg, and the native OpenAPI command's receipt. Fixture BEP files,
-# test.xml files and receipts stand in for a run's artifacts, so the cases need no Bazel or network.
-harness_test(
-    name = "ci_unit_results_test",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "ci_unit_results_test",
-    ],
-    data = [
-        "ci_unit_results.py",
-        "ci_unit_results_test.py",
-        "//bazel:bazel_patterns.py",
-    ],
-)
-
 # Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.

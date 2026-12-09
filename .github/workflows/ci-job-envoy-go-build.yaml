@@ -386,12 +386,16 @@ jobs:
   # only when `dispatch openapi --check` ran over both API versions in this attempt and
   # exited 0. It reads the receipt above and no Bazel result, so a neighbouring unit's pass cannot
   # stand for it. This job evaluates receipts even if an unrelated producer step failed.
+  # It posts no check, and its checkout and its download of this run's artifact need only the
+  # read of the repository.
   unit-openapi:
     name: unit envoy-go-build/openapi
     needs: envoy-go-build
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -399,6 +403,11 @@ jobs:
             .github
             bazel
           persist-credentials: false
-      - uses: ./.github/actions/ci-unit-result
+      # A failed download leaves no receipt, and the next step refuses that, saying so.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
         with:
-          proof: openapi
+          name: ci-unit-openapi
+          path: ${{ runner.temp }}/ci-unit-openapi
+      - name: Judge the OpenAPI command's receipts
+        run: python3 .github/scripts/ci_unit_results.py openapi --receipts "$RUNNER_TEMP/ci-unit-openapi"

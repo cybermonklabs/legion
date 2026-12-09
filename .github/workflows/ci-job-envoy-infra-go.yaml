@@ -250,12 +250,16 @@ jobs:
   # passes only when every planned leg ran and passed and the two targets that hold the component's
   # assertions, gcp_test and provider_test, each reported every required case as passed. It is
   # skipped, and so proves nothing, when the change did not select both targets.
+  # It posts no check, and its checkout and its downloads of this run's artifacts need only the
+  # read of the repository.
   unit-component-inputs:
     name: unit envoy-infra-build/component-inputs
     needs: envoy-infra-build
     if: ${{ inputs.job == 'envoy-infra-build' && !cancelled() && needs.envoy-infra-build.outputs.component_inputs == 'planned' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -267,4 +271,4 @@ jobs:
         with:
           proof: component-inputs
           changes: ${{ inputs.ci-ok-changes }}
-          outcomes: ${{ format('{{"1":"{0}"}}', needs.envoy-infra-build.result) }}
+          result: ${{ needs.envoy-infra-build.result }}

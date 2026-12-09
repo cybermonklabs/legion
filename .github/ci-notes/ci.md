@@ -1673,7 +1673,8 @@ Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BA
 
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
-`.github/scripts/ci_unit_results.py` decides each result, and `.github/actions/ci-unit-result` runs it as a step of that job.
+`.github/scripts/ci_unit_results.py` decides each result as a step of that job.
+The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
 Neither posts a check run: the job's own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
@@ -1686,6 +1687,9 @@ The producer's overall result is not native evidence.
 A later, unrelated check can fail without invalidating a completed OpenAPI command.
 Re-running only the OpenAPI consumer cannot use a receipt from an earlier attempt.
 The producer must execute again in the consumer's attempt.
+So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
+To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
+`ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
 Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
 
 A result has one of four states.
@@ -1693,8 +1697,9 @@ A result has one of four states.
 `refused`: the job fails, naming why.
 
 Evidence that is missing, unsuccessful or truncated is refused.
-A selected leg that ended failed, cancelled or skipped cannot prove a Bazel unit.
-Neither can a selector that failed.
+The result of the unit's producing job must be `success` whenever a leg is planned.
+It is one value for the job's whole matrix, so a leg that failed, was cancelled or was skipped refuses the unit.
+A selector that failed cannot prove a unit either.
 A native receipt from another run or attempt is refused.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
@@ -1702,31 +1707,37 @@ So are unfinished commands and receipts whose commands do not together check bot
 The component job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
-A plan step reports `planned` or `absent` without judging execution.
+A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
 A failed selector, unreadable plan or repeated leg returns `refused` and fails the producer job.
 
 The planned legs come from the selector's answer (`bazel_units` and the files of `bazel-reached`), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, the BEP file and each target's `test.xml`.
-With one planned leg, `.github/actions/ci-unit-result` downloads that leg's artifact by name into a directory named for it, because `actions/download-artifact` extracts a lone match into its `path` itself, as .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in says.
-With two or more, it downloads them by pattern, each into a directory named for it, and a planned leg with no such directory is refused, so one artifact for two planned legs never proves a unit.
+The evaluator reads each from a directory of that artifact's name, and refuses a planned leg that has none, so one artifact never proves two planned legs.
+How the action downloads them, and why one planned leg downloads by name, is the comment above `.github/actions/ci-unit-result/action.yml#download-leg`.
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
-`.github/actions/bazel-test` also produces `test-results.jsonl`, an optional provenance index for the evaluator.
-When present, the evaluator verifies its result IDs, statuses and executed-versus-reused provenance against the raw BEP.
-The component proof refuses `--test_filter`, `--test_arg=-test.run` and `--test_arg=-test.skip` because they omit assertions.
-It also refuses `PRODUCTION_RENDER_OUT` because that setting skips the golden comparison.
+
+The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
+Its command-line check closes only the filter spellings it names.
+They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
+A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
+The component proof also refuses `PRODUCTION_RENDER_OUT` because that setting skips the golden comparison.
 
 Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>/<unit>` and `evaluate --unit <caller>/<unit>` interface.
 The composite action exposes it through `unit: <caller>/<unit>`.
-Provide the selector answer with `--changes` and `--reached`, execution artifacts with `--evidence`, and planned leg job results with `--outcomes`.
+Provide the selector answer with `--changes` and `--reached`, and execution artifacts with `--evidence`.
+Provide the result of the unit's producing job, `needs.<job>.result`, with `--result`, the action's `result` input.
+It must be `success` whenever a leg is planned.
 This interface evaluates every selected leg without adding the named proofs' command or assertion requirements.
 It proves test units only: each nonempty leg must contain a successful Bazel `test` invocation, not a `build` invocation.
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
-Evaluate mode succeeds only for `proven`.
+Plan mode fails only for `refused`, and evaluate mode succeeds only for `proven`.
 
 What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
-A new test of the component's packages is outside the proof until its name is added to `COMPONENT_CASES`.
+A new test of the component's packages is outside the proof until its name is added to `.github/scripts/ci_unit_results.py#COMPONENT_CASES`.
+A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, until its entry there is changed.
+The refusal names the list and its file.
 
 ## The two-build job builds the previous release and runs both halves against
 
