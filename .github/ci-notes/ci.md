@@ -1036,6 +1036,7 @@ The runtime holds their executable and shared-library bytes.
 
 Biome runs the retained `check-biome-tree.sh` with the patched launcher and native binary from the frozen Bun install.
 It still fails on ordinary errors, size skips and a missing or zero checked-file summary; existing warnings stay warnings.
+Each payload unpacks the tree under the action's `TMPDIR`, or under `/tmp` where that path holds a name Biome's scanner skips (`.cache`, `.git` and the other `DEFAULT_SCANNER_IGNORE_ENTRIES` of `crates/biome_configuration/src/lib.rs`): Bazel's default Linux output root is `~/.cache/bazel`, and below it Biome loads no nested `biome.json`, so `packages/claude-envoy` and `packages/test-fixtures` would be checked with the root configuration alone.
 Gofmt uses `//bazel/tools:gofmt` over `packages/daemon`, `tools`, the two skill-scenario Go files and `.github/scripts/ci_citations_code.go`.
 Actionlint receives every committed workflow, `.github/actionlint.yaml`, an explicit ShellCheck executable and `SHELLCHECK_OPTS=--severity=warning`; pyflakes is disabled because no workflow uses a Python run shell.
 The guide action runs the existing Bun test with its full recursive committed guide, E2E document, testing-rule, rollback and anchor inputs, and keeps its JUnit report.
