@@ -336,10 +336,11 @@ for (const { before, caret, outdent, after, place, typed } of [
   });
 }
 
-// Where an item's words open with strong, emphasis, strikethrough or a link, the editor's caret at
-// their start takes that mark, so the words typed there join it; it does not take a code span's.
-// A caret the key puts at the start of the words ends past the opening delimiters of those marks,
-// and before a code span's backtick, also where the key moves nothing.
+// Where an item's words open with strong, emphasis, strikethrough, a link or a full reference link
+// `[words][label]`, the editor's caret at their start takes that mark, so the words typed there
+// join it; it does not take a code span's. A caret the key puts at the start of the words, and one
+// inside the opening delimiters of the mark they open with, end past the opening delimiters of
+// those marks, and before a code span's backtick, also where the key moves nothing.
 for (const [before, caret, outdent, after, place, typed] of [
   [
     "- Alpha\n- **Bravo**",
@@ -414,6 +415,58 @@ for (const [before, caret, outdent, after, place, typed] of [
     ],
   ],
   ["- **Bravo**", 0, false, "- **Bravo**", 4, [[null, [["TypedBravo", "strong"]]]]],
+  [
+    "- Alpha\n- **Bravo**",
+    11,
+    false,
+    "- Alpha\n  - **Bravo**",
+    14,
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["TypedBravo", "strong"]]],
+    ],
+  ],
+  [
+    "- Alpha\n- ~~Bravo~~",
+    11,
+    false,
+    "- Alpha\n  - ~~Bravo~~",
+    14,
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["TypedBravo", "delete"]]],
+    ],
+  ],
+  [
+    "- Alpha\n  - **Bravo**",
+    13,
+    true,
+    "- Alpha\n- **Bravo**",
+    12,
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["TypedBravo", "strong"]]],
+    ],
+  ],
+  [
+    "- Alpha\n- [ref text][r]\n\n[r]: https://example.com",
+    8,
+    false,
+    "- Alpha\n  - [ref text][r]\n\n[r]: https://example.com",
+    13,
+    [
+      [null, [["Alpha", ""]]],
+      [null, [["Typedref text", "linkReference"]]],
+    ],
+  ],
+  [
+    "- [ref text][r]\n\n[r]: https://example.com",
+    0,
+    false,
+    "- [ref text][r]\n\n[r]: https://example.com",
+    3,
+    [[null, [["Typedref text", "linkReference"]]]],
+  ],
 ] as const) {
   test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends past the opening delimiters of the item's words: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
@@ -425,10 +478,60 @@ for (const [before, caret, outdent, after, place, typed] of [
   });
 }
 
-// The editor has no place inside a picture, an inline HTML tag or an escape, and the box keeps an
-// autolink, a bare web address, a reference link, and a code span whose split there would change
-// its code whole too, as one unit. A caret inside one ends at its nearer edge after the key,
-// before it where both are as near, as in an escape, also where the key moves nothing.
+// A full reference link is a mark over its words, as a link `[words](address)` is: a caret inside
+// its words stays there after the key, and the words typed there join the link, as the editor's
+// do, while its label stays.
+test("Tab keeps a caret inside a full reference link's words", () => {
+  const before = "- Alpha\n- [ref text][r]\n\n[r]: https://example.com";
+  const edit = listTabEdit(before, 12, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const moved = applyEdit(before, edit);
+  expect(moved).toBe("- Alpha\n  - [ref text][r]\n\n[r]: https://example.com");
+  expect(edit.map(12)).toBe(14);
+  expect(itemRuns(`${moved.slice(0, 14)}Zed${moved.slice(14)}`)).toEqual([
+    [null, [["Alpha", ""]]],
+    [null, [["rZedef text", "linkReference"]]],
+  ]);
+});
+
+// The words of a collapsed `[words][]` or shortcut `[words]` reference link are its label, and
+// words typed into them would make a label that no definition matches. So a caret the key puts at
+// the start of such words stays before the `[`, and the words typed there stand outside the link,
+// where the editor's join it.
+for (const [before, after] of [
+  [
+    "- Alpha\n- [ref text][]\n\n[ref text]: https://example.com",
+    "- Alpha\n  - [ref text][]\n\n[ref text]: https://example.com",
+  ],
+  [
+    "- Alpha\n- [ref text]\n\n[ref text]: https://example.com",
+    "- Alpha\n  - [ref text]\n\n[ref text]: https://example.com",
+  ],
+] as const) {
+  test(`Tab with the caret at the line start ends before a collapsed or shortcut reference link: ${JSON.stringify(before)}`, () => {
+    const edit = listTabEdit(before, 8, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(edit.map(8)).toBe(12);
+    expect(itemRuns(`${moved.slice(0, 12)}Zed${moved.slice(12)}`)).toEqual([
+      [null, [["Alpha", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["ref text", "linkReference"],
+        ],
+      ],
+    ]);
+  });
+}
+
+// The editor has no place inside a picture, an inline HTML tag, an escape or a character
+// reference, and the box keeps an autolink, a bare web address, a collapsed or shortcut reference
+// link, and a code span whose split there would change its code whole too, as one unit. A caret
+// inside one ends at its nearer edge after the key, before it where both are as near, as in an
+// escape, also where the key moves nothing.
 for (const [before, caret, after, place] of [
   [
     "- Alpha\n- a ![alt](https://example.com/a.png) c",
@@ -454,6 +557,9 @@ for (const [before, caret, after, place] of [
   ],
   ["- Alpha\n- a \\*b", 13, "- Alpha\n  - a \\*b", 14],
   ["- Alpha\n- a ``x`y``", 15, "- Alpha\n  - a ``x`y``", 14],
+  ["- Alpha\n- x &amp; z", 16, "- Alpha\n  - x &amp; z", 19],
+  ["- Alpha\n- x &#123; z", 15, "- Alpha\n  - x &#123; z", 14],
+  ["- Alpha\n- x &#x7B; z", 16, "- Alpha\n  - x &#x7B; z", 20],
 ] as const) {
   test(`Tab with the caret at ${caret} inside a unit ends at its nearer edge: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, false);
@@ -462,6 +568,15 @@ for (const [before, caret, after, place] of [
     expect(edit.map(caret)).toBe(place);
   });
 }
+
+// A name HTML does not know makes no character reference, so `&foo;` is five characters of the
+// words, and a caret inside it stays where it stands.
+test("Tab keeps a caret inside an unknown name after `&`", () => {
+  const edit = listTabEdit("- Alpha\n- x &foo; z", 14, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect(applyEdit("- Alpha\n- x &foo; z", edit)).toBe("- Alpha\n  - x &foo; z");
+  expect(edit.map(14)).toBe(16);
+});
 
 // On a line of two markers, a caret past the place after the first marker stands in the inner
 // item, as the editor's does, and the keys move that item. It is the first item of its list, so
@@ -680,7 +795,7 @@ for (const { before, caret, after, commands, place } of [
     place: 4,
   },
 ] as const) {
-  test(`the box puts a caret at ${caret} at the item's words: ${JSON.stringify(before)}`, () => {
+  test(`the box puts a caret at ${caret} where the editor's caret stands: ${JSON.stringify(before)}`, () => {
     const field = document.createElement("textarea");
     field.value = before;
     field.setSelectionRange(caret, caret);

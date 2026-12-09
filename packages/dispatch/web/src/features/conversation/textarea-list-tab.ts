@@ -1,5 +1,6 @@
 import { boundBlockNesting, maxBlockNesting } from "@legion/proof-editor/block-nesting";
 import { armListTabExit, armsListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import { fromMarkdown, type Options, type Transform } from "mdast-util-from-markdown";
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
@@ -508,10 +509,10 @@ function joinEdits(
  *  (`caretItem`), with its source subtree, and on lift adopts its later siblings at their old
  *  depth and the blocks after its list in its parent item. `map` reads the caret as the place
  *  where the Proof editor's caret stands, whether the key moves the item or is taken with no
- *  change: a caret before the item's words on its marker line at their start (`itemPlace`), and
- *  there past the opening delimiters of the marks they open with (`afterOpeners`), so the words
- *  typed next go into the item with those marks; a caret inside a construct the list keys keep
- *  whole at its nearer edge (`unitEdge`). */
+ *  change: a caret before the item's words on its marker line at their start (`itemPlace`), past
+ *  the opening delimiters of the marks they open with (`afterOpeners`), as is one inside those
+ *  opening delimiters, so the words typed next go into the item with those marks; a caret inside a
+ *  construct the list keys keep whole at its nearer edge (`unitEdge`). */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -532,8 +533,8 @@ export function listTabEdit(
   const nodes = first?.type === "paragraph" ? first.children : [];
   const wordsStart = itemPlace(text, head, start);
   const atWords = itemPlace(text, head, caret);
-  const place =
-    atWords === wordsStart ? afterOpeners(text, nodes, atWords) : unitEdge(text, nodes, atWords);
+  const opened = afterOpeners(text, nodes, wordsStart);
+  const place = atWords <= opened ? opened : unitEdge(text, nodes, atWords);
   if (place === caret) return edit;
   return { ...edit, map: (position) => edit.map(position === caret ? place : position) };
 }
@@ -777,7 +778,12 @@ function sinkItem(
 
 /** Tab and Shift+Tab over the selection `from`..`to` (`selectionTabEdit`). An end inside a
  *  construct the list keys keep whole stands at its nearer edge (`unitEdge`), for the moves and,
- *  through `map`, after the key. A caret retains `listTabEdit`'s behavior. */
+ *  through `map`, after the key. The moves also read an end in a mark's delimiters, or at an edge
+ *  of its marked words, at the edge of the mark it stands next to, outside it (`splitMarks`), as
+ *  the Proof editor, which has no place in delimiters, reads it: an end in the closing delimiters
+ *  of a mark that ends a paragraph stands at the paragraph's end and selects none of its words.
+ *  The selection keeps such an end where the person put it. A caret retains `listTabEdit`'s
+ *  behavior. */
 export function listSelectionTabEdit(
   text: string,
   from: number,
@@ -786,9 +792,17 @@ export function listSelectionTabEdit(
 ): ListTabEdit | undefined {
   if (from === to) return listTabEdit(text, from, outdent);
   const tree = fromMarkdown(text, ITEM_WORDS).children;
-  const start = unitEdge(text, wordsAt(tree, from), from);
-  const end = unitEdge(text, wordsAt(tree, to), to);
-  const edit = selectionTabEdit(text, start, end, outdent, tree);
+  const fromWords = wordsAt(tree, from);
+  const toWords = wordsAt(tree, to);
+  const start = unitEdge(text, fromWords, from);
+  const end = unitEdge(text, toWords, to);
+  const edit = selectionTabEdit(
+    text,
+    splitMarks(text, fromWords, start).place,
+    splitMarks(text, toWords, end).place,
+    outdent,
+    tree
+  );
   if (edit === undefined || (start === from && end === to)) return edit;
   return {
     ...edit,
@@ -1138,7 +1152,8 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
 }
 
 /** A mark of an item's words that the newline key closes before its new line and opens again
- *  after its new marker: strong, emphasis, strikethrough, a link written `[words](address)` or a
+ *  after its new marker: strong, emphasis, strikethrough, a link written `[words](address)`, a
+ *  full reference link `[words][label]`, whose two parts keep the label and so the address, or a
  *  code span, from `start` to `end`. `open` is its source up to its words and `close` its source
  *  after them; a code span's words leave out the space CommonMark strips from each of its ends. */
 interface Mark {
@@ -1173,7 +1188,8 @@ function markOf(text: string, node: Inline): Mark | undefined {
     node.type === "strong" ||
     node.type === "emphasis" ||
     node.type === "delete" ||
-    (node.type === "link" && text[start] === "[")
+    (node.type === "link" && text[start] === "[") ||
+    (node.type === "linkReference" && node.referenceType === "full")
   ) {
     wordsStart = node.children[0]?.position?.start.offset ?? start + 1;
     wordsEnd = node.children.at(-1)?.position?.end.offset ?? wordsStart;
@@ -1247,15 +1263,22 @@ function codeSplitChanges(text: string, mark: Mark, offset: number): boolean {
   return !codeReads(mark, before) || !codeReads(mark, text.slice(offset, mark.wordsEnd));
 }
 
-/** A backslash and the ASCII punctuation character it escapes. */
-const ESCAPE = /\\[!-/:-@[-`{-~]/g;
+/** A backslash and the ASCII punctuation character it escapes, or a character reference as
+ *  CommonMark reads one: `&`, then a name of up to 31 letters and digits (group 1), `#` and up to
+ *  seven digits, or `#x` and up to six hexadecimal digits, then `;`. A name is a reference only
+ *  where HTML names a character so (`decodeNamedCharacterReference`); an escaped `&` is no
+ *  reference's start, so the escape comes first. */
+const ESCAPE_OR_REFERENCE =
+  /\\[!-/:-@[-`{-~]|&(?:([0-9A-Za-z]{1,31})|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/g;
 
 /** The start and end of the construct of the words `nodes` around `offset` that the list keys keep
- *  whole, as one unit: one the Proof editor has no place inside, a picture, an inline HTML tag or
- *  an escape; one whose parts the editor writes as links of their own, which the box would have
- *  to write anew, an autolink written `<address>`, a bare web address or a reference link; and a
- *  code span whose split there would change its code (`codeSplitChanges`). Undefined where
- *  `offset` stands in none, at its edges included. */
+ *  whole, as one unit: one the Proof editor has no place inside, a picture, an inline HTML tag,
+ *  an escape or a character reference, which the editor holds as the one character it stands
+ *  for; one whose parts the editor writes as links of their own, which the box would have to
+ *  write anew, an autolink written `<address>`, a bare web address, or a collapsed `[words][]` or
+ *  shortcut `[words]` reference link, whose words are its label; and a code span whose split
+ *  there would change its code (`codeSplitChanges`). Undefined where `offset` stands in none, at
+ *  its edges included. */
 function unitAround(
   text: string,
   nodes: readonly Inline[],
@@ -1266,9 +1289,14 @@ function unitAround(
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined || offset <= start || offset >= end) continue;
     if (node.type === "text") {
-      for (const escaped of text.slice(start, end).matchAll(ESCAPE)) {
-        const at = start + escaped.index;
-        if (offset === at + 1) return [at, at + 2];
+      for (const found of text.slice(start, end).matchAll(ESCAPE_OR_REFERENCE)) {
+        const at = start + found.index;
+        if (offset <= at) break;
+        const until = at + found[0].length;
+        if (offset >= until) continue;
+        const named = found[1];
+        if (named === undefined || decodeNamedCharacterReference(named) !== false)
+          return [at, until];
       }
       return undefined;
     }
@@ -1281,7 +1309,7 @@ function unitAround(
       node.type === "image" ||
       node.type === "imageReference" ||
       node.type === "html" ||
-      node.type === "linkReference" ||
+      (node.type === "linkReference" && node.referenceType !== "full") ||
       (node.type === "link" && text[start] !== "[")
     ) {
       return [start, end];
@@ -1308,8 +1336,9 @@ function unitEdge(
 
 /** Where the words typed at `offset`, the start of an item's words `nodes`, take the marks the
  *  Proof editor's typing there takes: past the opening delimiters of each strong, emphasis,
- *  strikethrough and link `[words](address)` that opens there, outermost first, and before a code
- *  span, whose mark the editor does not extend to words typed before it. */
+ *  strikethrough, link `[words](address)` and full reference link `[words][label]` that opens
+ *  there, outermost first, and before a code span, whose mark the editor does not extend to words
+ *  typed before it. */
 function afterOpeners(text: string, nodes: readonly Inline[], offset: number): number {
   let at = offset;
   let level = nodes;
@@ -1340,6 +1369,23 @@ function wordsAt(nodes: readonly Block[], offset: number): readonly Inline[] {
   return [];
 }
 
+/** The bullet the list of the item whose marker `head` reads takes in place of its own, `*` for
+ *  `-` and `-` for `*`, where that marker's line, which starts at `start`, holds nothing after the
+ *  marker: where the line ends with three or more markers of that bullet, the last of them this
+ *  one, as where the markers of stacked items share a line, CommonMark reads them as a thematic
+ *  break and not as list items. Undefined where the line reads as items. */
+function otherBullet(text: string, start: number, head: ListMarker): string | undefined {
+  if (head.token !== "-" && head.token !== "*") return undefined;
+  const markers = text
+    .slice(start + head.prefixEnd, head.at + head.token.length)
+    .trim()
+    .split(/[ \t]+/);
+  let run = 0;
+  while (markers.at(-1 - run) === head.token) run++;
+  if (run < 3) return undefined;
+  return head.token === "-" ? "*" : "-";
+}
+
 /** What the newline key does with the caret on a list item's own line, as the Proof editor's
  *  Enter does at the same place, where the editor has no place before the item's words
  *  (`itemPlace`) and none in the blanks after them, and where a caret inside a construct the list
@@ -1360,11 +1406,14 @@ function wordsAt(nodes: readonly Block[], offset: number): readonly Inline[] {
  *  it. At the start of the words, the new item takes all of them, a task's box with them, and
  *  the item left before the caret gets the empty box; where that item opens its list right after
  *  a paragraph, which an item with nothing after its marker cannot interrupt, a blank line goes
- *  before it. The caret ends at the start of the words the new item takes, past their marks'
- *  opening delimiters. At the end of the words the new item's marker line holds none, and the
- *  caret ends at its end; a mark that goes on past the line closes at the end of its words there
- *  and opens again where the new item's words start, on the next line. On a blank marker line,
- *  nothing after the marker but maybe a task's box, of an item that holds more, the line keeps
+ *  before it; where the line it leaves ends with three or more markers of one bullet, which
+ *  CommonMark reads as a thematic break, the list takes the other bullet on that line, on the new
+ *  marker and on each later item (`otherBullet`), so GFM reads the editor's items. The caret ends
+ *  at the start of the words the new item takes, past their marks' opening delimiters. At the
+ *  end of the words the new item's marker line holds none, and the caret ends at its end; a mark
+ *  that goes on past the line closes at the end of its words there and opens again where the new
+ *  item's words start, on the next line. On a blank marker line, nothing after the marker but
+ *  maybe a task's box, of an item that holds more, the line keeps
  *  an empty item and the new item takes the box as it is. The lines the item reads lazily right
  *  after its marker line, which can fall out of the list after a new marker line with no words,
  *  move to the item's content column inside its quotes (`shiftLaterLines`). Where the next
@@ -1406,7 +1455,6 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const boxEnd = words + (box?.[0].length ?? 0);
   // A bare marker gets the space after it that typing into the new item needs.
   const padding = head.padding === "" ? " " : head.padding;
-  const newMarker = `\n${lead}${token}${padding}`;
   const first = found.item.children[0];
   const nodes = first?.type === "paragraph" ? first.children : [];
   const { marks, place } = splitMarks(
@@ -1421,6 +1469,12 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     .join("");
   const openers = marks.map((mark) => mark.open).join("");
   const atEnd = text.slice(place, head.end).trim() === "";
+  // A split at the start of the words leaves the marker line with no words, which can read as a
+  // thematic break (`otherBullet`); the list then takes the other bullet.
+  const bullet =
+    !atEnd && place <= boxEnd && box === null ? otherBullet(text, start, head) : undefined;
+  if (bullet !== undefined) token = bullet;
+  const newMarker = `\n${lead}${token}${padding}`;
   const column = head.baseColumn + head.indent;
   const edits: SourceEdit[] = [];
   // The padding that sets the new item's content column: the new marker's own, and the blanks
@@ -1454,6 +1508,9 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         ? `${text.slice(start, start + head.prefixEnd).trimEnd()}\n`
         : "";
     if (blank !== "") edits.push({ end: start, start, text: blank });
+    if (bullet !== undefined) {
+      edits.push({ end: head.at + head.token.length, start: head.at, text: bullet });
+    }
     // The box goes on with the words, after the new marker.
     const line = `${emptyBox}${newMarker}`;
     edits.push({ end: words, start: words, text: line });
@@ -1494,6 +1551,15 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   }
   const shift = markerWidth(token, newPadding, column) - head.width;
   shiftLaterLines(text, head, end, shift, found.quotes, edits, atEnd);
+  if (bullet !== undefined) {
+    // The later items of the list take the other bullet too, so they stay in it.
+    const items = found.list.children;
+    for (let index = items.indexOf(found.item) + 1; index < items.length; index++) {
+      const later = marker(text, items[index], found.quotes, original);
+      if (later === undefined) return undefined;
+      edits.push({ end: later.at + later.token.length, start: later.at, text: bullet });
+    }
+  }
   if (atEnd && inner !== undefined) {
     // The new item's words start on the line after its marker line, after its indent and any
     // move of that indent.

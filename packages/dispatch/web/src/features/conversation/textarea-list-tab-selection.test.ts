@@ -771,6 +771,246 @@ for (const [before, from, to, outdent, after, items, ends] of [
   });
 }
 
+// The editor holds a character reference as the one character it stands for, so an end of a
+// selection inside one stands at its nearer edge, before it where both are as near, and stays
+// there after the key. A selection from inside the end of Bravo's `&amp;` to Charlie's words holds
+// none of Bravo's words and lifts Charlie alone; one from inside its start holds Bravo's `&` and
+// lifts Bravo too.
+for (const [before, from, to, after, items, ends] of [
+  [
+    "- Alpha\n  - Bravo &amp;\n  - Charlie",
+    22,
+    30,
+    "- Alpha\n  - Bravo &amp;\n- Charlie",
+    [
+      ["Alpha", null],
+      ["Bravo &", "Alpha"],
+      ["Charlie", null],
+    ],
+    [23, 28],
+  ],
+  [
+    "- Alpha\n  - Bravo &amp;\n  - Charlie",
+    19,
+    30,
+    "- Alpha\n- Bravo &amp;\n- Charlie",
+    [
+      ["Alpha", null],
+      ["Bravo &", null],
+      ["Charlie", null],
+    ],
+    [16, 26],
+  ],
+] satisfies readonly (readonly [
+  string,
+  number,
+  number,
+  string,
+  MarkdownItems,
+  readonly [number, number],
+])[]) {
+  test(`a selection end inside a character reference stands at its nearer edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, true);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(markdownItems(moved)).toEqual(items);
+    expect([edit.map(from), edit.map(to)]).toEqual(ends);
+  });
+}
+
+// The editor has no place in a mark's delimiters: an end in a mark's closing delimiters, or at
+// the end of its marked words, stands at the end of the mark, and one in its opening delimiters,
+// or at the start of its words, at its start. So a selection from inside the closing delimiters
+// of the link, full reference link, strong or code span that ends Bravo's words, the link's
+// address and the reference's label included, to Charlie's words holds none of Bravo's words, and
+// Shift+Tab lifts Charlie alone; a selection from Bravo's words to just inside Charlie's opening
+// delimiters holds none of Charlie's words, and Shift+Tab lifts Bravo alone. The ends stay where
+// the person put them.
+for (const [before, from, to, after, items, ends] of [
+  [
+    "- Alpha\n  - Bravo [link text](https://example.com)\n    - Charlie\n  - Delta\n- Echo",
+    32,
+    60,
+    "- Alpha\n  - Bravo [link text](https://example.com)\n  - Charlie\n  - Delta\n- Echo",
+    [
+      ["Alpha", null],
+      ["Bravo ", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [32, 58],
+  ],
+  [
+    "- Alpha\n  - Bravo [link text](https://example.com)\n    - Charlie\n  - Delta\n- Echo",
+    28,
+    60,
+    "- Alpha\n  - Bravo [link text](https://example.com)\n  - Charlie\n  - Delta\n- Echo",
+    [
+      ["Alpha", null],
+      ["Bravo ", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [28, 58],
+  ],
+  [
+    "- Alpha\n  - Bravo **Bold text**\n    - Charlie\n  - Delta\n- Echo",
+    30,
+    41,
+    "- Alpha\n  - Bravo **Bold text**\n  - Charlie\n  - Delta\n- Echo",
+    [
+      ["Alpha", null],
+      ["Bravo ", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [30, 39],
+  ],
+  [
+    "- Alpha\n  - Bravo **Bold text**\n    - Charlie\n  - Delta\n- Echo",
+    29,
+    41,
+    "- Alpha\n  - Bravo **Bold text**\n  - Charlie\n  - Delta\n- Echo",
+    [
+      ["Alpha", null],
+      ["Bravo ", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [29, 39],
+  ],
+  [
+    "- Alpha\n  - Bravo `code text`\n    - Charlie\n  - Delta\n- Echo",
+    28,
+    39,
+    "- Alpha\n  - Bravo `code text`\n  - Charlie\n  - Delta\n- Echo",
+    [
+      ["Alpha", null],
+      ["Bravo code text", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [28, 37],
+  ],
+  [
+    "1. Alpha\n   1. Bravo `code text`\n      1. Charlie\n   2. Delta\n2. Echo",
+    31,
+    45,
+    "1. Alpha\n   1. Bravo `code text`\n   1. Charlie\n   2. Delta\n2. Echo",
+    [
+      ["Alpha", null],
+      ["Bravo code text", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [31, 42],
+  ],
+  [
+    "1. Alpha\n   1. Bravo `code text`\n      1. Charlie\n   2. Delta\n2. Echo",
+    31,
+    58,
+    "1. Alpha\n   1. Bravo `code text`\n   1. Charlie\n2. Delta\n2. Echo",
+    [
+      ["Alpha", null],
+      ["Bravo code text", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", null],
+      ["Echo", null],
+    ],
+    [31, 52],
+  ],
+  [
+    "1. Alpha\n   1. Bravo `code text`\n      1. Charlie\n   2. Delta\n2. Echo",
+    31,
+    67,
+    "1. Alpha\n   1. Bravo `code text`\n   1. Charlie\n2. Delta\n2. Echo",
+    [
+      ["Alpha", null],
+      ["Bravo code text", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", null],
+      ["Echo", null],
+    ],
+    [31, 61],
+  ],
+  [
+    "- Alpha\n  - Bravo\n  - **Charlie**\n- Delta",
+    14,
+    23,
+    "- Alpha\n- Bravo\n  - **Charlie**\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["", "Bravo"],
+      ["Delta", null],
+    ],
+    [12, 21],
+  ],
+  [
+    "- Alpha\n  - Bravo\n  - [Charlie](https://example.com)\n- Delta",
+    14,
+    23,
+    "- Alpha\n- Bravo\n  - [Charlie](https://example.com)\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["", "Bravo"],
+      ["Delta", null],
+    ],
+    [12, 21],
+  ],
+  [
+    "- Alpha\n  - Bravo [a][reference]\n    - Charlie\n  - Delta\n- Echo\n\n[reference]: https://example.com",
+    21,
+    42,
+    "- Alpha\n  - Bravo [a][reference]\n  - Charlie\n  - Delta\n- Echo\n\n[reference]: https://example.com",
+    [
+      ["Alpha", null],
+      ["Bravo ", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Delta", "Alpha"],
+      ["Echo", null],
+    ],
+    [21, 40],
+  ],
+  [
+    "- Alpha\n  - Bravo\n  - [Charlie][r]\n- Delta\n\n[r]: https://example.com",
+    14,
+    23,
+    "- Alpha\n- Bravo\n  - [Charlie][r]\n- Delta\n\n[r]: https://example.com",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["", "Bravo"],
+      ["Delta", null],
+    ],
+    [12, 21],
+  ],
+] satisfies readonly (readonly [
+  string,
+  number,
+  number,
+  string,
+  MarkdownItems,
+  readonly [number, number],
+])[]) {
+  test(`Shift+Tab reads a selection end in a mark's delimiters at the mark's edge: ${JSON.stringify(before)} ${from}..${to}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, true);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(markdownItems(moved)).toEqual(items);
+    expect([edit.map(from), edit.map(to)]).toEqual(ends);
+  });
+}
+
 /** The items One to Four after a key that moves Two alone: Tab puts it under One, and Shift+Tab
  *  lifts it out of One with Three under it. CommonMark without GFM, which `markdownItems` reads,
  *  takes a task's box as the first of an item's words; `box` is that box. */

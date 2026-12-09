@@ -496,14 +496,178 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
+// On a line of three markers the newline key at the start of the words splits the innermost item
+// and leaves the line with only its markers. Three or more of one bullet with blanks between are a
+// thematic break to CommonMark, which would read no item there, and the next line as code. So the
+// innermost list takes the other bullet, `*` for `-` and `-` for `*`, on that line, on the new
+// marker and on each later item, and GFM reads the items the editor's Enter makes: three empty
+// items, one in another, and the words in a new item of the innermost list. A line that keeps
+// words, or whose markers are not three of one bullet, keeps its bullets.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- - - Bravo",
+    6,
+    "- - * \n    * Bravo",
+    13,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+    ],
+  ],
+  [
+    "- - - Bravo",
+    5,
+    "- - * \n    * Bravo",
+    13,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+    ],
+  ],
+  [
+    "* * * Bravo",
+    6,
+    "* * - \n    - Bravo",
+    13,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+    ],
+  ],
+  [
+    "-   - - B",
+    8,
+    "-   - * \n      * B",
+    17,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["B", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedB", "", 3, null],
+    ],
+  ],
+  [
+    "- - - Bravo\n    - Charlie",
+    6,
+    "- - * \n    * Bravo\n    * Charlie",
+    13,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+      ["Charlie", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+      ["Charlie", "", 3, null],
+    ],
+  ],
+  [
+    "> - - - Bravo",
+    8,
+    "> - - * \n>     * Bravo",
+    17,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+    ],
+  ],
+  [
+    "- - - Bravo",
+    8,
+    "- - - Br\n    - avo",
+    15,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Br", "", 3, null],
+      ["avo", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Br", "", 3, null],
+      ["Zedavo", "", 3, null],
+    ],
+  ],
+  [
+    "- * * Bravo",
+    6,
+    "- * * \n    * Bravo",
+    13,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Bravo", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["ZedBravo", "", 3, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps a line of three markers from reading as a thematic break: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
 // Inside inline markup the newline key splits the item as the editor's Enter does, which leaves
 // the words on each side of the caret with the marks they had. Each mark the caret stands in, of
-// strong, emphasis, strikethrough, a link and a code span, closes before the new line and opens
-// again after the new marker, so GFM reads each item's words with the editor's marks, and a link
-// as two links to the same address. Strong, emphasis and strikethrough cannot close after a space
-// or open before one, so at a space the marks close before it and open again after the spaces
-// after the caret, which go after the new marker, outside the marks, where the editor's stored
-// Markdown puts them and GFM reads them as the marker's padding. A code span keeps its spaces.
+// strong, emphasis, strikethrough, a link, a full reference link and a code span, closes before
+// the new line and opens again after the new marker, so GFM reads each item's words with the
+// editor's marks, and a link as two links to the same address: a full reference link's two parts
+// keep its label. Strong, emphasis and strikethrough cannot close after a space or open before
+// one, so at a space the marks close before it and open again after the spaces after the caret,
+// which go after the new marker, outside the marks, where the editor's stored Markdown puts them
+// and GFM reads them as the marker's padding. A caret right after a space leaves that space after
+// the closing delimiters, at the end of the line. A code span keeps its spaces.
 // The caret ends after the markup opened again, so the words typed next take its marks, as in the
 // editor; the editor's code mark does not reach the words typed before it, so the caret ends
 // before a code span's backtick. Before the spaces the caret ends right after the new marker, as
@@ -751,6 +915,94 @@ for (const [before, at, after, caret, items, typed] of [
     [
       [null, [["Bold", "strong"]]],
       [null, [["Zed text", ""]]],
+    ],
+  ],
+  [
+    "- **Bold text**",
+    9,
+    "- **Bold** \n- **text**",
+    16,
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["text", "strong"]]],
+    ],
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["Zedtext", "strong"]]],
+    ],
+  ],
+  [
+    "- [link text][ref]\n\n[ref]: https://example.com",
+    7,
+    "- [link][ref]\n-  [text][ref]\n\n[ref]: https://example.com",
+    16,
+    [
+      [null, [["link", "linkReference"]]],
+      [null, [["text", "linkReference"]]],
+    ],
+    [
+      [null, [["link", "linkReference"]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["text", "linkReference"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [link text][ref]\n\n[ref]: https://example.com",
+    8,
+    "- [link][ref] \n- [text][ref]\n\n[ref]: https://example.com",
+    18,
+    [
+      [null, [["link", "linkReference"]]],
+      [null, [["text", "linkReference"]]],
+    ],
+    [
+      [null, [["link", "linkReference"]]],
+      [null, [["Zedtext", "linkReference"]]],
+    ],
+  ],
+  [
+    "- [ref text][r]\n\n[r]: https://example.com",
+    5,
+    "- [re][r]\n- [f text][r]\n\n[r]: https://example.com",
+    13,
+    [
+      [null, [["re", "linkReference"]]],
+      [null, [["f text", "linkReference"]]],
+    ],
+    [
+      [null, [["re", "linkReference"]]],
+      [null, [["Zedf text", "linkReference"]]],
+    ],
+  ],
+  [
+    "- Alpha [ref text][r]\n\n[r]: https://example.com",
+    13,
+    "- Alpha [ref][r] \n- [text][r]\n\n[r]: https://example.com",
+    21,
+    [
+      [
+        null,
+        [
+          ["Alpha ", ""],
+          ["ref", "linkReference"],
+        ],
+      ],
+      [null, [["text", "linkReference"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["Alpha ", ""],
+          ["ref", "linkReference"],
+        ],
+      ],
+      [null, [["Zedtext", "linkReference"]]],
     ],
   ],
 ] as const) {
@@ -1229,6 +1481,26 @@ for (const [before, at, after, caret, items] of [
       [null, [["text", "strong"]]],
     ],
   ],
+  [
+    "- [ref text][r]\n\n[r]: https://example.com",
+    3,
+    "- \n- [ref text][r]\n\n[r]: https://example.com",
+    6,
+    [
+      [null, []],
+      [null, [["ref text", "linkReference"]]],
+    ],
+  ],
+  [
+    "- [ref text][r]\n\n[r]: https://example.com",
+    13,
+    "- [ref text][r]\n- \n\n[r]: https://example.com",
+    18,
+    [
+      [null, [["ref text", "linkReference"]]],
+      [null, []],
+    ],
+  ],
 ] as const) {
   test(`the newline key at the edge of markup splits outside it: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
@@ -1236,18 +1508,20 @@ for (const [before, at, after, caret, items] of [
   });
 }
 
-// The editor has no place inside a picture, an inline HTML tag or an escape, and splits an
-// autolink, a bare web address or a reference link into links it writes anew; the box keeps each
-// of them whole, as one unit, and does not split a code span where a backtick or a space at the
-// edge of a part would change its code, nor one the marker line ends inside, where the editor
-// keeps the line break in the code. A caret inside any of them stands at its nearer edge, before
-// it where both are as near, as in an escape, and before a unit that goes on past the marker line;
-// the key splits there as the editor's Enter does at that edge. After an autolink, a bare web
-// address or a reference link at the start of the new item's words the words typed there stay
-// outside the link, where the editor's join it. The editor keeps no mark on a picture, so its
-// typing before a picture inside marks takes none; the box's typing there, after the marks opened
-// again, takes them, since words typed before the delimiters would leave GFM no mark around the
-// picture and the words after it.
+// The editor has no place inside a picture, an inline HTML tag, an escape or a character
+// reference, which it holds as the one character it stands for, and splits an autolink, a bare
+// web address, or a collapsed or shortcut reference link, whose words are its label, into links
+// it writes anew; the box keeps each of them whole, as one unit, and does not split a code span
+// where a backtick or a space at the edge of a part would change its code, nor one the marker
+// line ends inside, where the editor keeps the line break in the code. A caret inside any of them
+// stands at its nearer edge, before it where both are as near, as in an escape, and before a unit
+// that goes on past the marker line; the key splits there as the editor's Enter does at that
+// edge. After an autolink, a bare web address, or a collapsed or shortcut reference link at the
+// start of the new item's words the words typed there stay outside the link, where the editor's
+// join it: typed into a reference's words they would change its label. The editor keeps no mark
+// on a picture, so its typing before a picture inside marks takes none; the box's typing there,
+// after the marks opened again, takes them, since words typed before the delimiters would leave
+// GFM no mark around the picture and the words after it.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- ![alt text](https://example.com/a.png)",
@@ -1469,26 +1743,6 @@ for (const [before, at, after, caret, items, typed] of [
     ],
   ],
   [
-    "- [link text][ref]\n\n[ref]: https://example.com",
-    7,
-    "- \n- [link text][ref]\n\n[ref]: https://example.com",
-    5,
-    [
-      [null, []],
-      [null, [["link text", "linkReference"]]],
-    ],
-    [
-      [null, []],
-      [
-        null,
-        [
-          ["Zed", ""],
-          ["link text", "linkReference"],
-        ],
-      ],
-    ],
-  ],
-  [
     "- a [link][] c\n\n[link]: https://example.com",
     10,
     "- a [link][]\n-  c\n\n[link]: https://example.com",
@@ -1643,6 +1897,102 @@ for (const [before, at, after, caret, items, typed] of [
       ],
     ],
   ],
+  [
+    "- [ref text][]\n\n[ref text]: https://example.com",
+    4,
+    "- \n- [ref text][]\n\n[ref text]: https://example.com",
+    5,
+    [
+      [null, []],
+      [null, [["ref text", "linkReference"]]],
+    ],
+    [
+      [null, []],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["ref text", "linkReference"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [ref text]\n\n[ref text]: https://example.com",
+    4,
+    "- \n- [ref text]\n\n[ref text]: https://example.com",
+    5,
+    [
+      [null, []],
+      [null, [["ref text", "linkReference"]]],
+    ],
+    [
+      [null, []],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["ref text", "linkReference"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x &amp; z",
+    8,
+    "- x &amp;\n-  z",
+    12,
+    [
+      [null, [["x &", ""]]],
+      [null, [["z", ""]]],
+    ],
+    [
+      [null, [["x &", ""]]],
+      [null, [["Zed z", ""]]],
+    ],
+  ],
+  [
+    "- x &amp; z",
+    6,
+    "- x \n- &amp; z",
+    7,
+    [
+      [null, [["x", ""]]],
+      [null, [["& z", ""]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [null, [["Zed& z", ""]]],
+    ],
+  ],
+  [
+    "- x &#123; z",
+    7,
+    "- x \n- &#123; z",
+    7,
+    [
+      [null, [["x", ""]]],
+      [null, [["{ z", ""]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [null, [["Zed{ z", ""]]],
+    ],
+  ],
+  [
+    "- x &#x7B; z",
+    8,
+    "- x &#x7B;\n-  z",
+    13,
+    [
+      [null, [["x {", ""]]],
+      [null, [["z", ""]]],
+    ],
+    [
+      [null, [["x {", ""]]],
+      [null, [["Zed z", ""]]],
+    ],
+  ],
 ] as const) {
   test(`the newline key inside a unit of the words splits at its nearer edge: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
@@ -1651,11 +2001,21 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
+// A name HTML does not know makes no character reference, so `&foo;` is five characters of the
+// words, as the editor holds them, and the newline key splits it where the caret stands.
+test("the newline key splits an unknown name after `&` as words", () => {
+  expect(pressNewline("- x &foo; z", 7)).toEqual({ caret: 10, text: "- x &fo\n- o; z" });
+  expect(itemRuns("- x &fo\n- o; z")).toEqual([
+    [null, [["x &fo", ""]]],
+    [null, [["o; z", ""]]],
+  ]);
+});
+
 // At the start of an item's words, the editor's caret takes the marks the words open with, but not
-// a code span's: the words typed there join the strong, emphasis, strikethrough or link the words
-// open with, and stay outside a code span. So where the new item's words open with such a mark,
-// the caret ends past its opening delimiters, and before a code span's backtick, whether the split
-// is at the start of the item's words or between words.
+// a code span's: the words typed there join the strong, emphasis, strikethrough, link or full
+// reference link the words open with, and stay outside a code span. So where the new item's words
+// open with such a mark, the caret ends past its opening delimiters, and before a code span's
+// backtick, whether the split is at the start of the item's words or between words.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- **Bold** x",
@@ -1841,6 +2201,34 @@ for (const [before, at, after, caret, items, typed] of [
     [
       [null, [["a", ""]]],
       [null, [["Zedb", "strong"]]],
+    ],
+  ],
+  [
+    "- [ref text][r]\n\n[r]: https://example.com",
+    0,
+    "- \n- [ref text][r]\n\n[r]: https://example.com",
+    6,
+    [
+      [null, []],
+      [null, [["ref text", "linkReference"]]],
+    ],
+    [
+      [null, []],
+      [null, [["Zedref text", "linkReference"]]],
+    ],
+  ],
+  [
+    "- a [ref text][r]\n\n[r]: https://example.com",
+    4,
+    "- a \n- [ref text][r]\n\n[r]: https://example.com",
+    8,
+    [
+      [null, [["a", ""]]],
+      [null, [["ref text", "linkReference"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [null, [["Zedref text", "linkReference"]]],
     ],
   ],
 ] as const) {
