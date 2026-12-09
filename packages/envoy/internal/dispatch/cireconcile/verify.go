@@ -482,8 +482,9 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 // that waits out its backoff, is answered without.
 func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) (goOn, read bool) {
 	if r.verifyCurrentness[currentnessKey(request)].retired {
-		// The stop committed before an earlier delete failed. Retry only that exact revision.
-		r.doneVerifying(ctx, writer, request)
+		// The stop committed before an earlier delete failed. Re-check the stream and episode
+		// guards through RetireVerify before deleting only this exact revision.
+		r.finishRetirement(ctx, writer, request, retirementFields(request), nil)
 		return true, false
 	}
 	head, key := request.Head, verifyHeadKey(request.Head)
@@ -655,8 +656,7 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 		return false, true
 	}
 	head := request.Head
-	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA,
-		"request", request.Revision, "episode", request.Episode, "stream", request.Stream}
+	fields := retirementFields(request)
 	found, err := r.hasPullRow(ctx, head)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -686,6 +686,24 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	if evidence.state == "open" && evidence.sha == head.SHA {
 		return false, true
 	}
+	return r.finishRetirement(ctx, writer, request, fields, func(revision uint64) {
+		held.retired = true
+		remember(&r.verifyCurrentness, key, held)
+		r.Logger.Info("ci verify retired an obsolete episode",
+			append(append(fields, evidence.fields()...), "stop_revision", revision)...)
+	})
+}
+
+func retirementFields(request contracts.CIVerifyRequest) []any {
+	head := request.Head
+	return []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA,
+		"request", request.Revision, "episode", request.Episode, "stream", request.Stream}
+}
+
+// finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
+// stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
+// proved retirement when supplied.
+func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, recordStop func(revision uint64)) (retired, goOn bool) {
 	outcome, revision, err := writer.RetireVerify(ctx, request)
 	if err != nil {
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
@@ -694,10 +712,9 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	if outcome != cistore.RetirementStopped && outcome != cistore.RetirementEnded {
 		return false, true
 	}
-	held.retired = true
-	remember(&r.verifyCurrentness, key, held)
-	r.Logger.Info("ci verify retired an obsolete episode",
-		append(append(fields, evidence.fields()...), "stop_revision", revision)...)
+	if recordStop != nil {
+		recordStop(revision)
+	}
 	r.doneVerifying(ctx, writer, request)
 	return true, true
 }

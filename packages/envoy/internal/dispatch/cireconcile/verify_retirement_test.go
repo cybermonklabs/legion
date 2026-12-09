@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -513,6 +515,138 @@ func TestARecreatedBucketRefusesTheEarlierStreamsRetirement(t *testing.T) {
 		t.Fatalf("request puts = %d, want one episode in each stream", got)
 	}
 	h.requireProofReads(1, 1)
+}
+
+func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
+	t.Parallel()
+	h, settlements, writes := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, kvwatch.WithStreamProbeInterval(0))
+	old := h.waitForRequest(0)
+	before, _, _ := h.record()
+	writer := h.interposeProofWriter()
+	deletes := 0
+	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+		deletes++
+		if deletes == 1 {
+			ended, cancel := context.WithCancel(ctx)
+			cancel()
+			err := writer.Writer.DoneVerifying(ended, head, revision)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the canceled delete answered %v, want context.Canceled", err)
+			}
+			return err
+		}
+		return writer.Writer.DoneVerifying(ctx, head, revision)
+	}
+	h.verifyPass()
+	h.requireProofStop(old)
+	if !h.listing().holds(old.Head, old.Revision) {
+		t.Fatal("the injected failed delete did not leave the stopped request for a retry")
+	}
+	if deletes != 1 {
+		t.Fatalf("delete attempts after the first pass = %d, want 1", deletes)
+	}
+
+	var fresh contracts.CIVerifyRequest
+	var freshRecord cistore.State
+	var freshRecordRev uint64
+	var newReader Writer
+	writer.afterRequests = func() {
+		writer.afterRequests = nil
+		h.recreateProofBucket()
+		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
+			t.Fatalf("move the listener to the recreated bucket: %v", err)
+		}
+		// Pad the recreated stream before the record, claim and verify request puts so the
+		// new bucket's live verify request lands at the exact revision the cached retry holds.
+		for seq := uint64(3); seq < old.Revision; seq++ {
+			if _, err := h.ci.Put("pad."+strconv.FormatUint(seq, 10), []byte("{}")); err != nil {
+				t.Fatalf("pad the recreated bucket before revision %d: %v", old.Revision, err)
+			}
+		}
+		before.Claim = nil
+		h.putProofRecord(before)
+		var err error
+		newReader, err = h.openWriter(h.ciClock.Now)()
+		if err != nil {
+			t.Fatalf("bind the new stream's request reader: %v", err)
+		}
+		fresh = drivenUntil(h, "the new stream's real listener request", func() (contracts.CIVerifyRequest, bool) {
+			requests, err := newReader.VerifyRequests(h.ctx)
+			if err != nil {
+				t.Fatalf("list the recreated stream's requests: %v", err)
+			}
+			for _, request := range requests {
+				if request.Head == old.Head && request.Stream != old.Stream {
+					return request, true
+				}
+			}
+			return contracts.CIVerifyRequest{}, false
+		})
+		if fresh.Revision != old.Revision || fresh.Stream == old.Stream || fresh.ClaimID == old.ClaimID || fresh.ClaimID == "" {
+			t.Fatalf("the recreated request did not land at revision %d on a new stream: old %+v, new %+v", old.Revision, old, fresh)
+		}
+		var ok bool
+		freshRecord, freshRecordRev, ok = h.record()
+		if !ok || freshRecord.Claim == nil || freshRecord.Claim.ID != fresh.ClaimID {
+			t.Fatalf("the recreated record lost its live claim before the retry: %+v", freshRecord)
+		}
+	}
+
+	assertNewBucketIntact := func(when string, wantRefusals int) {
+		t.Helper()
+		entry, err := h.ci.Get(verifyRequestKey(old.Head))
+		if err != nil {
+			t.Fatalf("%s: the new bucket lost the live verify request at revision %d: %v", when, old.Revision, err)
+		}
+		if entry.Revision() != old.Revision {
+			t.Fatalf("%s: the new bucket's verify request revision = %d, want %d", when, entry.Revision(), old.Revision)
+		}
+		if deletes != 1 {
+			t.Fatalf("%s: delete attempts = %d, want 1 (none for the cached retry)", when, deletes)
+		}
+		requests, err := newReader.VerifyRequests(h.ctx)
+		if err != nil {
+			t.Fatalf("%s: list the recreated stream's requests: %v", when, err)
+		}
+		found := false
+		for _, request := range requests {
+			if request == fresh {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s: the new stream's listing %+v no longer holds %+v", when, requests, fresh)
+		}
+		after, rev, ok := h.record()
+		if !ok || rev != freshRecordRev || !reflect.DeepEqual(after, freshRecord) {
+			t.Fatalf("%s: the recreated record changed: before %+v at %d, after %+v at %d", when, freshRecord, freshRecordRev, after, rev)
+		}
+		h.requireProofReads(1, 1)
+		if got := len(h.lines(verifyRetired)); got != 1 {
+			t.Fatalf("%s: retirements logged = %d, want only the first pass's retirement:\n%s", when, got, h.logs.String())
+		}
+		if got := len(h.lines("ci verify did not retire an obsolete episode")); got != wantRefusals {
+			t.Fatalf("%s: refused retirement WARNs = %d, want %d:\n%s", when, got, wantRefusals, h.logs.String())
+		}
+	}
+
+	h.verifyPass()
+	assertNewBucketIntact("after the cached retry pass", 1)
+
+	// A further pass still listing the old stream's request changes nothing.
+	h.verifyPass()
+	assertNewBucketIntact("after a further pass", 2)
+
+	h.reconciler.Open = func() (Writer, error) { return newReader, nil }
+	h.requireProofHold(fresh)
+	h.noSettlement(settlements, "after refusing the cached retry against the recreated bucket")
+	h.requireNoProofErrors()
+	if got := h.verifyRequestWrites(writes); got != 2 {
+		t.Fatalf("request puts = %d, want one episode in each stream", got)
+	}
 }
 
 // A TTL-old episode stays stopped, with no successor, past the earlier give-up and ERROR points.
