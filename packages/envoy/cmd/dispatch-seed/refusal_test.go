@@ -166,3 +166,18 @@ func TestSeedEmbeddedFractionIsRefusedBeforeTheDatabaseIsOpened(t *testing.T) {
 		}
 	}
 }
+
+// --embedding-model given empty, or as spaces alone, is refused by the flag's name with status 2
+// before anything connects, rather than taken for the default model the flag's absence means.
+// The database URL names a host that resolves nowhere, so a run that got past the judgment would
+// fail on the connection instead, with another message and status 1.
+func TestRunRefusesAnEmptyEmbeddingModelBeforeTheDatabaseIsOpened(t *testing.T) {
+	const unreachable = "postgres://seed@db.invalid:5432/dispatch?connect_timeout=1"
+	for _, value := range []string{"", "  "} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--database-url", unreachable, "--embedding-model", value}, &stdout, &stderr)
+		if code != 2 || !strings.HasPrefix(stderr.String(), "dispatch-seed: --embedding-model ") {
+			t.Errorf("--embedding-model %q: run = %d, stderr %q, want 2 and a refusal naming --embedding-model", value, code, stderr.String())
+		}
+	}
+}

@@ -1969,10 +1969,13 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 The share is the float64 the number reads as, exactly, so a tiny one such as `1e-13` still takes the first row of each list and never stands for the default rule.
 So a share near 1, such as 0.99, embeds nearly every window of every owner, as a deployment whose embedding queue has caught up holds them, and at `--scale 1` many times the vectors of the default rule.
 The command judges the fraction before it opens the database, refusing one it cannot take without printing it, and the first lines of its report name the rule it took.
+By default every vector carries the model `seed-embed-v1`, and the report names it as the `embedding model` a meaning measurement binds.
+`--embedding-model <identity>` writes every vector under that identity instead, and the report names it: a database a server will serve takes the server's embedder identity, since a server takes every vector another identity made out of the index and queues its item again (Search, below).
+The command refuses the flag given empty.
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--embedded-fraction <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--embedded-fraction <f>] [--embedding-model <identity>] [--no-migrate]
 ```
 
 `--database-url` is required.

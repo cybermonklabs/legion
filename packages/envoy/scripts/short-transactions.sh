@@ -13,10 +13,16 @@
 #                   statement log), and write its administrative and application DSNs
 #   postgres-stop   stop that PostgreSQL
 #   fixture         make the fixture database once: the named server migrates an empty database,
-#                   cmd/dispatch-seed --no-migrate fills it at the expert-press profile, its vectors
-#                   take the stub embedder's identity, the server fills its counts and Dispatch's
-#                   API writes the editable documents; the search queries take one seeded vector
+#                   cmd/dispatch-seed --no-migrate fills it at the expert-press profile, writing
+#                   its vectors under the stub embedder's identity, the server fills its counts and
+#                   Dispatch's API writes the editable documents, whose issues and windows then
+#                   take seeded vectors; the search queries take one seeded vector
 #                   (query-vectors.json); then the database becomes a template
+#   checkpoint      pack the stopped cluster of postgres-start's --dir, which holds the sealed
+#                   fixture, with the fixture's record and the loadgen it was made with, into one
+#                   archive, and write the archive's sha256 beside it
+#   restore         check an archive against the sha256 it is given and unpack it into a new,
+#                   empty directory, whose cluster postgres-start then starts for a drive
 #   drive           copy the fixture, start the named server on the copy through
 #                   packages/dispatch/e2e/acceptance/lib-baseline.sh, restart it at the window's
 #                   start, sample pg_stat_activity, drive the load, and analyze the run
@@ -47,6 +53,9 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                      --out DIR [--scale F] [--embedded-fraction F]
                                      [--editable-docs N] [--large-every N]
                                      [--stub-port N] [--settle-timeout S] [--listen-limit S]
+       short-transactions.sh checkpoint --pgbin DIR --dir DIR --fixture-dir DIR
+                                        --loadgen-binary PATH --out FILE
+       short-transactions.sh restore --archive FILE --sha256 HEX --dir DIR --port N
        short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
                                    --database NAME --server-commit SHA [--server-binary PATH]
                                    --loadgen-binary PATH --out DIR --mode loaded|idle-search
@@ -95,6 +104,8 @@ st_sampler_pid=""
 st_created_databases=()
 # The statement statistics' database, which every drive drops, kept or not.
 st_stats_database=""
+# The archive checkpoint is still writing, which st_cleanup removes: only the whole one is kept.
+st_partial=""
 # Set: keep the databases this command created. A fixture sets it once it is whole; a drive sets
 # it from --keep-database.
 st_keep_databases=""
@@ -287,6 +298,7 @@ st_cleanup() {
       st_drop_database "$name"
     done
   fi
+  [[ -z "$st_partial" ]] || rm -f "$st_partial"
   [[ -z "$st_work" ]] || rm -rf "$st_work"
   exit "$rc"
 }
@@ -586,7 +598,10 @@ st_fixture() {
   # Without --embedded-fraction the seed embeds by its own rule (half the issues, one window of
   # half the owners); with it, that share of the issues and of every window row. The report's
   # "embedded rows" line names the rule it took, and fixture.json keeps it and the seed's arguments.
-  local seed_args=(--profile expert-press --scale "$scale" --no-migrate)
+  # Every vector the seed writes carries the stub's identity (--embedding-model): the identity pass
+  # drops every vector whose model is not the configured identity (embedqueue dropForeignVectors),
+  # which would send the whole corpus to be embedded again.
+  local seed_args=(--profile expert-press --scale "$scale" --no-migrate --embedding-model "$identity")
   [[ -z "$fraction" ]] || seed_args+=(--embedded-fraction "$fraction")
   st_log "dispatch-seed fills the database: ${seed_args[*]} (log dispatch-seed.log)"
   local seed_started=$SECONDS
@@ -599,46 +614,25 @@ st_fixture() {
   embedded_rows="$(grep -m 1 '^dispatch-seed: embedded rows: ' "$st_out/seed-report.txt")" ||
     st_die "the seed's report names no rule of embedded rows (seed-report.txt): build dispatch-seed from a tooling commit that reports it"
 
-  # Every seeded vector carries the seed's model, seed-embed-v1 (cmd/dispatch-seed/embeddings.go),
-  # and the identity pass drops every vector whose model is not the configured identity
-  # (embedqueue dropForeignVectors), which would send the whole corpus to be embedded again. The
-  # vectors take the stub's identity instead. Each HNSW index is dropped and built again around
-  # the update, as the seed builds them around its own writes: every updated row would otherwise
-  # be inserted into each graph one at a time. The embedder_active row names the same identity, so
-  # the server's queue works for it.
-  st_log "the seeded vectors take the identity $identity"
-  st_psql "$st_conninfo" -v identity="$identity" -tA >"$st_out/vectors.txt" <<'SQL' ||
-begin;
-set local max_parallel_maintenance_workers = 0;
-create temporary table st_hnsw on commit drop as
-  select indexname, indexdef from pg_indexes
-  where schemaname = 'public' and tablename = 'embeddings' and indexdef ~* ' using hnsw ';
-do $$
-declare r record;
-begin
-  for r in select indexname from st_hnsw loop
-    execute format('drop index public.%I', r.indexname);
-  end loop;
-end $$;
-with moved as (update embeddings set model = :'identity' where model = 'seed-embed-v1' returning 1)
-select 'vectors moved to the stub identity: ' || count(*) from moved;
-do $$
-declare r record;
-begin
-  for r in select indexdef from st_hnsw loop
-    execute r.indexdef;
-  end loop;
-end $$;
-select 'HNSW indexes built again: ' || count(*) from st_hnsw;
+  # The embedder_active row names the stub's identity, so the server's queue works for it, and no
+  # vector may carry another.
+  st_log "the stub's identity $identity is the active embedder's"
+  st_psql "$st_conninfo" -v identity="$identity" <<'SQL' ||
 insert into embedder_active (identity) values (:'identity')
   on conflict (one) do update set identity = excluded.identity, since = now();
-commit;
 SQL
-    st_die "could not move the seeded vectors to the stub's identity"
+    st_die "could not record the stub's identity in embedder_active"
   local foreign
   foreign="$(st_psql "$st_conninfo" -tA -v identity="$identity" <<<"select count(*) from embeddings where embedding is not null and model is distinct from :'identity'")" ||
     st_die "could not count the vectors of another identity"
-  [[ "$foreign" == 0 ]] || st_die "$foreign vectors still carry another identity"
+  [[ "$foreign" == 0 ]] || st_die "$foreign seeded vectors carry another identity than $identity"
+  # Every vector the seed writes carries one embedding time (cmd/dispatch-seed's writeEmbeddings),
+  # which no vector the server's queue commits later shares, so a row that still holds that time
+  # holds the seed's own vector. It is read now, before any server boots on the seeded database.
+  local seeded_at
+  seeded_at="$(st_psql "$st_conninfo" -tA <<<"select min(embedded_at) from embeddings where embedding is not null having count(distinct embedded_at) = 1")" ||
+    st_die "could not read the seeded vectors' embedding time"
+  [[ -n "$seeded_at" ]] || st_die "the seeded vectors share no one embedding time"
 
   st_log "the server fills its counts and the editable documents are written (log fixture-settle.log)"
   st_log_names["fixture-settle"]=fixture-settle.log
@@ -699,6 +693,115 @@ SQL
   bun "$st_ts" query-vectors --queries "$st_work/queries.txt" --vector "$st_work/query-vector.txt" \
     --out "$st_out/query-vectors.json" || st_die "could not write query-vectors.json"
 
+  # The editable documents' vectors. The stub embeds at production's quota behind every row the
+  # seed left without a vector, so the issues and windows the API wrote above can hold no vector
+  # all through a drive, and an edit of such a document then rewrites no stored vector. With the
+  # server and the stub stopped, each editable document's issue row and every window of its blocks
+  # take one of the seed's own vectors: the n-th target row of a kind, in id order, takes the
+  # vector of the n-th row of that kind that still holds a seeded vector (one whose embedding time
+  # is the seed's, read above), in id order, wrapping round where the seed embedded fewer. The
+  # query vector's own row is a source only where no other row of its kind holds a seeded vector,
+  # as at a small enough scale or fraction, and is read, never written. Each target is written as
+  # the server's queue commits a vector: under the stub's identity, at the row's current hash,
+  # with its retries cleared. No other row changes, and the HNSW indexes take these rows one at a
+  # time, as they take the queue's commits; none is built again.
+  local doc_keys
+  doc_keys="$(bun "$st_ts" get --file "$st_out/docs.json" --key docs --join key)" ||
+    st_die "could not read the editable documents' issue keys"
+  st_log "the editable documents' issues and windows take seeded vectors"
+  st_psql "$st_conninfo" -v ids="$st_doc_ids" -v keys="$doc_keys" -v identity="$identity" \
+    -v seeded_at="$seeded_at" -v query_kind="$vector_kind" -v query_id="$vector_id" <<'SQL' ||
+begin;
+create temporary table st_targets on commit drop as
+  select kind, id, row_number() over (partition by kind order by id) - 1 as n
+  from (select kind, id from embeddings
+         where kind = 'issue' and id = any(string_to_array(:'keys', ','))
+        union all
+        select kind, id from embeddings
+         where kind = 'document_block'
+           and split_part(id, '#', 1) = any(string_to_array(:'ids', ',')::uuid[]::text[])) targets;
+create temporary table st_sources on commit drop as
+  select kind, id, row_number() over (partition by kind order by id) - 1 as n
+  from ((select kind, id from embeddings
+          where kind = 'issue' and embedded_at = :'seeded_at'::timestamptz
+            and embedding is not null and model = :'identity' and embedded_hash = content_hash
+            and not (kind = :'query_kind' and id = :'query_id')
+          order by id limit (select count(*) from st_targets where kind = 'issue'))
+        union all
+        (select kind, id from embeddings
+          where kind = 'document_block' and embedded_at = :'seeded_at'::timestamptz
+            and embedding is not null and model = :'identity' and embedded_hash = content_hash
+            and not (kind = :'query_kind' and id = :'query_id')
+          order by id limit (select count(*) from st_targets where kind = 'document_block'))) sources;
+insert into st_sources (kind, id, n)
+  select kind, id, 0 from embeddings
+   where kind = :'query_kind' and id = :'query_id' and embedded_at = :'seeded_at'::timestamptz
+     and embedding is not null and model = :'identity' and embedded_hash = content_hash
+     and exists (select 1 from st_targets t where t.kind = embeddings.kind)
+     and not exists (select 1 from st_sources s where s.kind = embeddings.kind);
+with totals as (select kind, count(*) as total from st_sources group by kind)
+update embeddings e
+   set embedding = seeded.embedding, embedded_hash = e.content_hash, model = :'identity',
+       embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+  from st_targets t
+  join totals on totals.kind = t.kind
+  join st_sources s on s.kind = t.kind and s.n = t.n % totals.total
+  join embeddings seeded on seeded.kind = s.kind and seeded.id = s.id
+ where e.kind = t.kind and e.id = t.id;
+commit;
+SQL
+    st_die "could not give the editable documents' rows seeded vectors"
+
+  # The fixture is sealed only once those rows are read back: every editable document owes no
+  # windows and has at least one, every editable issue has its row, and each of those rows holds
+  # a vector under the stub's identity at its current hash, an issue's being the hash of the text
+  # its title and latest spec build now (issue_embedding_text, which the server's trigger embeds).
+  # editable-vectors.json keeps the counts, and fixture.json records it.
+  st_psql "$st_conninfo" -tA -v ids="$st_doc_ids" -v keys="$doc_keys" -v identity="$identity" \
+    -v seeded_at="$seeded_at" >"$st_out/editable-vectors.json" <<'SQL' ||
+with documents as (
+  select unnest(string_to_array(:'ids', ',')::uuid[]) as artifact_id
+), issue_rows as (
+  select e.embedding is not null and e.model = :'identity' and e.embedded_hash = e.content_hash
+         and not e.dead
+         and e.content_hash = encode(sha256(convert_to(
+               issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex') as is_current
+    from issues i join embeddings e on e.kind = 'issue' and e.id = i.key
+   where i.key = any(string_to_array(:'keys', ','))
+), window_rows as (
+  select split_part(id, '#', 1) as owner_key,
+         embedding is not null and model = :'identity' and embedded_hash = content_hash
+         and not dead as is_current
+    from embeddings
+   where kind = 'document_block'
+     and split_part(id, '#', 1) = any(string_to_array(:'ids', ',')::uuid[]::text[])
+), counted as (
+  select (select count(*) from documents) as documents,
+         (select count(*) from document_block_versions v join documents using (artifact_id)
+           where v.windows_owed_at is null) as documents_windowed,
+         (select count(distinct owner_key) from window_rows) as documents_with_windows,
+         (select count(*) from window_rows) as window_rows,
+         (select count(*) from window_rows where is_current) as window_rows_current,
+         cardinality(string_to_array(:'keys', ',')) as issues,
+         (select count(*) from issue_rows) as issue_rows,
+         (select count(*) from issue_rows where is_current) as issue_rows_current
+)
+select json_build_object(
+  'documents', documents, 'documents_windowed', documents_windowed,
+  'documents_with_windows', documents_with_windows,
+  'window_rows', window_rows, 'window_rows_current', window_rows_current,
+  'issues', issues, 'issue_rows', issue_rows, 'issue_rows_current', issue_rows_current,
+  'seeded_vectors_at', :'seeded_at',
+  'holds', documents > 0 and issues = documents and documents_windowed = documents
+           and documents_with_windows = documents and window_rows_current = window_rows
+           and issue_rows = issues and issue_rows_current = issues)
+from counted;
+SQL
+    st_die "could not read back the editable documents' vectors"
+  [[ "$(bun "$st_ts" get --file "$st_out/editable-vectors.json" --key holds)" == true ]] ||
+    st_die "an editable document's issue or window holds no current vector under $identity: $(cat "$st_out/editable-vectors.json")"
+  st_log "the editable documents' vectors: $(cat "$st_out/editable-vectors.json")"
+
   st_psql "$st_conninfo" -tA -v identity="$identity" >"$st_out/counts.json" <<'SQL' ||
 select json_build_object(
   'projects', (select count(*) from projects),
@@ -744,6 +847,7 @@ SQL
     "search_queries:lines=$st_work/queries.txt" \
     "docs:json-member=$st_out/docs.json:docs" \
     "counts:json=$st_out/counts.json" \
+    "editable_vectors:json=$st_out/editable-vectors.json" \
     "schema_versions:lines=$st_out/schema-versions.txt" \
     "seed_args:s=${seed_args[*]}" \
     "embedded_rows:s=${embedded_rows#dispatch-seed: embedded rows: }" \
@@ -760,6 +864,129 @@ SQL
     st_die "could not mark $database as the fixture"
   st_keep_databases=1
   st_log "fixture $database ready: $st_out/fixture.json (fingerprint $fingerprint)"
+}
+
+# --- checkpoint, restore ---------------------------------------------------------------------------
+
+# st_fixture_files FIXTURE_DIR LOADGEN: refuses a fixture record whose query-vectors.json, or the
+# loadgen LOADGEN, is not the file its fixture.json records by sha256, as every drive refuses it.
+st_fixture_files() {
+  local record="$1/fixture.json" want
+  [[ -f "$record" && -f "$1/query-vectors.json" ]] || st_refuse "$1 holds no fixture.json and query-vectors.json"
+  want="$(bun "$st_ts" get --file "$record" --key loadgen_sha256)" || st_die "could not read $record"
+  [[ "$(st_sha256 "$2")" == "$want" ]] ||
+    st_refuse "$2 is not the loadgen the fixture was made with (fixture.json's loadgen_sha256)"
+  want="$(bun "$st_ts" get --file "$record" --key query_vectors_sha256)" || st_die "could not read $record"
+  [[ "$(st_sha256 "$1/query-vectors.json")" == "$want" ]] ||
+    st_refuse "$1/query-vectors.json is not the file fixture.json records (query_vectors_sha256)"
+}
+
+# st_checkpoint packs one sealed fixture for every drive to restore byte for byte: the cluster of
+# postgres-start's --dir (data/, which holds the fixture database and the comment a drive checks
+# against fixture.json's fingerprint), the fixture's record (--fixture-dir, as fixture/) and the
+# loadgen the fixture was made with (as bin/loadgen), which every drive must run. The cluster must
+# be shut down cleanly, as postgres-stop leaves it, so a restore starts it with no recovery. It
+# writes nothing in --dir or --fixture-dir, writes FILE once, through FILE.partial, and writes
+# FILE.sha256 last: the digest a restore is given.
+st_checkpoint() {
+  local pgbin="" dir="" fixture_dir="" loadgen="" out="" state sha
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --pgbin) pgbin=${2:-}; st_value "$1" "$pgbin"; shift 2 ;;
+      --dir) dir=${2:-}; st_value "$1" "$dir"; shift 2 ;;
+      --fixture-dir) fixture_dir=${2:-}; st_value "$1" "$fixture_dir"; shift 2 ;;
+      --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
+      --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
+      *) st_refuse "checkpoint does not take $1" ;;
+    esac
+  done
+  [[ -n "$pgbin" && -n "$dir" && -n "$fixture_dir" && -n "$loadgen" && -n "$out" ]] ||
+    st_refuse "checkpoint needs --pgbin, --dir, --fixture-dir, --loadgen-binary and --out"
+  require_commands bun sha256sum tar
+  st_executable --pgbin "$pgbin/pg_controldata"
+  st_executable --loadgen-binary "$loadgen"
+  [[ -f "$dir/data/PG_VERSION" ]] || st_refuse "--dir $dir holds no cluster postgres-start made (no data/PG_VERSION)"
+  [[ ! -e "$dir/data/postmaster.pid" ]] ||
+    st_refuse "the PostgreSQL of --dir $dir is running: stop it with postgres-stop first"
+  state="$(LC_ALL=C "$pgbin/pg_controldata" -D "$dir/data" | sed -n 's/^Database cluster state: *//p')" ||
+    st_die "pg_controldata could not read $dir/data"
+  [[ "$state" == "shut down" ]] ||
+    st_refuse "the cluster of --dir $dir is '$state', not shut down: stop it with postgres-stop first"
+  st_fixture_files "$fixture_dir" "$loadgen"
+  local out_dir
+  out_dir="$(cd "$(dirname -- "$out")" && pwd)" || st_refuse "--out $out is in no directory that exists"
+  out="$out_dir/$(basename -- "$out")"
+  [[ ! -e "$out" && ! -e "$out.partial" && ! -e "$out.sha256" ]] ||
+    st_refuse "--out $out, $out.partial or $out.sha256 exists already: an archive is written once"
+  st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
+  st_arm_cleanup
+  # The record and the loadgen go in under fixed names through links tar follows (-h); the
+  # cluster is appended without -h, so its own files are archived as they are.
+  mkdir -p "$st_work/stage/bin" || st_die "could not make $st_work/stage"
+  ln -s "$(cd "$fixture_dir" && pwd)" "$st_work/stage/fixture" || st_die "could not link $fixture_dir"
+  ln -s "$(cd "$(dirname -- "$loadgen")" && pwd)/$(basename -- "$loadgen")" "$st_work/stage/bin/loadgen" ||
+    st_die "could not link $loadgen"
+  st_partial="$out.partial"
+  st_log "packing the fixture's record, its loadgen and the cluster of $dir into $out"
+  tar -chf "$st_partial" -C "$st_work/stage" fixture bin || st_die "could not write $st_partial"
+  tar -rf "$st_partial" -C "$dir" data || st_die "could not add the cluster of $dir to $st_partial"
+  mv "$st_partial" "$out" || st_die "could not move $st_partial to $out"
+  st_partial=""
+  sha="$(st_sha256 "$out")"
+  printf '%s  %s\n' "$sha" "$(basename -- "$out")" >"$out.sha256" || st_die "could not write $out.sha256"
+  st_log "checkpoint $out: sha256 $sha (also in $out.sha256); restore it with: restore --archive $out --sha256 $sha --dir <new empty directory> --port <port>"
+}
+
+# st_restore unpacks an archive checkpoint wrote into --dir, a directory that does not exist yet or
+# is empty, and only once the archive's sha256 is the one --sha256 names, so every drive starts
+# from the same bytes and nothing a person keeps is written over. postgres-start writes the port
+# and the absolute paths of the directory a cluster was made in into its postgresql.conf, once,
+# at initdb, and reuses that file on every later start; restore appends this copy's own port,
+# socket directory and log directory, which PostgreSQL takes over the earlier lines. postgres-start
+# then starts the copy, given the same --dir and --port, and a drive reads --dir's fixture/ and
+# bin/loadgen.
+st_restore() {
+  local archive="" sha="" dir="" port=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --archive) archive=${2:-}; st_value "$1" "$archive"; shift 2 ;;
+      --sha256) sha=${2:-}; st_value "$1" "$sha"; shift 2 ;;
+      --dir) dir=${2:-}; st_value "$1" "$dir"; shift 2 ;;
+      --port) port=${2:-}; st_value "$1" "$port"; shift 2 ;;
+      *) st_refuse "restore does not take $1" ;;
+    esac
+  done
+  [[ -n "$archive" && -n "$sha" && -n "$dir" && -n "$port" ]] ||
+    st_refuse "restore needs --archive, --sha256, --dir and --port"
+  require_commands bun find sha256sum tar
+  [[ -f "$archive" ]] || st_refuse "--archive $archive is not a file"
+  archive="$(cd "$(dirname -- "$archive")" && pwd)/$(basename -- "$archive")"
+  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || st_refuse "--sha256 must be a 64-digit lower-case sha256, the one checkpoint wrote"
+  st_positive --port "$port"
+  [[ "$dir" == /* ]] || st_refuse "--dir must be an absolute path"
+  [[ "$dir" != *"'"* ]] || st_refuse "--dir must not hold a ' (postgresql.conf quotes it)"
+  if [[ -e "$dir" || -L "$dir" ]]; then
+    [[ -d "$dir" && ! -L "$dir" && -z "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+      st_refuse "--dir $dir exists and is not an empty directory: restore writes only into a new or empty one"
+  fi
+  st_log "checking $archive against sha256 $sha"
+  [[ "$(st_sha256 "$archive")" == "$sha" ]] || st_refuse "--archive $archive is not the archive whose sha256 --sha256 names"
+  mkdir -p "$dir" || st_die "could not make $dir"
+  st_log "unpacking $archive into $dir"
+  tar -xpf "$archive" -C "$dir" || st_die "could not unpack $archive into $dir: remove $dir before restoring again"
+  [[ -f "$dir/data/PG_VERSION" && -x "$dir/bin/loadgen" ]] ||
+    st_die "$archive holds no data/PG_VERSION or bin/loadgen: it is no archive checkpoint wrote"
+  st_fixture_files "$dir/fixture" "$dir/bin/loadgen"
+  mkdir -p "$dir/log" || st_die "could not make $dir/log"
+  cat >>"$dir/data/postgresql.conf" <<CONF ||
+
+# short-transactions.sh restore: this copy's own port and directories, which win over the lines above
+port = $port
+unix_socket_directories = '$dir'
+log_directory = '$dir/log'
+CONF
+    st_die "could not write $dir/data/postgresql.conf"
+  st_log "restored a PostgreSQL $(<"$dir/data/PG_VERSION") cluster into $dir: start it with postgres-start --pgbin <PostgreSQL $(<"$dir/data/PG_VERSION")'s bin> --dir $dir --port $port, and drive with --fixture-dir $dir/fixture --loadgen-binary $dir/bin/loadgen"
 }
 
 # --- drive -----------------------------------------------------------------------------------------
@@ -1027,6 +1254,8 @@ case "$st_command" in
   postgres-start) st_postgres_start "$@" ;;
   postgres-stop) st_postgres_stop "$@" ;;
   fixture) st_fixture "$@" ;;
+  checkpoint) st_checkpoint "$@" ;;
+  restore) st_restore "$@" ;;
   drive) st_drive "$@" ;;
   analyze) st_analyze "$@" ;;
   -h | --help | help)

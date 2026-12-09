@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// embeddingModel is the one `model` value every seeded vector carries, which the command prints
-// so a meaning measurement binds the same value the rows hold ($11 of searchQueryMeaning).
-const embeddingModel = "seed-embed-v1"
+// defaultEmbeddingModel is the `model` every seeded vector carries where the run names no other
+// (--embedding-model). The command prints the model the run took, so a meaning measurement binds
+// the same value the rows hold ($11 of searchQueryMeaning).
+const defaultEmbeddingModel = "seed-embed-v1"
 
 // embeddingDimensions is the width of `embeddings.embedding`, vector(1536) since migration 0072.
 const embeddingDimensions = 1536
@@ -113,11 +114,14 @@ var hnswBuildSettings = []string{
 
 // writeEmbeddings gives a vector to every row embeddedRows names: by the seed's own rule half the
 // issues, and one window of each of half the documents, asks, comments and messages, or the
-// share --embedded-fraction names (embeddingShare). It drops every HNSW index of embeddings first
-// (hnswIndexes) and builds each again after: about 285,000 per-row insertions into an HNSW index
-// at scale 1 would dominate the run, where one build at the cluster's maintenance memory is a
-// fraction of it (the plan's Decision "The seed drops and rebuilds the HNSW index around its
-// vector writes"). Each build is serial and bounded, for the reason hnswBuildSettings gives.
+// share --embedded-fraction names (embeddingShare). Each vector carries the run's model
+// (seedRun.model), so a database a server will serve holds its vectors under that server's
+// embedder identity from the first write and never needs them rewritten, which would build each
+// HNSW index again. It drops every HNSW index of embeddings first (hnswIndexes) and builds each
+// again after: about 285,000 per-row insertions into an HNSW index at scale 1 would dominate the
+// run, where one build at the cluster's maintenance memory is a fraction of it (the plan's
+// Decision "The seed drops and rebuilds the HNSW index around its vector writes"). Each build is
+// serial and bounded, for the reason hnswBuildSettings gives.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	for _, index := range hnswIndexes {
 		if _, err := r.database.Pool.Exec(ctx, `drop index if exists `+index.name); err != nil {
@@ -151,7 +155,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
 				  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
 				 where e.kind = v.kind and e.id = v.id
-			`, embeddingModel, at, kinds[from:to], ids[from:to], literal)
+			`, r.model, at, kinds[from:to], ids[from:to], literal)
 			return err
 		}); err != nil {
 		return err
@@ -171,7 +175,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("build the HNSW indexes: %w", err)
 	}
-	r.subject.Model = embeddingModel
+	r.subject.Model = r.model
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
 	return nil
 }

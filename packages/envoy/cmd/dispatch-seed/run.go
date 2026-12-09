@@ -21,8 +21,11 @@ type seedRun struct {
 	// embedded is which rows get a vector: the seed's own rule, or a share --embedded-fraction
 	// named (embeddingShare).
 	embedded embeddingShare
-	out      io.Writer
-	started  time.Time
+	// model is the `model` every vector the run writes carries: defaultEmbeddingModel, or the
+	// identity --embedding-model named (writeEmbeddings).
+	model   string
+	out     io.Writer
+	started time.Time
 
 	plan   *seedPlan
 	random *rand.Rand

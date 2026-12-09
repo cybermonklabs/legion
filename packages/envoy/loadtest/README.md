@@ -5249,7 +5249,8 @@ server is the bare `envoy-dispatch` started by the repository's e2e harness,
 A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
 Job, never in an issue pod. The Job needs PostgreSQL 18 with pgvector, `btree_gin`,
 `pg_stat_statements` and `auto_explain`,
-`bun`, `psql`, `python3`, `openssl`, `curl`, GNU `date`, and these binaries, built before the
+`bun`, `psql`, `python3`, `openssl`, `curl`, GNU `date`, `tar` (for `checkpoint` and `restore`),
+and these binaries, built before the
 recipe starts:
 
 - each server under test, built from its commit and stamped with it, as the image build stamps
@@ -5277,7 +5278,8 @@ $S fixture --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --database st_f
   --out "$OUT/fixture" [--scale 1] [--embedded-fraction 0.99] [--editable-docs 64] [--large-every 8] \
   [--stub-port 18443] [--settle-timeout 7200] [--listen-limit 3600]
 
-# The baseline under load, then the head on the same inputs.
+# The baseline under load, then the head on the same inputs. Runs on other clusters or machines
+# each drive a restore of one archive of the fixture instead (One fixture for every run, below).
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
   --database st_base_loaded --server-commit "$BASE" --server-binary "$BIN/dispatch-base" \
   --loadgen-binary "$BIN/loadgen" --mode loaded --expect baseline \
@@ -5333,8 +5335,8 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    report the commit and register the embedder identity `azure:127.0.0.1:<stub port>/embed-v-4-0`.
    The stub's port is part of that identity, so it is fixed, and every drive starts the stub on
    the fixture's port.
-3. `dispatch-seed --profile expert-press --scale <scale> --no-migrate`, with
-   `--embedded-fraction <f>` where the fixture is given one, fills that schema with the
+3. `dispatch-seed --profile expert-press --scale <scale> --no-migrate --embedding-model <identity>`,
+   with `--embedded-fraction <f>` where the fixture is given one, fills that schema with the
    production census of the expert-press profile (16,371 issues, 110,090 documents, 602,385
    versions, the block index, document windows, the graph, the HNSW indexes and vectors). Its
    report is `seed-report.txt`. A seed the baseline's schema cannot take fails here, naming the
@@ -5345,15 +5347,16 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    fixture whose vectors are nearly complete. The seed judges the fraction before it opens the
    database, and so does the recipe before it creates one. The seed's report names the rule it
    took in its `embedded rows` line and the vectors of each kind in its distributions; a share
-   near 1 writes many times the default's vectors and builds its HNSW indexes over all of them,
-   twice, here and in step 4, within the cluster's `maintenance_work_mem`.
-4. Every seeded vector carries the seed's model, `seed-embed-v1`, and the server's identity pass
-   drops every vector of another model (`embedqueue`'s `dropForeignVectors`), which would send the
-   corpus back to be embedded. So the vectors take the stub's identity: one transaction drops the
-   HNSW indexes, updates `embeddings.model`, builds each index again from its own definition, and
-   records the identity in `embedder_active`. The rows the seed left without a vector stay
-   pending, and the drive's queue embeds them through the stub at production's quota of 1,000,000
-   tokens a minute, which is the vector commit the drive measures.
+   near 1 writes many times the default's vectors and builds its HNSW indexes over all of them
+   once, after its writes, within the cluster's `maintenance_work_mem`.
+4. The server's identity pass drops every vector of another model than its own (`embedqueue`'s
+   `dropForeignVectors`), which would send the corpus back to be embedded. So the seed writes
+   every vector under the identity of step 2 (`--embedding-model`), in place of its default model,
+   `seed-embed-v1`, and its report names that identity as its `embedding model`. The recipe
+   records the identity in `embedder_active` and refuses a fixture any vector of which carries
+   another model. The rows the seed left without a vector stay pending, and the drive's queue
+   embeds them through the stub at production's quota of 1,000,000 tokens a minute, which is the
+   vector commit the drive measures.
 5. The server boots again and fills its coverage counts (`search_coverage_filled`); the fixture
    waits for that fill, so each drive's boot recounts at once. Through the API, as the agent
    bearer, it creates `--editable-docs` issues in the seed's largest project, each with a spec of
@@ -5368,7 +5371,24 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    of the seed's cluster centres, so a drive's meaning search queries the seeded vectors' space,
    where the stub's own hash of a query is near orthogonal to every seeded vector and finds no row
    above meaning search's floor.
-7. It counts the fixture's rows (`counts.json`, the vectors of each `embeddings` kind among them),
+7. The stub embeds at production's quota behind every row the seed left without a vector, so the
+   editable documents' issues and windows could hold no vector all through a drive, and an edit
+   of such a document would then rewrite no stored vector. With the server and the stub stopped,
+   each editable document's issue row and every window of its blocks take one of the seed's own
+   vectors: the n-th row of a kind, in id order, takes the vector of the n-th row of that kind
+   that still holds a seeded vector (one carrying the embedding time every seeded vector carries,
+   read right after the seed), in id order, wrapping round where the seed embedded fewer. The
+   query vector's own row is a source only where no other row of its kind holds a seeded vector,
+   as at a small enough scale or fraction, and is read, never written. Each target is written as
+   the server's queue commits a vector: under the stub's identity, at the row's current hash,
+   with its retries cleared. No other row changes, and no index is built again: the HNSW indexes
+   take these rows one at a time, as they take the queue's commits. The fixture is sealed only
+   once every editable document owes no windows and has at least one, every editable issue has
+   its row, and each of those rows holds a vector under the stub's identity at its current hash,
+   an issue's being the hash of the text its title and latest spec build; `editable-vectors.json`
+   keeps those counts. No `VACUUM` or `ANALYZE` follows step 5 or this step: the seed's own
+   `vacuum (analyze)`, its last step, is the fixture's only one.
+8. It counts the fixture's rows (`counts.json`, the vectors of each `embeddings` kind among them),
    writes `fixture.json` and its `fingerprint` (the sha256 of the record's canonical JSON),
    comments the database with that fingerprint, and makes it a template that takes no connection.
    A drive copies it file by file and refuses a database whose comment does not match the record.
@@ -5385,8 +5405,66 @@ report names, the stub's port and the embedder identity, the project, the person
 load reads (the project's default assignee), every project, the search queries (the seed report's
 rare, medium and common words, alone, paired and as a phrase), the query vector's row and
 `query-vectors.json`'s sha256, each editable document (issue key, document id, size band, bytes,
-sha256, revision 0), the row counts and the applied schema versions. A baseline run and a head run
-copy the one fixture, so both see the same rows, vectors and query vectors.
+sha256, revision 0), the counts of `editable-vectors.json`, the row counts and the applied schema
+versions. A baseline run and a head run copy the one fixture, so both see the same rows, vectors
+and query vectors.
+
+### One fixture for every run (`checkpoint`, `restore`)
+
+A fixture is made and sealed once. Every run that is compared with another (a baseline, a
+reverted control, a head, a tester's run) then drives a restore of one archive of it, so every
+run starts from the same bytes, on any machine:
+
+```bash
+# Once, after the fixture: stop its PostgreSQL, then pack the stopped cluster, the fixture's
+# record and the loadgen it was made with. FILE.sha256 is written last, beside FILE.
+$S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$SCRATCH/pg"
+$S checkpoint --pgbin /usr/lib/postgresql/18/bin --dir "$SCRATCH/pg" --fixture-dir "$OUT/fixture" \
+  --loadgen-binary "$BIN/loadgen" --out "$ARCHIVES/fixture.tar"
+
+# For each run: check the archive against its digest and unpack it into a new, empty directory,
+# start that cluster, and drive it with the record and the loadgen the archive holds.
+$S restore --archive "$ARCHIVES/fixture.tar" --sha256 "<the digest fixture.tar.sha256 holds>" \
+  --dir "$RUN/pg" --port 55432
+$S postgres-start --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg" --port 55432
+export ST_ADMIN_DSN="$(cat "$RUN/pg/admin.dsn")" ST_APP_DSN="$(cat "$RUN/pg/app.dsn")"
+$S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$RUN/pg/fixture" \
+  --loadgen-binary "$RUN/pg/bin/loadgen" --database st_base_loaded ...
+$S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
+```
+
+- `checkpoint` packs, into one tar file, `data/` (the whole cluster of `--dir`, which holds the
+  fixture database with its comment), `fixture/` (every file of `--fixture-dir`: `fixture.json`,
+  `query-vectors.json` and the rest) and `bin/loadgen`. It refuses a cluster that is running or
+  that `pg_controldata` does not report `shut down`, the state `postgres-stop`'s fast shutdown
+  leaves, so a restore starts with no recovery. It refuses a loadgen or a `query-vectors.json`
+  whose sha256 is not the one `fixture.json` records, as a drive does. It writes nothing in
+  `--dir` or `--fixture-dir`, refuses an `--out` that exists, writes through `FILE.partial` and
+  writes `FILE.sha256` last.
+- The archive holds every database of the cluster, so `checkpoint` runs right after `fixture`,
+  before any drive whose `--keep-database` leaves its copy there.
+- `restore` refuses an archive whose sha256 is not `--sha256`, and unpacks only into a directory
+  that does not exist yet or is empty: it refuses one that holds anything, and writes nothing
+  outside it. A run checks the digest itself rather than trusting a directory restored earlier.
+- Relocation. `postgres-start` writes the cluster's port and its directory's absolute paths
+  (`unix_socket_directories`, `log_directory`) into `data/postgresql.conf` once, when it runs
+  `initdb`, and on a later start reuses that file and runs no `initdb`. `restore` appends the
+  new directory's paths and `--port`, which PostgreSQL takes over the earlier lines, and makes
+  its `log/`. Give `postgres-start` the same `--dir` and `--port`: it writes the DSN files with
+  that port and does not change the port of a cluster it reuses.
+- Versions. The machine that restores runs PostgreSQL of the cluster's major version
+  (`data/PG_VERSION`; 18 for a cluster `postgres-start` made with PostgreSQL 18), built for the
+  same architecture: PostgreSQL refuses to start a data directory of another major version or of
+  an incompatible build. It needs `vector` (pgvector), `btree_gin`, `pg_stat_statements` and
+  `auto_explain`, the last two preloaded by the cluster's settings, so the server does not start
+  without them, and the `C.UTF-8` locale the cluster was made with. The stub's port that
+  `fixture.json` names must be free there, as for any drive.
+- A drive on a restore checks what it checks on the fixture's own cluster: the loadgen's and
+  `query-vectors.json`'s sha256 against `fixture.json`, and the database's comment against the
+  fingerprint. Two restores of one archive give the same fingerprint, loadgen and query vectors,
+  so `--match-run` holds between their runs exactly as it would between two runs on one cluster.
+- The servers under test and R3's reader are not in the archive: each is built from its own
+  commit, as above.
 
 ### The drive
 

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `dispatch-seed --embedding-model <identity>` writes every vector it seeds under that model
+  identity and names it as its report's embedding model; without the flag the model stays
+  `seed-embed-v1`, and the flag given empty is refused. The transaction recipe's `fixture` passes
+  the stub embedder's identity, so the seed writes the fixture's vectors under it and the fixture's
+  HNSW indexes are built once, by the seed. Before it seals the fixture, the recipe gives each
+  editable document's issue row and every window of its blocks one of the seed's own vectors at
+  the row's current hash under that identity, so a drive's edits rewrite stored vectors, and it
+  refuses a fixture where any of those rows holds none; `editable-vectors.json` and
+  `fixture.json` record the counts. `short-transactions.sh checkpoint` packs a sealed fixture's
+  stopped cluster, its record and the loadgen it was made with into one archive and writes the
+  archive's sha256 beside it; `restore` unpacks that archive, once its sha256 is the one it is
+  given, into a new or empty directory only, so every run of a comparison drives the same bytes.
+time: 2026-12-09T05:24:05Z
+custom:
+    Issue: LINUX-2878
