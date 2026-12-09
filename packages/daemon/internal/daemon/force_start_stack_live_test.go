@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 
@@ -116,6 +118,32 @@ func (r *forceStackRig) grantsAndCredentials() {
 	tokenFile := r.broker.file("ordinary-broker.token", ordinaryToken.AccessToken)
 	r.drive(map[string]any{"op": "import-broker", "name": "ordinary-broker", "path": tokenFile,
 		"key": ordinaryRole.keyDir + "/" + cipherclient.RoleKeyFile, "login": ordinaryRole.session})
+	// Narrow the same registered role's real broker trade, not its token or an auth flag.
+	identity, err := cipherclient.MachineIdentity(getenvOf(map[string]string{
+		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: ordinaryRole.subject,
+	}))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	readerClient, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(r.broker.broker.URL), Key: ordinaryRole.key, Subject: identity, Session: ordinaryRole.session,
+		Scope: "read", NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: quietLogger(),
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	readerToken, err := readerClient.Token(r.t.Context())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if readerToken.Scope != "read" {
+		r.t.Fatalf("broker read trade granted scopes %q, want read alone", readerToken.Scope)
+	}
+	r.handed = append(r.handed, readerToken.AccessToken)
+	readerFile := r.broker.file("broker-reader.token", readerToken.AccessToken)
+	r.drive(map[string]any{"op": "import-broker", "name": "broker-reader", "path": readerFile,
+		"key": ordinaryRole.keyDir + "/" + cipherclient.RoleKeyFile, "login": ordinaryRole.session})
+	r.save("broker-reader-trade.json", map[string]any{"requested_scope": "read", "granted_scope": readerToken.Scope, "session": ordinaryRole.session})
 	for _, broker := range []struct {
 		name   string
 		scopes []string
@@ -350,11 +378,45 @@ func (r *forceStackRig) capacityCases(t *testing.T) {
 }
 
 func (r *forceStackRig) surfaceCases(t *testing.T) {
-	for _, as := range []string{"owner", "personal", "person-scoped", "broker", "broker-person"} {
-		for _, surface := range []string{"api", "dispatch", "legion", "browser", "outline", "conversation"} {
-			if as == "owner" && (surface == "dispatch" || surface == "legion") {
-				continue
+	for _, as := range []string{"personal", "person-scoped", "broker", "broker-person", "nonholder-token", "ordinary", "p0", "defaults", "reader", "broker-unscoped", "ordinary-broker", "broker-reader", "shared", "pod"} {
+		t.Run("token-identity/"+as, func(t *testing.T) {
+			defer r.useTest(t)()
+			answer := r.call(as, "GET", "/auth/whoami", nil)
+			var browserIdentity struct {
+				Code       string          `json:"code"`
+				ForceStart json.RawMessage `json:"force_start"`
 			}
+			if err := json.Unmarshal(answer.Body, &browserIdentity); err != nil {
+				t.Fatal(err)
+			}
+			if answer.Status != 401 || browserIdentity.Code != "NO_IDENTITY" || len(browserIdentity.ForceStart) != 0 {
+				t.Fatalf("token-only browser identity was not refused without force_start: %s HTTP %d %s", as, answer.Status, answer.Body)
+			}
+			r.save("token-browser-refusal-"+as+".json", json.RawMessage(answer.Body))
+			resolved := r.call(as, "GET", "/api/v1/whoami", nil)
+			var apiIdentity struct {
+				Scopes []string `json:"scopes"`
+			}
+			if err := json.Unmarshal(resolved.Body, &apiIdentity); err != nil {
+				t.Fatal(err)
+			}
+			scoped := as == "personal" || as == "person-scoped" || as == "broker" || as == "broker-person"
+			if resolved.Status != 200 || slices.Contains(apiIdentity.Scopes, "force-start") != scoped {
+				t.Fatalf("token API authority did not match its explicit scope: %s HTTP %d %s", as, resolved.Status, resolved.Body)
+			}
+			readOnly := as == "reader" || as == "broker-reader"
+			if slices.Contains(apiIdentity.Scopes, "read") != readOnly {
+				t.Fatalf("token API read marker did not match its credential: %s HTTP %d %s", as, resolved.Status, resolved.Body)
+			}
+			r.save("token-api-authority-"+as+".json", json.RawMessage(resolved.Body))
+		})
+	}
+	for _, as := range []string{"owner", "personal", "person-scoped", "broker", "broker-person"} {
+		surfaces := []string{"api", "dispatch", "legion"}
+		if as == "owner" {
+			surfaces = []string{"api", "browser", "outline", "conversation"}
+		}
+		for _, surface := range surfaces {
 			t.Run(as+"/"+surface, func(t *testing.T) {
 				defer r.useTest(t)()
 				key := r.eligible("surface " + as + " " + surface)
@@ -428,15 +490,51 @@ func (r *forceStackRig) surfaceCases(t *testing.T) {
 				}
 				r.noStart(key)
 			}
-			if as != "shared" && as != "pod" {
-				for _, outline := range []bool{false, true} {
-					r.drive(map[string]any{"op": "browser", "as": as, "issue": key, "visible": false, "newPage": outline})
+			if as == "nonholder" {
+				for _, surface := range []string{"browser", "outline", "conversation"} {
+					t.Run(surface, func(t *testing.T) {
+						defer r.useTest(t)()
+						r.drive(map[string]any{"op": "browser", "as": as, "issue": key, "visible": false, "newPage": surface != "browser", "conversation": surface == "conversation"})
+					})
 				}
 			}
 			if r.grantsSnapshot() != before {
 				t.Fatal("an absent-grant call changed grants or token scopes")
 			}
 		})
+	}
+	for _, state := range []string{"revoked", "absent-field", "failed-read"} {
+		for _, surface := range []string{"browser", "outline", "conversation"} {
+			t.Run("browser-identity/"+state+"/"+surface, func(t *testing.T) {
+				defer r.useTest(t)()
+				key := r.eligible("browser identity " + state + " " + surface)
+				if state == "revoked" {
+					// This cookie names its own person, whose grant the rig changes in the store.
+					login := "revoked-" + surface + "@example.com"
+					r.drive(map[string]any{"op": "signin", "name": "revoked", "login": login})
+					tag, err := r.board.Exec(t.Context(), `insert into explicit_scope_grants (person, scope, granted_by) values ($1, 'force-start', 'fixture')`, login)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("revoked browser grant setup: %v, rows %d", err, tag.RowsAffected())
+					}
+					r.drive(map[string]any{"op": "begin-browser", "name": "revoked", "as": "revoked", "issue": key, "newPage": surface != "browser", "conversation": surface == "conversation"})
+					tag, err = r.board.Exec(t.Context(), `delete from explicit_scope_grants where person = $1 and scope = 'force-start'`, login)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("revoked browser grant deletion: %v, rows %d", err, tag.RowsAffected())
+					}
+					r.drive(map[string]any{"op": "end", "name": "revoked"})
+				} else {
+					r.drive(map[string]any{"op": "browser", "as": "owner", "issue": key, "visible": state == "failed-read", "permission": state, "newPage": surface != "browser", "conversation": surface == "conversation"})
+				}
+				var requests int
+				if err := r.board.QueryRow(t.Context(), `select count(*) from force_start_requests where issue_key = $1`, key).Scan(&requests); err != nil {
+					t.Fatal(err)
+				}
+				if requests != 0 {
+					t.Fatal("browser permission observation created a Force start request")
+				}
+				r.noStart(key)
+			})
+		}
 	}
 }
 
@@ -482,6 +580,7 @@ func (r *forceStackRig) prerequisiteCases(t *testing.T, started string) {
 				case "api":
 					r.result(r.call(as, "POST", forceStackPath(tc.key), map[string]any{}), "refused", tc.code)
 				case "browser", "outline":
+					as = "owner"
 					r.result(r.drive(map[string]any{"op": "browser", "as": as, "issue": tc.key, "visible": true, "click": true, "state": "refused", "code": tc.code, "newPage": surface == "outline"}), "refused", tc.code)
 				default:
 					answer := r.drive(map[string]any{"op": surface, "as": as, "issue": tc.key})
@@ -513,7 +612,7 @@ func (r *forceStackRig) prerequisiteCases(t *testing.T, started string) {
 		case "api":
 			answer = r.call("personal", "POST", forceStackPath(key), map[string]any{})
 		case "browser", "outline":
-			answer = r.drive(map[string]any{"op": "browser", "as": "personal", "issue": key, "visible": true, "click": true, "code": "LEGION_NOT_CONFIGURED", "newPage": surface == "outline"})
+			answer = r.drive(map[string]any{"op": "browser", "as": "owner", "issue": key, "visible": true, "click": true, "code": "LEGION_NOT_CONFIGURED", "newPage": surface == "outline"})
 		default:
 			answer = r.drive(map[string]any{"op": surface, "as": "personal", "issue": key})
 			if answer.Code == 0 || !strings.Contains(answer.Stdout+answer.Stderr, "LEGION_NOT_CONFIGURED") {
@@ -895,7 +994,7 @@ func (r *forceStackRig) fabricatedEvent(t *testing.T, template forceStackEvent) 
 }
 
 func forceStackScopeCode(as string) string {
-	if as == "reader" {
+	if as == "reader" || as == "broker-reader" {
 		return "READ_ONLY_TOKEN"
 	}
 	return "OAUTH_SCOPE_REQUIRED"
