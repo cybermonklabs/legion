@@ -148,7 +148,8 @@ func TestMergeBotRecordsChangedResultsWithoutANewWindowJudgement(t *testing.T) {
 	w.bot.Step(t.Context())
 
 	w.requireHooked(t, "the second pass, with nothing it reads changed", 1)
-	if groups := w.groups(t); len(groups) != 2 || len(groups[1].Members) != 0 {
+	if groups := w.groups(t); len(groups) != 2 || len(groups[1].Members) != 0 ||
+		len(groups[1].LeftOut) != 1 || groups[1].LeftOut[0].Reason != mergebot.LeftOutIssueResultsNotPassed {
 		t.Fatalf("changed results recorded %+v; want a second group with #1 left out", groups)
 	}
 }
