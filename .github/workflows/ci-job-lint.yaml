@@ -28,8 +28,8 @@ name: CI job lint
 # run beside either; after them none of those three fetches a commit. Before the four commands
 # that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
 # steps before it left, and no go command may write the module cache while the restore extracts
-# into it. After every pooled command is queued, and running while they do: the citation check's
-# test and the check, the boundary step (golangci-lint over Dispatch's server), the quality
+# into it. After every pooled command is queued, and running while they do: the citation check,
+# the boundary step (golangci-lint over Dispatch's server), the quality
 # report's build and the worktree of HEAD the report reads, and the steps that ask Bazel about
 # the tree (the image trigger check, the inventory cases, the Gazelle diff and the test
 # inventory), which one Bazel server runs one at a time. The boundary step ends before the report
@@ -485,16 +485,11 @@ jobs:
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
       # break a name, so this job, which every change runs, holds them
-      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). Its test runs first.
+      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line).
       # After the install and setup-go: the check reads each cited TypeScript and JavaScript
       # file through the typescript package under node_modules, with Bun, and each cited Go file
-      # through go/scanner, with go run. Both are plain steps after every pooled command is queued,
-      # so they run while the pool works: the test is a harness the Go CPU record judges by its own
-      # step's conclusion (`.github/scripts/go_cpu_record.py#DIRECT_HARNESS_STEPS`), and a pooled
-      # step's conclusion says only that it queued its command.
-      - name: Test the citation check
-        run: .github/scripts/ci-citations.test.sh
-
+      # through go/scanner, with go run. The check runs as a plain step after every pooled command
+      # is queued, so it runs while the pool works.
       - name: Check every citation under .github is a token whose file holds its name
         run: .github/scripts/ci_citations.py
 

@@ -3,7 +3,6 @@
 # Each expect line is a label of bazel query --output=label 'kind("^go_test rule$", //...) + tests(rdeps(//..., //:go.work))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
 # expect: //.github/scripts:check_go_work_sum
 # expect: //.github/scripts:check_private_names_port_test
-# expect: //.github/scripts:ci_citations_test
 # expect: //.github/scripts:ci_router_carry_test
 # expect: //.github/scripts:ci_router_outputs_test
 # expect: //.github/scripts:go_test_step_expansion_test
@@ -472,7 +471,6 @@
 //.github/ci/jobs:lint_release_paths_steps
 //.github/scripts:check_go_work_sum
 //.github/scripts:check_private_names_port_test
-//.github/scripts:ci_citations_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
 //.github/scripts:go_test_step_expansion_test

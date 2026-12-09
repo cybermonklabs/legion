@@ -23,9 +23,6 @@ check and ShellCheck share one pooled command: the contract check runs only whil
 failed.
 
 The steps after those four are queued are plain steps, and they run while the pool works.
-The citation check's test and the check stay two steps of their own: the test is one of the
-harnesses `.github/scripts/go_cpu_record.py#DIRECT_HARNESS_STEPS` judges by its step's
-conclusion, and a pooled step's conclusion says only that it queued its command.
 The boundary step, the quality report's build and the report's worktree step come next, and the
 report runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with
 its own `continue-on-error` wait after the job pool's wait, so it overlaps the required checks

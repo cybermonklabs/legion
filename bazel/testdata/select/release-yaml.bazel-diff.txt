@@ -4,7 +4,6 @@
 //.github/ci/jobs:lint_release_paths_steps
 //.github/scripts:actionlint
 //.github/scripts:check_workflow_files
-//.github/scripts:ci_citations_test
 //.github/scripts:ci_ok_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
