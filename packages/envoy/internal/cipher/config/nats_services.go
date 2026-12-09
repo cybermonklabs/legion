@@ -24,7 +24,8 @@ type NATSServiceKind string
 // The kinds of entry. Dispatch, a listener, the webhook listener, a Legion daemon, the measurement
 // job, the JetStream reader (natsgrant.JSRead), the leader step-down service (natsgrant.StepDown),
 // the OSS Verify find-index runner (natsgrant.OSSVFind), the Job that makes that runner's
-// durable (natsgrant.OSSVFindConsumers), an edge listener, the deployment's one operator identity
+// durable (natsgrant.OSSVFindConsumers), the provisioning Job that applies internal/topology's
+// table (natsgrant.Topology), an edge listener, the deployment's one operator identity
 // (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
 // (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
 // answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
@@ -130,7 +131,7 @@ const (
 // edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. It refuses, naming the entry: an entry of
 // none of these forms or of an unknown kind; a dispatch, listener, webhook-listener or
 // edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, ossv-find,
-// ossv-find-consumers, operator or probe entry with one; an empty machine id, one holding a
+// ossv-find-consumers, topology, operator or probe entry with one; an empty machine id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
 // is too long), so the auth service takes every machine id a listener starts with, a dotted one
@@ -141,7 +142,8 @@ const (
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
-// held to projects; an operator or probe entry with -, since the writer hold and the buckets
+// held to projects; a topology entry with -, since its grant creates and updates streams, which no
+// project scope can hold; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a second
 // operator or probe entry, since a deployment has one operator identity and one probe; an edge
 // listener's entry with * or -, or whose projects are no list of at most oauthwire.MaxProjects
