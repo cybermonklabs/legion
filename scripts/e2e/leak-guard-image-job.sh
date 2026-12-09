@@ -357,27 +357,41 @@ workload=""
 run_label=""
 cleanup_status=0
 # The worker that a MultiKueue manager placed the arm's Job on and the context that reaches it
-# (place_arm), the kubectl that reads the arm's pods, none where no context reaches them (run_arm,
-# which delete_arm reads), and the watch of the arm's pod and the follow of its log while they run
-# (run_arm), each a session of its own, whose id is its pid.
+# (place_arm), the kubectl that reads the arm's pods, none until run_arm has found where they run
+# (run_arm, which delete_arm reads), and the wait, the watch of the arm's pod and the follow of its
+# log while they run (waited and run_arm), each a session of its own, whose id is its pid.
 worker_cluster=""
 worker_context=""
 pods_on=()
+wait_pid=""
 pod_watch=""
 follow_pid=""
 
-# stop_reads ends the watch and the follow that run, each with every process of its session, so
-# that no reader outlives its arm or this script. A reader whose end run_arm has read is no longer
+# stop_reads ends the wait, the watch and the follow that run, each with every process of its
+# session, so that none outlives its arm or this script. One whose end has been read is no longer
 # named here.
 stop_reads() {
   local pid
-  for pid in "$pod_watch" "$follow_pid"; do
+  for pid in "$wait_pid" "$pod_watch" "$follow_pid"; do
     [ -n "$pid" ] || continue
     kill -KILL -- "-$pid" 2> /dev/null || true
     wait "$pid" 2> /dev/null || true
   done
+  wait_pid=""
   pod_watch=""
   follow_pid=""
+}
+
+# waited <command>...: the command, a kubectl wait, in a session of its own in the background, and
+# its status once it ends. This shell waits for it with `wait`, which a stop interrupts, so the trap
+# runs at once rather than once the command returns, and stop_reads ends the command there.
+waited() {
+  local rc=0
+  setsid "$@" &
+  wait_pid=$!
+  wait "$wait_pid" || rc=$?
+  wait_pid=""
+  return "$rc"
 }
 
 # shellcheck disable=SC2317 # the EXIT trap below is what runs it
@@ -567,7 +581,7 @@ place_arm() {
   local selector="kueue.x-k8s.io/job-uid=$1" placed contexts current
   echo
   echo "== the manager's placement of $workload"
-  if ! kubectl -n "$namespace" wait --for=create workloads.kueue.x-k8s.io -l "$selector" \
+  if ! waited kubectl -n "$namespace" wait --for=create workloads.kueue.x-k8s.io -l "$selector" \
     --timeout="${workload_wait}s" > /dev/null; then
     echo "the manager made no Workload of $workload inside ${workload_wait}s"
     return 1
@@ -577,7 +591,7 @@ place_arm() {
     -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{range .status.conditions[*]}  {.type}={.status} {.reason}: {.message}{"\n"}{end}{end}' || true
   # A week, kubectl's longest wait: the manager keeps the Job in its queue until a worker has room,
   # which is no failure (the header, "Where the Job runs").
-  if ! kubectl -n "$namespace" wait --for=jsonpath='{.status.clusterName}' workloads.kueue.x-k8s.io \
+  if ! waited kubectl -n "$namespace" wait --for=jsonpath='{.status.clusterName}' workloads.kueue.x-k8s.io \
     -l "$selector" --timeout=-1s > /dev/null; then
     echo "no worker took $workload"
     return 1
@@ -615,7 +629,6 @@ place_arm() {
 # whole.
 start_follow() {
   follows=$((follows + 1))
-  following=1
   # shellcheck disable=SC2016 # the words the bash it starts expands
   setsid bash -c '"${@:3}" > "$2" 2>&1; echo "follow $1 $?"' leak-guard-follow \
     "$follows" "$work/$arm.follow-$follows" "${on[@]}" logs -f "pod/$pod" \
@@ -631,7 +644,7 @@ run_arm() { # run_arm <arm> <image>
   local arm=$1 image=$2
   local manifest=$work/job-$arm.yaml created uid managed_by pod conditions ran="" digest
   local events=$work/$arm.events event_fd deadline left line type phase started exit_code id n rc
-  local ended="" gone="" log="" follows=0 following=0
+  local ended="" gone="" log="" follows=0
   local -a on
 
   arm_verdict=broken
@@ -668,7 +681,7 @@ run_arm() { # run_arm <arm> <image>
   esac
   pods_on=("${on[@]}")
 
-  if ! "${on[@]}" wait --for=create pod -l "job-name=$workload" --timeout="${pod_wait}s"; then
+  if ! waited "${on[@]}" wait --for=create pod -l "job-name=$workload" --timeout="${pod_wait}s"; then
     echo "no pod of $workload exists after ${pod_wait}s"
     kubectl -n "$namespace" get job "$workload" -o wide || true
     "${on[@]}" get pods -l "job-name=$workload" || true
@@ -690,17 +703,21 @@ run_arm() { # run_arm <arm> <image>
   # runs"). The watch prints a line for each change of the pod, its last state among them, and a
   # line `watch <exit status>` if it ends; each follow of the log writes a file of its own and then
   # a line `follow <n> <exit status>`. All of them reach this shell through one fifo, which it
-  # reads a line at a time, so it acts on each as it comes and reads nothing on a clock. The first
-  # follow starts once the container has started or ended; one that ends with no error while its
-  # container runs, as a follow can, starts again, at most follow_tries times; and the log is the
-  # newest follow that exited 0, since each prints the log from its start.
+  # reads a line at a time, so it acts on each as it comes and reads nothing on a clock. Each line
+  # must reach the fifo in one write, or a follow's line written inside a pod's line breaks both:
+  # kubectl writes a line's text and its newline apart, so the watch's bash reads kubectl's lines
+  # and prints each one whole, with one printf, far shorter than the most a pipe takes in one write
+  # (PIPE_BUF, 4096 bytes). The first follow starts once the container has started or ended; one
+  # that ends with no error while its container runs, as a follow can, starts again, at most
+  # follow_tries times; and the log is the newest follow that exited 0, since each prints the log
+  # from its start.
   echo
   echo "== the pod's states as they change, and each follow of its log"
   mkfifo "$events"
   exec {event_fd}<> "$events"
   # shellcheck disable=SC2016 # the words the bash it starts expands
-  setsid bash -c '"$@"; echo "watch $?"' leak-guard-watch \
-    "${on[@]}" get pod "$pod" --watch --output-watch-events -o "jsonpath=$pod_line" \
+  setsid bash -c '"$@" | while IFS= read -r line; do printf "%s\n" "$line"; done; echo "watch ${PIPESTATUS[0]}"' \
+    leak-guard-watch "${on[@]}" get pod "$pod" --watch --output-watch-events -o "jsonpath=$pod_line" \
     > "$events" 2> "$work/$arm.watch.err" &
   pod_watch=$!
   deadline=$((SECONDS + verdict_wait))
@@ -731,7 +748,6 @@ run_arm() { # run_arm <arm> <image>
         read -r n rc <<< "${line#follow }"
         wait "$follow_pid" 2> /dev/null || true
         follow_pid=""
-        following=0
         echo "  follow $n of the log ended, exit $rc"
         [ "$rc" != 0 ] || log=$work/$arm.follow-$n
         if [ "$rc" = 0 ] && [ -z "$ended" ] && [ -z "$gone" ] && [ "$follows" -lt "$follow_tries" ]; then
@@ -746,7 +762,7 @@ run_arm() { # run_arm <arm> <image>
         ;;
       *) echo "  $line" ;;
     esac
-    if [ "$following" -eq 0 ] && { [ -n "$gone" ] || { [ -n "$ended" ] && [ "$follows" -gt 0 ]; }; }; then
+    if [ -z "$follow_pid" ] && { [ -n "$gone" ] || { [ -n "$ended" ] && [ "$follows" -gt 0 ]; }; }; then
       break
     fi
   done
@@ -755,6 +771,10 @@ run_arm() { # run_arm <arm> <image>
   if [ -s "$work/$arm.watch.err" ]; then
     echo "  the watch printed:"
     sed 's/^/    /' "$work/$arm.watch.err"
+  fi
+  if [ -s "$work/$arm.follow.err" ]; then
+    echo "  the follows printed, beside their logs:"
+    sed 's/^/    /' "$work/$arm.follow.err"
   fi
   if [ "$arm_verdict" = timeout ]; then
     "${on[@]}" get pods -l "job-name=$workload" -o wide || true
@@ -815,7 +835,7 @@ delete_arm() {
     if [ "${#pods_on[@]}" -gt 0 ]; then
       setsid -w "${pods_on[@]}" get pods -l "job-name=$workload" --ignore-not-found || true
     else
-      echo "its pods run where no context of KUBECONFIG reaches, so they are not listed"
+      echo "its pods were not found, so they are not listed"
     fi
   elif [ -n "$run_label" ]; then
     echo

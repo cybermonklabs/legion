@@ -11,8 +11,14 @@
 #     and each arm's verdict is pass;
 #   - the worker's probe fails: exit 1, and the head's verdict is fail;
 #   - the worker runs an image of another digest than the one named: exit 2, naming the digest;
-#   - the manager places the Job on a worker that no context names: exit 2, naming the worker, and
-#     no call reaches any cluster but the manager, and none reads a log;
+#   - the manager places the Job on a worker that no context names, on one that two contexts name,
+#     or on one whose context is the current one, the manager's own, or the create answers that
+#     another controller manages the Job: exit 2, naming why, and no call reaches any cluster but
+#     the manager, and none reads a log;
+#   - the watch writes each pod line's text and its newline apart, and the follow's end comes
+#     between them: exit 0, and pass;
+#   - the first follow of the log returns with no error before the container ends, having printed
+#     the start of the log alone: the follow starts again, exit 0, and pass from its log;
 #   - a cluster that runs its Job itself, and keeps the pod after it ends: exit 0, and pass.
 #
 # In every case each Job the harness created is deleted on the cluster it was created in, no Job
@@ -78,8 +84,13 @@ cat > "$stand_in" << 'STAND_IN'
 # keeps it. Each call first brings every pod to now, so that a call after the end sees the end. A
 # wait whose fact does not hold answers at once that it timed out, as kubectl would at its
 # --timeout. A manager refuses every read of pods, as a real one refuses the pod's account, which
-# may read no pod there. Every call is recorded in calls, as its cluster, its verb and the kinds it
-# reads, and every refused one in refused as well.
+# may read no pod there. The scenario can also name another controller as the Job's managedBy; have
+# the watch write each line's text and its newline a second apart, as kubectl's printer writes them
+# apart, with the follow that ends the container ending between the two writes of the line that
+# says so; or have the first follow of a running container return with no error, having printed
+# only the start of the log. Every call is recorded in calls, as its cluster (its context, where no
+# context of KUBECONFIG has that name), its verb and the kinds it reads, and every refused one in
+# refused as well.
 import json
 import os
 import random
@@ -91,6 +102,7 @@ import time
 import uuid
 
 RUN_SECONDS = 30
+SPLIT_SECONDS = 1
 STATE = os.environ["LEAK_GUARD_TEST_STATE"]
 with open(os.path.join(STATE, "scenario.json")) as handle:
     SCENARIO = json.load(handle)
@@ -402,12 +414,13 @@ def create(cluster, namespace, opts, flags, words):
     image = field(r"^\s*image:\s*(\S+)\s*$")
     arm = re.findall(r'^\s*- "(head|control)"\s*$', text, re.M)[-1]
     name, uid, placement = generate + token(), str(uuid.uuid4()), SCENARIO.get("placement")
+    managed_by = SCENARIO.get("managed_by", "kueue.x-k8s.io/multikueue" if placement else None)
     job = {"apiVersion": "batch/v1", "kind": "Job",
            "metadata": {"name": name, "namespace": namespace, "uid": uid, "labels": {"leak-guard-run": run_label}},
-           "spec": {"managedBy": "kueue.x-k8s.io/multikueue"} if placement else {}, "status": {}}
+           "spec": {"managedBy": managed_by} if managed_by else {}, "status": {}}
     save(cluster, "jobs", job)
     note("created", "%s %s" % (cluster, name))
-    if placement:
+    if managed_by == "kueue.x-k8s.io/multikueue":
         save(cluster, "workloads", {
             "apiVersion": "kueue.x-k8s.io/v1beta2", "kind": "Workload",
             "metadata": {"name": "job-%s-%s" % (name, token()), "namespace": namespace,
@@ -480,8 +493,18 @@ def watch(cluster, name, opts, flags):
         refuse("stand-in kubectl: it watches one pod, by its name, with a jsonpath")
     text = output[len("jsonpath="):]
 
-    def emit(kind, pod):
-        say(render(text, {"type": kind, "object": pod} if "--output-watch-events" in flags else pod))
+    def emit(kind, pod, half=None):
+        line = render(text, {"type": kind, "object": pod} if "--output-watch-events" in flags else pod)
+        if not SCENARIO.get("split_lines"):
+            say(line)
+            return
+        # The text, then the newline, a second apart; half, where it is given, marks the moment
+        # between them.
+        say(line[:-1])
+        if half is not None:
+            os.close(os.open(half, os.O_CREAT | os.O_WRONLY))
+        time.sleep(SPLIT_SECONDS)
+        say(line[-1:])
 
     run = read_json(run_path(name, ".run.json"))
     changed = os.open(run_path(name, ".changed"), os.O_RDWR) if run is not None else None
@@ -500,7 +523,7 @@ def watch(cluster, name, opts, flags):
         final = read_json(run_path(name, ".final.json"))
         if final is not None:
             if "terminated" in final["status"]["containerStatuses"][0]["state"]:
-                emit("MODIFIED", final)
+                emit("MODIFIED", final, half=run_path(name, ".half"))
             if find(cluster, "pods", name) is None:
                 emit("DELETED", final)
     while True:
@@ -577,10 +600,18 @@ def logs(cluster, namespace, opts, flags, words):
     name = pod["metadata"]["name"]
     run = read_json(run_path(name, ".run.json"))
     verdict = SCENARIO["verdicts"][run["arm"]]
-    say("== the stand-in probe, arm %s\n" % run["arm"])
-    say("CHECK the stand-in case: got [%s] want [refused]\n" % ("refused" if verdict == "pass" else "landed"))
-    say("JOB-RESULT %s\n" % verdict)
-    if "-f" in flags and "running" in pod["status"]["containerStatuses"][0]["state"]:
+    lines = ["== the stand-in probe, arm %s\n" % run["arm"],
+             "CHECK the stand-in case: got [%s] want [refused]\n" % ("refused" if verdict == "pass" else "landed"),
+             "JOB-RESULT %s\n" % verdict]
+    running = "running" in pod["status"]["containerStatuses"][0]["state"]
+    if "-f" in flags and running and SCENARIO.get("early_follow_end") and not os.path.exists(run_path(name, ".early")):
+        # The first follow returns with no error while the container runs, having printed the
+        # start of the log alone, as a follow of a running container can.
+        os.close(os.open(run_path(name, ".early"), os.O_CREAT | os.O_WRONLY))
+        say(lines[0])
+        return
+    say("".join(lines))
+    if "-f" in flags and running:
         # The container ends as soon as its log has been followed, and a follow ends with it.
         os.close(os.open(run_path(name, ".followed"), os.O_CREAT | os.O_WRONLY))
         while True:
@@ -588,6 +619,12 @@ def logs(cluster, namespace, opts, flags, words):
             if os.path.exists(run_path(name, ".ended")):
                 break
             time.sleep(0.05)
+        # Where the watch writes each line in two, this follow ends between the two writes of the
+        # line that says the container ended.
+        if SCENARIO.get("split_lines"):
+            limit = time.time() + 10
+            while not os.path.exists(run_path(name, ".half")) and time.time() < limit:
+                time.sleep(0.05)
 
 
 def delete(cluster, namespace, opts, flags, words):
@@ -666,6 +703,7 @@ def main(argv):
         return
     context = opts.get("context") or current
     if context not in contexts:
+        note("calls", "%s %s" % (context, words[0]))
         refuse('error: context "%s" does not exist' % context)
     cluster = contexts[context]
     advance_all()
@@ -681,7 +719,9 @@ STAND_IN
 chmod +x "$stand_in"
 
 # The manager's kubeconfig, whose context is current; the workers', with the worker's context and a
-# context whose name ends in the worker's name without the `_` before it; and a cluster's of its own.
+# context whose name ends in the worker's name without the `_` before it; one with a second context
+# of that worker; one whose current context, the manager's, is named for a worker; and a cluster's
+# of its own.
 cat > "${temporary_dir}/manager.json" << 'JSON'
 {"apiVersion": "v1", "kind": "Config", "current-context": "manager",
  "contexts": [{"name": "manager", "context": {"cluster": "manager"}}]}
@@ -690,6 +730,14 @@ cat > "${temporary_dir}/workers.json" << 'JSON'
 {"apiVersion": "v1", "kind": "Config",
  "contexts": [{"name": "gke_example_example-region_worker-a", "context": {"cluster": "worker-a"}},
               {"name": "gke_example_example-region_other-worker-a", "context": {"cluster": "other-worker-a"}}]}
+JSON
+cat > "${temporary_dir}/twice.json" << 'JSON'
+{"apiVersion": "v1", "kind": "Config",
+ "contexts": [{"name": "worker-a", "context": {"cluster": "worker-a"}}]}
+JSON
+cat > "${temporary_dir}/named-for-a-worker.json" << 'JSON'
+{"apiVersion": "v1", "kind": "Config", "current-context": "gke_example_example-region_central",
+ "contexts": [{"name": "gke_example_example-region_central", "context": {"cluster": "manager"}}]}
 JSON
 cat > "${temporary_dir}/solo.json" << 'JSON'
 {"apiVersion": "v1", "kind": "Config", "current-context": "solo",
@@ -791,6 +839,17 @@ expect_no_refused_call() {
   fi
 }
 
+# expect_manager_alone: no call of the harness reached a cluster but the manager, and none read a
+# log: the pods of a Job that the harness cannot follow to them are read nowhere.
+expect_manager_alone() {
+  if grep -qvE '^(manager|-) ' "$dir/state/calls"; then
+    fail "a call reached a cluster other than the manager: $(grep -vE '^(manager|-) ' "$dir/state/calls" | tr '\n' ';')"
+  fi
+  if grep -qF ' logs ' "$dir/state/calls"; then
+    fail "a call read a log"
+  fi
+}
+
 report() {
   if [ "$case_failed" -eq 0 ]; then
     echo "ok ${case_name}"
@@ -837,12 +896,58 @@ run_case "the manager places the Job on a worker that no context names: exit 2, 
 expect_status 2
 expect_line "head ($head_image): broken"
 expect_text "on the worker worker-b"
-if grep -qvE '^(manager|-) ' "$dir/state/calls"; then
-  fail "a call reached a cluster other than the manager: $(grep -vE '^(manager|-) ' "$dir/state/calls" | tr '\n' ';')"
-fi
-if grep -qF ' logs ' "$dir/state/calls"; then
-  fail "a call read a log"
-fi
+expect_manager_alone
+expect_cleaned
+expect_no_refused_call
+report
+
+run_case "the manager places the Job on a worker that two contexts name: exit 2, naming both, and no call reaches it" \
+  "${manager_and_workers}:${temporary_dir}/twice.json" '{"manager": "manager", "placement": "worker-a", "verdicts": {"head": "pass"}}' \
+  --image "$head_image"
+expect_status 2
+expect_line "head ($head_image): broken"
+expect_text "which more than one context of KUBECONFIG names"
+expect_manager_alone
+expect_cleaned
+expect_no_refused_call
+report
+
+run_case "the manager places the Job on a worker whose context is the current one, the manager's own: exit 2, saying so, and no pod is read there" \
+  "${temporary_dir}/named-for-a-worker.json" '{"manager": "manager", "placement": "central", "verdicts": {"head": "pass"}}' \
+  --image "$head_image"
+expect_status 2
+expect_line "head ($head_image): broken"
+expect_text "is the current one"
+expect_manager_alone
+expect_cleaned
+expect_no_refused_call
+report
+
+run_case "the create answers that another controller manages the Job: exit 2, naming it, and no pod is read" \
+  "$manager_and_workers" '{"manager": "manager", "placement": "elsewhere", "managed_by": "example.com/other-controller", "verdicts": {"head": "pass"}}' \
+  --image "$head_image"
+expect_status 2
+expect_line "head ($head_image): broken"
+expect_text "is managed by example.com/other-controller"
+expect_manager_alone
+expect_cleaned
+expect_no_refused_call
+report
+
+run_case "the watch writes each pod line's text and its newline apart, and the follow ends between them: exit 0, pass" \
+  "$manager_and_workers" '{"manager": "manager", "placement": "worker-a", "verdicts": {"head": "pass"}, "split_lines": true}' \
+  --image "$head_image"
+expect_status 0
+expect_line "head ($head_image): pass"
+expect_cleaned
+expect_no_refused_call
+report
+
+run_case "the first follow returns with no error before the container ends, with the start of the log alone: it starts again, exit 0, pass" \
+  "$manager_and_workers" '{"manager": "manager", "placement": "worker-a", "verdicts": {"head": "pass"}, "early_follow_end": true}' \
+  --image "$head_image"
+expect_status 0
+expect_line "head ($head_image): pass"
 expect_cleaned
 expect_no_refused_call
 report
