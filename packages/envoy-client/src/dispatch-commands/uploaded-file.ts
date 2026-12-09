@@ -9,18 +9,6 @@ import {
 } from "../dispatch-pictures";
 import type { DispatchToolResult } from "./context";
 
-/** The newest of `versions`, the one of the highest number, which a list need not hold last;
- *  undefined where it holds none. */
-export function newestVersion<T extends { readonly number: number }>(
-  versions: readonly T[]
-): T | undefined {
-  let newest: T | undefined;
-  for (const version of versions) {
-    if (newest === undefined || version.number > newest.number) newest = version;
-  }
-  return newest;
-}
-
 /**
  * dispatch_doc_read of an uploaded file or image, or of a document's version stored as bytes
  * before the document became one. Dispatch serves a file's content only as the bytes of one of its
@@ -58,7 +46,7 @@ export async function readUploadedFile(
   read: AsOfRead = {}
 ): Promise<DispatchToolResult> {
   const versions = artifact.versions ?? [];
-  const latest = newestVersion(versions)?.number ?? 0;
+  const latest = Math.max(0, ...versions.map((version) => version.number));
   const number = requested ?? latest;
   const of = number === latest ? "" : ` of ${latest}`;
   const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;

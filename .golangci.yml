@@ -1,7 +1,9 @@
-# golangci-lint's standard profile, with no cap on the findings it lists.
+# golangci-lint's configuration for the quality report (tools/quality): the standard profile,
+# with no cap on the findings it lists.
 version: "2"
 run:
-  # Paths in findings are relative to the directory golangci-lint runs in.
+  # Paths in findings are relative to the module directory the report runs in, not to this file,
+  # which the report reads from a copy of the base.
   relative-path-mode: wd
 linters:
   default: standard

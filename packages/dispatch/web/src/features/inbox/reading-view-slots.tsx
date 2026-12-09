@@ -20,8 +20,7 @@ export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(nu
 
 /**
  * One of the open item's marks, drawn in the phone reading view's strip, beside its title: a
- * settled ask record's urgency (`AskHeader`), a word short enough for the strip's one line. An
- * open question's card keeps its urgency on its coloured edge alone (`AskCard`). The strip keeps
+ * question's urgency (`AskCard`), a word short enough for the strip's one line. The strip keeps
  * the marks in the order they are drawn. Nothing anywhere else, nor before the strip is drawn.
  */
 export function StripMark({ children }: { children: ReactNode }): ReactNode {

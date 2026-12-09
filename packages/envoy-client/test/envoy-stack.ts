@@ -9,10 +9,10 @@ import { z } from "zod";
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
 // LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
 // listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
-// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
-// envoy-session-stall job links them once there before its harness pool starts and names the
-// directory on each step whose suite starts a stack of this file, so none of those suites links
-// them beside rows that read real clocks.
+// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. Under Bazel
+// a target whose stack is this one alone holds the envoy_stack tool (bazel/tools/defs.bzl), the two
+// Bazel built in one directory, which the variable names, so none of those suites links them beside
+// rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -23,15 +23,19 @@ const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
  */
 export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
 
-/** A natsd with JetStream and an Envoy listener on it, both on loopback ports of their own. */
+/**
+ * A natsd with JetStream and an Envoy listener on it, both on loopback ports of their own. natsd
+ * listens on a loopback address it claims for itself (127.0.0.1 off Linux), which it names in its
+ * log, so no client of another stack on the machine reaches it.
+ */
 export interface EnvoyStack {
   /** The listener's base URL, `http://127.0.0.1:<port>`. */
   readonly envoyUrl: string;
-  /** natsd's client URL, `nats://127.0.0.1:<port>`. */
+  /** natsd's client URL, `nats://<address>:<port>`. */
   readonly natsUrl: string;
-  /** natsd's client address, `127.0.0.1:<port>`, for a proxy to front. */
+  /** natsd's client address, `<address>:<port>`, for a proxy to front. */
   readonly natsHostPort: string;
-  /** natsd's monitoring base URL, `http://127.0.0.1:<port>` (`/connz`, `/jsz`). */
+  /** natsd's monitoring base URL, `http://<address>:<port>` (`/connz`, `/jsz`). */
   readonly monitorUrl: string;
   /**
    * Names the first of natsd and the listener found ended, with its exit code or signal and the
@@ -414,8 +418,9 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
  * each process it started is stopped, and it rejects. An abort after it resolved changes nothing.
  *
  * No port is free between its choice and its server's bind. natsd takes no socket, so it binds
- * ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT) and the stack reads them
- * from natsd's own log; the listener serves on a socket the stack holds ({@link startOnHeldPort}).
+ * ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT) on the loopback address it
+ * claims, and the stack reads address and ports from natsd's own log; the listener serves on a
+ * socket the stack holds ({@link startOnHeldPort}).
  */
 export async function startEnvoyStack(options: EnvoyStackOptions): Promise<EnvoyStack> {
   const { PATH = "" } = process.env;
@@ -568,9 +573,10 @@ export function startStoppableEnvoyStack(options: Omit<EnvoyStackOptions, "signa
 
 /**
  * The client and monitoring addresses natsd reports in `log` once it has bound them and is ready,
- * each as `127.0.0.1:<port>`, or undefined before then. It logs the ports it bound, which are the
- * kernel's choice, "Starting http monitor on 127.0.0.1:<port>" and "Listening for client
- * connections on 127.0.0.1:<port>", and then "Server is ready", so a log that holds that last line
+ * each as `<address>:<port>`, or undefined before then. Given no -a, natsd listens on a loopback
+ * address it claims for itself, and it logs that address with each port it bound, which are the
+ * kernel's choice: "Starting http monitor on <address>:<port>" and "Listening for client
+ * connections on <address>:<port>", and then "Server is ready", so a log that holds that last line
  * holds both addresses whole.
  */
 function natsdAddresses(log: string): { client: string; monitor: string } | undefined {

@@ -136,7 +136,7 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		result.Outcome = Stands
 		return result, nil
 	}
-	held, err := Holds(ctx, github, repo, tip, head)
+	held, err := holds(ctx, github, repo, tip, head)
 	if err != nil {
 		return Result{}, err
 	}
@@ -240,10 +240,10 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 	return read.Object.SHA, true, nil
 }
 
-// Holds says whether tip holds head: GitHub's compare of head with tip answers `ahead` (tip
+// holds says whether tip holds head: GitHub's compare of head with tip answers `ahead` (tip
 // descends from head) or `identical`. One commit to a page keeps the answer small, and its status
 // still reads the whole comparison.
-func Holds(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, tip, head string) (bool, error) {
+func holds(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, tip, head string) (bool, error) {
 	var compared struct {
 		Status string `json:"status"`
 	}

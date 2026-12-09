@@ -56,35 +56,50 @@ tar_pin_version_ok() {
   case $1 in *[!A-Za-z0-9.+~-]* | *-) return 1 ;; esac
 }
 
-# tar_pin_parse FILE reads the pin from FILE's text: its three lines that start with
-# `ARG TAR_VERSION=`, `ARG TAR_ORIG_SHA256=` and `ARG TAR_DEBIAN_SHA256=`. It is the one reader of
-# that shape: tar-pin.sh reads worker.Dockerfile with it, and the test reads back the three lines
-# a newer version makes the verdict print. It prints `<version> <orig sha256> <debian sha256>` and
-# answers 0 when FILE holds each line once, the version is one tar_pin_version_ok takes, and each
-# SHA-256 is 64 lowercase hex characters. Otherwise it prints one line naming FILE and each
-# problem, and answers 1.
+# tar_pin_parse FILE reads the pin from FILE's text, which has the shape of .github/ci-tools.yaml:
+# the fields `version`, `digest` and `debian_digest` of the tar row, the row a line
+# `  - name: tar` starts and the next row or the next line that starts no deeper ends, read as
+# bazel/bun/repositories.bzl's _tool_row reads a row. It is the one reader of that shape here:
+# tar-pin.sh reads .github/ci-tools.yaml with it, and the test reads back the lines a newer
+# version makes the verdict print. It prints `<version> <orig sha256> <debian sha256>` and answers
+# 0 when the tar rows of FILE hold each field once, the version is one tar_pin_version_ok takes,
+# and each SHA-256 is 64 lowercase hex characters. Otherwise it prints one line naming FILE and
+# each problem, and answers 1.
 tar_pin_parse() {
-  local file=$1 line i problems=''
-  local names=(TAR_VERSION TAR_ORIG_SHA256 TAR_DEBIAN_SHA256) counts=(0 0 0) values=('' '' '')
+  local file=$1 line i value row=0 problems=''
+  local names=(version digest debian_digest) counts=(0 0 0) values=('' '' '')
   if [ ! -r "$file" ]; then
     echo "$file: it cannot be read"
     return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line == "  - name: "* ]]; then
+      value=${line#"  - name: "}
+      row=0
+      [ "${value%"${value##*[![:space:]]}"}" != tar ] || row=1
+      continue
+    fi
+    [ "$row" -eq 1 ] || continue
+    if [ -n "$line" ] && [[ $line != " "* ]]; then
+      row=0
+      continue
+    fi
     for i in 0 1 2; do
-      if [[ $line == "ARG ${names[i]}="* ]]; then
+      if [[ $line == "    ${names[i]}:"* ]]; then
         counts[i]=$((counts[i] + 1))
-        values[i]=${line#"ARG ${names[i]}="}
+        value=${line#"    ${names[i]}:"}
+        value=${value#"${value%%[![:space:]]*}"}
+        values[i]=${value%"${value##*[![:space:]]}"}
       fi
     done
   done < "$file"
   for i in 0 1 2; do
     if [ "${counts[i]}" -ne 1 ]; then
-      problems+="; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one"
+      problems+="; its tar row holds ${counts[i]} ${names[i]} fields, where a pin holds one"
     elif [ "$i" -eq 0 ] && ! tar_pin_version_ok "${values[i]}"; then
-      problems+="; ARG TAR_VERSION is '${values[i]}', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch"
+      problems+="; the tar row's version is '${values[i]}', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch"
     elif [ "$i" -gt 0 ] && ! [[ ${values[i]} =~ ^[0-9a-f]{64}$ ]]; then
-      problems+="; ARG ${names[i]} is '${values[i]}', which is no SHA-256 of 64 lowercase hex characters"
+      problems+="; the tar row's ${names[i]} is '${values[i]}', which is no SHA-256 of 64 lowercase hex characters"
     fi
   done
   if [ -n "$problems" ]; then
@@ -94,10 +109,17 @@ tar_pin_parse() {
   printf '%s %s %s\n' "${values[@]}"
 }
 
-# tar_pin_lines VERSION ORIG DEBIAN prints the three ARG lines of that pin, as worker.Dockerfile
-# holds them.
+# tar_pin_lines VERSION ORIG DEBIAN prints the field lines of the tar row of that pin, as
+# .github/ci-tools.yaml holds them under its `  - name: tar` line: the version, and each of the
+# two files' address on Launchpad, digest and what that digest is of.
 tar_pin_lines() {
-  printf 'ARG TAR_VERSION=%s\nARG TAR_ORIG_SHA256=%s\nARG TAR_DEBIAN_SHA256=%s\n' "$1" "$2" "$3"
+  local base=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/$1
+  local orig_file=tar_${1%-*}.orig.tar.xz debian_file=tar_$1.debian.tar.xz
+  printf '    version: %s\n' "$1"
+  printf '    url: %s/%s\n    digest: %s\n' "$base" "$orig_file" "$2"
+  printf "    digest_of: Ubuntu's %s, whole\n" "$orig_file"
+  printf '    debian_url: %s/%s\n    debian_digest: %s\n' "$base" "$debian_file" "$3"
+  printf "    debian_digest_of: Ubuntu's %s, whole\n" "$debian_file"
 }
 
 # tar_pin_index_file INDEXTARGETS SUITE COMPONENT prints the file of the one line
@@ -364,7 +386,7 @@ tar_pin_pocket() {
       tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version, and the tar stage takes no version of that form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
       return 1
     fi
-    tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version. Move the pin to it: paste these three lines over the ARG TAR_ lines of packages/daemon/docker/worker.Dockerfile, and set its ARG UBUNTU_SNAPSHOT to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:
+    tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version. Move the pin to it: paste these lines over the fields of the tar row of .github/ci-tools.yaml, and set ARG UBUNTU_SNAPSHOT of packages/daemon/docker/worker.Dockerfile to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:
 $(tar_pin_lines "$newest" "$orig_index" "$debian_index")"
     return 1
   fi
@@ -438,7 +460,7 @@ tar_pin_ubuntu() {
 }
 
 # tar_pin_verdict PIN_FILE DIR is the report's verdict: the pin that PIN_FILE's text holds
-# (tar_pin_parse; tar-pin.sh gives it worker.Dockerfile) against the resolute-security stanzas of
+# (tar_pin_parse; tar-pin.sh gives it .github/ci-tools.yaml) against the resolute-security stanzas of
 # the evidence directory DIR (tar_pin_pocket), and the two controls of DIR (tar_pin_debian and
 # tar_pin_ubuntu). It judges every part, so a run prints each failure it holds, and answers 0 only
 # when every part holds.

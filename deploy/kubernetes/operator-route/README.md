@@ -65,23 +65,8 @@ its line under `modelRoles` in `overlay.yml` and run the same `apply.sh` command
 repository changes. Pods started after that read the new file.
 A running pod keeps the files it started with until it restarts, because `pod.yml` mounts both by
 `subPath`, which the kubelet never refreshes.
-Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on
-`modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of
-`overlay.yml` moves one Legion role alone. To give one Legion role a model of its own (the reviewer
-on another model family than the implementer, say), name under that role in `role_config_files` an
-overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
-operator's overlays, so its `default` outranks theirs for that role alone. The file must be in an
-operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift
-that drains, so the pod opens no update round for it and no launch replaces it, its roles keep
-running in it on the overlays it holds, and the role stays on its old model until the pod's idle
-release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it,
-at the restart where the controller runs and otherwise at its next launch (`docs/kubernetes.md`,
-`role_config_files` and "Rolling it out").
 A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
 `default` line (`docs/deployment.md`, "Roles the deployment defines").
-Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and
-implementer ran on, measure them again once issues have run on a role's new model, and write that
-sentence again: Legion reads no model from that file.
 
 `modelRoles.default` is the model of each role whose settings name no model, a resumed session
 included: each such launch names `--model @default`, Oh My Pi's own name for that role, so a role
@@ -90,7 +75,7 @@ A settings set without that key is not refused anywhere: Oh My Pi reads `@defaul
 built-in chat role and the session starts, silently, on a model that is no model of this
 directory's and reachable from no pod.
 
-A bump of `.omp-pin` moves each `modelRoles` line in `overlay.yml` to the newest model of the same
+A bump of the `omp` row of `.github/ci-tools.yaml` moves each `modelRoles` line in `overlay.yml` to the newest model of the same
 family the new pin catalogues (`omp models anthropic` on the new build) and the model route
 serves, never to another family, and adds that model to `enabledModels` and to `models.yml` and
 `models-key-file.yml`. A gateway serves only the ids it was set up for and answers any other with

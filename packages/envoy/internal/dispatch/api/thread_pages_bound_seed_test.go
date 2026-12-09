@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package api
 
 import (
@@ -21,7 +23,7 @@ import (
 // How c-bound's database is built: R7's two issues and the issues around them, written with the
 // store's own statements rather than through the routes, each item with what its route's reads
 // need, then settled and vacuumed. The measurement itself is api/thread_pages_bound_test.go's; this
-// file is what was in the database when it ran.
+// file is what was in the database when it ran. Both build only under the benchdb tag.
 
 // The counts R7 names, and the issues around them that make a scan of a table cost more than a
 // read of its index (the plan's decision 11).
@@ -346,10 +348,8 @@ func writeBoundMessages(t *testing.T, database *store.Store, issue string, items
 }
 
 // writeBoundAsks inserts asks in batches, each batch in one transaction with the ask.opened event
-// of each ask, which every read of an ask resolves: api's loadAsk in the ask's own row statement
-// (events.AskOpenedEventIDSQL), and every other read by events.OpenedEventIDs's statement. The
-// events take their sequences from issues.last_seq, as events.Append does, so the issue's counter
-// stays the highest.
+// of each ask, which every read of an ask resolves (events.OpenedEventIDs). The events take their
+// sequences from issues.last_seq, as events.Append does, so the issue's counter stays the highest.
 func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	ctx := context.Background()

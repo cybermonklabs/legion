@@ -1,0 +1,1516 @@
+{
+  "about": "The configurations of ci.yaml's build and test jobs: each target keeps its flags and runner architecture in every run that requests it. held_back_suites maps the sixteen slow suites' source job names to their lane label suffixes; ordinary pull requests omit their pattern sets unless that lane is enabled. tools/bazelci/cmd/bazel-shards's package doc defines the fields.",
+  "held_back_suites": {
+    "daemon-go": "daemon_go_tests",
+    "dispatch-browser": "dispatch_browser",
+    "dispatch-memory": "dispatch_memory",
+    "dispatch-multiprocess": "dispatch_multiprocess",
+    "dispatch-two-builds": "dispatch_two_builds",
+    "envoy-go": "envoy_go",
+    "envoy-go-checks": "envoy_go_checks",
+    "envoy-go-claim-model": "envoy_go_claim_model",
+    "envoy-go-race": "envoy_go_race",
+    "envoy-go-race-api": "envoy_go_race_api",
+    "envoy-go-race-docs": "envoy_go_race_docs",
+    "envoy-infra-go": "envoy_infra_go",
+    "envoy-smoke": "envoy_smoke",
+    "pi-legion": "pi_legion",
+    "step-models-chain": "step_models_chain",
+    "test": "test"
+  },
+  "configurations": [
+    {
+      "name": "arm64",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,1800"],
+      "pattern_sets": [
+        {
+          "from": "broker-client/broker-client",
+          "patterns": [
+            "//packages/cipher-client:typecheck",
+            "//packages/cipher-client:bun_test",
+            "//.github/ci/jobs:broker-client_steps"
+          ]
+        },
+        {
+          "from": "ci-images/ci-images",
+          "patterns": ["//.github/ci/jobs:ci-images_steps"]
+        },
+        {
+          "from": "claude-envoy/claude-envoy",
+          "patterns": [
+            "//packages/claude-envoy:lint",
+            "//packages/claude-envoy:typecheck",
+            "//packages/claude-envoy:verify_build",
+            "//packages/claude-envoy:bun_test",
+            "//packages/claude-envoy:pack",
+            "//.github/ci/jobs:claude-envoy_steps"
+          ]
+        },
+        {
+          "from": "conflicts-script/conflicts-script",
+          "patterns": [
+            "//scripts/conflicts:lint",
+            "//scripts/conflicts:typecheck",
+            "//scripts/conflicts:bun_test",
+            "//.github/ci/jobs:conflicts-script_steps"
+          ]
+        },
+        {
+          "from": "contracts/contracts",
+          "patterns": [
+            "//packages/contracts:typecheck",
+            "//packages/contracts:bun_test",
+            "//packages/contracts:build",
+            "//.github/ci/jobs:contracts_steps"
+          ]
+        },
+        {
+          "from": "dispatch-ui/dispatch-ui",
+          "patterns": [
+            "//packages/proof-editor:typecheck",
+            "//packages/proof-editor:check_copies",
+            "//packages/proof-editor:bun_test",
+            "//packages/dispatch:bun_test",
+            "//packages/dispatch:bun_test_web_sign_out",
+            "//packages/dispatch:build",
+            "//.github/ci/jobs:dispatch-ui_steps"
+          ]
+        },
+        {
+          "from": "dispatch-ui/dispatch-ui-harness",
+          "patterns": [
+            "//packages/dispatch:bun_test_harness",
+            "//packages/dispatch:typecheck",
+            "//packages/dispatch:check_programs"
+          ]
+        },
+        {
+          "from": "envoy-client/envoy-client",
+          "patterns": [
+            "//packages/contracts:build",
+            "//packages/envoy-client:typecheck",
+            "//packages/envoy/scripts/approve:typecheck",
+            "//packages/envoy-client:bun_test",
+            "//packages/envoy-client:bun_test_long",
+            "//packages/envoy-client:build",
+            "//.github/ci/jobs:envoy-client_steps"
+          ]
+        },
+        {
+          "from": "envoy-e2e-local/envoy-e2e-local",
+          "patterns": [
+            "//packages/envoy/scripts:e2e_local_test",
+            "//packages/envoy/scripts:e2e_local",
+            "//.github/ci/jobs:envoy-e2e-local_steps"
+          ]
+        },
+        {
+          "from": "envoy-refill/envoy-refill",
+          "patterns": [
+            "//packages/envoy/scripts:e2e_refill",
+            "//.github/ci/jobs:envoy-refill_steps"
+          ]
+        },
+        {
+          "from": "pi-legion-build/pi-legion-build",
+          "patterns": [
+            "//packages/contracts:build",
+            "//packages/pi-legion:typecheck",
+            "//packages/pi-legion:bun_test_skills_guard",
+            "//packages/pi-legion:pack",
+            "//.github/ci/jobs:pi-legion-build_steps"
+          ]
+        },
+        {
+          "from": "pi-shared/pi-shared",
+          "patterns": [
+            "//packages/pi-shared:typecheck",
+            "//packages/pi-shared:bun_test",
+            "//packages/pi-shared:bun_test_jj_attribution",
+            "//.github/ci/jobs:pi-shared_steps"
+          ]
+        },
+        {
+          "from": "private-names-port/private-names-port",
+          "patterns": [
+            "//.github/scripts:check_private_names_port_test",
+            "//.github/ci/jobs:private-names-port_steps"
+          ]
+        },
+        {
+          "from": "proof-sdk-offline/proof-sdk-offline",
+          "patterns": ["//.github/ci/jobs:proof_sdk_offline_test"]
+        },
+        {
+          "from": "sessions-script/sessions-script",
+          "patterns": ["//scripts/sessions:bun_test", "//.github/ci/jobs:sessions-script_steps"]
+        },
+        {
+          "from": "test/test",
+          "patterns": [
+            "//.github/scripts:all",
+            "//bazel:all",
+            "//bazel/bun:tool_row_test",
+            "//bazel/dispatch:all",
+            "//bazel/tools:with_tools_test",
+            "-//.github/scripts:ci_citations_test",
+            "-//.github/scripts:check_azure_cli_lock_test",
+            "-//.github/scripts:check_private_names_port_test",
+            "-//.github/scripts:release_push_fold_check",
+            "-//.github/scripts:check_ci_images_package",
+            "-//.github/scripts:check_workflow_files",
+            "-//.github/scripts:actionlint",
+            "-//.github/scripts:testcontainers_links",
+            "//.github/actions/architecture-check:check_test",
+            "//.github/actions/setup-bazel:remote_cache_test",
+            "//scripts:daemon_contract_order_test",
+            "//scripts:red_at_base_test",
+            "//scripts:bun_test_third_party_notices",
+            "//scripts:bun_test_semantic_line_breaks",
+            "//scripts/dispatch:bun_test",
+            "//scripts/approval-eval:bun_test",
+            "//scripts/search-measure:unittest_test",
+            "//scripts/e2e/lib:bun_test",
+            "//.github/ci/jobs:test_steps"
+          ]
+        },
+        {
+          "from": "test-fixtures/test-fixtures",
+          "patterns": [
+            "//packages/test-fixtures:typecheck",
+            "//packages/test-fixtures:bun_test",
+            "//.github/ci/jobs:test-fixtures_steps"
+          ]
+        },
+        {
+          "from": "text-checks/text-checks",
+          "patterns": ["//rules/conftest/quint-pairing:pairing_test"]
+        },
+        {
+          "from": "tool-fallback-arm/tool-fallback-arm",
+          "patterns": ["//.github/ci/jobs:tool_fallback_arm_test"]
+        },
+        {
+          "from": "tooling-checks/tooling-checks",
+          "patterns": [
+            "//packages/claude-envoy:verify_build",
+            "//packages/claude-envoy:bun_test_build_inputs",
+            "//.github/scripts:release_push_fold_check",
+            "//scripts:bun_test_semantic_line_breaks_guides",
+            "//scripts:typecheck_guide_layout",
+            "//scripts/dispatch:lint",
+            "//scripts/dispatch:typecheck",
+            "//scripts/github-apps:lint",
+            "//scripts/github-apps:typecheck",
+            "//scripts/sessions:lint",
+            "//scripts/sessions:typecheck",
+            "//scripts/approval-eval:lint",
+            "//scripts/approval-eval:typecheck",
+            "//scripts/e2e/lib:typecheck",
+            "//.github/ci/jobs:tooling-checks_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-actionlint",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+      ],
+      "pattern_sets": [
+        {
+          "from": "ci-filters/ci-filters",
+          "patterns": [
+            "//.github/scripts:check_workflow_files",
+            "//.github/scripts:actionlint",
+            "//.github/scripts:testcontainers_links",
+            "//.github/ci/jobs:ci-filters_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-envoy",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=1200",
+        "--test_env=TESTCONTAINERS_RYUK_DISABLED=true",
+        "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1"
+      ],
+      "database_skips": "broker",
+      "pattern_sets": [
+        {
+          "from": "envoy-go/legs",
+          "patterns": [
+            "//packages/envoy/...",
+            "-//packages/envoy/infra/...",
+            "-//packages/envoy/cmd/listener:all",
+            "-//packages/envoy/internal/bus:all",
+            "-//packages/envoy/internal/store:all",
+            "-//packages/envoy/internal/session:all",
+            "-//packages/envoy/internal/kvwatch:all",
+            "-//packages/envoy/internal/kvwatch/kvwatchtest:all",
+            "-//packages/envoy/natscred:all",
+            "-//packages/envoy/internal/oidc:all",
+            "-//packages/envoy/internal/dispatch/delivery/...",
+            "-//packages/envoy/internal/dispatch/store/...",
+            "-//packages/envoy/internal/dispatch/api:all",
+            "-//packages/envoy/internal/dispatch/docs:all",
+            "-//packages/envoy/internal/integration:all",
+            "-//packages/envoy/internal/textcheck:all",
+            "-//packages/envoy/internal/dispatch/architecture/notes:all",
+            "-//packages/envoy/internal/runnerlog:all",
+            "-//packages/envoy/internal/dispatch/specgraph:all",
+            "-//packages/envoy/cmd/architecture-check:all",
+            "-//packages/envoy/cmd/spec-check:all",
+            "-//packages/envoy/cmd/ci-report:all",
+            "-//packages/envoy/listenerwire:all",
+            "-//packages/envoy/internal/wirecheck:all",
+            "-//packages/envoy/cmd/dispatch-route-adopt:all",
+            "-//packages/envoy/cmd/cipher:cipher_alone_test",
+            "-//packages/envoy/cmd/cipher:cipher_backend_count_test",
+            "-//packages/envoy/internal/cipher/api:api_backend_count_test",
+            "-//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test",
+            "-//packages/envoy/cmd/dispatch:dispatch_alone_test",
+            "-//packages/envoy/internal/dispatch/duty:duty_alone_test",
+            "-//packages/envoy/internal/dispatch/architecture:architecture_alone_test",
+            "-//packages/envoy/internal/dispatch/outbox:outbox_alone_test",
+            "-//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test",
+            "-//packages/envoy/internal/dispatch/textversions:textversions_alone_test",
+            "-//packages/envoy/loadtest:loadtest_alone_test",
+            "-//packages/envoy/internal/cistore:cistore_alone_test",
+            "-//packages/envoy/internal/pglisten:pglisten_alone_test",
+            "-//packages/envoy/internal/legionagents:legionagents_alone_test",
+            "-//packages/envoy/internal/cipher/natscallout:natscallout_alone_test",
+            "-//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test",
+            "-//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test",
+            "-//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build",
+            "-//packages/envoy/internal/dispatch/specform:specform_race_build",
+            "-//packages/envoy/cmd/dispatch:dispatch_benchdb_build",
+            "-//packages/envoy/internal/dispatch/api:api_benchdb_build",
+            "-//packages/envoy/internal/dispatch/docs:docs_benchdb_build",
+            "-//packages/envoy/internal/dispatch/embedqueue:embedqueue_benchdb_build",
+            "-//packages/envoy/internal/dispatch/legion/metrics:metrics_benchdb_build",
+            "-//packages/envoy/internal/dispatch/refs:refs_benchdb_build",
+            "-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_benchdb_build",
+            "-//packages/envoy/internal/dispatch/store:store_benchdb_build",
+            "-//packages/envoy/internal/smoke:all",
+            "-//packages/envoy/scripts/...",
+            "-//packages/envoy/deploy/scripts:all",
+            "-//packages/envoy/internal/dispatch/pmdoc/gen:all",
+            "-//packages/envoy/loadtest:common_test",
+            "-//packages/envoy/loadtest:run_step_test",
+            "-//packages/envoy/loadtest:cluster_test",
+            "-//packages/envoy/loadtest:vm_test",
+            "-//packages/envoy/loadtest:sample_test",
+            "-//packages/envoy:all",
+            "//.github/ci/jobs:envoy-go_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-envoy-stacks",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=900",
+        "--test_env=LEGION_E2E_ENVOY_STACK=1",
+        "--test_env=LEGION_E2E_DISPATCH_STACK=1"
+      ],
+      "pattern_sets": [
+        {
+          "from": "envoy-session-stall/envoy-session-stall",
+          "patterns": [
+            "//packages/contracts:build",
+            "//packages/pi-envoy:smoke_role_takeover",
+            "//packages/envoy-client:bun_test_nats_stall",
+            "//packages/envoy-client:bun_test_session_stall",
+            "//packages/claude-envoy:bun_test_stall",
+            "//packages/envoy-client:bun_test_ci_results",
+            "//packages/envoy-client:bun_test_nats_credential",
+            "//packages/envoy-client:bun_test_ci_report",
+            "//packages/envoy-client:bun_test_newer_subject_delivery",
+            "//packages/pi-envoy:bun_test_stall",
+            "//packages/envoy-client:bun_test_comment_mention",
+            "//packages/pi-envoy:bun_test_role_topics",
+            "//packages/envoy-client:bun_test_ci_result_refusal_log",
+            "//packages/envoy-client:bun_test_design_gate_advice",
+            "//packages/envoy-client:bun_test_dispatch_keyed_resend",
+            "//packages/envoy-client:bun_test_moved_approval_advice",
+            "//packages/envoy-client:bun_test_typed_block_insert",
+            "//packages/envoy-client:bun_test_result_role",
+            "//.github/ci/jobs:envoy-session-stall_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-forced-order",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=900", "--test_env=GO_TEST_TIMEOUT=10m"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-race/forced-order",
+          "patterns": [
+            "//packages/envoy/scripts:forced_order_test",
+            "//packages/envoy/scripts:forced_order_linked_test",
+            "//packages/envoy/scripts:forced_order_v2_15_3_test",
+            "//packages/envoy/scripts:forced_order_v2_10_29_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-formal-models",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1500"],
+      "pattern_sets": [
+        {
+          "from": "formal-models/formal-models",
+          "patterns": [
+            "//tests/models:validate_test",
+            "//tests/models:fixture_sim_test",
+            "//.github/ci/jobs:formal-models_steps"
+          ]
+        },
+        {
+          "from": "formal-models/fixture",
+          "patterns": ["//tests/models:fixture_ci_test"]
+        }
+      ]
+    },
+    {
+      "name": "arm64-formal-models-airlock",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1500"],
+      "restores": ["airlock-fuzz"],
+      "pattern_sets": [
+        {
+          "from": "formal-models/airlock",
+          "patterns": ["//tests/models:airlock_ci_test"]
+        }
+      ]
+    },
+    {
+      "name": "arm64-memory",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--config=memory",
+        "--test_timeout=1800",
+        "--local_test_jobs=1",
+        "--test_env=DISPATCH_TEST_DATABASE_URL"
+      ],
+      "tag": "memory",
+      "pattern_sets": [
+        {
+          "from": "dispatch-memory/dispatch-memory",
+          "patterns": [
+            "//packages/envoy/cmd/dispatch:dispatch_test",
+            "//packages/envoy/internal/cistore:cistore_test",
+            "//.github/ci/jobs:dispatch-memory_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-multiprocess-cipherd",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "tag": "multiprocess",
+      "pattern_sets": [
+        {
+          "from": "broker-multiprocess/broker-multiprocess",
+          "patterns": [
+            "//packages/envoy/cmd/cipherd:cipherd_test",
+            "//.github/ci/jobs:broker-multiprocess_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-multiprocess-dispatch",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "tag": "multiprocess",
+      "pattern_sets": [
+        {
+          "from": "dispatch-multiprocess/dispatch-multiprocess",
+          "patterns": [
+            "//packages/envoy/cmd/dispatch:dispatch_test",
+            "//.github/ci/jobs:dispatch-multiprocess_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-natslive-envoy",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--config=natslive",
+        "--test_timeout=600",
+        "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
+      ],
+      "tag": "natslive",
+      "pattern_sets": [
+        {
+          "from": "envoy-go/natslive",
+          "patterns": [
+            "//packages/envoy/internal/testnats:testnats_test",
+            "//packages/envoy/internal/bus:bus_test",
+            "//packages/envoy/internal/cipher/natscallout:natscallout_test",
+            "//packages/envoy/natsgrant:natsgrant_test",
+            "//packages/envoy/cmd/listener:listener_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-natslive-infra",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--config=natslive",
+        "--test_timeout=1500",
+        "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
+      ],
+      "tag": "natslive",
+      "pattern_sets": [
+        {
+          "from": "envoy-infra-go/envoy-infra-go",
+          "patterns": [
+            "//packages/envoy/infra/core:core_test",
+            "//packages/envoy/infra/seed:seed_test",
+            "//packages/envoy/infra/gcp:gcp_test",
+            "//.github/ci/jobs:envoy-infra-go_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-pg-stat",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=480",
+        "--test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable"
+      ],
+      "pattern_sets": [
+        {
+          "from": "envoy-go/race-impossible",
+          "patterns": [
+            "//packages/envoy/internal/bus:bus_norace_test",
+            "//packages/envoy/internal/dispatch/api:api_norace_test",
+            "//packages/envoy/internal/dispatch/api:api_pg_stat_test",
+            "//packages/envoy/internal/dispatch/docs:docs_norace_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-race-1800",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-race/listener",
+          "patterns": [
+            "//packages/envoy/cmd/listener:listener_group1_test",
+            "//packages/envoy/cmd/listener:listener_test",
+            "//.github/ci/jobs:envoy-go-race_steps"
+          ]
+        },
+        {
+          "from": "envoy-go-race/packages",
+          "patterns": [
+            "//packages/envoy/internal/bus:bus_test",
+            "//packages/envoy/internal/store:store_test",
+            "//packages/envoy/internal/session:session_test",
+            "//packages/envoy/internal/kvwatch/...",
+            "//packages/envoy/natscred:natscred_test",
+            "//packages/envoy/internal/testnats:testnats_test",
+            "//packages/envoy/internal/cipher/natscallout:natscallout_test",
+            "//packages/envoy/internal/oidc:oidc_test",
+            "//packages/envoy/internal/dispatch/delivery/...",
+            "//packages/envoy/internal/dispatch/store/...",
+            "-//packages/envoy/internal/dispatch/store:all",
+            "-//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
+            "-//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test"
+          ]
+        },
+        {
+          "from": "envoy-go-race/store",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/store:store_group1_test",
+            "//packages/envoy/internal/dispatch/store:store_test"
+          ]
+        },
+        {
+          "from": "envoy-infra-build/envoy-infra-build",
+          "patterns": [
+            "//packages/envoy/infra/...",
+            "-//packages/envoy/infra/internal/textcheck:all",
+            "-//packages/envoy/infra/scripts:all",
+            "-//packages/envoy/infra/host/heldportwrapper:heldport_image",
+            "//.github/ci/jobs:envoy-infra-build_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-race-3000",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=3000"],
+      "database_skips": "dispatch-api",
+      "pattern_sets": [
+        {
+          "from": "envoy-go-race-api/legs",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_group1_test",
+            "//packages/envoy/internal/dispatch/api:api_group2_test",
+            "//packages/envoy/internal/dispatch/api:api_test",
+            "//.github/ci/jobs:envoy-go-race-api_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-race-docs",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800", "--test_env=RACE_MEM_LIMIT_KB=8388608"],
+      "run_under": ".github/scripts/race_memory.py",
+      "pattern_sets": [
+        {
+          "from": "envoy-go-race-docs/legs",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/docs:docs_group1_test",
+            "//packages/envoy/internal/dispatch/docs:docs_group2_test",
+            "//packages/envoy/internal/dispatch/docs:docs_test",
+            "//.github/ci/jobs:envoy-go-race-docs_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-serverchange",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=serverchange", "--test_timeout=900"],
+      "tag": "serverchange",
+      "pattern_sets": [
+        {
+          "from": "listener-server-change/listener-server-change",
+          "patterns": [
+            "//packages/envoy/cmd/listener:listener_test",
+            "//.github/ci/jobs:listener-server-change_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-timeout-1800",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1800"],
+      "pattern_sets": [
+        {
+          "from": "typecheck/typecheck",
+          "patterns": [
+            "//packages/daemon:go_vet_e2e",
+            "//packages/daemon:go_vet_darwin",
+            "//.github/ci/jobs:typecheck_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-timeout-360",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=360"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go/natslive-plain",
+          "patterns": [
+            "//packages/envoy/internal/integration:integration_test",
+            "//packages/envoy/scripts:callout_check_stack_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-timeout-600",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=600"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go/alone",
+          "patterns": [
+            "//packages/envoy/cmd/cipher:cipher_alone_test",
+            "//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test",
+            "//packages/envoy/cmd/dispatch:dispatch_alone_test",
+            "//packages/envoy/internal/dispatch/duty:duty_alone_test",
+            "//packages/envoy/internal/dispatch/architecture:architecture_alone_test",
+            "//packages/envoy/internal/dispatch/outbox:outbox_alone_test",
+            "//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test",
+            "//packages/envoy/internal/dispatch/textversions:textversions_alone_test",
+            "//packages/envoy/loadtest:loadtest_alone_test",
+            "//packages/envoy/internal/cistore:cistore_alone_test",
+            "//packages/envoy/internal/pglisten:pglisten_alone_test",
+            "//packages/envoy/internal/legionagents:legionagents_alone_test",
+            "//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
+            "//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test",
+            "//packages/envoy/internal/cipher/natscallout:natscallout_alone_test",
+            "//packages/envoy/internal/dispatch/api:api_alone_test",
+            "//packages/envoy/internal/dispatch/docs:docs_alone_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-timeout-900",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=900"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go/skips",
+          "patterns": [
+            "//packages/envoy/cmd/cipher:cipher_backend_count_test",
+            "//packages/envoy/internal/cipher/api:api_backend_count_test",
+            "//packages/envoy/scripts:database_skips_test",
+            "//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test",
+            "//packages/envoy:go_vet_modellive_agentloop",
+            "//packages/envoy:go_vet_moto_cipher",
+            "//packages/envoy:go_vet_cipher_no_kubernetes",
+            "//packages/envoy:go_vet_cipher_no_google",
+            "//packages/envoy:go_vet_cipher_no_github",
+            "//packages/envoy:go_vet_windows",
+            "//packages/envoy:go_vet_freebsd_cipher"
+          ]
+        },
+        {
+          "from": "text-checks/text-checks",
+          "patterns": [
+            "//packages/envoy/internal/textcheck:textcheck_test",
+            "//packages/envoy/internal/textcheck:textcheck_go_list_test",
+            "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
+            "//packages/envoy/infra/internal/textcheck:textcheck_test",
+            "//packages/daemon/internal/textcheck:textcheck_test",
+            "//packages/daemon/internal/textcheck:textcheck_go_list_test",
+            "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
+            "//tools/...",
+            "//packages/envoy/internal/dispatch/api:api_source_guards_test",
+            "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
+            "//packages/daemon/internal/supervise:supervise_table_pins_test",
+            "//packages/daemon/internal/api:api_census_test",
+            "//.github/ci/jobs:text-checks_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-two-builds/dispatch-two-builds",
+          "dispatch_admission": true,
+          "patterns": ["//.github/ci/jobs:dispatch-two-builds_steps"]
+        },
+        {
+          "from": "docs/docs",
+          "patterns": [
+            "//docs/site:typecheck",
+            "//docs/site:bun_test",
+            "//.github/ci/jobs:docs_steps"
+          ]
+        },
+        {
+          "from": "pi-envoy/pi-envoy",
+          "patterns": [
+            "//packages/contracts:build",
+            "//packages/pi-envoy:typecheck",
+            "//packages/pi-envoy:bun_test",
+            "//packages/pi-envoy:pack",
+            "//.github/ci/jobs:pi-envoy_steps"
+          ]
+        },
+        {
+          "from": "tool-fallback/tool-fallback",
+          "patterns": ["//.github/ci/jobs:tool_fallback_test"]
+        },
+        {
+          "from": "text-checks/text-checks",
+          "patterns": ["//tools/citoolsproof:citoolsproof_native_test"]
+        }
+      ]
+    },
+    {
+      "name": "arm64-base",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=CI_BASE_SHA"],
+      "pattern_sets": [
+        {
+          "from": "ci-images/ci-images",
+          "patterns": ["//.github/scripts:check_ci_images_package"]
+        }
+      ]
+    },
+    {
+      "name": "arm64-registry",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=900",
+        "--test_env=CI_BASE_SHA",
+        "--test_env=REGISTRY_MODE",
+        "--test_env=REGISTRY_HEAD_SHA"
+      ],
+      "pattern_sets": [
+        {
+          "from": "text-checks/registry",
+          "patterns": ["//tools/moves/registry:registry_test"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-base",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=CI_BASE_SHA"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-build/differential",
+          "patterns": ["//packages/envoy/internal/dispatch/pmdoc/gen:differential"]
+        },
+        {
+          "from": "envoy-go-build/edited-migrations",
+          "patterns": ["//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-browser-full",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
+        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333",
+        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files",
+        "--test_env=LC_ALL=C.UTF-8",
+        "--test_env=LANG=C.UTF-8"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/shard",
+          "patterns": [
+            "//packages/dispatch:e2e_full_shard_1",
+            "//packages/dispatch:e2e_full_shard_2",
+            "//packages/dispatch:e2e_full_shard_3",
+            "//packages/dispatch:e2e_full_shard_4",
+            "//packages/dispatch:e2e_full_shard_5",
+            "//packages/dispatch:e2e_full_shard_6"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-build",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "build",
+      "flags": ["--test_timeout=60,300,900,1800"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-build/compile-only",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build",
+            "//packages/envoy/internal/dispatch/specform:specform_race_build",
+            "//packages/envoy/cmd/dispatch:dispatch_benchdb_build",
+            "//packages/envoy/internal/dispatch/api:api_benchdb_build",
+            "//packages/envoy/internal/dispatch/docs:docs_benchdb_build",
+            "//packages/envoy/internal/dispatch/embedqueue:embedqueue_benchdb_build",
+            "//packages/envoy/internal/dispatch/legion/metrics:metrics_benchdb_build",
+            "//packages/envoy/internal/dispatch/refs:refs_benchdb_build",
+            "//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_benchdb_build",
+            "//packages/envoy/internal/dispatch/store:store_benchdb_build"
+          ]
+        },
+        {
+          "from": "envoy-go-build/services",
+          "patterns": [
+            "//packages/envoy/cmd/dispatch:dispatch",
+            "//packages/envoy/cmd/listener:listener",
+            "//packages/envoy/internal/cipher/wake:wake",
+            "//packages/envoy/internal/dispatch/envoy:envoy",
+            "//packages/envoy/internal/testnats/cmd/refillrig:refillrig",
+            "//packages/envoy/loadtest/listenerclient:listenerclient"
+          ]
+        },
+        {
+          "from": "text-checks/capture-build",
+          "patterns": [
+            "//tools/bazelci/cmd/bazel-capture:bazel-capture",
+            "//tools/citoolsproof:citoolsproof_registry_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-daemon",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=900",
+        "--test_env=LEGION_RUN_FUZZ_ITERS=2000",
+        "--test_env=LEGION_E2E_PG_DSN"
+      ],
+      "pattern_sets": [
+        {
+          "from": "daemon-go/legs",
+          "patterns": [
+            "//packages/daemon/...",
+            "//packages/envoy/scripts:forced_order_daemon_test",
+            "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
+            "//scripts:stage1_skeleton_test",
+            "-//packages/daemon/internal/daemon:all",
+            "-//packages/daemon/internal/intake:all",
+            "-//packages/daemon/internal/sessionproxy:all",
+            "-//packages/daemon/internal/shimwire:all",
+            "-//packages/daemon/internal/launcher:launcher_test",
+            "-//packages/daemon/internal/textcheck:all",
+            "-//packages/daemon/internal/supervise:supervise_table_pins_test",
+            "-//packages/daemon/internal/api:api_census_test",
+            "-//packages/daemon/internal/api:api_merge_order_test",
+            "-//packages/daemon:all",
+            "//.github/ci/jobs:daemon-go_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-docs-site",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=DATABASE_URL"],
+      "pattern_sets": [
+        {
+          "from": "docs/site",
+          "patterns": ["//docs/site:build"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-e2e",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--config=e2e",
+        "--test_timeout=2400",
+        "--test_env=HOME",
+        "--test_env=TESTCONTAINERS_RYUK_DISABLED=true",
+        "--test_env=LEGION_E2E_DAEMON_LOG",
+        "--test_env=LEGION_E2E_STEP_MODELS_EVIDENCE"
+      ],
+      "pattern_sets": [
+        {
+          "from": "step-models-chain/step-models-chain",
+          "patterns": [
+            "//packages/daemon/internal/daemon:daemon_step_models_chain_test",
+            "//.github/ci/jobs:step-models-chain_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-heldport-image",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=900",
+        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci",
+        "--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:ci"
+      ],
+      "pattern_sets": [
+        {
+          "from": "envoy-smoke/heldport-image",
+          "patterns": ["//packages/envoy/infra/host/heldportwrapper:heldport_image"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-home",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=HOME"],
+      "pattern_sets": [
+        {
+          "from": "browser-image/browser-image",
+          "patterns": ["//:browser_image", "//.github/ci/jobs:browser-image_steps"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-merge-window-image",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=MERGE_WINDOW_IMAGE=legion-merge-window:ci"
+      ],
+      "pattern_sets": [
+        {
+          "from": "merge-window-image/merge-window-image",
+          "patterns": [
+            "//packages/envoy:merge_window_image",
+            "//.github/ci/jobs:merge-window-image_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-pi-legion",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=60,300,900,1800",
+        "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
+      ],
+      "pattern_sets": [
+        {
+          "from": "pi-legion/pi-legion",
+          "patterns": [
+            "//packages/contracts:build",
+            "//packages/pi-legion:bun_test",
+            "//packages/pi-legion:bun_test_score",
+            "//.github/ci/jobs:pi-legion_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-pulumilive",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--config=pulumilive",
+        "--test_arg=-test.v",
+        "--test_timeout=900",
+        "--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:ci",
+        "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
+      ],
+      "pattern_sets": [
+        {
+          "from": "envoy-smoke/pulumi-host",
+          "patterns": [
+            "//packages/envoy/infra/host:host_test",
+            "//packages/envoy/infra:provider_schema_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-race-1800",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800", "--test_env=LEGION_KEPT_PROPERTY_RUNS=8"],
+      "pattern_sets": [
+        {
+          "from": "daemon-go/race-daemon",
+          "patterns": [
+            "//packages/daemon/internal/daemon:daemon_group1_test",
+            "//packages/daemon/internal/daemon:daemon_group2_test",
+            "//packages/daemon/internal/daemon:daemon_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-race-900",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=900", "--test_env=LEGION_KEPT_PROPERTY_RUNS=8"],
+      "pattern_sets": [
+        {
+          "from": "daemon-go/race",
+          "patterns": [
+            "//packages/daemon/internal/intake:intake_test",
+            "//packages/daemon/internal/launcher:launcher_test",
+            "//packages/daemon/internal/sessionproxy:sessionproxy_test",
+            "//packages/daemon/internal/shimwire:shimwire_test"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-smoke",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--config=smoke",
+        "--test_arg=-test.v",
+        "--test_timeout=300",
+        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci",
+        "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
+      ],
+      "pattern_sets": [
+        {
+          "from": "envoy-smoke/smoke",
+          "patterns": ["//packages/envoy/internal/smoke:smoke_test"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-smoke-image",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci"],
+      "pattern_sets": [
+        {
+          "from": "envoy-smoke/smoke-image",
+          "patterns": ["//packages/envoy:smoke_image", "//.github/ci/jobs:envoy-smoke_steps"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-stamped",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--stamp",
+        "--workspace_status_command=bazel/go/contract-order-status.sh",
+        "--test_timeout=60"
+      ],
+      "pattern_sets": [
+        {
+          "from": "daemon-go/merge-order",
+          "patterns": ["//packages/daemon/internal/api:api_merge_order_test"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-timeout-1800",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1800"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-build/vet-darwin",
+          "patterns": ["//packages/envoy:go_vet_darwin"]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-timeout-2400",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=2400"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-claim-model/envoy-go-claim-model",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_claim_model_test",
+            "//.github/ci/jobs:envoy-go-claim-model_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-timeout-600",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=600"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-build/envoy-go-build",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/architecture/notes:notes_test",
+            "//packages/envoy/internal/runnerlog:runnerlog_test",
+            "//packages/envoy/internal/dispatch/specgraph:specgraph_test",
+            "//packages/envoy/cmd/architecture-check:architecture-check_test",
+            "//packages/envoy/cmd/spec-check:spec-check_test",
+            "//packages/envoy/cmd/ci-report:ci-report_test",
+            "//packages/envoy/listenerwire:listenerwire_test",
+            "//packages/envoy/internal/wirecheck:wirecheck_test",
+            "//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test",
+            "//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test",
+            "//packages/contracts:check_go",
+            "//packages/envoy/internal/dispatch/pmdoc/gen:check",
+            "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
+            "//.github/actions/architecture-check:action_run",
+            "//.github/actions/spec-check:action_run",
+            "//.github/ci/jobs:envoy-go-build_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-timeout-900",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=900"],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-checks/envoy-go-checks",
+          "patterns": [
+            "//packages/envoy/loadtest:cluster_test",
+            "//packages/envoy/loadtest:common_test",
+            "//packages/envoy/loadtest:run_step_test",
+            "//packages/envoy/loadtest:sample_test",
+            "//packages/envoy/loadtest:vm_test",
+            "//packages/envoy/deploy/scripts:all",
+            "//packages/envoy/infra/scripts:operator_token_minters_test",
+            "//packages/envoy/scripts/approve:bun_test",
+            "//packages/envoy/scripts:all",
+            "-//packages/envoy/scripts:callout_check_stack_test",
+            "-//packages/envoy/scripts:database_skips_test",
+            "-//packages/envoy/scripts:e2e_local_test",
+            "-//packages/envoy/scripts:e2e_refill",
+            "-//packages/envoy/scripts:forced_order_daemon_test",
+            "-//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
+            "-//packages/envoy/scripts:forced_order_linked_test",
+            "-//packages/envoy/scripts:forced_order_test",
+            "-//packages/envoy/scripts:forced_order_v2_15_3_test",
+            "-//packages/envoy/scripts:forced_order_v2_10_29_test",
+            "//.github/ci/jobs:envoy-go-checks_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-timeout-900-home",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=900", "--test_env=HOME"],
+      "pattern_sets": [
+        {
+          "from": "plugin-pack/plugin-pack",
+          "patterns": [
+            "//packages/daemon/internal/daemon:daemon_plugin_pack_test",
+            "//.github/ci/jobs:plugin-pack_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-two-builds-browser",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=1800",
+        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-two-builds/browser",
+          "dispatch_admission": true,
+          "patterns": [
+            "//packages/dispatch:e2e_cross_build_previous",
+            "//packages/dispatch:e2e_cross_build_first_rollout"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-twobuild",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=twobuild", "--test_timeout=1800"],
+      "tag": "twobuild",
+      "pattern_sets": [
+        {
+          "from": "dispatch-two-builds/dispatch-two-builds-go",
+          "dispatch_admission": true,
+          "patterns": [
+            "//packages/envoy/cmd/dispatch:dispatch_test",
+            "//.github/ci/jobs:dispatch_two_builds_go_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-twobuild-same",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=twobuild-same", "--test_timeout=1800"],
+      "tag": "twobuild",
+      "pattern_sets": [
+        {
+          "from": "dispatch-two-builds/same",
+          "dispatch_admission": true,
+          "patterns": [
+            "//packages/envoy/cmd/dispatch:dispatch_test",
+            "//.github/ci/jobs:dispatch-two-builds-same_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "x86-64-worker-image",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_timeout=60,300,900,1200",
+        "--test_env=HOME",
+        "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000",
+        "--test_env=PI_LEGION_VERSION=",
+        "--test_env=PI_ENVOY_VERSION="
+      ],
+      "git_reads": ["order", "stamp"],
+      "pattern_sets": [
+        {
+          "from": "worker-image/worker-image",
+          "full_runs_only": true,
+          "patterns": ["//packages/daemon:worker_image", "//.github/ci/jobs:worker-image_steps"]
+        }
+      ]
+    },
+    {
+      "name": "browser-alone",
+      "architecture": "x86-64",
+      "job": "browser",
+      "browser_job": "alone",
+      "command": "test",
+      "flags": [
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
+        "--test_env=LC_ALL=C.UTF-8",
+        "--test_env=LANG=C.UTF-8"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/alone",
+          "patterns": [
+            "//packages/dispatch:e2e_chromium_alone",
+            "//packages/dispatch:e2e_chromium_bus",
+            "//packages/dispatch:e2e_firefox_alone",
+            "//packages/dispatch:e2e_webkit_alone"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "browser-embedder",
+      "architecture": "x86-64",
+      "job": "browser",
+      "browser_job": "embedder",
+      "command": "test",
+      "flags": [
+        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
+        "--test_env=LC_ALL=C.UTF-8",
+        "--test_env=LANG=C.UTF-8"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/embedder",
+          "patterns": [
+            "//.github/ci/jobs:dispatch-browser_steps",
+            "//packages/dispatch:e2e_embedder"
+          ]
+        },
+        {
+          "from": "dispatch-browser-pr/embedder",
+          "patterns": [
+            "//.github/ci/jobs:dispatch-browser-pr_steps",
+            "//packages/dispatch:e2e_embedder"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "browser-multiprocess",
+      "architecture": "x86-64",
+      "job": "browser",
+      "browser_job": "multiprocess",
+      "command": "test",
+      "flags": [
+        "--test_env=DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
+        "--test_env=LC_ALL=C.UTF-8",
+        "--test_env=LANG=C.UTF-8"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/multiprocess",
+          "patterns": ["//packages/dispatch:e2e_multiprocess"]
+        }
+      ]
+    },
+    {
+      "name": "browser-visual",
+      "architecture": "x86-64",
+      "job": "browser",
+      "browser_job": "visual",
+      "command": "test",
+      "flags": [
+        "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
+        "--test_env=LC_ALL=C.UTF-8",
+        "--test_env=LANG=C.UTF-8"
+      ],
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/visual",
+          "patterns": ["//packages/dispatch:e2e_visual"]
+        }
+      ]
+    },
+    {
+      "name": "lint",
+      "architecture": "arm64",
+      "job": "lint",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,2200"],
+      "pattern_sets": [
+        {
+          "from": "lint/steps",
+          "patterns": [
+            "//:gazelle_diff",
+            "//bazel:test_inventory",
+            "//.github/scripts:check_bun_version",
+            "//.github/scripts:check_playwright_version",
+            "//.github/scripts:check_bun_workspace_manifests",
+            "//.github/scripts:check_zod_version",
+            "//.github/scripts:check_gh_version",
+            "//.github/scripts:check_gitleaks_version",
+            "//.github/scripts:check_azure_cli_lock_test",
+            "//.github/scripts:check_image_trigger_paths",
+            "//.github/scripts:ci_bazel_jobs_test",
+            "//.github/scripts:check_ci_images_tree",
+            "//.github/scripts:check_ci_tools",
+            "//.github/scripts:check_action_pins",
+            "//.github/scripts:check_plugin_names",
+            "//.github/scripts:check_kept_for_one_release",
+            "//.github/scripts:check_fireevent_reasons",
+            "//.github/scripts:check_readers_place",
+            "//.github/scripts:check_release_credentials",
+            "//.github/scripts:release_push_fold_orphans",
+            "//.github/scripts:gofmt_check",
+            "//.github/scripts:check_legion_release_paths",
+            "//.github/scripts:go_release_notices",
+            "//.github/scripts:quality_class_check",
+            "//.github/scripts:check_private_names_public",
+            "//packages/dispatch:census_names",
+            "//packages/dispatch:census_guidance_scripts",
+            "//packages/dispatch:check_editor_imports"
+          ]
+        },
+        {
+          "from": "lint/bazel-test-steps",
+          "patterns": [
+            "//.github/scripts:ci_citations_test",
+            "//.github/scripts:ci_citations_check",
+            "//.github/scripts:bun_lock_check",
+            "//.github/scripts:biome_tree_check",
+            "//scripts/e2e/lib:bun_test_nats_image",
+            "//scripts/e2e/lib:bun_test_worker_tar",
+            "//.github/scripts:image_build_inputs_check"
+          ]
+        },
+        {
+          "from": "claude-envoy/private-names",
+          "patterns": ["//packages/claude-envoy:check_private_names_public"]
+        }
+      ]
+    },
+    {
+      "name": "lint-base",
+      "architecture": "arm64",
+      "job": "lint",
+      "command": "test",
+      "flags": ["--test_env=CI_BASE_SHA"],
+      "pattern_sets": [
+        {
+          "from": "lint/base-reading-steps",
+          "patterns": [
+            "//.github/scripts:check_daemon_api_contract",
+            "//.github/scripts:shellcheck_check",
+            "//.github/scripts:dispatch_envoy_boundary"
+          ]
+        },
+        {
+          "from": "dispatch-ui/clones",
+          "patterns": ["//packages/dispatch:check_clones"]
+        }
+      ]
+    }
+  ]
+}

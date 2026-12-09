@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package api
 
 import (
@@ -44,7 +46,8 @@ type boundView struct {
 // 630,000 bytes.
 //
 // It is a measurement, so it runs only on a database DISPATCH_BENCH_DATABASE_URL names, which it
-// migrates and seeds itself; CI leaves the variable unset (scripts/database-skips.sh). It opens no
+// migrates and seeds itself; CI leaves the variable unset, and this file and its seed build only
+// under the benchdb tag (go test -tags benchdb), so no CI target runs it. It opens no
 // benchtime.Runner, which binds the subjects of a cmd/dispatch-seed database this one does not hold.
 func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 	t.Parallel()

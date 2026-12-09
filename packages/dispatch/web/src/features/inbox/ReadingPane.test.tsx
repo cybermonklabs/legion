@@ -62,7 +62,6 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
-let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
@@ -76,11 +75,6 @@ beforeEach(() => {
     version: null,
     unsettled: true,
   });
-  // A decision block's card drawn in the column's place reads the block's own question from its
-  // document (`block-question.ts`); with no document seeded it draws the ask's question.
-  getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
-    new Error("no document seeded")
-  );
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
@@ -91,7 +85,6 @@ afterEach(() => {
   getArtifact.mockRestore();
   defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
-  getArtifactTextWithBlocks.mockRestore();
   getIssue.mockRestore();
 });
 
@@ -549,7 +542,7 @@ test("an approval draws the latest version marked against the version it follows
       seedDocument(
         client,
         document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          approval: { latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -586,7 +579,7 @@ test("an approval marks the version against a baseline answered with no reading"
       seedDocument(
         client,
         document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          approval: { latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 4: latest }
@@ -622,7 +615,7 @@ test("an approval of a document nobody has approved marks nothing and offers no 
       seedDocument(
         client,
         document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          approval: { latest_version: 4, state: "awaiting" },
           versions: [version(4)],
         }),
         { 4: latest }
@@ -656,7 +649,7 @@ test("an approval whose version drew marks offers Next change", async () => {
       seedDocument(
         client,
         document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          approval: { latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -683,7 +676,7 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
       seedDocument(
         client,
         document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          approval: { latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -712,7 +705,7 @@ test("an approved document shows the approval it follows in place of the actions
       seedDocument(
         client,
         document({
-          approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
+          approval: { latest_version: 4, state: "approved", version: 4 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -774,12 +767,7 @@ function seedTwoDocuments(client: QueryClient, specVersion = 4): void {
   seedDocument(
     client,
     document({
-      approval: {
-        carries_version: null,
-        latest_version: specVersion,
-        state: "approved",
-        version: specVersion,
-      },
+      approval: { latest_version: specVersion, state: "approved", version: specVersion },
       versions: [version(specVersion)],
     }),
     { [specVersion]: "# Spec\n\nThe spec.\n" }
@@ -787,7 +775,7 @@ function seedTwoDocuments(client: QueryClient, specVersion = 4): void {
   seedDocument(
     client,
     verificationDocument({
-      approval: { ask_id: "ask-1", carries_version: null, latest_version: 2, state: "awaiting" },
+      approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
       versions: [version(1), version(2)],
     })
   );
@@ -803,8 +791,8 @@ function phoneSpec(state: "approved" | "awaiting"): Artifact {
   return document({
     approval:
       state === "approved"
-        ? { carries_version: null, latest_version: 4, state, version: 4 }
-        : { carries_version: null, latest_version: 4, state },
+        ? { latest_version: 4, state, version: 4 }
+        : { latest_version: 4, state },
     versions: [version(4)],
   });
 }
@@ -929,7 +917,7 @@ test("on a phone the item of an approved one-document request shows its chip", a
 test("on a phone the item shows no approval state while the second document is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
   const verification = verificationDocument({
-    approval: { carries_version: null, latest_version: 2, state: "awaiting" },
+    approval: { latest_version: 2, state: "awaiting" },
     versions: [version(2)],
   });
   getArtifact.mockReturnValue(read.promise);
@@ -1028,9 +1016,7 @@ test("on a phone the item shows the lead chip when all documents are approved", 
       seedPhoneSpec(client, "approved");
       seedDocument(
         client,
-        verificationDocument({
-          approval: { carries_version: null, latest_version: 2, state: "approved", version: 2 },
-        })
+        verificationDocument({ approval: { latest_version: 2, state: "approved", version: 2 } })
       );
     },
   });
@@ -1195,13 +1181,13 @@ test("an Inbox approval refreshes the project document list and reference card",
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
   );
   const spec = document({
-    approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
+    approval: { latest_version: 4, state: "approved", version: 4 },
     issue_key: null,
     ref_key: "CORE/spec",
     versions: [version(4)],
   });
   const verification = verificationDocument({
-    approval: { ask_id: "ask-1", carries_version: null, latest_version: 2, state: "awaiting" },
+    approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
     issue_key: null,
     ref_key: "CORE/verification-md",
     versions: [version(1), version(2)],
@@ -1272,7 +1258,6 @@ test("a form refusal is shown once when the lead document has an older copy of t
         document({
           approval: {
             ask_id: ask.id,
-            carries_version: null,
             documents: [
               { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
               {
@@ -1424,10 +1409,7 @@ test("an approval draws the request's own question above the document, inside th
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       ),
   });
@@ -1504,10 +1486,7 @@ test("an approval draws the replies on its ask from the row's own thread, with i
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       ),
   });
@@ -1571,10 +1550,7 @@ test("a second approval request opens the column at its own start, wherever the 
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       ),
   });
@@ -1624,10 +1600,7 @@ test("a request the reader comes back to opens at the start of the column again"
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       ),
   });
@@ -1673,10 +1646,7 @@ test("a later version of the document under approval leaves the column where the
     seed: (seeded) =>
       seedDocument(
         seeded,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        })
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
       ),
   });
 
@@ -1695,7 +1665,7 @@ test("a later version of the document under approval leaves the column where the
       client.setQueryData(
         ["artifact", "artifact-1"],
         document({
-          approval: { carries_version: null, latest_version: 5, state: "awaiting" },
+          approval: { latest_version: 5, state: "awaiting" },
           versions: [version(4), version(5)],
         })
       );
@@ -1750,10 +1720,7 @@ test("an approval whose document read fails and then lands holds the box it then
     act(() =>
       seedDocument(
         landing,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
       )
     );
@@ -1788,10 +1755,7 @@ test("an approval's floor rises inside its observer's notification and comes dow
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
       ),
   });
@@ -1859,10 +1823,7 @@ test("an approval whose version cannot be read leaves the column where the reade
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        })
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
       ),
   });
 
@@ -1920,10 +1881,7 @@ async function openingApproval(landing: Promise<void>) {
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        })
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
       ),
   });
   return { ...pane, getArtifactVersion };
@@ -1978,10 +1936,7 @@ test("an approval draws the ask card of a question block in the version it shows
     seed: (client) =>
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       ),
   });
@@ -2063,10 +2018,7 @@ test.each([
       seed: (client) => {
         seedDocument(
           client,
-          document({
-            approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-            versions: [version(4)],
-          }),
+          document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
           { 4: latest }
         );
         client.setQueryData(["asks", "CORE-1"], [answered]);
@@ -2104,10 +2056,7 @@ test("an approval draws the ask card of a version answered with no reading", asy
     seed: (client) => {
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        })
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
       );
       client.setQueryData(
         ["artifact", "artifact-1", "version", 4],
@@ -2139,10 +2088,7 @@ test("an approval of a plan document's version starts neither the owner's asks r
     seed: (client) => {
       seedDocument(
         client,
-        document({
-          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-          versions: [version(4)],
-        }),
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
         { 4: latest }
       );
       // Neither read is answered from the cache, so one that starts reaches the network, where
@@ -2225,7 +2171,7 @@ test("the column's card hands on through the list's hand-on writes, so the list 
   });
   const held = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => held.promise);
-  // The picker reads the people as it opens, bob among them.
+  // The control reads the people as the reader reaches for it, bob among them.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -2233,11 +2179,9 @@ test("the column's card hands on through the list's hand-on writes, so the list 
   const { handOnsOut, view } = renderPane({ ask: row });
 
   try {
-    // The card's menu holds Hand this question to…, which opens the people picker.
-    await user.click(await screen.findByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
-    const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^bob/ }));
+    // The list of people is portalled onto the body, so its option is reached from the screen.
+    await user.click(await screen.findByLabelText("Hand this question to"));
+    await user.click(await screen.findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     // The control sits in the card, not in the head, so the write reaches the list through the
     // context the Inbox provides rather than through a prop of this column's: the optimistic

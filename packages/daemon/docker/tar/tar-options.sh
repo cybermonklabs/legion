@@ -146,17 +146,6 @@ t -xzf z.tgz -C zout || fail "tar -xzf exited $?"
 same_tree src zout || fail "the tree extracted from z.tgz differs from src"
 pass "a round trip through the image's gzip gives the same tree"
 
-# --use-compress-program='gzip -1': .github/scripts/ci-tools-proof.sh.
-option '--use-compress-program'
-t --use-compress-program='gzip -1' -cf u.tgz -C src . || fail "tar --use-compress-program='gzip -1' -cf exited $?"
-[ "$(magic u.tgz 2)" = 1f8b ] || fail "u.tgz starts with $(magic u.tgz 2), not gzip's 1f8b"
-# gzip -1 writes 04 (the fastest level) in the header's XFL byte.
-[ "$(magic u.tgz 1 8)" = 04 ] || fail "u.tgz's XFL byte is $(magic u.tgz 1 8), not gzip -1's 04"
-mkdir uout
-t -xzf u.tgz -C uout || fail "tar -xzf u.tgz exited $?"
-same_tree src uout || fail "the tree extracted from u.tgz differs from src"
-pass "the archive that 'gzip -1' compressed reads back with -z"
-
 # -O: .github/scripts/ci-tools.sh (`tar -xOf ARCHIVE MEMBER > DESTINATION`, which names no
 # compression option and reads a gzip or an xz archive by the compression tar detects in it),
 # packages/pi-legion/scripts/prepack.test.ts (`tar xzOf`).
@@ -206,8 +195,6 @@ option '--warning'
 caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'scripts/e2e/pack-memory-probe.sh'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'docs/site/media/broker/README.md'
-# shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
-caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'packages/daemon/internal/ompsessions/testdata/pg16-statement-log.jsonl'
 future=$(($(date +%s) + 400 * 86400))
 t --mtime="@$future" -cf future.tar -C src a.txt || fail "tar --mtime=@$future -cf exited $?"
 mkdir quiet loud

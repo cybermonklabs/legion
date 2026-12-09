@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
-# the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
-# under the group, which lint's base step hands the check as DAEMON_API_CONTRACT_BASE; a merge
-# group's run without it is refused, and the payload's base_sha, the head of the group ahead, is
-# never read) and a pull request's (the merge ref's first parent, fetched without blobs into a
-# checkout one commit deep, as CI's is); and a base, a head or an event the check cannot read.
+# the rule passes beside each one it refuses; the bases CI reads, the base CI hands the check as
+# DAEMON_API_CONTRACT_BASE (CI_BASE_SHA, a whole commit id, fetched without blobs where a checkout
+# one commit deep lacks it; a merge group's run without it is refused, and the payload's
+# base_sha is never read) and a pull request's merge-ref parent (fetched the same way); and a
+# base, a head or an event the check cannot read.
 #
 # Each case builds a miniature repository under a temporary directory: a base commit holding two
 # numbered entries, one entry with its fixture, the frozen records, the state goldens, two
@@ -17,7 +17,6 @@
 # written into this file.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -483,7 +482,6 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this merge group\" hands a merge group, and GITHUB_EVENT_NAME is unset")"
 
 # checkout <root> <commit> <name>: what actions/checkout makes of <commit> of the miniature, one
 # commit deep, with the real script linked in. The miniature serves a fetch without blobs and of
@@ -512,10 +510,8 @@ run_event() {
 }
 
 # The queue builds the second group on the head of the first, which the second group's payload
-# names as its base_sha. Compared with it, the second group holds its own entry alone, a fragment,
-# and passes; the queue may then land the first entry's numbered entry on the second group's pass.
-# So a merge group's base is main's commit under the group, which lint's base step finds and hands
-# the check as DAEMON_API_CONTRACT_BASE, and the check never reads the payload's base_sha.
+# names as its base_sha. The check reads no payload: CI hands it the base the run is measured
+# against as DAEMON_API_CONTRACT_BASE, and a merge group's run without one is refused.
 root=$(repository group-behind)
 base=$(git -C "$root" rev-parse base)
 git -C "$root" checkout -q -b gh-readonly-queue/main/pr-1-base
@@ -529,8 +525,8 @@ printf '{"merge_group":{"base_sha":"%s"}}\n' "$ahead" > "$root.json"
 echo "case: a merge group whose run names no DAEMON_API_CONTRACT_BASE is refused, its payload's base_sha, the head of the group ahead, unread"
 run_event "$root" merge_group
 check "exits 1" "$(is "$status" 1)"
-check "names lint's base step" \
-  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which the lint job's step \"Find main's commit under this merge group\" finds")"
+check "names the base CI hands it" \
+  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: CI hands this check the base the run is measured against (CI_BASE_SHA)")"
 check "it does not compare with the head of the group ahead" "$(is "$(contains "$out" "($ahead)")" false)"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
@@ -566,6 +562,16 @@ run_event "$into" pull_request
 check "exits 0" "$(is "$status" 0)"
 check "names the commit the merge ref was built on" \
   "$(contains "$out" "passes, compared with the base, the commit GitHub built this pull request's merge ref on ($base)")"
+
+echo "case: CI's base, a whole commit id a checkout one commit deep lacks, is fetched"
+into=$(checkout "$root" "$merge" ci-base-checkout)
+check "the checkout lacks the base" "$(is "$(git -C "$into" cat-file -e "$base^{commit}" 2>/dev/null && echo held || echo absent)" absent)"
+set +e
+out=$(env -u GITHUB_EVENT_NAME DAEMON_API_CONTRACT_BASE="$base" "$into/.github/scripts/check-daemon-api-contract.sh" 2>&1)
+status=$?
+set -e
+check "exits 0" "$(is "$status" 0)"
+check "compares with the base it fetched" "$(contains "$out" "passes, compared with the base, DAEMON_API_CONTRACT_BASE ($base)")"
 
 root=$(repository pull-not-a-merge)
 commit "$root"

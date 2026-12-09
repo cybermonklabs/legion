@@ -14,8 +14,6 @@ const address = z.object({
   attempt: z.number().int().positive(),
 });
 const markedReceipt = address.extend({
-  // The session stored this outcome after Dispatch confirmed the accept.
-  command_outcome: z.enum(["not_sent", "refused"]).optional(),
   state: z.enum([
     "refuse",
     "spent",

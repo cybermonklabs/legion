@@ -19,7 +19,6 @@ const (
 // UserSeedPublicKey derives a user seed's public key, and otherwise says why the value is none,
 // one reason per check in its order, without quoting the value.
 func TestUserSeedPublicKey(t *testing.T) {
-	t.Parallel()
 	public, err := core.UserSeedPublicKey([]byte(readmeSeed))
 	require.NoError(t, err)
 	require.Equal(t, readmePublicKey, public)
@@ -40,7 +39,6 @@ func TestUserSeedPublicKey(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			public, err := core.UserSeedPublicKey([]byte(row.value))
 			require.Empty(t, public)
 			require.EqualError(t, err, row.why)

@@ -3547,10 +3547,9 @@ const GAP_ROW_SHAPES: GapRowShape[] = [
   },
 ];
 
-// Every gap in the view shows its line. History names the turn after a gap by its frame, and a
-// frame the transcript draws in no row of its own - a report its stored command already shows, a
-// repeat of one turn, a turn a Send holds back or took - is shown by the row standing in for it,
-// so the line sits just before that row.
+// R1: no gap in the view is silent. History names the turn after a gap by its frame, and a frame
+// the transcript draws in no row of its own - a report its stored command already shows, a repeat
+// of one turn, a turn a Send holds back or took - is shown by the row standing in for it.
 test.each(GAP_ROW_SHAPES)(
   "a gap's line is drawn just before the row that shows its newer turn: $name",
   async ({ before, earlier, messages, newer, replay, row }) => {
@@ -4203,55 +4202,6 @@ test("a session not answering the live view shows Dispatch's messages under a li
   expect(connectionStatus()).toEqual(["Live"]);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
-});
-
-// A view that showed turns the session streamed can lose the turns that came after them: Dispatch
-// ends a view whose session stops answering while the view waits for its replay, and the view the
-// page opens again hears that nobody answers. The line above the turns the view holds then says
-// that records may be missing, beside why the session is not answering.
-test("the not-answering line above turns the session streamed says records may be missing", async () => {
-  const view = renderLiveView({
-    agentState: {},
-    messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-    replay: [userFrame(1, 1, "Check the backfill.")],
-    responding: true,
-  });
-  const thread = await screen.findByTestId("agent-thread");
-  await within(thread).findByText("Check the backfill.");
-  view.frame(assistantFrame(2, 2, "Reading the backfill log."));
-  const streamed = await within(thread).findByText("Reading the backfill log.");
-  expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
-
-  // Dispatch ends the view, the page opens it again, and the relay says nobody answers.
-  const socket = sockets.latest();
-  const before = socket.subscribes().length;
-  act(() => socket.receive({ type: "ended", sub: agentSubscription(socket), reason: "behind" }));
-  await waitFor(() => expect(socket.subscribes().length).toBeGreaterThan(before));
-  view.respond(false);
-
-  const line = screen.getByTestId("agent-silence-line");
-  expect(line.textContent).toContain("This session is not answering the live view");
-  expect(line.textContent).toContain("Records may be missing.");
-  expect(line.compareDocumentPosition(streamed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(within(thread).getByText("Check the backfill.")).toBeInTheDocument();
-  expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
-  expect(connectionStatus()).toEqual(["Not answering"]);
-});
-
-// A session that never streamed a turn to the view has none to miss: the relay's word that nobody
-// answers keeps the line it had, above the messages Dispatch keeps.
-test("the not-answering line of a session that never streamed a turn says nothing of missing records", async () => {
-  renderLiveView({
-    agentState: {},
-    messages: conversation,
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-    responding: false,
-  });
-  await within(await screen.findByTestId("agent-thread")).findByText("Where is the dashboard?");
-  const line = screen.getByTestId("agent-silence-line");
-  expect(line.textContent).toBe(NOT_ANSWERING_NOTICE);
-  expect(line.textContent).not.toContain("Records may be missing.");
 });
 
 // R2. The relay's word that a session is silent outlives a lost socket: the header says the

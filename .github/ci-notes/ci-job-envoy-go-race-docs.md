@@ -1,8 +1,9 @@
-# Notes for the envoy-go-race-docs job's steps
+# Notes for the document service's test groups
 
-The derivations and the history of `.github/workflows/ci-job-envoy-go-race-docs.yaml`, which points
-into this file. Each `# why:` line of that workflow names the section below that holds the
-derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The derivation of how internal/dispatch/docs's tests split into groups, measured while the
+envoy-go-race-docs job ran them in legs of its own. Its targets run in the shard jobs now, in the
+configuration arm64-race-docs of `.github/ci/configurations.json`, whose pattern set comes from
+envoy-go-race-docs/legs. A value's own arithmetic stays beside the value.
 
 ## Why the document service's tests run in three legs
 
@@ -25,17 +26,12 @@ with this job's Postgres service, its memory sampler, its cleanup detector and i
 Three legs, from the measured times: each models 444 s, and the longest test's 491.6 s is the
 floor of the leg that holds it. A fourth leg would move nothing.
 
-The groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`, one group per leg, and
-the rules they keep are in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
+The groups are `packages/envoy/internal/dispatch/docs/test_groups.bzl#GROUPS`: each group but
+the last is a `go_test_part` target (`docs_group1_test`, `docs_group2_test`) that runs its names,
+and the package's own `docs_test` skips them and runs the last group. The rules the groups keep
+are in [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
 
-Two things this lane needs that the daemon's did not:
-
-- its step runs the go command under `.github/scripts/race_memory.py`, so the leg's packages and
-  `-run` reach it through `xargs env GODEBUG=… RACE_MEM_LIMIT_KB=… …`: `xargs` runs a program and
-  not a shell, and `env` is what carries the two variables the step sets.
-- the sampler reads the `-json` stream and writes its `Output` fields back out, so a run of this
-  lane is not a `-json` stream a rebalance can read as one.
-  `.github/scripts/go_legs_groups.py` reads such a run from its verbose lines instead
-  (`--- PASS: <test> (<seconds>s)` and `=== PAUSE <test>`), which carry each test's own seconds
-  and its pause.
+This configuration needs one thing the daemon's does not: Bazel runs each test binary under
+`.github/scripts/race_memory.py` (its `run_under`), with `RACE_MEM_LIMIT_KB` passed by
+`--test_env`. The sampler reads the binary's `-test.v=test2json` lines to name the tests running
+at each sample, and passes every line to the target's `test.log` unchanged.

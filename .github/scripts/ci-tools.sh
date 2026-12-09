@@ -115,10 +115,14 @@
 #
 # THE PUBLIC FUNCTIONS.
 #
-#   ci_tools_field <row> <field>          one field of that row of the manifest, and the
-#                                         manifest's own `registry` under that name. A field
-#                                         the manifest leaves null reads as an empty string.
+#   ci_tools_field <row> <field>          one field of that row of the manifest, a row of
+#                                         `tools:` or of `pins:`, and the manifest's own
+#                                         `registry` under that name. A field the manifest
+#                                         leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
+#   ci_tools_github_pin <row>             that row's tool as github:<owner>/<repo>@<version>,
+#                                         the pin mise's github backend and the worker image's
+#                                         build name it by.
 #   ci_tools_source_name <row>
 #                   <primary|second>      the one word that source is named by, for a call site
 #                                         that must write no source word of its own.
@@ -128,14 +132,12 @@
 #   ci_tools_github_url <url>             that URL with the CI_TOOLS_GITHUB_BASE seam in place
 #                                         of its https://github.com prefix.
 #   ci_tools_curl <file> <max_time>
-#                 <url> [argument…]       the one fetch this file makes of a request that carries
-#                                         no credential: <url> into <file>, under the retry
-#                                         ladder and the bounds every source is read with, and
-#                                         following redirects. .github/scripts/mirror-ci-tools.sh
-#                                         fetches the asset it pushes with it, so the copy is
-#                                         filled with the same ladder an install reads it under.
-#                                         A request that carries a credential follows no
-#                                         redirect (ci_tools__curl_held, ci_tools_registry_head).
+#                 <url> [argument…]       release and second-source bytes under the retry ladder,
+#                                         following redirects. The copier uses the same fetch.
+#                                         Registry token and credentialed requests follow no
+#                                         redirect; a separate, credential-free store request
+#                                         follows a validated redirect. Every registry and store
+#                                         curl invocation ignores user curl configuration.
 #   ci_tools_extract <archive> <member>
 #                    <destination> <url>  that member of that archive at <destination>, read by
 #                                         the suffix of the address it came from rather than by
@@ -144,9 +146,8 @@
 #                                         alike. It is the one place this repository takes a
 #                                         member out of an archive: the npm fetch, both member
 #                                         fields below and .github/scripts/mirror-ci-tools.sh
-#                                         read theirs with it, and
-#                                         .github/scripts/ci-tools-proof.sh takes the row's
-#                                         pinned member out of the archive it staged with
+#                                         read theirs with it, and tools/citoolsproof takes the
+#                                         row's pinned member out of the archive it staged with
 #                                         ci_tools_fetch_primary rather than fetching that
 #                                         archive a second time.
 #   ci_tools_blob_url <row>               that row's blob in the package `registry:` names: the
@@ -167,8 +168,8 @@
 #                                         as its bearer, the answer's headers in <headers>. The
 #                                         bearer goes with the first request alone, and a
 #                                         redirect to an https store is followed with none.
-#                                         .github/scripts/mirror-ci-tools.sh and the
-#                                         tool-fallback job read the package with it.
+#                                         .github/scripts/mirror-ci-tools.sh and the x86_64
+#                                         tool fallback proof read the package with it.
 #   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
 #                                         one reader of such an answer this repository has, and
 #                                         ci_tools__ghcr_token, the token request behind
@@ -194,9 +195,9 @@
 #                                         member: the bytes that URL serves, held to the row's
 #                                         `primary_digest` where it names one and to its own
 #                                         `digest` where it does not. It reads no second source.
-#                                         .github/scripts/ci-tools-proof.sh stages a row's
-#                                         primary bytes with it, which for a row whose `digest`
-#                                         is of a member is not the file ci_tools_fetch leaves.
+#                                         tools/citoolsproof stages a row's primary bytes with it,
+#                                         which for a row whose `digest` is of a member is not the
+#                                         file ci_tools_fetch leaves.
 #   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
 #                                         third party fetches: setup-bun fetches Bun's zip and
 #                                         mise fetches jj's tarball, so there is no primary here
@@ -324,6 +325,11 @@ ci_tools__row() {
     ci_tools__row_fields=${ci_tools__row_cache[$key]}
     return 0
   fi
+  # A field the manifest leaves null reads as an empty string, which is the reading the tool
+  # manifest check's policy (rules/conftest/ci-tools) already has of `primary:` with no value and
+  # the reading every caller here is written for. Python's own `None` would reach a caller as the
+  # word None: an install would fetch the URL `None` through the whole retry ladder before it read
+  # the second source, and the filler would ask tar for the member `None`.
   ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
 import sys
@@ -338,7 +344,10 @@ try:
 except OSError as error:
     sys.stderr.write(f"::error::ci-tools: {want}: this run cannot read {path} ({error})\n")
     raise SystemExit(1)
-rows = {row.get("name"): row for row in document.get("tools") or []}
+# A row of `pins:` is read here too, so ci_tools_field answers a field of it. Such a row pins a
+# tool no install fetches through this helper and carries no source, so a fetch of one is refused
+# by the first field it lacks.
+rows = {row.get("name"): row for row in (document.get("tools") or []) + (document.get("pins") or [])}
 row = rows.get(want)
 if row is None:
     held = ", ".join(sorted(name for name in rows if name)) or "no row at all"
@@ -348,11 +357,6 @@ if row is None:
     raise SystemExit(1)
 registry = document.get("registry") or ""
 print(f"registry\t{registry}")
-# A field the manifest leaves null reads as an empty string, which is the reading the tool
-# manifest check's policy (rules/conftest/ci-tools) already has of `primary:` with no value and
-# the reading every caller here is written for. Python's own `None` would reach a caller as the
-# word None: an install would fetch the URL `None` through the whole retry ladder before it read
-# the second source, and the filler would ask tar for the member `None`.
 for field, value in row.items():
     print(f"{field}\t{'' if value is None else value}")
 PY
@@ -388,11 +392,45 @@ ci_tools_field() {
   printf '%s\n' "$value"
 }
 
+# ci_tools_github_pin <row>: that row's tool as mise's github backend and the worker image's build
+# name it, github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
+# `mirror_from` and `url`, in that order, that is a GitHub release-asset address, at the row's
+# version. That address's tag must be `v` and the version. tools/bazelci/pins's githubTool reads
+# the worker image's JJ_TOOL, GH_STACK_TOOL and OMP_TOOL by this same rule.
+ci_tools_github_pin() {
+  if [ "$#" -ne 1 ]; then
+    ci_tools__error "ci_tools_github_pin takes a row, and this call gave $#"
+    return 1
+  fi
+  local row=$1 key value field version
+  local -A address=()
+  ci_tools__row "$row" || return 1
+  while IFS=$'\t' read -r key value; do
+    case $key in primary | mirror_from | url) address[$key]=$value ;; esac
+  done <<<"$ci_tools__row_fields"
+  ci_tools__read version "$row" version || return 1
+  if [ -z "$version" ]; then
+    ci_tools__error "$row: this row carries no version, so it has no github:<owner>/<repo>@<version> pin"
+    return 1
+  fi
+  for field in primary mirror_from url; do
+    [[ ${address[$field]:-} =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/download/([^/]+)/[^/]+$ ]] || continue
+    if [ "${BASH_REMATCH[2]}" != "v$version" ]; then
+      ci_tools__error "$row: this row's $field names the tag ${BASH_REMATCH[2]}, and the row's version is $version, whose tag is v$version"
+      return 1
+    fi
+    printf 'github:%s@%s\n' "${BASH_REMATCH[1]}" "$version"
+    return 0
+  done
+  ci_tools__error "$row: this row names no GitHub release asset in its primary, mirror_from or url, so it has no github:<owner>/<repo>@<version> pin"
+  return 1
+}
+
 # ci_tools_source_name <row> <primary|second>: the one word that source of that row is named by,
 # which is the word its log line and its refusal say.
-# It is what .github/actions/install-jj, .github/actions/install-mise and .github/actions/setup-bun
-# read their source words from, so no action holds a source word of its own and a row that moves
-# to another second source moves every sentence about it with one edit.
+# It is what .github/actions/install-jj and .github/actions/setup-bun read their two source words
+# from, so no action holds a source word of its own and a row that moves to another second source
+# moves every sentence about it with one edit.
 #
 # `second` is the row's own `second_source` and `primary` is its own `primary_source`, and a
 # word ci_tools__source_fetch below reads no source of that side with is refused rather than
@@ -554,12 +592,7 @@ ci_tools__tempfile() {
 # eight negative controls each drive two ladders, because their primary meets the fault and
 # their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
 # installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, which carry mise's own 10 s: mise 2026.8.12 resolved jj over api.github.com,
-# which the fault holds). So 126 s is two ladders and not one. At mise 2026.12.4 that resolve reads
-# mise-versions.jdx.dev, which the fault does not hold, and an install-jj that meets the fault
-# with no mise in place carries `jdx/mise-action`'s own attempts at github.com instead, which
-# .github/actions/install-mise makes before its fallback reaches this function and which no
-# ladder of this file bounds.
+# and 72 s for jj, which carry mise's own 10 s). So 126 s is two ladders and not one.
 # The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
 # through this function: its negative control drives one ladder, against the dead port, after
 # that action's own failed download, and measured 104 s, while its head install and its
@@ -572,6 +605,14 @@ ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
   curl -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
+}
+
+# Store reads use the same retry ladder without reading ~/.curlrc. Keep this separate from
+# ci_tools_curl: release assets and other URL sources retain their existing curl behavior.
+ci_tools__curl_store() {
+  local file=$1 max_time=$2 url=$3
+  shift 3
+  curl -q -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" -o "$file" "$@" "$url"
 }
 
 # ci_tools__curl_held <file> <max_time> <url> [curl argument…]: ci_tools_curl for a request whose
@@ -752,7 +793,8 @@ with open(sys.argv[1]) as handle:
 # answers one for it and refuses a blob without it. Every read of the package carries it: an
 # install's fetch of a copy, the tool-fallback job's HEADs, and
 # .github/scripts/mirror-ci-tools.sh's HEADs and its read of a blob whose tag it repairs. That
-# copier writes with ORAS, which takes the push credential on stdin and mints its own token.
+# copier writes with verified ORAS, which reads the existing Docker login and mints its own push
+# token.
 # This helper's requests carry only anonymous pull bearers, never that push credential.
 #
 # Prints the token, and prints what happened and returns non-zero where the request or the read
@@ -872,7 +914,7 @@ ci_tools_blob_url() {
 # ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
 # the package, with <token> as its bearer and the answer's headers in the file <headers>. It is
 # the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and the one the
-# tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy with. The curl
+# tool fallback proof (//.github/ci/jobs:tool_fallback_test) reads each copy with. The curl
 # arguments, an `Accept` header for a manifest, carry no credential.
 # The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
 # process's command line, and it goes with the first request alone, which follows no redirect.
@@ -884,7 +926,7 @@ ci_tools_blob_url() {
 # (ci_tools__store_address and ci_tools__store_proto above). A redirect that names no address,
 # or an address of another scheme, is printed as its own status, which no caller reads as a
 # copy, beside a refusal that names it. A request the service did not answer at all reads 000.
-# The first request puts `-q` first, for the reason ci_tools__curl_held gives.
+# Both requests put `-q` first, for the reason ci_tools__curl_held gives.
 ci_tools_registry_head() {
   if [ "$#" -lt 3 ]; then
     ci_tools__error "ci_tools_registry_head takes a token, a headers file and a URL, and this call gave $#"
@@ -904,7 +946,7 @@ ci_tools_registry_head() {
       elif ! ci_tools__store_address "$location"; then
         ci_tools__error "a HEAD of $url answered $status, a redirect to $(ci_tools__redirect_target "$location"), which this run does not follow: it reads a store at an https address alone"
       else
-        status=$(curl -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
+        status=$(curl -q -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
           -I -L "$@" "$location") || status=000
       fi
       ;;
@@ -958,7 +1000,7 @@ ci_tools__fetch_ghcr() {
           "${answer%% *}" "$(ci_tools__redirect_target "$location")"
         return 1
       fi
-      ci_tools_curl "$file" "$max_time" "$location" --proto "$(ci_tools__store_proto)" || status=$?
+      ci_tools__curl_store "$file" "$max_time" "$location" --proto "$(ci_tools__store_proto)" || status=$?
       if [ "$status" -ne 0 ]; then
         ci_tools__curl_report "$status" "$file" \
           "the blob request answered ${answer%% *}, a redirect to $(ci_tools__redirect_target "$location"), and that store did not serve the blob (curl exit $status)"
@@ -1055,11 +1097,11 @@ ci_tools__take_member() {
 # same exit 2 — one changed byte breaks the gzip framing — so the tar arm never names a cause and
 # quotes what tar said. Nothing unverified is installed in any of them: this returns non-zero and
 # the caller places nothing.
-# It is public because .github/scripts/ci-tools-proof.sh takes a row's pinned member out of the
-# archive ci_tools_fetch_primary staged for it, rather than fetching that archive a second time
-# through ci_tools_fetch, and .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member` out
-# of the asset it fetched, and a second extractor in either would be a second rule for how an
-# archive is read.
+# It is public because tools/citoolsproof takes a row's pinned member out of the archive
+# ci_tools_fetch_primary staged for it, rather than fetching that archive a second time through
+# ci_tools_fetch, and .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member` out of the
+# asset it fetched, and a second extractor in either would be a second rule for how an archive is
+# read.
 ci_tools_extract() {
   local archive=$1 member=$2 destination=$3 url=$4 name said statuses status=0
   # The one failure of this run either arm can prove before a byte of the archive is read: a
@@ -1200,9 +1242,8 @@ ci_tools__fetch_url() {
 #   - This case decides which fetch function reads a word on each side.
 #   - .github/ci-tools.schema.json defines source enums and conditional fields.
 #     rules/conftest/ci-tools/ci_tools.rego defines URL-source classification and host rules.
-#   - `.github/scripts/ci-tools-proof.sh#route_of` maps a source word to an origin route.
-#   - The origin program's GITHUB_WORDS and URL_WORDS sets decide which row addresses
-#     those routes serve. That program reads the manifest independently of this shell.
+#   - `tools/citoolsproof/payload.go#payloadRoute` maps a source word to an origin route.
+#   - `tools/citoolsproof/origin.go` serves those routes from the staged payload tree.
 ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in
@@ -1396,9 +1437,9 @@ ci_tools_fetch() {
 # and to its own `digest` where it does not, and fetched through whichever word the row's
 # `primary_source` names. It reads no second source, because the question it answers is what
 # that one URL served.
-# .github/scripts/ci-tools-proof.sh stages a row's primary bytes with it: a row whose `digest`
-# is of a member needs the archive the primary actually serves, which is not the file
-# ci_tools_fetch leaves at a destination.
+# tools/citoolsproof stages a row's primary bytes with it: a row whose `digest` is of a member
+# needs the archive the primary actually serves, which is not the file ci_tools_fetch leaves at a
+# destination.
 ci_tools_fetch_primary() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch_primary takes a row and a destination, and this call gave $#"

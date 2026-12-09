@@ -18,7 +18,7 @@
 #   1. unpack the tarball into <dir>           worker.Dockerfile's `tar xzf ./*.tgz -C /out/<package>`
 #   2. OMP_PROFILE=<name> omp plugin install   worker.Dockerfile's `omp plugin install /opt/legion/<package>`
 #   3. verify with OMP_PROFILE=<name> omp plugin list
-# Steps 2 and 3 run the Oh My Pi the daemon pins (.omp-pin) under HOME=<home>, or the build --omp
+# Steps 2 and 3 run the Oh My Pi the daemon pins (the omp row of .github/ci-tools.yaml) under HOME=<home>, or the build --omp
 # names: a stage proof passes the one build its daemon and panes run, so the profile is never
 # opened by another. --omp-path names a binary instead, an absolute path to an
 # executable file, which runs directly, with no mise at all, as the daemon runs LEGION_OMP_PATH
@@ -129,7 +129,7 @@ fi
 
 # The Oh My Pi the daemon runs, under the run's home, from the unpacked plugin's directory, where no
 # mise config is. With --omp-path it is that binary, run directly by its real path, as the daemon
-# runs LEGION_OMP_PATH. Otherwise it is --omp's build, else .omp-pin's, under the operator's mise
+# runs LEGION_OMP_PATH. Otherwise it is --omp's build, else the omp row's, under the operator's mise
 # tool store, run as the daemon runs it (packages/daemon/internal/omplaunch): `mise x <pin> --` for
 # the tool's environment, and the install's own bin/omp by its absolute path, never an `omp` looked
 # up on PATH, where an operator's wrapper could answer instead (and a wrapper's own setup could
@@ -140,12 +140,17 @@ if [ -n "$omp_path" ]; then
   omp_named=$omp
   run_omp() { (cd "$dest" && HOME=$home OMP_PROFILE=$profile "$omp" "$@"); }
 else
-  pin=${omp_spec:-$(<"$root/.omp-pin")}
-  # The install of the one pin reads no root mise.toml of this checkout: the pin needs none, and
-  # mise 2026.8.12, the pods' mise until their image moves, rewrites the root mise.lock on every
-  # `mise install <tool>` inside the checkout, to lockfile_version 1 with no platform entries
-  # (measured on 2026-12-07).
-  mise where "$pin" >/dev/null 2>&1 || MISE_IGNORED_CONFIG_PATHS="$root/mise.toml${MISE_IGNORED_CONFIG_PATHS:+:$MISE_IGNORED_CONFIG_PATHS}" mise install "$pin" >&2
+  if [ -n "$omp_spec" ]; then
+    pin=$omp_spec
+  else
+    # The build the omp row of this checkout's .github/ci-tools.yaml pins, read as the worker
+    # image's build reads the row.
+    # shellcheck source=.github/scripts/ci-tools.sh
+    . "$root/.github/scripts/ci-tools.sh"
+    pin=$(ci_tools_github_pin omp) ||
+      refuse "cannot read the omp row of $root/.github/ci-tools.yaml, the Oh My Pi build this checkout pins"
+  fi
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
   omp=$(realpath -e -- "$(mise where "$pin")/bin/omp" 2>/dev/null) && [ -x "$omp" ] || {
     echo "$me: mise has no executable bin/omp for $pin" >&2
     exit 1

@@ -29,12 +29,13 @@ package main
 //
 // where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
 // .custom-gcl.yml, in a checkout of cybermonklabs/legion at
-// bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of the pinned release as
-// well as the stock build, either of which --golangci-lint can name.
+// bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
+// as the stock build, which the lint step passes by --golangci-lint.
 //
-// typecheck.json.out is what `GOWORK=off golangci-lint run --config .golangci.yml
-// --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote, with
-// golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
+// typecheck.json.out is copied from tools/quality/internal/tools/testdata/golangci/, where
+// TestGolangciTypecheckIsUnreadable reads it: what `GOWORK=off golangci-lint run --config
+// .golangci.yml --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote,
+// with golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
 // whose cmd/tidy/main.go holds `var count int = "three"`: one finding of the linter typecheck. It
 // exited 1.
 
@@ -240,7 +241,7 @@ while [ $# -gt 0 ]; do
 done
 `)
 		files := proofFiles()
-		files[golangciPinFile] = "[tools]\n\"aqua:golangci/golangci-lint\" = \"2.15.0\"\n"
+		files[golangciPinFile] = "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n"
 		root := proofRepo(t, proofModules(), files)
 		status, stdout, stderr := runCommandOutput(t, root, "prove", "--golangci-lint", stub)
 		if status != 1 {
@@ -291,7 +292,7 @@ func TestProveRefusesAnotherGolangciLint(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	putFiles(t, root, map[string]string{
-		golangciPinFile:              "# The pins.\n[tools]\n\"aqua:golangci/golangci-lint\" = \"2.15.0\"\n\"aqua:koalaman/shellcheck\" = \"0.11.0\"\n",
+		golangciPinFile:              "package tools\n\n// GolangciVersion pins it.\nconst GolangciVersion = \"v2.15.0\"\n",
 		tables.EnvoyTree + "/go.mod": "module " + fixtureMod + "\n",
 	})
 	repo := repository{envoy: filepath.Join(root, tables.EnvoyTree), root: root}
@@ -319,15 +320,15 @@ func TestProveRefusesAnotherGolangciLint(t *testing.T) {
 		{name: "v2.15.0 on PATH with no flag", path: []string{prints("v2.15.0")}, want: "v2.15.0"},
 		{name: "the first golangci-lint on PATH", path: []string{prints("2.15.0"), prints("2.14.0")}, want: "2.15.0"},
 		{name: "2.15.0 by --golangci-lint beside 2.14.0 on PATH", path: []string{prints("2.14.0")}, flag: prints("2.15.0"), want: "2.15.0"},
-		{name: "2.15.1", path: []string{prints("2.15.1")}, refused: []string{"is the release 2.15.1", "mise.toml pins 2.15.0"}},
-		{name: "2.14.0", path: []string{prints("2.14.0")}, refused: []string{"is the release 2.14.0", "mise.toml pins 2.15.0"}},
-		{name: "2.15.1 by --golangci-lint beside 2.15.0 on PATH", path: []string{prints("2.15.0")}, flag: prints("2.15.1"), refused: []string{"is the release 2.15.1", "mise.toml pins 2.15.0"}},
+		{name: "2.15.1", path: []string{prints("2.15.1")}, refused: []string{"is the release 2.15.1", "pins v2.15.0"}},
+		{name: "2.14.0", path: []string{prints("2.14.0")}, refused: []string{"is the release 2.14.0", "pins v2.15.0"}},
+		{name: "2.15.1 by --golangci-lint beside 2.15.0 on PATH", path: []string{prints("2.15.0")}, flag: prints("2.15.1"), refused: []string{"is the release 2.15.1", "pins v2.15.0"}},
 		{name: "the captured version-short.txt", path: []string{capture("version-short.txt")}, want: "2.15.0"},
 		{name: "the captured version-short-custom.txt", flag: capture("version-short-custom.txt"), want: custom},
 		{name: "a v2.15.0-custom-gcl-<hash> string", flag: prints("v2.15.0-custom-gcl-0123456789abcdef"), want: "v2.15.0-custom-gcl-0123456789abcdef"},
-		{name: "a version with no release number", path: []string{prints("golangci-lint has version (devel)")}, refused: []string{"holds no release number", "mise.toml pins 2.15.0"}},
+		{name: "a version with no release number", path: []string{prints("golangci-lint has version (devel)")}, refused: []string{"holds no release number", "pins v2.15.0"}},
 		{name: "an executable that fails", path: []string{"echo 'golangci-lint: cannot start' >&2\nexit 3\n"}, refused: []string{"fails", "exited 3", "cannot start"}},
-		{name: "no flag and no golangci-lint on PATH", path: []string{""}, refused: []string{"no golangci-lint on PATH", "--golangci-lint <path>", "mise.toml pins, 2.15.0"}},
+		{name: "no flag and no golangci-lint on PATH", path: []string{""}, refused: []string{"no golangci-lint on PATH", "--golangci-lint <path>", "pins, v2.15.0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

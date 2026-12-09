@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // localRun is how to run the live tests by hand, from the repository root.
@@ -35,8 +37,8 @@ const localRun = "From the repository root, build the listener image, then the h
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
 	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI each is a step of the " +
-	"envoy-smoke job; see .github/workflows/ci-job-envoy-smoke.yaml."
+	"replay a cached PASS against an image that had since changed. In CI each is a target of its " +
+	"own; see the configurations x86-64-heldport-image and x86-64-pulumilive of .github/ci/configurations.json."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -161,7 +163,9 @@ func Plugin(t testing.TB) string {
 }
 
 // buildPlugin builds the plugin into a temporary directory. It returns the directory even when
-// the build fails, so Main removes it.
+// the build fails, so Main removes it. The build runs in the checkout's directory of the test's
+// package (testcheckout): under Bazel the working directory is the runfiles tree, whose links
+// go:embed refuses.
 func buildPlugin() (string, error) {
 	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
 	if err != nil {
@@ -169,6 +173,9 @@ func buildPlugin() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
 		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
+	if build.Dir, err = testcheckout.Find(); err != nil {
+		return dir, fmt.Errorf("build the plugin: %w", err)
+	}
 	if out, err := build.CombinedOutput(); err != nil {
 		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
 	}

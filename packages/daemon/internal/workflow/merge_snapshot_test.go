@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,8 +176,8 @@ func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	rig.snapshotIs(waitRoot, row, "after the entry on a row with no base")
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	if stored := rig.stored(waitRoot); stored.Unread == nil {
-		t.Fatalf("the stored wait before GitHub's answer = %+v, want it unread", stored)
+	if stored := rig.stored(waitRoot); stored.Unread == nil || !strings.HasPrefix(stored.Unread.Cause, "no basis of the read names the merge commit "+waitRootMerge) {
+		t.Fatalf("the stored wait before GitHub's answer = %+v, want it unread: no basis of the read names the merge commit %s", stored, waitRootMerge)
 	}
 	if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 		t.Fatalf("the production check before GitHub's answer = %+v, want none: the read did not count", check)

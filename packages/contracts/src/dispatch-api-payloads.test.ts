@@ -47,7 +47,6 @@ const PAYLOAD_TYPES = [
   "AskEditEventPayload",
   "AskEventPayload",
   "AskFollowerEventPayload",
-  "AskRewriteEventPayload",
   "BlockInvalidEventPayload",
   "BlockRepairedEventPayload",
   "CarriedBodyPayload",
@@ -134,7 +133,7 @@ const CONSTANT_LIST_TYPES = [
  * moves one of those shapes fails the typecheck by that name; a new exception must pass that
  * assertion too.
  */
-const SCHEMA_DERIVATIONS = 77;
+const SCHEMA_DERIVATIONS = 76;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a

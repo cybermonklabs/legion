@@ -1,0 +1,100 @@
+# The fixture rows of tools/bazelci/pins's TestRowsGolden and //bazel/bun:tool_row_test.
+# Each reads this file with its own reader (pins.ParseRows and
+# bazel/bun/repositories.bzl's _tool_row) and holds each name rows.golden.json lists
+# to the fields it lists there, null where no row of that name is read.
+# TestBuildArgsFromRows makes the worker image's build arguments from these rows too.
+# The values are made up: no install reads this file. It is the shape of .github/ci-tools.yaml,
+# with the lines a line reader could read two ways.
+registry: ghcr.io/example/ci
+
+tools:
+  - # A row whose name is on a line of its own is no row to either reader.
+    name: hidden
+    version: 0.0.1
+
+  # A comment above a row, and one inside it, are no fields.
+  - name: mise
+    version: 2026.1.2
+    # The digest of the archive.
+    digest: 1111111111111111111111111111111111111111111111111111111111111111
+    digest_of: the release tarball mise-v2026.1.2-linux-x64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/jdx/mise/releases/download/v2026.1.2/mise-v2026.1.2-linux-x64.tar.gz
+    primary_digest: ""
+
+    second_source: ghcr-mirror
+    max_time: 60
+
+  - name: jj
+    version: 0.1.0-fork.1
+    digest: 2222222222222222222222222222222222222222222222222222222222222222
+    primary: ""
+    primary_digest: 3333333333333333333333333333333333333333333333333333333333333333
+    mirror_from: https://github.com/example/jj/releases/download/v0.1.0-fork.1/jj-v0.1.0-fork.1-x86_64-unknown-linux-musl.tar.gz
+    mirror_member: ./jj
+
+  - name: omp
+    version: 1.2.3-fork.4
+    digest: 4444444444444444444444444444444444444444444444444444444444444444
+    primary: https://github.com/example/oh-my-pi/releases/download/v1.2.3-fork.4/omp-v1.2.3-fork.4-linux-x64.tar.gz
+
+  # Spaces after a key's colon are no part of its value, and double quotes around it are stripped.
+  - name: uv
+    version:    0.1.0
+    digest: 5555555555555555555555555555555555555555555555555555555555555555
+    primary_digest: "6666666666666666666666666666666666666666666666666666666666666666"
+    npm_package: "@example/uv"
+
+  - name: bazelisk
+    version: 1.0.0
+    digest: 7777777777777777777777777777777777777777777777777777777777777777
+
+  - name: bazel
+    version: 8.0.0
+    digest: 8888888888888888888888888888888888888888888888888888888888888888
+
+  # The first of two rows of one name is the one read.
+  - name: twice
+    version: first
+
+  - name: twice
+    version: second
+
+  # A line indented deeper than a field is read as one where it holds a colon, as the folded
+  # line below does: both readers take a key `a folded line` from it.
+  - name: folded
+    why: >-
+      a folded line: holds a colon
+      and this one holds none
+
+# A top-level key ends the row above it, and the entries under it are no rows.
+no_second_source:
+  - url: https://github.com/example/tool/releases/download/v1/tool.tar.gz
+    digest: 9999999999999999999999999999999999999999999999999999999999999999
+
+pins:
+  - name: gh
+    version: 2.0.0
+    url: https://github.com/cli/cli/releases/download/v2.0.0/gh_2.0.0_linux_amd64.tar.gz
+    digest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+  - name: gh-stack
+    version: 0.1.0
+    url: https://github.com/github/gh-stack/releases/download/v0.1.0/linux-amd64
+    digest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+  - name: node
+    version: 24.0.0
+    digest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+  - name: pgdg-key
+    version: ABCD1234
+    digest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+
+  - name: leak-check
+    version: leak-check-v1
+
+  - name: tar
+    version: 1.35+dfsg-1
+    digest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+    debian_digest: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

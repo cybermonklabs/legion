@@ -1,0 +1,19 @@
+# A test input for e2e/tools/shard-weights.ts in the shape of
+# .github/workflows/dispatch-browser.yaml whose merge job has no step with the id the tool finds
+# the upload of the merged report by: the upload is there, without its `id:`.
+on:
+  workflow_call:
+    inputs:
+      job:
+        type: string
+        required: true
+jobs:
+  merge:
+    steps:
+      - name: Upload the merged report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-merged-report-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/report/report-html
+            ${{ runner.temp }}/report/report.json

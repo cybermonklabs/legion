@@ -44,16 +44,12 @@ type CursorFill struct {
 	last string
 	// The pass's five log lines.
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
-	// batchSize is how many issues one batch recomputes, and progressEvery how often a running pass
-	// logs where it has got to: the fill's batch constant and cursorFillProgressEvery. A test makes
-	// the pass of a copy with both smaller, to see a pass of several batches and its progress lines
-	// over a small fixture.
-	batchSize     int
-	progressEvery time.Duration
+	// batchSize and progressEvery point at the package variables a test may set
+	// (setCursorFillPace): how many issues one batch recomputes, and how often a running pass logs
+	// where it has got to.
+	batchSize     *int
+	progressEvery *time.Duration
 }
-
-// cursorFillProgressEvery is how often a running fill logs where it has got to.
-const cursorFillProgressEvery = 30 * time.Second
 
 // cursorFillXidPoll is how often a fill checks whether every transaction older than its progress
 // row's migration has ended before running its first batch.
@@ -117,11 +113,12 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 	}
 
 	started := time.Now()
-	slog.Info(f.beganLine, "from_key", fromKey, "batch", f.batchSize)
+	batchSize := *f.batchSize
+	slog.Info(f.beganLine, "from_key", fromKey, "batch", batchSize)
 	var processed, batches int64
 	said := started
 	for {
-		rows, finished, err := f.batch(ctx, s)
+		rows, finished, err := f.batch(ctx, s, batchSize)
 		if err != nil {
 			return processed, err
 		}
@@ -131,7 +128,7 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 			slog.Info(f.finishedLine, "issues", processed, "batches", batches, "duration", time.Since(started))
 			return processed, nil
 		}
-		if now := time.Now(); now.Sub(said) >= f.progressEvery {
+		if now := time.Now(); now.Sub(said) >= *f.progressEvery {
 			said = now
 			slog.Info(f.fillingLine, "issues", processed, "batches", batches, "elapsed", now.Sub(started))
 		}
@@ -169,11 +166,10 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 	}
 }
 
-// batch runs one batch of f.batchSize issues in a short transaction on the shared pool and commits
-// it, answering how many issues it recomputed and whether the fill is finished. The batch that
-// finds no issue left runs the fill's last statement, where it has one, in the transaction that
-// records the fill done.
-func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
+// batch runs one batch in a short transaction on the shared pool and commits it, answering how
+// many issues it recomputed and whether the fill is finished. The batch that finds no issue left
+// runs the fill's last statement, where it has one, in the transaction that records the fill done.
+func (f *CursorFill) batch(ctx context.Context, s *Store, batchSize int) (int64, bool, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -196,7 +192,7 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 		return 0, true, nil
 	}
 
-	rows, err := tx.Query(ctx, fillNextKeysQuery, cursor, f.batchSize)
+	rows, err := tx.Query(ctx, fillNextKeysQuery, cursor, batchSize)
 	if err != nil {
 		return 0, false, fmt.Errorf("read the next batch of issues for %s: %w", f.name, err)
 	}

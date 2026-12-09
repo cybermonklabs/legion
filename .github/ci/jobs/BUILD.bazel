@@ -1,0 +1,1001 @@
+load("//bazel/sh:defs.bzl", "harness_test", "job_steps_test")
+
+# The step files of each job the run had before its checks moved into Bazel targets: one target a
+# job, //.github/ci/jobs:<job>_steps, which .github/ci/configurations.json holds among the pattern
+# sets of that job's configuration, whose data are the local actions the job's steps used, the
+# .github/scripts files they ran, each file a step's with: named, and the files those actions and
+# scripts read in turn (a path an action builds from $GITHUB_ACTION_PATH, a script from
+# $script_dir, a Python module it imports). A change to one of them gives the target a new key, so
+# the run tests it again. The test (bazel/sh/job-steps.sh) checks each file: an action parses and
+# names files that exist, a shell script passes bash -n, a Python script compiles.
+#
+# Each list records the conversion walk over a job's steps, with extra reads named beside the
+# check that needs them. A test file a step ran (a harness, a bun test) is its test target's,
+# not a step file.
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The Go command's real shell cleanup test sources this job runner.
+exports_files(
+    ["steps.sh"],
+    visibility = ["//tools/cmd/ci-composite:__pkg__"],
+)
+
+# The tool list every install action reads, and the script that fetches from it.
+filegroup(
+    name = "ci_tools",
+    srcs = [
+        "//:.github/ci-tools.yaml",
+        "//.github/scripts:ci-tools.sh",
+    ],
+)
+
+# Each local action a job's steps use: its directory, and the files it reads in turn (the scripts
+# and the pins its steps name from $GITHUB_ACTION_PATH/../..).
+filegroup(
+    name = "action_architecture_check",
+    srcs = [
+        "//.github/actions/architecture-check:all_files",
+        "//.github/scripts:build-envoy-command.sh",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
+)
+
+filegroup(
+    name = "action_ci_ok_report",
+    srcs = [
+        "//.github/actions/ci-ok-report:all_files",
+        "//.github/scripts:ci-ok.sh",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci-ok-classes.sh",
+        "//.github/scripts:ci-ok-report.sh",
+        "//.github/scripts:gh-read.sh",
+        "//.github/scripts:post-check-run.sh",
+        "//.github/scripts:runner-shutdown.sh",
+    ],
+)
+
+filegroup(
+    name = "action_install_changie",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-changie:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_claude_code",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-claude-code:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_crane",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-crane:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_elan",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-elan:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_helm",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-helm:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_jj",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-jj:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_mise",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-mise:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_model_tools",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-model-tools:all_files",
+        "//rules/conftest/quint-pairing:policy",
+    ],
+)
+
+filegroup(
+    name = "action_install_omp",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-omp:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_pulumi",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-pulumi:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_uv",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-uv:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_private_names_packed_plugin",
+    srcs = [
+        "//:.github/workflows/private-names.yaml",
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/scripts:check-private-names.sh",
+    ],
+)
+
+filegroup(
+    name = "action_setup_bazel",
+    srcs = [
+        ":ci_tools",
+        "//:bazel_pins",
+        "//.github/actions/setup-bazel:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_setup_bun",
+    srcs = [
+        ":ci_tools",
+        "//:.bun-version",
+        "//.github/actions/setup-bun:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_spec_check",
+    srcs = [
+        "//.github/actions/spec-check:all_files",
+        "//.github/scripts:build-envoy-command.sh",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
+)
+
+# A script the steps of more than one job run, with the files it reads in turn. check-ci-images.sh's
+# lines name every file of the tree that holds an image reference (its tree mode, lint's).
+# The package check runs in an arm64 shard. The build/probe helper owns the native image
+# build and probe, and ci_images.recipe_sha256 hashes it with the context and build workflow.
+# .github/scripts/check-ci-images.sh
+filegroup(
+    name = "check_ci_images",
+    srcs = [
+        "//:.bun-version",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:.github/workflows/browser-image.yaml",
+        "//:docs/kubernetes.md",
+        "//:docs/plans/2026-10-14-dispatch-gcp-plan.md",
+        "//:docs/plans/2026-10-14-envoy-infra-plan.md",
+        "//:docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
+        "//:docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:check-ci-images.sh",
+        "//.github/scripts:ci_images.py",
+        "//.github/scripts:dispatch-browser-visual-suite.sh",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:mirror-ci-images.sh",
+        "//:go.work",
+        "//docs/site:media/walkthroughs/legion-operator/record-casts.sh",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/daemon/internal/testnats:nats.go",
+        "//packages/dispatch:e2e/visual-run.sh",
+        "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
+        "//packages/envoy:deploy/compose/single-node.compose.yml",
+        "//packages/envoy:docker/Dockerfile",
+        "//packages/envoy-client:test/nats-server.ts",
+        "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
+        "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy/internal/testpg:testpg.go",
+        "//packages/envoy/internal/tests3:seaweedfs.go",
+        "//packages/envoy/loadtest:cluster/cluster.sh",
+        "//packages/envoy/loadtest:cluster/manifests/nats.yaml",
+        "//packages/envoy/loadtest:cluster/render-nats.sh",
+        "//packages/envoy/loadtest:vm/deployment.example.json",
+        "//packages/envoy/scripts:corpus-copy.sh",
+        "//packages/envoy/scripts:dev-postgres.sh",
+        "//packages/envoy/scripts:legacy-subjects-gate.sh",
+        "//packages/envoy/scripts:legacy-subjects-purge.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//scripts:e2e/burstable-kind.sh",
+        "//scripts:e2e/claude-backend-tmux.sh",
+        "//scripts:e2e/controller-sweep-kind.sh",
+        "//scripts:e2e/issue-pod-start-kind.sh",
+        "//scripts:e2e/share-volumes-kind.sh",
+        "//scripts:e2e/stage1-skeleton.sh",
+        "//scripts:e2e/tar-pin.sh",
+        "//scripts/e2e/lib:kind-sandbox.sh",
+        "//scripts/e2e/lib:nats-image.sh",
+        "//tools/quality/internal/tools:shellcheck.go",
+        "//tools/quality/internal/tools:sqruff.go",
+    ],
+)
+
+# Native-declared proof programs and their real action/parser/policy inputs.
+filegroup(
+    name = "ci_tools_proof",
+    testonly = True,
+    srcs = [
+        ":action_install_mise",
+        ":action_install_model_tools",
+        ":ci_tools",
+        "//:.bun-version",
+        "//:.github/private-names.toml",
+        "//:MODULE.bazel",
+        "//.github/scripts:ci-fault-proxy.py",
+        "//.github/scripts:release-push.sh",
+        "//.github/scripts:tool-fallback-carrier.sh",
+        "//rules/conftest/quint-pairing:policy",
+        "//tools/citoolsproof:citoolsproof_workflow_test",
+        "//tools/citoolsproof/cmd/origin",
+        "//tools/models/cmd/models",
+    ],
+)
+
+# .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
+# in packages/envoy, so it reads the command's Go sources and the workspace/module files).
+filegroup(
+    name = "pg_connection_ceiling",
+    srcs = [
+        ":postgres_service_settings",
+        "//.github/scripts:pg-connection-ceiling.sh",
+        "//:go_work",
+        "//packages/envoy:pg_connections_go_srcs",
+    ],
+)
+
+# .github/scripts/postgres-service-settings.sh (fetches a workflow revision it lacks through
+# .github/scripts/fetch-depth-if-shallow.sh).
+filegroup(
+    name = "postgres_service_settings",
+    srcs = [
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:postgres-service-settings.sh",
+    ],
+)
+
+# One target a job: its actions, the step files the conversion walk found, and the files named above.
+# broker-client.
+job_steps_test(
+    name = "broker-client_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# broker-multiprocess.
+job_steps_test(
+    name = "broker-multiprocess_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# browser-image: .github/workflows/browser-image.yaml.
+job_steps_test(
+    name = "browser-image_steps",
+    data = [
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/browser-image.yaml",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
+        "//:github_docker",
+    ],
+)
+
+# ci-filters.
+job_steps_test(
+    name = "ci-filters_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//packages/daemon:go.mod",
+    ],
+)
+
+# ci-images.
+job_steps_test(
+    name = "ci-images_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        ":action_setup_bazel",
+        ":check_ci_images",
+        "//.github/scripts:mirror-ci-images.sh",
+        "//.github/scripts:mirror-ci-tools.sh",
+    ],
+)
+
+# claude-envoy.
+job_steps_test(
+    name = "claude-envoy_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_claude_code",
+        ":action_private_names_packed_plugin",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+    ],
+)
+
+# conflicts-script.
+job_steps_test(
+    name = "conflicts-script_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# contracts.
+job_steps_test(
+    name = "contracts_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_setup_bazel",
+    ],
+)
+
+# daemon-go. Its merge-order targets run under
+# --workspace_status_command=bazel/go/contract-order-status.sh, which runs
+# scripts/daemon-contract-order.sh.
+job_steps_test(
+    name = "daemon-go_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_install_omp",
+        ":action_install_uv",
+        ":action_setup_bazel",
+        ":ci_tools",
+        ":pg_connection_ceiling",
+        "//bazel/go:contract-order-status.sh",
+        "//packages/daemon:docker/legion-testpg",
+        "//packages/daemon:go.mod",
+        "//scripts:daemon-contract-order.sh",
+    ],
+)
+
+# dispatch-browser: .github/workflows/dispatch-browser.yaml, which dispatch-browser-nightly.yaml
+# calls under that job id. Its leg jobs run the browser targets of a configuration of
+# .github/ci/configurations.json with its flags (dispatch-browser-run-legs.sh); its merge job runs
+# //packages/dispatch:e2e_report_merge, a target that holds its own scripts, as every leg's target
+# holds its suite's.
+job_steps_test(
+    name = "dispatch-browser_steps",
+    data = [
+        ":action_setup_bazel",
+        "//:.github/ci/configurations.json",
+        "//.github/scripts:dispatch-browser-run-legs.sh",
+    ],
+)
+
+# dispatch-browser-pr: the pull-request lane's former caller of the same file, whose steps are the
+# ones above.
+job_steps_test(
+    name = "dispatch-browser-pr_steps",
+    data = [
+        ":action_setup_bazel",
+        "//:.github/ci/configurations.json",
+        "//.github/scripts:dispatch-browser-run-legs.sh",
+    ],
+)
+
+# dispatch-memory.
+job_steps_test(
+    name = "dispatch-memory_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# dispatch-multiprocess.
+job_steps_test(
+    name = "dispatch-multiprocess_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# dispatch-two-builds. The two pin files: a dispatch that names a previous build writes the first,
+# and the first-rollout check holds the first-rollout tag to the second.
+job_steps_test(
+    name = "dispatch-two-builds_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//.github/scripts:fetch-main-history.sh",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+        "//packages/envoy/scripts:dispatch-previous-build-commit.txt",
+    ],
+)
+
+# dispatch-ui: the files the steps of the dispatch-ui job read, a job no workflow holds now; the
+# configuration arm64 requests this target in the pattern set dispatch-ui/dispatch-ui. job-steps.sh
+# parses its actions and YAML files (the workflows of //:reads_dispatch_census and the acceptance
+# compose file) and runs bash -n over its shell scripts; it runs neither of the job's two checks
+# that read the checkout. Those are targets of their own: //packages/dispatch:census_guidance_scripts
+# runs the census of the web package's guides and scripts over the whole tree (//:tree), and
+# //packages/dispatch:check_clones runs the clone gate, which reads its base from the shard plan's
+# CI_BASE_SHA (packages/dispatch/web/scripts/clone-gate.ts).
+job_steps_test(
+    name = "dispatch-ui_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:reads_dispatch_census",
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",
+        "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
+        "//packages/envoy/cmd/dispatch:README.md",
+    ],
+)
+
+# docs: .github/workflows/docs-site.yaml.
+job_steps_test(
+    name = "docs_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+        "//:.github/workflows/private-names.yaml",
+        "//.github/scripts:check-private-names.sh",
+    ],
+)
+
+# envoy-client.
+job_steps_test(
+    name = "envoy-client_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# envoy-e2e-local.
+job_steps_test(
+    name = "envoy-e2e-local_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# envoy-go.
+job_steps_test(
+    name = "envoy-go_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_install_model_tools",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//.github/scripts:go-cpu-exec.py",
+        "//:go_work",
+        "//packages/envoy:go.mod",
+        # backend-count.sh counts a store for each non-test Go file of the registry, by its name
+        # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
+        "//packages/envoy/internal/cipher/secretstore/backends:go_files",
+        "//packages/envoy/scripts:backend-count.sh",
+        "//packages/envoy/scripts:database-skips.sh",
+    ],
+)
+
+# envoy-go-build. Its check that the OpenAPI document is generated from the route table runs
+# `openapi --check` of the dispatch binary, which reads the two committed documents from the
+# checkout; and its spec-check guard reads every regular file under .github/workflows,
+# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The conversion walk
+# did not reach those directories or OpenAPI documents, so they are named here. The
+# architecture-check and spec-check actions of that tree name packages/envoy's go.mod and go.sum
+# by their own path, and their check.sh runs .github/scripts/build-envoy-command.sh: their action
+# filegroups hold those.
+job_steps_test(
+    name = "envoy-go-build_steps",
+    data = [
+        ":action_architecture_check",
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":action_spec_check",
+        "//:.github/go-release-targets.json",
+        "//.github/actions:tree",
+        "//.github/scripts:all_files",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:github_workflows",
+        "//packages/contracts:schemas/dispatch-openapi.json",
+        "//packages/contracts:schemas/dispatch-openapi-v2.json",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:tree",
+    ],
+)
+
+# envoy-go-checks.
+job_steps_test(
+    name = "envoy-go-checks_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
+    ],
+)
+
+# envoy-go-claim-model.
+job_steps_test(
+    name = "envoy-go-claim-model_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+    ],
+)
+
+# envoy-go-race.
+job_steps_test(
+    name = "envoy-go-race_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# envoy-go-race-api.
+job_steps_test(
+    name = "envoy-go-race-api_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:database-skips.sh",
+    ],
+)
+
+# envoy-go-race-docs.
+job_steps_test(
+    name = "envoy-go-race-docs_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//.github/scripts:race_memory.py",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# envoy-infra-build.
+job_steps_test(
+    name = "envoy-infra-build_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+)
+
+# envoy-infra-go.
+job_steps_test(
+    name = "envoy-infra-go_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+)
+
+# envoy-refill.
+job_steps_test(
+    name = "envoy-refill_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# envoy-session-stall.
+job_steps_test(
+    name = "envoy-session-stall_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+    ],
+)
+
+# envoy-smoke.
+job_steps_test(
+    name = "envoy-smoke_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//.github/scripts:disk_watch.py",
+        "//packages/envoy:docker/Dockerfile",
+    ],
+)
+
+# formal-models: .github/workflows/ci-job-formal-models.yaml, which ci.yaml's formal-models-deep job
+# calls on a formal-models-deep dispatch alone. The models command its legs run is the targets'
+# of //tests/models, whose data is what the command reads; this holds the steps' own files: the
+# actions, the scripts and setup-go's tools/go.mod.
+job_steps_test(
+    name = "formal-models_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_elan",
+        ":action_install_model_tools",
+        ":action_setup_bun",
+        ":postgres_service_settings",
+        "//tools:go.mod",
+    ],
+)
+
+# listener-server-change.
+job_steps_test(
+    name = "listener-server-change_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# merge-window-image.
+job_steps_test(
+    name = "merge-window-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# pi-envoy.
+job_steps_test(
+    name = "pi-envoy_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_omp",
+        ":action_setup_bazel",
+    ],
+)
+
+# pi-legion.
+job_steps_test(
+    name = "pi-legion_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_install_omp",
+        ":action_setup_bazel",
+        "//packages/daemon:go.mod",
+    ],
+)
+
+# pi-legion-build.
+job_steps_test(
+    name = "pi-legion-build_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# pi-shared.
+job_steps_test(
+    name = "pi-shared_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_setup_bazel",
+    ],
+)
+
+# plugin-pack.
+job_steps_test(
+    name = "plugin-pack_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# private-names-port.
+job_steps_test(
+    name = "private-names-port_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# The proof-sdk-offline proof: a cold and a warm frozen install of the workspace behind a proxy that
+# refuses the old proof-sdk route's hosts (proof-sdk-offline.test.sh says what it proves). Its two
+# installs read //:bun_frozen_install_inputs and run the root postinstall
+# (packages/contracts/scripts/gen-api.ts over the two OpenAPI documents,
+# //packages/contracts:api_documents), so a change to the lock, a manifest, the proof editor's
+# tarball or the postinstall inputs runs it again. It fetches from registry.npmjs.org on purpose
+# (requires-network), and the remote cache serves its result as any target's.
+harness_test(
+    name = "proof_sdk_offline_test",
+    timeout = "long",
+    src = "proof-sdk-offline.test.sh",
+    data = [
+        "//:bun_frozen_install_inputs",
+        "//.github/scripts:ci-fault-proxy.py",
+        "//packages/contracts:api_documents",
+    ],
+    tags = ["requires-network"],
+    tools = ["bun"],
+)
+
+# sessions-script.
+job_steps_test(
+    name = "sessions-script_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+    ],
+)
+
+# step-models-chain.
+job_steps_test(
+    name = "step-models-chain_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+    ],
+)
+
+# test.
+job_steps_test(
+    name = "test_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_changie",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        "//.github/scripts:gh-read.sh",
+        "//.github/scripts:gh-read.test.sh",
+        "//.github/scripts:test-lib.sh",
+        "//packages/daemon:go.mod",
+    ],
+)
+
+# test-fixtures.
+job_steps_test(
+    name = "test-fixtures_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+    ],
+)
+
+# text-checks.
+job_steps_test(
+    name = "text-checks_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_jj",
+        ":action_setup_bazel",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# The env of both tool fallback targets. harness.sh copies _main into its working directory, so
+# CI_COMPOSITE is a rootpath relative to that copy, not a guessed rules_go output path or runtime go
+# run. CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
+# reads when install-jj's step reads github.token for mise: the key holds this path and never the
+# token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
+# entry's tests. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its
+# own. Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
+# absent token fails the install. GITHUB_REPOSITORY is github.repository, which ci-composite reads
+# from it as the runner's own job context, and which setup-bazel's decide step needs: a constant,
+# this repository, so the key is the same in every run, where Bazel would pass no runner's value
+# into the test.
+_TOOL_FALLBACK_ENV = {
+    "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
+    "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
+    "CI_TOOLS_WORKFLOW_TEST": "$(rootpath //tools/citoolsproof:citoolsproof_workflow_test)",
+    "CI_TOOLS_ORIGIN": "$(rootpath //tools/citoolsproof/cmd/origin)",
+    "CI_TOOLS_MODELS": "$(rootpath //tools/models/cmd/models)",
+    "GITHUB_REPOSITORY": "cybermonklabs/legion",
+}
+
+# Real x86-64 actions plus standard Go install/refusal/model readings. The test fetches live
+# releases and changes host tools with sudo, so it runs alone, outside the sandbox, with network.
+harness_test(
+    name = "tool_fallback_test",
+    timeout = "long",
+    src = "tool-fallback.test.sh",
+    data = [
+        "steps.sh",
+        ":action_install_changie",
+        ":action_install_crane",
+        ":action_install_elan",
+        ":action_install_helm",
+        ":action_install_jj",
+        ":action_install_omp",
+        ":action_install_pulumi",
+        ":action_install_uv",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        ":ci_tools_proof",
+        "//.github/scripts:tool-fallback-package-blobs.sh",
+        "//tools/cmd/ci-composite",
+    ],
+    env = _TOOL_FALLBACK_ENV,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "conftest",
+        "mise",
+    ],
+)
+
+# Real arm64 healthy/alternate actions, model consumers and cold no-OCI installation.
+# This carrier makes no x86-only corruption, nowhere, ladder or final-state claim.
+harness_test(
+    name = "tool_fallback_arm_test",
+    timeout = "long",
+    src = "tool-fallback-arm.test.sh",
+    data = [
+        "steps.sh",
+        ":action_install_changie",
+        ":action_install_crane",
+        ":action_install_elan",
+        ":action_install_jj",
+        ":action_setup_bazel",
+        ":action_setup_bun",
+        ":ci_tools_proof",
+        "//tools/cmd/ci-composite",
+    ],
+    env = _TOOL_FALLBACK_ENV,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "conftest",
+        "mise",
+    ],
+)
+
+# tooling-checks.
+job_steps_test(
+    name = "tooling-checks_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_changie",
+        ":action_setup_bazel",
+    ],
+)
+
+# typecheck.
+job_steps_test(
+    name = "typecheck_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//packages/daemon:go.mod",
+    ],
+)
+
+# worker-image: .github/workflows/worker-image.yaml. Its pins step runs bazel-pins (the tools
+# module alone), which reads .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version.
+job_steps_test(
+    name = "worker-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bazel",
+        "//:.bun-version",
+        "//:.github/ci-tools.yaml",
+        "//:MODULE.bazel.lock",
+        "//.github/scripts:repo-paths.sh",
+        "//:go.work",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/daemon/internal/api:version.go",
+        "//scripts:daemon-contract-order.sh",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/bazel-pins:all_files",
+        "//tools/bazelci/pins:all_files",
+    ],
+)
+
+# The two-build tests of the Dispatch server: their test target is
+# //packages/envoy/cmd/dispatch:dispatch_test (under --config=twobuild, which holds the two earlier
+# builds), and this target holds the files the tests read beside it: the service checks.
+job_steps_test(
+    name = "dispatch_two_builds_go_steps",
+    data = [
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# dispatch-two-builds-same: the files read beside its test target,
+# //packages/envoy/cmd/dispatch:dispatch_test under --config=twobuild-same, which holds this tree's
+# own build (//packages/envoy/scripts:dispatch_head_build) and so every file that build reads: the
+# service checks.
+job_steps_test(
+    name = "dispatch-two-builds-same_steps",
+    data = [
+        ":action_setup_bazel",
+        ":pg_connection_ceiling",
+        "//packages/envoy:go.mod",
+    ],
+)

@@ -12,9 +12,8 @@
 // Load resolves path keys against the file's directory and keeps them as paths. It checks that
 // the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
 // Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
-// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
-// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
-// plan guidance and role prompt files again at each launch, so an edit needs no restart.
+// too, including the prompt files of hooks and of roles the deployment defines. The daemon
+// reads instructions and role prompt files again at each launch, so an edit needs no restart.
 package config
 
 import (
@@ -106,8 +105,8 @@ type Config struct {
 	// OmpInvocation is the invocation as configured, "" when the file sets none. The OMP launch
 	// fragment a pane runs is resolved from it at boot (`LEGION_OMP_PATH`, or `mise x <tool> --
 	// omp` with mise's absolute path), because resolving it reads the machine, not the file. There
-	// is no Go default: the pin has one home, the repository's .omp-pin — a second copy here would
-	// be a second literal to bump.
+	// is no Go default: the pin has one home, the omp row of the repository's .github/ci-tools.yaml
+	// — a second copy here would be a second literal to bump.
 	OmpInvocation string
 	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
 	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds
@@ -129,14 +128,6 @@ type Config struct {
 	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
 	// the file's directory, which is no value of the operator's.
 	instructionsUnshaped bool
-	// PlanGuidancePath is the operator's guidance for the plans of the deployment's owners, "" when
-	// none; boot copies it to `<state_dir>/plan-guidance.md` (WritePlanGuidance) and reads it with
-	// ReadPlanGuidance.
-	PlanGuidancePath string
-	// planGuidanceUnshaped is whether the file writes `plan_guidance` in no path's shape
-	// (pathShape), so a refusal of the file names the key and never the path (readPlanGuidance),
-	// judged on the path as written, as instructionsUnshaped is.
-	planGuidanceUnshaped bool
 	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
 	// daemon reads and compiles at boot and hands every launch as the launch secret
 	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
@@ -510,7 +501,6 @@ type fileConfig struct {
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
-	PlanGuidance     *string
 	WorkerStreamPort *int
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
@@ -1945,10 +1935,6 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
-	}
-	if file.PlanGuidance != nil {
-		cfg.PlanGuidancePath = underConfig(*file.PlanGuidance, configDir)
-		cfg.planGuidanceUnshaped = !pathShape(*file.PlanGuidance)
 	}
 
 	switch {

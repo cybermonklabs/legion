@@ -396,7 +396,7 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
-	withRelation := listingTextsV1.walk.paged
+	withRelation := listIssuesPageQuery
 	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
 	arguments := speedPageArguments(speedCorpusPage, 0)
 

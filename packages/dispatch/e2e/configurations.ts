@@ -216,15 +216,6 @@ export function duplicateRows<Row extends ListedRow>(
  *  would leave that test measuring a lane the shard job does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
-/** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
- *  check e9277b51), and the variable the config writes for every worker where the command
- *  line names it. Like `visual.e2e.ts`'s rows, the spec's one row is in every listing and runs
- *  only where it is asked for: a run that does not name the project finds the variable unset and
- *  the row skips itself, so no lane pays for 25 pictures and the seeding they read.
- *  `bun run e2e -- --project=ask-card-pictures` runs it. */
-export const askCardPicturesProject = "ask-card-pictures";
-export const askCardPicturesVariable = "DISPATCH_E2E_ASK_CARD_PICTURES";
-
 // Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
 // the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
 // the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`
@@ -241,10 +232,10 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
+/** The projects the pull-request lane runs, which is what the `pull-request` arm of
+ *  `.github/scripts/dispatch-browser-shard-suite.sh` names. The lane is these four and the `@pr`
+ *  tag. No target runs it now: every project, and every row with the tag or without it, runs on
+ *  the full lane, which every CI run requests and the nightly runs. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",

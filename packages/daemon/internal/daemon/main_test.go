@@ -42,17 +42,15 @@ var processDSN string
 // TestMain takes out of the process every variable that could lead the tests' real git and jj to
 // a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
 // kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
-// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI's pull-request
-// lane reduces the runs (.github/workflows/ci-job-daemon-go.yaml) and leaves the steps at the
+// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI reduces the runs in
+// every run (.bazelrc's ci configuration, LEGION_KEPT_PROPERTY_RUNS=8) and leaves the steps at the
 // test's own default; the guard keeps all three, so a developer may set any of them by hand. It
 // keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
 // LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It
 // drops the migrated template testDSN and isolatedOutboxPool clone their databases from
-// (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
-// database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
-// were built into (testbuild.Main), and removes the NATS container the package's tests share
-// (testnats.Main).
+// (testpg.Main), removes the directory the tests' Envoy binaries were built into (testbuild.Main),
+// and removes the NATS container the package's tests share (testnats.Main).
 //
 // It names one gh for every daemon the tests boot, LEGION_GH_PATH, this test binary: a boot
 // resolves gh from the process's environment (resolveTools), and the first gh on a machine's PATH
@@ -107,9 +105,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(testpg.Main("legion_daemon_test", func() int {
-		return testbuild.Main(func() int {
-			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
-		})
+		return testbuild.Main(func() int { return testnats.Main(m) })
 	}))
 }
 

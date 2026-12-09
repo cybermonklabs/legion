@@ -810,8 +810,6 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 	state := &listenerDeps{client: client}
 	handler := publishHandler(state, logging.New("test"))
 
-	// A row with no wantSource is refused 400 naming source: a source one publisher alone writes
-	// (publisherSourceRefusal).
 	cases := []struct {
 		name       string
 		body       string
@@ -853,8 +851,9 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 			wantSource: "ghostwispr",
 		},
 		{
-			name: "refuses github source, which only the listener that receives GitHub's webhook writes",
-			body: `{"source":"github","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
+			name:       "accepts github source",
+			body:       `{"source":"github","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
+			wantSource: "github",
 		},
 	}
 
@@ -865,10 +864,6 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			handler.ServeHTTP(rr, req)
 
-			if tc.wantSource == "" {
-				requireRefusalNaming(t, "a publish as "+tc.body, rr.Code, rr.Body.String(), http.StatusBadRequest, "source")
-				return
-			}
 			if rr.Code != http.StatusOK {
 				t.Fatalf("expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
 			}

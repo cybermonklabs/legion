@@ -2,13 +2,8 @@
 # The memory and CPU sampler of the Dispatch browser suite's browser steps, and the two readings
 # it ends with.
 #
-# Who runs it, and why it is a script: the "Browser-test dispatch dashboard" step of
-# .github/workflows/dispatch-browser.yaml's shard job and the step of that name in its alone
-# job. The two jobs repeat their step lists for the reason .github/ci-notes/dispatch-browser.md
-# gives - a composite action carries neither `timeout-minutes` nor `services:` - but that reason
-# is a composite action's and not a script's: a step that calls a script keeps its own
-# `timeout-minutes`. So this body is written once, the scripts of both steps call it, and a fix
-# here is a fix for both jobs.
+# dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh call this one sampler, so a
+# fix here applies to both suites.
 #
 # Two modes, the two halves of one reading:
 #
@@ -52,8 +47,7 @@
 # browser steps upload both files as well, so a reader can take the same numbers again.
 #
 # Run from anywhere: it reads /proc and writes only inside <dir>.
-# CI runs it in the shard and alone jobs of dispatch-browser.yaml, and its tests in ci.yaml's
-# test job.
+# dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh run it.
 set -euo pipefail
 shopt -s inherit_errexit
 

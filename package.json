@@ -10,9 +10,6 @@
   "type": "module",
   "description": "Autonomous development swarm using Oh My Pi agents",
   "private": true,
-  "//": [
-    "scripts/semantic-line-breaks.guides.test.ts: each of its rows (1 the Envoy guide and the Dispatch server README, 2 the repository guides keep the layout, 3 the rollback files, 4 no raw HTML block, 5 --write) takes 120,000 ms as a guard of its own, since each row's work is one measured process run of the checker (row 4's is an in-process parse instead) with no shared wait; it replaces the guards rows 4 and 5 had from before the rule that a command sets one guard. 120,000 ms is at least twice the slowest reading of any row in the cited jobs, row 4's 41,689 ms on macos-15-intel (job 147133890630 of run 47964198819, at 81ded6221a3c, under check:fast's concurrent tasks), and leaves room for row 2, which that job cut at Bun's 5,000 ms default (timed out at 5,024 ms) before it finished; that job's rows 1, 3 and 5 read 1,441, 814 and 13,023 ms. The slowest passing readings in the cited jobs of that run, rows 1 to 5: on macos-15 (job 147133890577) 161, 297, 90, 20,285 and 3,228 ms; on ubuntu-24.04-arm (jobs 147133890534, 147133890644, 147133890799, 147133890823 and 147133891373) 778, 1,518, 209, 14,769 and 2,068 ms. Every reading but the 5,024 ms is the slowest passing one of its row in its job."
-  ],
   "scripts": {
     "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above), so packages/contracts/src/dispatch-api.generated.ts and packages/contracts/src/dispatch-api-v2.generated.ts are removed: every type check that reads the Dispatch API types fails naming one until `bun run gen:api` in packages/contracts succeeds' >&2; }",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
@@ -34,7 +31,8 @@
     "packages/dispatch/e2e",
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
-    "docs/site"
+    "docs/site",
+    "scripts"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",
@@ -58,17 +56,11 @@
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.32"
   },
-  "dependencies": {
-    "@toon-format/toon": "^4.1.1",
-    "nats": "^2.29.2",
-    "zod": "4.3.6"
-  },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
-    "@types/bun": "latest",
-    "@types/spdx-expression-parse": "3.0.0",
+    "@types/bun": "1.4.2",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-frontmatter": "2.0.1",
@@ -76,8 +68,6 @@
     "micromark-extension-frontmatter": "2.0.0",
     "micromark-extension-gfm": "3.0.0",
     "prosemirror-model": "catalog:",
-    "spdx-expression-parse": "3.0.1",
-    "spdx-license-list": "6.12.0",
     "typescript": "^5.3.0"
   },
   "patchedDependencies": {

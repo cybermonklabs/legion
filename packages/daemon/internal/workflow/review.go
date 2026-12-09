@@ -515,14 +515,15 @@ func (v settledView) line() string {
 // told names success, by GitHub's word (success) or, where the settlement carried no word, by the
 // daemon's conclusion (record.RunSucceeded, shownAs); and at least one is skipped.
 //
-// That is what every review leaves on a head in cybermonklabs/legion: its Large PR lanes run's
-// three jobs skip on all but a trusted approval of a large pull request, as check names new to the
-// head at its first review and as newer runs of the same names at each later review, each reply
-// to a review thread among them. And it is what each title or body edit leaves: pr-title
-// (.github/workflows/pr-title.yaml) runs again on the edit, a newer run that stays success, and
-// the Large PR label job (.github/workflows/large-pr-label.yaml) skips on it, under its name
-// expression's text, a check name new to the head at the first edit of a labelled pull request,
-// whose push ran the job under the name label. A name told knows only from the settlement's failed
+// That is what every review left on a head in cybermonklabs/legion while it ran a Large PR lanes
+// workflow, whose three jobs skipped on all but a trusted approval of a large pull request, as
+// check names new to the head at its first review and as newer runs of the same names at each
+// later review, each reply to a review thread among them, and what each title or body edit left
+// while it ran a Large PR label workflow: pr-title (.github/workflows/pr-title.yaml) ran again on
+// the edit, a newer run that stayed success, and the Large PR label job skipped on it, under its
+// name expression's text, a check name new to the head at the first edit of a labelled pull
+// request, whose push ran the job under the name label. A deployment's own workflows can leave
+// the same. A name told knows only from the settlement's failed
 // or cancelled list carries no run id, and is weighed by its word alone.
 //
 // A newer run of a check told names failed or cancelled, or by any word but success, is news
@@ -717,14 +718,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that
-// keep the word success (settledView.changesOnlySkippedRuns, dispatch://INFRA-6293 R6). Every
-// review of a pull request in cybermonklabs/legion starts a Large PR lanes run
-// (.github/workflows/large-pr-lanes.yaml), whose three jobs skip on every review but a trusted
-// approval of a large pull request: at a head's first review each is a check name new to the
-// head, and at each later review, and each reply to a review thread, a newer run of the same
-// name. Every title or body edit runs pr-title again, a newer run that stays success, and skips
-// the Large PR label job (.github/workflows/large-pr-label.yaml), whose skipped run is a check
-// name new to the head at the first edit of a labelled pull request. So the head settles again,
+// keep the word success (settledView.changesOnlySkippedRuns). A review or edit can add skipped
+// checks or replace successful runs with newer successes without changing what the head's CI says,
+// so the head settles again,
 // and telling it would send three roles a message at every review and every edit that says
 // nothing new of the head's CI. Such a settlement wakes no released pod either
 // (wakeOnSettlement). It is still recorded (checks), so the next one told names those checks with

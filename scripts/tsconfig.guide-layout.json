@@ -9,5 +9,10 @@
     "types": ["bun"],
     "skipLibCheck": true
   },
-  "include": ["semantic-line-breaks.ts", "semantic-line-breaks.*.ts"]
+  "include": [
+    "semantic-line-breaks.ts",
+    "semantic-line-breaks.*.ts",
+    "kubernetes-guide-*.ts",
+    "kubernetes-rollback-layout*.ts"
+  ]
 }

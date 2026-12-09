@@ -62,7 +62,7 @@ const ISSUE = {
       slug: "spec",
       name: "spec.md",
       primary: true,
-      approval: { state: "draft", latest_version: 3, carries_version: null },
+      approval: { state: "draft", latest_version: 3 },
     },
   ],
   open_asks: [],

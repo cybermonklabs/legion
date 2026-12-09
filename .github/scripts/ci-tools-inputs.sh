@@ -2,9 +2,9 @@
 # Prepare only filesystem bytes, inventories, directory/file identity and a successful own-URL
 # answer. jv and Conftest read the manifest natively; this script creates no manifest view.
 # Run as an independent process: a caller's conditional must not disable this errexit boundary.
-# Paths and bodies are base64-encoded before jq reads them: one standard-library python3 process
-# reads every file Bash lists here as bytes. Original NUL listings survive until their framing
-# and UTF-8 identity have been checked; duplicate records fail before map reduction.
+# GNU find supplies one NUL inventory; checked GNU base64 encodes each filename and body
+# before jq reads them. The original listing and a separate byte-copy survive until framing,
+# UTF-8 filename identity and bidirectional completeness pass, before map reduction.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $# == 1 && -d $1 ]] || { echo 'usage: ci-tools-inputs.sh <existing-work-directory>' >&2; exit 1; }
@@ -12,6 +12,7 @@ work=$1
 fail() { printf 'preparation error: %s\n' "$*" >&2; exit 1; }
 manifest=.github/ci-tools.yaml
 worker=packages/daemon/docker/worker.Dockerfile
+if [[ -e .bazelversion ]]; then bazel_present=true; else bazel_present=false; fi
 
 conftest parse --parser yaml "$manifest" > "$work/manifest.json" || fail "$manifest: conftest parse failed"
 jq -e 'type == "object" and (.tools | type == "array") and ((.no_second_source // []) | type == "array")' \
@@ -22,11 +23,13 @@ cp -- "$work/scan.expected" "$work/scan.read" || fail '.github: copying original
 
 # Declaring pointers stay beside required paths until reads have succeeded. Strip the same
 # Unicode blanks that the schema and policy refuse in names; do not rewrite an original path.
-jq --arg worker "$worker" '
+jq --arg worker "$worker" --argjson bazel_present "$bazel_present" '
   def stripped: gsub("^[\t-\r\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$"; "");
   [{path:".bun-version",declaration:"Bun pin"},
    {path:$worker,declaration:"worker pins"},
    {path:"packages/envoy/infra/internal/pulumitest/pulumitest.go",declaration:"DockerPluginVersion pin"}]
+  + [if $bazel_present or any(.tools[]; type == "object" and (.name | type == "string") and (.name | stripped) == "bazel") then
+      {path:".bazelversion",declaration:"Bazel pin"} else empty end]
   + [if any(.tools[]; type == "object" and (.name | type == "string") and (.name | stripped) == "helm") then
       {path:"packages/envoy/loadtest/cluster/render-nats.sh",declaration:"helm row"} else empty end]
   + [(.no_second_source // []) | to_entries[] | select(.value | type == "object") |
@@ -66,60 +69,27 @@ while IFS= read -r -d '' path; do
 done < "$work/required.records" >> "$work/encode.list"
 [[ -z $path ]] || fail "$path: required filename records are not NUL-terminated"
 
-# The byte encoder writes base64(path) NUL base64(bytes) NUL for each listed pair, in listing
-# order. It decodes no text, parses no document, skips, filters, sorts or reorders no path and
-# decides no policy. A failed open, read, write or close stops it nonzero, naming the original
-# path and its declaration; UTF-8 classification stays in Rego.
-python3 -I - "$work/encode.list" "$work/encoded.records" <<'PY' || fail 'python3 byte encoder failed; no facts were prepared'
-import base64
-import os
-import sys
+# Write base64(path) NUL base64(bytes) NUL in listed order. A reusable filename file avoids
+# a pipeline or command-substitution shell for each path. No original body enters jq as text.
+# Every read, encoding and write is checked before facts or policy can consume its output.
+# Open body paths by redirection so a literal "-" names a file, never the caller's stdin.
+exec 3> "$work/encoded.records" || fail "$work/encoded.records: cannot create encoded records"
+exec 4< "$work/encode.list" || fail "$work/encode.list: cannot open encoder listing"
+path=
+while IFS= read -r -d '' path <&4; do
+  IFS= read -r -d '' declaration <&4 || fail "$path: incomplete encoder path/declaration pair"
+  printf '%s' "$path" > "$work/filename" || fail "$path ($declaration): cannot write filename bytes"
+  base64 -w0 -- "$work/filename" >&3 || fail "$path ($declaration): base64 filename encoding or record write failed"
+  printf '\0' >&3 || fail "$path ($declaration): cannot write filename terminator"
+  base64 -w0 < "$path" >&3 || fail "$path ($declaration): base64 file read, encoding or record write failed"
+  printf '\0' >&3 || fail "$path ($declaration): cannot write body terminator"
+done
+[[ -z $path ]] || fail "$path: encoder listing is not NUL-terminated"
+exec 4<&- || fail "$work/encode.list: closing encoder listing failed"
+exec 3>&- || fail "$work/encoded.records: closing encoded records failed"
 
-listing, records = (os.fsencode(name) for name in sys.argv[1:3])
-
-
-def stop(subject, problem):
-    sys.stderr.buffer.write(b"preparation error: " + subject + b": " + problem.encode("utf-8", "surrogateescape") + b"\n")
-    sys.exit(1)
-
-
-try:
-    with open(listing, "rb") as source:
-        fields = source.read().split(b"\0")
-except OSError as error:
-    stop(listing, f"cannot read the encoder listing: {error.strerror or error}")
-# ci-tools-inputs.sh writes only complete NUL-terminated pairs: refuse any other framing unread.
-if fields.pop() != b"" or len(fields) % 2:
-    stop(listing, "not complete NUL-terminated path/declaration pairs")
-try:
-    output = open(records, "wb")
-except OSError as error:
-    stop(records, f"cannot create the encoded records: {error.strerror or error}")
-for path, declaration in zip(fields[0::2], fields[1::2]):
-    subject = path + b" (" + declaration + b")"
-    try:
-        with open(path, "rb") as source:
-            body = source.read()
-    except OSError as error:
-        stop(subject, f"open or read failed: {error.strerror or error}")
-    try:
-        output.write(base64.b64encode(path) + b"\0" + base64.b64encode(body) + b"\0")
-        output.flush()
-    except OSError as error:
-        stop(subject, f"writing {os.fsdecode(records)} failed: {error.strerror or error}")
-try:
-    output.close()
-except OSError as error:
-    stop(records, f"closing the encoded records failed: {error.strerror or error}")
-PY
-
-# Harness-only fault injection at the actual raw-stream boundary, before validation/reduction.
-# Normal check execution sets no hook; fixture wrappers use this to damage framing and writes.
-if [[ -n ${CI_TOOLS_INPUTS_TEST_HOOK:-} ]]; then
-  bash "$CI_TOOLS_INPUTS_TEST_HOOK" "$work" || fail 'test preparation hook failed'
-fi
-base64 -w0 < "$work/scan.expected" > "$work/scan.expected.base64" || fail '.github: base64 expected listing failed'
-base64 -w0 < "$work/scan.read" > "$work/scan.read.base64" || fail '.github: base64 read listing failed'
+base64 -w0 -- "$work/scan.expected" > "$work/scan.expected.base64" || fail '.github: base64 expected listing failed'
+base64 -w0 -- "$work/scan.read" > "$work/scan.read.base64" || fail '.github: base64 read listing failed'
 own_status=0
 env -u GITHUB_REPOSITORY bash .github/scripts/repo-paths.sh plugin_download_url \
   > "$work/own.stdout" 2> "$work/own.stderr" || own_status=$?
@@ -127,7 +97,7 @@ if [[ $own_status != 0 ]]; then
   cat "$work/own.stderr" >&2
   fail ".github/scripts/repo-paths.sh plugin_download_url exited $own_status"
 fi
-base64 -w0 < "$work/own.stdout" > "$work/own.base64" || fail '.github/scripts/repo-paths.sh: base64 output encoding failed'
+base64 -w0 -- "$work/own.stdout" > "$work/own.base64" || fail '.github/scripts/repo-paths.sh: base64 output encoding failed'
 if [[ -d .github/actions/install-model-tools ]]; then model=true; else model=false; fi
 
 # jq sees ASCII encodings first. Round trips reject filename-byte loss before a filename is
@@ -136,7 +106,7 @@ if [[ -d .github/actions/install-model-tools ]]; then model=true; else model=fal
 jq -n --rawfile records "$work/encoded.records" --rawfile expected "$work/scan.expected.base64" \
   --rawfile read_listing "$work/scan.read.base64" --rawfile own "$work/own.base64" \
   --rawfile pin_identity "$work/pin-identity.records" \
-  --slurpfile required "$work/required.json" --argjson model "$model" '
+  --slurpfile required "$work/required.json" --argjson model "$model" --argjson bazel_present "$bazel_present" '
   def decoded($value; $source):
     if ($value | test("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")) | not
     then error($source + ": malformed base64")
@@ -160,5 +130,5 @@ jq -n --rawfile records "$work/encoded.records" --rawfile expected "$work/scan.e
   elif (($expected_paths - $loaded_paths) | length) > 0 then error(".github: listed filename was not loaded")
   elif (($loaded_paths - $expected_paths - [$required[0][].path]) | length) > 0 then error("encoded.records: unexpected filename")
   elif (([$required[0][].path] - $loaded_paths) | length) > 0 then error("required filename was not loaded")
-  else {ci_tools_context:{ci_file_bytes:($pairs | map({key:.path,value:.body}) | from_entries),ci_scan_paths:$scan_paths,ci_scan_listing:$expected,ci_own_url:$own,ci_model_tools_present:$model,ci_pin_is_manifest:([range(0; $pins|length; 2) as $i | {key:$pins[$i],value:($pins[$i+1]|fromjson)}] | from_entries)}} end
+  else {ci_tools_context:{ci_file_bytes:($pairs | map({key:.path,value:.body}) | from_entries),ci_scan_paths:$scan_paths,ci_scan_listing:$expected,ci_own_url:$own,ci_model_tools_present:$model,ci_bazel_pin_present:$bazel_present,ci_pin_is_manifest:([range(0; $pins|length; 2) as $i | {key:$pins[$i],value:($pins[$i+1]|fromjson)}] | from_entries)}} end
 ' > "$work/facts.json" || fail "$work/facts.json: jq input framing, filename identity or facts write failed"

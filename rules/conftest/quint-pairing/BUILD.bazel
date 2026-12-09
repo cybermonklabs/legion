@@ -1,0 +1,33 @@
+load("//bazel/sh:defs.bzl", "step_test")
+
+# The checker and real model installer evaluate the same release-pairing policy.
+filegroup(
+    name = "policy",
+    srcs = ["pairing.rego"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/citoolsproof:__pkg__",
+    ],
+)
+
+step_test(
+    name = "pairing_test",
+    command = [
+        "conftest",
+        "verify",
+        "--policy",
+        "rules/conftest/quint-pairing",
+    ],
+    data = [":all_files"],
+    tags = ["no-sandbox"],
+    tools = ["conftest"],
+)
+
+# Every file of this package, including the retained pairing tests, for whole-tree readers.
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

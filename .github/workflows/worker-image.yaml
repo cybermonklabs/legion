@@ -1,7 +1,13 @@
 name: Worker Image
 
 on:
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
+  # release.yaml calls this file twice in one run: once with skip_attest, which builds and pushes
+  # the image's sha- tag, and once with attest_digest set to the digest that call pushed, which
+  # skips the build and attests that digest after the caller's own publish job. skip_attest makes a
+  # call attest nothing: release.yaml's build-only call sets it, and its attest-only call sets it to
+  # its plugin-pair gate, so that call attests nothing when the pair did not publish. attest_digest
+  # makes a call attest only that digest, skipping the build. A `workflow_dispatch` run, where both
+  # are unset, builds and attests in one run.
   workflow_call:
     inputs:
       legion_version:
@@ -35,7 +41,7 @@ on:
         required: false
         default: ""
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report reads on a merge group (.github/actions/ci-ok-report); empty for every other caller
+        description: Optional changes payload whose pull_request output says the call selects as a pull request, where the build's ci-ok report runs (.github/actions/ci-ok-report) and attest does not; release.yaml's calls pass none
         type: string
         required: false
         default: ""
@@ -62,28 +68,75 @@ on:
         type: string
         required: false
         default: ""
+  # Pull requests: no workflow of this repository calls this file on a pull request. CI checks the
+  # image's build as //packages/daemon:worker_image, the same build with no output, in a shard job
+  # of a run of ci.yaml whose plan requests it: a merge group's, the daily run's or a full
+  # dispatch's, and no pull request's
+  # (.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets).
+  # The build's final `legion probe-image` runs the image's own `legion`, both Oh My Pi plugins and
+  # the Claude lane, so an image that breaks any of them fails its build.
+  # .github/scripts/check-image-trigger-paths.sh fails the build when its inputs miss a file the
+  # image build reads, or match one it does not read.
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
+# This workflow has no pull_request trigger of its own, and of this repository's workflows only
+# release.yaml calls it; e2e.yaml's head-worker-image job dispatches it on a branch. The legion
+# version tag and the release note, which needs `contents: write`, run in release.yaml's own
+# `worker_image_release` job, and the attestation's `id-token` and `attestations: write` belong to
+# the `attest` job below alone, which release.yaml's build-only call skips (skip_attest). A
+# dispatch of a branch runs that branch's copy of this file and attests its build too; the
+# verify command refuses that attestation, because its certificate names `refs/heads/<branch>`,
+# never `refs/heads/main` (docs/kubernetes.md, "Pin by digest, never by tag").
+#
+# `actions: read` and `checks: write` are the scopes of the build's ci-ok report, whose steps run
+# only on a call that passes a ci-ok-changes payload whose pull_request output is true. No caller
+# passes one: release.yaml's calls pass none, and a dispatch has no such input. release.yaml's
+# calls grant the two scopes anyway, since GitHub refuses a caller that grants less than this
+# block declares.
 permissions:
   contents: read
   packages: write # ghcr.io push
   actions: read
   checks: write
 
+# One module host and the installed Go, as in every workflow that runs Bazel (R13).
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
+env:
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
+
 jobs:
   build:
-    # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
+    # An attest-only call (attest_digest) attests what the caller's earlier call built, so it skips
+    # the build. release.yaml's build-only call and workflow_dispatch leave attest_digest out,
+    # so they build.
+    # .github/scripts/check-image-trigger-paths.sh admits this call-mode term.
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+    # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
+    # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
+    # The group's pull_request term, one group per PR number that cancels an older head's build,
+    # serves a pull-request call, which no caller makes. Every run keys on github.sha, not
+    # github.ref: release.yaml's calls run on `push` or `workflow_dispatch`, and a dispatch of this
+    # file is `workflow_dispatch`, so a pending run of one main commit never drops another commit's.
+    # They never cancel: in a call from release.yaml the caller's `github.event_name` is (`push` or
+    # `workflow_dispatch`, never `pull_request`), so no main commit is left without an image to pin.
+    # Of a release run's two calls only the build-only one's build enters this group: the
+    # attest-only call's build skips on its `if:`, and a job its `if:` skips enters no job-level
+    # group. A further run at main's sha (a manual `gh workflow run worker-image.yaml`) can still
+    # replace release.yaml's pending build; release.yaml's worker_image then fails, so
+    # worker_image_attest and worker_image_release skip and nothing names an unattested image:
+    # that fails closed.
     concurrency:
-      group: worker-image-${{ github.sha }}
-      cancel-in-progress: false
+      group: worker-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-      BUILT_SHA: ${{ github.sha }}
+      # The commit that is built and that the sha- tag names: the triggering commit, github.sha,
+      # for release.yaml's calls and a dispatch, which are this file's only runs. The pull-request
+      # head term serves a pull-request call, which no caller makes (github.sha would be the
+      # ephemeral merge commit there).
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -95,7 +148,14 @@ jobs:
           # This job never pushes with git.
           persist-credentials: false
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-derives-the-image-repository
+      # The image this build pushes and whose digest attest attests, derived from
+      # $GITHUB_REPOSITORY rather than written here, so moving the repository to another owner or
+      # name moves the image with it (.github/scripts/repo-paths.sh). It is derived here, in the
+      # build job, and not once at the workflow level, because the attest job below holds
+      # `id-token` and `attestations: write` and so runs no script at all
+      # (.github/scripts/check-release-credentials.sh); it reads the repository from this job's
+      # `image` output, or from the caller's `image` input when this job skipped. $GITHUB_ENV
+      # gives the steps after this one the same `${IMAGE}` they always read.
       - name: Derive the image repository
         # The id is BUILD_PLUMBING_STEPS's key in
         # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
@@ -133,7 +193,23 @@ jobs:
             echo "tags=${IMAGE}:sha-${short}"
           } >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
+      # The stamp of the built commit's contract entries in main's merge order, which the
+      # Dockerfile's go stage links into `legion` (scripts/daemon-contract-order.sh). The Docker
+      # build cannot read it, because .dockerignore leaves out .git, so it is read here. The
+      # checkout above is one commit deep, and the order needs the built commit's history back to
+      # main's first-parent line and main's own, so this fetches both, with no blob: the script
+      # reads commits and trees alone. On main the built commit is main's, so the stamp is the
+      # order every later build of main extends; a branch's head, which a dispatch of the branch
+      # builds, is stamped as the branch holds it, and no production project runs such an image.
+      # A caller can run a copy of this file newer than the commit it checks out (a workflow of
+      # another branch or of a fork can call this public reusable workflow at a later ref), so a
+      # commit that declares the API version in version.go holds no order script.
+      # Such a commit still declares `const DaemonAPIVersion = <n>` with one space in version.go, and
+      # its Dockerfile takes no stamp, so its stamp is empty. A later commit declares no such line,
+      # and its build refuses an empty stamp here rather than link an unstamped `legion`.
+      # .github/scripts/worker-image-contract-order.test.sh runs this step's script.
+      # .github/scripts/check-image-trigger-paths.sh pins this step as the image build's own
+      # plumbing, and reads the script as an input computed into the build.
       - name: Read the contract entries' merge order
         id: contract_order
         run: |
@@ -149,9 +225,34 @@ jobs:
           fi
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
+      # The pins the image shares with CI, which worker.Dockerfile declares with no default, so
+      # the build below refuses to run without them: each has one place, a row of
+      # .github/ci-tools.yaml, go.work's go line with MODULE.bazel.lock's Go SDK entry, or
+      # .bun-version. bazel-pins prints them from those
+      # files, one `--build-arg NAME=value` line each, and this step hands them to the build as
+      # the action's NAME=value lines. GOWORK=off builds the tools module without the root
+      # workspace's module selection. Its go is the Go SDK setup-bazel puts on PATH, so no
+      # step installs Go.
+      # //packages/daemon:worker_image passes the same lines from the same program.
+      # .github/scripts/check-image-trigger-paths.sh pins this step as the image build's own
+      # plumbing, and reads the files bazel-pins reads as inputs computed into the build.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: worker-image
+      - name: Read the pins the image shares with CI
+        id: pins
+        run: |
+          args=$(GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins build-args -root ..)
+          {
+            echo 'args<<PINS'
+            echo "${args//--build-arg /}"
+            echo 'PINS'
+          } >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
+          # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
@@ -174,7 +275,14 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
+          # provenance: false below only stops the attestation attaching to the pushed image: the
+          # action unconditionally logs buildx's own --metadata-file content (`##[group]Metadata`),
+          # whose buildx.build.provenance key still carries this job's full GitHub Actions event
+          # context (the whole event payload, such as a push's commit messages) at its "min" default,
+          # even with provenance: false and DOCKER_BUILD_SUMMARY unset.
+          # BUILDX_METADATA_PROVENANCE=disabled drops that key from the metadata file
+          # entirely; DOCKER_BUILD_SUMMARY=false additionally drops the separate build-summary
+          # artifact and page.
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
@@ -183,9 +291,19 @@ jobs:
           # The OMP fork release ships linux-x64 (and darwin-arm64) only.
           platforms: linux/amd64
           provenance: false
-          # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
-          push: ${{ github.event_name != 'merge_group' }}
-          # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
+          push: true
+          # The layer cache is the GitHub Actions cache under the image's own scope, worker-image,
+          # so the Envoy listener's build (release-envoy-listener.yaml, the default scope) never
+          # replaces its index. Every build reads it; only a build on main writes it (release.yaml
+          # calls this workflow on main pushes; off main cache-to is empty, which passes no
+          # --cache-to). A branch's build (a dispatch of a branch) reads the entries main wrote and
+          # writes none, and GitHub never lets a main run restore a branch's entries, so a branch
+          # cannot put a layer into the attested release build (no cache shared between trusted and
+          # untrusted builds, BuildKit advisory GHSA-f2v9-hprr-32q3). mode=min exports only
+          # the final image's layers, not every intermediate stage's, limiting cache storage
+          # and eviction of other entries. ignore-error=true: the cache
+          # only saves time, so a failed export never fails the build that pushed the image a
+          # release pins.
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -194,17 +312,17 @@ jobs:
             org.opencontainers.image.revision=${{ steps.meta.outputs.built_sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version_label }}
           # The Go `legion` links the built commit (`legion version` names it) and its contract
-          # entries' merge order; the build refuses without either.
+          # entries' merge order; the build refuses without either, and without the pins the
+          # pins step read.
           build-args: |
             LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+            ${{ steps.pins.outputs.args }}
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
       - name: Record digest
         id: record
-        if: github.event_name != 'merge_group'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -226,19 +344,54 @@ jobs:
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
+      # An optional ci-ok-changes payload whose pull_request output is true enables the report
+      # steps below. release.yaml's calls pass none and a dispatch has no such input, so every run
+      # of this file skips these steps.
+      # The checkout lets `uses: ./.github/actions/ci-ok-report` resolve. The build's checkout may
+      # predate the action, so the workspace is checked out again, .github only, at github.sha.
+      # The image is pushed by now, so nothing reads the build's tree.
+      - if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
       - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true'
         uses: ./.github/actions/ci-ok-report
         with:
           job: worker-image
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
+  # A GitHub artifact attestation of the digest the build pushed, stored with GitHub. A dispatch of
+  # a branch publishes its head's sha- tag too, and a branch can edit this workflow, so a tag alone
+  # cannot say which run published an image. The attestation's Sigstore certificate carries this
+  # workflow file's identity, ref and commit and the calling run's repository, ref and commit from
+  # the run's OIDC token, which no workflow edit can change, so the `gh attestation verify` command
+  # docs/kubernetes.md gives ("Pin by digest, never by tag") accepts a digest only when a run of this
+  # repository's main attested it. Consumers name this file in that command, so moving the
+  # attestation to another workflow breaks every one of them. Its `if:` also skips a call whose
+  # ci-ok-changes payload selects as a pull request, which no caller makes (the comment above
+  # `permissions:` says so). This statement is GitHub's, separate from the BuildKit provenance the
+  # build job keeps off (provenance: false and the comments above).
+  #
+  # It attests this run's own build, or, in an attest-only call, the digest attest_digest names,
+  # which this call did not build; a build-only call (skip_attest) skips it. Any repository can call
+  # this public reusable workflow with any attest_digest, but such an attestation names the caller's
+  # repository as its source and is stored there, so that command (`--repo cybermonklabs/legion`,
+  # `--cert-identity …/worker-image.yaml@refs/heads/main`, `--source-ref refs/heads/main`) refuses
+  # it. release.yaml's own attest-only call attests only the digest its build-only call pushed in
+  # the same run. `!cancelled()` lets it run past the build job an attest-only call skips.
+  #
+  # The subject's repository is the build job's own `image` output, which that job derived with
+  # .github/scripts/repo-paths.sh; this job holds `id-token` and `attestations: write`, so it runs
+  # no script of its own to derive it. In an attest-only call the build job skipped and has no
+  # output, so the caller passes the `image` its earlier build call reported (release.yaml's
+  # worker_image_attest, from needs.worker_image.outputs.image) and that value wins here.
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request != 'true' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

@@ -28,7 +28,6 @@ import {
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
-  type MessageReplyInput,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -144,12 +143,6 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
-export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
-  readonly body?: string;
-  readonly error?: string;
-  readonly followUp?: boolean;
-};
-
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
  * host delivered it, or the error when it could not (so the sender sees the attempt fail
@@ -159,15 +152,18 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
  *
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
- * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
- * for the original session of an accepted direct command. `userAgent` names the host
- * program that answers (`DispatchClient`'s `userAgent`).
+ * never in the body, which the route decodes strictly. `userAgent` names the host program that
+ * answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
   delivery: DispatchDelivery,
-  result: DeliveryReplyArgs,
+  result: {
+    readonly body?: string;
+    readonly error?: string;
+    readonly followUp?: boolean;
+  },
   userAgent?: string
 ): Promise<void> {
   const { followUp, ...reply } = result;

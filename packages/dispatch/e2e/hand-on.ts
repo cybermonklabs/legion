@@ -1,18 +1,21 @@
-import type { Locator } from "@playwright/test";
-
-import { pressMenuItem } from "./ask-card";
+import { expect, type Locator } from "@playwright/test";
 
 /**
- * Hands the question `card` draws over to `login`, as a reader does: Hand this question to… in
- * the menu of the card's split button, and the person in the picker that opens
- * over the page (`components/PeoplePicker.tsx`), which reads the people only once it is open.
- * Naming the assignee of the ask's own issue is how a reader hands it back.
+ * Hands the ask the control belongs to over to `login`, as a reader does: opens the list and
+ * presses that person, whose option the list holds once the people are read - they are read
+ * only once the reader reaches for the control. Naming the assignee of the ask's own issue is
+ * how a reader hands it back, and that option carries their role after the login. A pick of
+ * the person the ask already waits on writes nothing, so the option is pressed only once the
+ * list no longer marks that person as picked: a card still to read the last hand-on is waited
+ * for rather than pressed.
  */
-export async function handTo(card: Locator, login: string): Promise<void> {
-  await pressMenuItem(card, "hand-on");
-  await card
+export async function handTo(control: Locator, login: string): Promise<void> {
+  await control.click();
+  const person = control
     .page()
-    .getByRole("dialog", { name: "Hand this question to" })
-    .locator(`[data-ask-hand-on-person="${login}"]`)
-    .click();
+    .getByRole("listbox", { name: "Hand this question to options" })
+    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  await expect(person).toHaveCount(1);
+  await expect(person).toHaveAttribute("aria-selected", "false");
+  await person.click();
 }

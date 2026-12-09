@@ -223,8 +223,7 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-// colonRun is how many colons open line.
-func colonRun[Line string | []byte](line Line) int {
+func colonRun(line []byte) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
 		count++
@@ -291,7 +290,7 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
-	colons := colonRun(line)
+	colons := colonRun([]byte(line))
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -337,7 +336,7 @@ func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 // (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
 // it declares holds no space or other character a name cannot.
 func storedBareOpener(line string) (string, bool) {
-	colons := colonRun(line)
+	colons := colonRun([]byte(line))
 	name := strings.TrimRight(line[colons:], " \t")
 	return name, colons >= 3 && IsTypedBlock(name)
 }

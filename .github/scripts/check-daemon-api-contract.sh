@@ -44,23 +44,23 @@
 #    enumerated-fields.json is its `since`; a number of released-contracts.json is itself. An edit
 #    that changes no record (its bytes alone) is refused too, since it names no entry to correct.
 #
-# The base is the commit the change is compared with. For a merge group it is main's commit under
-# the group, which the lint job's step "Find main's commit under this merge group" finds and fetches
-# with .github/scripts/edited-migrations-base.sh and hands this check as DAEMON_API_CONTRACT_BASE:
-# the queue builds each group on the head of the group ahead of it (the payload's
-# merge_group.base_sha), and against that commit a group would check its own entry alone, while
-# from main it checks every entry ahead of it too, so a group that passes has checked every entry
-# it lands. A merge_group run without DAEMON_API_CONTRACT_BASE is refused, naming
-# that step. For a pull request it is the commit
-# GitHub built the merge ref this run checked out on: the tip of the base branch when the event
-# fired, the merge ref's first parent. A re-run reuses that merge ref while main moves on under
-# it, so the live tip of the branch holds entries and released fragments the merge ref never saw,
-# which would read as this change deleting them. DAEMON_API_CONTRACT_BASE=<rev>, where set, is the
-# base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
-# a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
+# The base is the commit the change is compared with. In CI it is CI_BASE_SHA, the commit the run
+# is measured against (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against): on a pull
+# request the base its merge commit was made on, on a merge group the group's base.
+# //.github/scripts:check_daemon_api_contract, a target of the lint configuration, hands it this
+# check as DAEMON_API_CONTRACT_BASE, and the target's key follows it.
+# DAEMON_API_CONTRACT_BASE=<rev>, where set, is the base and no event is read: CI sets it, and a
+# test, or an author, checks a commit of a scratch repository with it. Without it, a pull
+# request's run takes the commit GitHub built the merge ref this run checked out on: the tip of the
+# base branch when the event fired, the merge ref's first parent. A re-run reuses that merge ref
+# while main moves on under it, so the live tip of the branch holds entries and released fragments
+# the merge ref never saw, which would read as this change deleting them. A merge_group run without
+# DAEMON_API_CONTRACT_BASE is refused: this check reads no merge group's base off its payload. The
+# head is HEAD, read as committed, not off the disk.
 #
-# Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
-# commit is absent the check fetches it from origin, one commit deep and without blobs
+# Every read is of git objects. CI's checkout is one commit deep, so where the base commit is
+# absent (a pull request's merge-ref parent, or a DAEMON_API_CONTRACT_BASE that is a whole commit
+# id) the check fetches it from origin, one commit deep and without blobs
 # (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
 # needs no blob, and a base file's blob is fetched only where its rule reads it (version.go when
 # the change edits it, a frozen file or an entry file when the change edits a fixture or a
@@ -75,8 +75,8 @@
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
 # pull request, or with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set.
-# CI runs it in ci.yaml's lint job, and its tests (check-daemon-api-contract.test.sh) in ci.yaml's
-# test job.
+# //.github/scripts:check_daemon_api_contract runs it in ci.yaml's lint job, and its tests
+# (check-daemon-api-contract.test.sh) run in a shard.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -91,7 +91,8 @@ from collections import Counter
 from difflib import SequenceMatcher
 
 VERSION_GO = "packages/daemon/internal/api/version.go"
-WORKFLOW = ".github/workflows/ci-job-lint.yaml"
+# Where CI says how it runs this check, its target, which a refusal to read the base names.
+RUNNER = ".github/scripts/BUILD.bazel"
 SCRIPT = ".github/scripts/check-daemon-api-contract.sh"
 DAEMON_API = "packages/contracts/fixtures/daemon-api/"
 RELEASED = DAEMON_API + "released-contracts.json"
@@ -195,7 +196,7 @@ def merge_ref_parent() -> str:
     what = "the commit GitHub built this pull request's merge ref on"
     parents = [
         line.removeprefix("parent ").strip()
-        for line in git(["cat-file", "commit", "HEAD"], what, WORKFLOW)
+        for line in git(["cat-file", "commit", "HEAD"], what, RUNNER)
         .decode("utf-8", "replace")
         .split("\n\n", 1)[0]
         .split("\n")
@@ -203,7 +204,7 @@ def merge_ref_parent() -> str:
     ]
     if len(parents) < 2:
         fatal(
-            WORKFLOW,
+            RUNNER,
             f"could not read {what}: HEAD names {len(parents)} parent(s), so this checkout is not "
             f"the merge ref GitHub builds a pull request's run on",
         )
@@ -216,28 +217,31 @@ def present(rev: str) -> bool:
             ["git", "cat-file", "-e", f"{rev}^{{commit}}"], capture_output=True
         ).returncode == 0
     except OSError as error:
-        fatal(WORKFLOW, f"could not read the base: git could not be run ({one_line(error)})")
+        fatal(RUNNER, f"could not read the base: git could not be run ({one_line(error)})")
 
 
 def fetched(sha: str, base_is: str) -> str:
     """The base commit, fetched from origin where this checkout lacks it: one commit deep in a
     shallow checkout, and in any case without blobs, so it carries the base's trees."""
     if not present(sha):
-        shallow = git(["rev-parse", "--is-shallow-repository"], "whether this checkout is shallow", WORKFLOW)
+        shallow = git(["rev-parse", "--is-shallow-repository"], "whether this checkout is shallow", RUNNER)
         depth = ["--depth=1"] if shallow.strip() == b"true" else []
         git(
             ["fetch", "--no-tags", "--filter=blob:none", *depth, "origin", sha],
             f"the base, {base_is}",
-            WORKFLOW,
+            RUNNER,
         )
         if not present(sha):
-            fatal(WORKFLOW, f"could not read the base, {base_is}: origin's fetch did not bring the commit")
+            fatal(RUNNER, f"could not read the base, {base_is}: origin's fetch did not bring the commit")
     return sha
 
 
 override = os.environ.get("DAEMON_API_CONTRACT_BASE", "")
 if override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
+    # CI hands a whole commit id, which a checkout one commit deep may lack.
+    if re.fullmatch(r"[0-9a-f]{40}", override):
+        fetched(override, base_is)
     base = git(
         ["rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}"],
         f"the base, {base_is}",
@@ -247,18 +251,17 @@ else:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     if event_name not in ("pull_request", "merge_group"):
         fatal(
-            WORKFLOW,
+            RUNNER,
             f"this check runs on a pull request, whose base it reads from the merge ref, or with "
-            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this "
-            f"merge group\" hands a merge group, and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
+            f"DAEMON_API_CONTRACT_BASE=<rev>, which the lint configuration hands this check, "
+            f"and GITHUB_EVENT_NAME is {one_line(event_name) or 'unset'}",
         )
     if event_name == "merge_group":
         fatal(
-            WORKFLOW,
-            "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's "
-            "commit under the group, which the lint job's step \"Find main's commit under this merge "
-            "group\" finds and hands this check, and never the payload's merge_group.base_sha, the head "
-            "of the group ahead, against which the group would check its own entry alone",
+            RUNNER,
+            "this merge_group run names no DAEMON_API_CONTRACT_BASE: CI hands this check the base the "
+            "run is measured against (CI_BASE_SHA), and this check reads no merge group's base off its "
+            "payload",
         )
     sha = merge_ref_parent()
     base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"

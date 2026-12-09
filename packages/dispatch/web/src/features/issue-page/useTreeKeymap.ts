@@ -2,7 +2,6 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
-import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -558,9 +557,6 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: reading,
     },
     {
-      // Words the reader selected in a text they may quote - a card in Details - make `q` the
-      // selection bar's, which quotes them in a reply (`useIssueKeymap.ts`): this one stands
-      // down while they are selected, so one press fires one binding.
       effect: "moves the reader",
       id: "tree-question",
       keys: "q",
@@ -573,7 +569,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         }
         goTo(question.id);
       },
-      when: () => reading() && quotableSelection() === null,
+      when: reading,
     },
     {
       effect: "moves the reader",

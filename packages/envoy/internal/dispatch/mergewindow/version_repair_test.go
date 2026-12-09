@@ -43,7 +43,7 @@ func cleanWorker(t *testing.T, method int) *conflicts.Client {
 			}
 			out := conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{}}
 			for _, pair := range req.Pairs {
-				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}})
+				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true})
 			}
 			_ = json.NewEncoder(w).Encode(out)
 			return

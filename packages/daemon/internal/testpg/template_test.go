@@ -22,7 +22,7 @@ const cloneChildVariable = "LEGION_TESTPG_CLONE_CHILD"
 // per clone.
 func TestTwoClonesInOneProcessBuildOneTemplate(t *testing.T) {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(testdb.SkipMessage)
+		testdb.SkipOutsideCI(t, "%s", testdb.SkipMessage)
 	}
 	if os.Getenv(cloneChildVariable) != "" {
 		first, second := Clone(t, "legion_testpg_clone_test"), Clone(t, "legion_testpg_clone_test")

@@ -23,7 +23,7 @@ No ruleset requires the upload, so no merge waits on it.
 ## What the upload writes, in which order
 
 The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of `.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, failing and writing nothing, a dispatched upload of a missing run or attempt, of an attempt that has not ended, of another workflow's run or of a fork's run; the sweep never dispatches one, since both programs hold a source to one rule (`github.Client.Source`).
-Each job of an attempt publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, each with one directory for each invocation of the job, named by the invocation's token; the results root also holds the job's request record, `s3-requests.jsonl`, which the program does not read.
+Each job of an attempt publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, each with one directory for each invocation of the job, named by the invocation's token; a results root of a run from before the jobs reached S3 with no proxy also holds that job's request record, `s3-requests.jsonl`, which the program does not read.
 It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the same attempt, by their complete name suffix and by the time GitHub made them, and then each invocation directory of the results with the cache directory of the same name.
 It downloads and extracts each artifact once, whatever the number of invocations it holds.
 Each invocation directory of the results must validate through the build-event reader, and its manifest must name the run, the attempt and the repository that GitHub gives, the job that the artifact's name gives, and the invocation that the directory's name gives; its cache directory must hold that invocation's Bazel UUID in `invocation-id.txt`.
@@ -62,9 +62,13 @@ Then, on a first attempt alone, the blobs and the pass entries of the spawns the
 Then one index row per executed test spawn, and last its marker.
 The marker's literal key is `uploads/<run>-<attempt>` in the shared namespace and `scratch/uploads/<run>-<attempt>` in the scratch namespace.
 A merge group's run and a run on main take every entry; a pull-request run and any other run of a branch's own code take the entries of test actions alone, and the log names each entry left out by that scope apart from each one refused; a drill's dispatched run of a `scratch/` branch writes under the bucket's `scratch/` prefix.
+A staging run of the merge bot, one whose head branch is under `automation/merge-bot/`, whatever its event (a `push` or a `workflow_dispatch`), takes what a pull-request run takes: its failure records, index rows and marker on every attempt, and on a first attempt the entries of test actions alone and the blobs they name, never a build output such as a link action's program; the log names its scope as a staging run of `automation/merge-bot/*` and names each entry that scope leaves out, as for a pull-request run (dispatch://INFRA-6469/ask/bd0bb065-e283-49d5-8ebb-b36119b8bf12).
+The program reads that from the run's head branch and event in GitHub's record of the run alone, and reads no ruleset, no bypass list and no activity of the branch for it.
 GitHub names a run of a tag by the tag's name, so a run named for main takes every entry only once GitHub's compare of its head commit with `refs/heads/main` answers `identical` or `behind`.
 A run named for main at any other commit, such as a run of a tag named `main`, takes what a run of a branch's own code takes: its failure records, index rows and marker on every attempt, and on a first attempt the entries of test actions alone and their blobs; the upload says so in one warning.
 A compare that GitHub answers 404, as for a commit that shares no history with main or that is gone, gives the same, since no new try changes that answer; a compare GitHub does not answer, or answers with another error, fails the upload, and the sweep's new try reads it again.
+A job of a run that takes the entries of test actions alone already keeps those alone in its cache artifact (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries), as its `GITHUB_EVENT_NAME` and `GITHUB_REF` say; the program reads nothing of that choice and applies the scope it reads to whatever the artifact holds.
+So in a run the program finds to take the entries of test actions alone, an artifact that holds a build action's entry still gives it no pass, and a run it finds to take every entry, such as a run of a tag named `main` at a commit of main's, takes what its artifact holds.
 
 It writes bazel-remote's S3 names in its `uncompressed` mode, `ac/<2 hex>/<hash>` and `cas/<2 hex>/<hash>`, so a bazel-remote in that mode, pointed at the bucket, reads what it writes.
 Each object carries the metadata `legion-kind`, `legion-run` and `legion-attempt`, which `HeadObject` reads: with the object listing, which carries no metadata, that is the bucket's write log.
@@ -111,7 +115,7 @@ An upload that opens the bucket keeps its record, an empty one where it sent no 
 
 `bazel-cache ran DIR...` reads invocation directories through `bep.ReadInvocation`.
 Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
-A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the job's request record, `s3-requests.jsonl`, at its root.
+A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the request record, `s3-requests.jsonl`, that an older run's artifact holds at its root.
 The reader refuses truncated logs and files from different invocations.
 Without `--diff`, it prints target statuses and, with `--compare LIST`, compares the targets that were not served against the list.
 

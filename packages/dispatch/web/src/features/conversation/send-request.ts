@@ -15,7 +15,6 @@ import type {
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
-import { ownWords } from "../threads/quote-reply";
 import {
   keyExpired,
   retriesUnderItsKey,
@@ -183,13 +182,12 @@ export function deliveryPlan(
   };
 }
 
-/** Why a parsed delivery command without a message cannot be sent. A quote (`> ` lines, Quote
- *  reply's) is the words the message answers, not a message (`ownWords`). */
+/** Why a parsed delivery command without a message cannot be sent. */
 export function commandWithoutTextRefusal(
   { body, delivery }: DeliveryPlan,
   { after, before }: ComposerWords["refusals"]["afterCommand"]
 ): string | undefined {
-  return delivery !== undefined && delivery !== "steer" && ownWords(body).trim() === ""
+  return delivery !== undefined && delivery !== "steer" && body.trim() === ""
     ? `${before}${DELIVERY_COMMANDS[delivery]}${after}`
     : undefined;
 }

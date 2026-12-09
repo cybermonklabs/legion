@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,9 +39,9 @@ const (
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// The skip stays here, before the subtests, although storetest.Open skips too: a skip of the
 	// subtests alone would still print this test's PASS line with no database, and that line is
-	// what the issue's check c-off reads.
+	// what the issue's check c-off reads. On GitHub Actions it fails instead (testdb.SkipOutsideCI).
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
+		testdb.SkipOutsideCI(t, "%s must be set to run this process test against Postgres", storetest.DatabaseURLEnv)
 	}
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
@@ -289,10 +290,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {
 	const page = `"pageInfo":{"hasNextPage":false}`
-	// alice's approval of windowOffHead is her latest opinion and the one review of #7's approval
-	// history, where GitHub also answers that she can push to the repository.
-	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
-	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":"Y3Vyc29yOnYyOpHOAAACvQ=="},"nodes":[{` + approval + `,"authorCanPushToRepository":true}]}}`
+	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}}]}}`
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {

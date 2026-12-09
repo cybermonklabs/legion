@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import {
   copyLeg,
   type LegRun,
-  legDirectories,
   publicRows,
   rowsOf,
   type Scratch,
@@ -876,7 +875,8 @@ exit ${standIns.publicExit ?? 0}
         browserRun?.run ?? publicLegCommand,
         browserRun !== undefined
       ),
-      ...legDirectories(scratch),
+      HOME: scratch("home"),
+      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),
       ...(pinsLocal ? {} : { OUTSIDE_PINS_REPO: deployRepository }),

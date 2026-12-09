@@ -15,11 +15,7 @@ beforeAll(async () => {
 const SPEC_ID = "artifact-spec";
 const VERIFICATION_ID = "artifact-verification";
 
-/** An approval as a case writes it for `doc`, which gives it `carries_version` null: the latest
- *  review of no document these cases draw is a carry. */
-type UncarriedApproval = Omit<ArtifactApprovalWithTrees, "carries_version">;
-
-function doc(id: string, name: string, approval?: UncarriedApproval): ArtifactWithTrees {
+function doc(id: string, name: string, approval?: ArtifactApprovalWithTrees): ArtifactWithTrees {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -33,15 +29,15 @@ function doc(id: string, name: string, approval?: UncarriedApproval): ArtifactWi
     session_id: null,
     slug: name.replace(".", "-"),
     versions: [],
-    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
+    ...(approval === undefined ? {} : { approval }),
   };
 }
 
-function specEntry(approval?: UncarriedApproval): StepEntry {
+function specEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
   return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
 }
 
-function verificationEntry(approval?: UncarriedApproval): StepEntry {
+function verificationEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -88,7 +84,7 @@ test("lists one named item per entry, in the entries' order, under one Approvals
 });
 
 test("each approval state reads as that step's state", () => {
-  const cases: Array<[UncarriedApproval, string]> = [
+  const cases: Array<[ArtifactApprovalWithTrees, string]> = [
     [{ latest_version: 1, state: "draft" }, "Not requested"],
     [{ latest_version: 1, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],

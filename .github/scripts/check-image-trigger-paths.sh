@@ -6,9 +6,7 @@
 # the workflow file that runs the build.
 #
 # The one build form this check READS is a `docker/build-push-action` step, whose `context` and
-# `file` name the tree and the Dockerfile: literal paths, or a called workflow's string inputs,
-# which every local caller must pass as literal paths and which are read once per caller.
-# Everything else is an allowlist or a net:
+# `file` name the tree and the Dockerfile. Everything else is an allowlist or a net:
 #
 #   * `uses:` is an ALLOWLIST. A build action cannot be spotted by name — `depot/build-push-
 #     action` and `mr-smithers-excellent/docker-build-push` are both real — so an action that
@@ -22,14 +20,14 @@
 #     the file READ is this tree's `<rest>/action.yml`. A second checkout of this same
 #     repository holds this same repository's actions, and it can introduce no image builder
 #     this check does not already read at `<rest>`, because `<rest>` is where every other
-#     caller uses it; `.github/workflows/ci.yaml#tool-fallback` job runs the merge base's seven installs that
-#     way. A step counts only where it checks out this same repository: one that names no
-#     `repository:`, or names this one. A checkout of another repository writes that
-#     repository's tree at `<dir>`, and the action it holds there is one this check never
-#     reads, so `./<dir>/<rest>` under it is refused as any other unknown path is. The rule
-#     refuses what it always did besides: a local `uses:` into a directory no checkout
-#     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
-#     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
+#     caller uses it; the tool-fallback job ran the merge base's seven installs that way
+#     before its proof became a target. A step counts only where it checks out this same
+#     repository: one that names no `repository:`, or names this one. A checkout of another
+#     repository writes that repository's tree at `<dir>`, and the action it holds there is one
+#     this check never reads, so `./<dir>/<rest>` under it is refused as any other unknown path
+#     is. The rule refuses what it always did besides: a local `uses:` into a directory no
+#     checkout of the job creates, and one whose `<rest>` names no action of this tree. That typo
+#     is what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
 #     call, which triggers_for traces. One call by this repository's own name is read as the
 #     local call it stands for by the two readers that ask called_workflow: the scan of every
 #     job, which refuses a call outside this repository, and calling_jobs, through which
@@ -40,7 +38,7 @@
 #     triggers are traced through that caller. local_call, builds_only's reader of a call,
 #     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
 #     push run only where its referenced workflows name that file at `refs/heads/main`, so the
-#     call names main and not the local path, and rule 27 (p) of check-ci-filters.sh holds it
+#     call names main and not the local path, and rule 19 (p) of check-workflow-files.sh holds it
 #     exactly; this tree's copy of the file stands in for main's, which this check reads on
 #     main. The same text in another file, and another file or another ref in that one, is
 #     refused as any call outside this repository is.
@@ -49,47 +47,20 @@
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
 #     listed but also read, since `type=local,src=…` is a local tree.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
-#     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
-#     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
+#     may be a step's output rather than a literal — `.github/workflows/browser-image.yaml#labels:` is the
+#     recipe hash its row step computes — and the file that computes it decides the bytes the
 #     build pushes while no `COPY` names it and no key of the step holds its path. Such a file
 #     is listed by (workflow, job, path, the argument for it) and then read like a file of the
 #     context: the trigger owes it coverage, and the reverse check below does not call it a
 #     path no image build reads. Nothing is inferred — a file no entry names is not read — and
 #     an entry that reaches no build of a tree holding its workflow, or whose path that tree
 #     has not got, fails rather than rotting.
-#   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to
-#     `dorny/paths-filter` outputs tested `== 'true'` and joined by `||`, to event terms, or to
-#     terms that cannot narrow by path, or it is refused. The `changes` output such a test names
-#     is read WHOLE, never searched for a `steps.<id>.outputs.<name>` inside it: a reference a
-#     term this check has not read decides reaches the job narrower than its filter, and
-#     crediting the job with the filter's whole coverage would assert a build the gate does not
-#     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
-#     steps.scope.outputs.every_job && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
-#     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape
-#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
-#     filter selects, so it is admitted only for a job whose every `docker/build-push-action`
-#     step publishes nothing (step_publishes): there a change the filter selects publishes no
-#     image either way, so no pin can name the commit it skipped. Every other shape is refused.
-#     GitHub compares case-insensitively,
-#     so this check does too. A filter is read under its step's `predicate-quantifier`: under
-#     `some` (the default) a file matches when any pattern does, and a `!` pattern, which
-#     there matches every file outside it, is refused; under `some-with-excludes` a file
-#     matches when a pattern without `!` does and no `!` pattern does, so a `!` pattern
-#     excludes. Any other quantifier (`every` among them), and a pattern holding a brace, which
-#     picomatch expands, are refused. The filters are read where the action reads them: from
-#     the file a step's `filters` input names, once however many gates it decides. ci.yaml's
-#     changes job names the file it computes when it runs (`${{ runner.temp }}/ci-filters.yaml`,
-#     .github/scripts/ci-filters-generate.sh), which this check reads from the path
-#     CI_FILTERS_FILE gives - the lint job hands it the file its own run's changes job wrote - and,
-#     with none given, computes itself with `.github/scripts/check-ci-filters.sh generate`, the
-#     changes job's whole computation (about a minute on a CI runner, several in a busy pod; a
-#     local run that has a filters file at hand names it in CI_FILTERS_FILE). A file
-#     that is absent, refuses the open, is not valid YAML, holds no mapping or was written because
-#     the filters could not be computed (its first line `# FAIL-OPEN:`) is refused, naming the file.
-#     One more term is
-#     admitted beside the filters, in a job's `if:` only: a
+#   * GATES are an ALLOWLIST: unknown means refused, never ungated. A gate resolves to event
+#     terms, to terms that cannot narrow by path, or it is refused. A test of another job's
+#     output (`needs.<job>.outputs.<name>`) is refused like any other term this check cannot
+#     evaluate: it can narrow the build on anything the job computes, so a build runs only under
+#     its triggers' paths and terms that do not narrow them. One more term is admitted beside
+#     those, in a job's `if:` only: a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
 #     own `on.workflow_call.inputs` declares `type: string` with no `default` or `default:
 #     ""`, and that its `on.workflow_dispatch.inputs` leaves out or declares the same way. A
@@ -106,19 +77,11 @@
 #     left out: `== ''` on a non-empty default, on a boolean or number input, or on one
 #     `workflow_dispatch` declares with a non-empty default or another type; any `!=`; and
 #     `== '<non-empty>'`. The one gap: this check does not read a caller's `with:`, so a
-#     caller passing a path-derived value (a paths-filter output, say) into such an input
-#     would narrow by path unseen. No caller does that today, and review holds it. Everywhere
-#     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
+#     caller passing a path-derived value (an output of a job that reads the change, say) into
+#     such an input would narrow by path unseen. No caller does that today, and review holds
+#     it. Everywhere else an `inputs.` term is refused: in a step's `if:`, in a workflow without
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
-#     One gate of one job is admitted as DATA rather than as a shape, the way
-#     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
-#     (workflow, job, the term's exact text) with the argument that makes it sound, and a
-#     term that matches an entry is passed over where every other term of that shape is
-#     refused. It is not a shape anyone can spell their way into: another workflow wanting
-#     the same thing writes its own entry and gets read by a person, and an entry that
-#     excuses no gate fails this check rather than rotting. Its own comment says what such
-#     an argument must prove.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
@@ -142,14 +105,11 @@
 # A trigger that builds an image is, in its workflow and in every workflow that calls that one
 # through `workflow_call`, a `push`, `pull_request`, `pull_request_target` or `merge_group`
 # event. An event with no `paths` covers everything; `paths-ignore` covers whatever it does not
-# name. A job whose `if:` tests `needs.<job>.outputs.<name> == 'true'` for several outputs
-# joined by `||` runs only when one of them is set, so an input is covered only if the event
-# covers it AND one of those filters does. That holds for the build step's own `if:`, for the
-# job that builds, for a job that calls a workflow which builds, and for every job either of
-# those transitively `needs:` — GitHub skips a job whose needed job was skipped — so separate
-# gates AND while the filters inside one `if:` OR. `always()` and `!cancelled()` run past a
-# skipped need, but a `needs.<job>.result` the same `if:` demands re-imposes that job's gate
-# unless the comparison still admits `skipped`.
+# name. The `if:` of the build step, of the job that builds, of a job that calls a workflow which
+# builds, and of every job either of those transitively `needs:` (GitHub skips a job whose needed
+# job was skipped) is a gate, read as the GATES paragraph says, and separate gates AND.
+# `always()` and `!cancelled()` run past a skipped need, but a `needs.<job>.result` the same `if:`
+# demands re-imposes that job's gate unless the comparison still admits `skipped`.
 #
 # Two more kinds of term in those same `if:`s are read. A top-level `&&` conjunct made only of
 # `github.event_name == '<event>'` terms joined by `||` admits just those events, and a
@@ -161,8 +121,7 @@
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists
 # `ready_for_review` in its `types` (no `types` means GitHub's default, which leaves it out),
 # because the ready run that follows selects by the same diff. Otherwise it is refused, naming
-# the trigger and the type to add. `||`-joined into the filters clause it skips no draft, only
-# widens, and so owes nothing.
+# the trigger and the type to add.
 # `github.event.action != 'closed'` skips only a closed pull request's run, which merges nothing
 # more, so it is path-neutral too. The comment above NEUTRAL says why both are.
 #
@@ -179,22 +138,14 @@
 #   4. a run step the net catches, since skipping one leaves an image whose inputs no trigger
 #      owes,
 #   5. no image build found at all, since that checks nothing,
-#   6. the other direction: a pull request or merge group trigger path that starts an image build
-#      and nothing else, yet matches a file no build it starts reads, since each push to a pull
-#      request, and each merge group, touching only such files then builds an image for nothing.
-#      That is (a) a `pull_request` or `pull_request_target` trigger of a workflow whose every job
-#      only builds or needs a job that does, with no paths-filter filter selecting the
-#      build; and (b) a path that paths-filter filters select, where each of those filters
-#      decides only jobs that only build — a building job with nothing beside its build but
-#      checkout, buildx and registry steps, or a call of a workflow whose jobs pass that same
-#      test — and the job's gates admit a pull request or a merge group event. There the
-#      event's paths AND the filters must match only files the builds read, the workflows
-#      involved (the building one and the caller), or a file of .github/ci-gates, which a filter
-#      is computed from, which decides whether the job runs and reaches no build input. A
-#      `merge_group` trigger is held only through (b): GitHub gives that event no `paths`, so
-#      one that no filter selects has nothing to narrow, and it is left alone. So are a `push`
-#      trigger, a filter that also decides a job doing more, and a workflow with other jobs:
-#      what they start reads more than an image.
+#   6. the other direction: a pull request trigger path that starts an image build and nothing
+#      else, yet matches a file no build it starts reads, since each push to a pull request
+#      touching only such files then builds an image for nothing. That is a `pull_request` or
+#      `pull_request_target` trigger of a workflow whose every job only builds or needs a job
+#      that does, where the event's paths must match only files the builds read and the
+#      workflows involved (the building one and the caller). A `push` trigger, a `merge_group`
+#      trigger (GitHub gives that event no `paths`, so it has nothing to narrow) and a workflow
+#      with other jobs are left alone: what they start reads more than an image.
 #      One test for a job wherever its steps are: ci.yaml's jobs each hold theirs in a called
 #      workflow of their own, so a job that builds an image and then runs a suite against it is
 #      a job doing more whether its steps are in ci.yaml or in the file ci.yaml calls.
@@ -203,19 +154,18 @@
 # read green locally.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as the lint configuration's //.github/scripts:check_image_trigger_paths, and its tests
+# in a shard.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The path model this check reads workflows with: workflow_paths.py, beside this script in the
-# repository it checks. PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the
-# tree.
+# The path model (workflow_paths.py), in the repository this check inspects.
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
 import json
 import posixpath
 import re
-import os
 import sys
 from pathlib import Path
 
@@ -223,7 +173,6 @@ import yaml
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
-    PathsFilter,
     UniqueKeyLoader,
     bind_mounts,
     copy_operands,
@@ -232,36 +181,21 @@ from workflow_paths import (
     events,
     glob_regex,
     read_docker_file,
-    unread_filter_patterns,
     unread_patterns,
     walk,
 )
 
 WORKFLOWS = Path(".github/workflows")
-# What ci.yaml's changes job hands its one dorny/paths-filter step: the file it computes its
-# filters into when it runs, which this check reads from CI_FILTERS_FILE (generated_filters).
-GENERATED_INPUT = "${{ runner.temp }}/ci-filters.yaml"
-# The first line of a filters file written because the filters could not be computed.
-FAIL_OPEN_HEAD = "# FAIL-OPEN:"
-# The directory whose files the changes job's filters are computed from.
-GATES_DIR = ".github/ci-gates/"
-# A gate file's declaration of the filter it is for: `excluded("<name>", ...)` or `gate("<name>", ...)`.
-DECLARES = re.compile(r"""\b(?:excluded|gate)\(\s*["']([\w-]+)["']""")
 
 
-def declaring_gate_file(name: str):
-    """The one file of .github/ci-gates that declares filter `name`, or None where none or more
-    than one does."""
-    found = [str(path) for path in sorted(Path(GATES_DIR).glob("*.py")) if name in DECLARES.findall(path.read_text())]
-    return found[0] if len(found) == 1 else None
+def covers_all(filters: list, path: str) -> bool:
+    """Whether every path filter of a trigger covers path."""
+    return all(gate.covers(path) for gate in filters)
 
 
 PATH_EVENTS = ("push", "pull_request", "pull_request_target", "merge_group")
-NEEDS_OUTPUT = re.compile(r"needs\.([\w-]+)\.outputs\.([\w-]+)")
-STEP_OUTPUT = re.compile(r"steps\.([\w-]+)\.outputs\.([\w-]+)")
-EQUALS_TRUE = re.compile(r"needs\.([\w-]+)\.outputs\.([\w-]+)\s*==\s*'true'")
 # The only `if:` terms that do not narrow which CHANGES reach a job anywhere, so, with CALL_MODE
-# below, the only ones that can sit beside the filters clause without being refused. GitHub's
+# below, the only ones that can sit in a gate without being refused. GitHub's
 # comparisons are case-insensitive (Expressions → Operators), so these are too:
 # `needs.X.result == 'Success'` must read exactly like `== 'success'`, or a capital letter walks
 # a narrowing gate past the allowlist. `!github.event.pull_request.draft` and
@@ -271,20 +205,19 @@ EQUALS_TRUE = re.compile(r"needs\.([\w-]+)\.outputs\.([\w-]+)\s*==\s*'true'")
 # closed action. On a pull request, `!= 'closed'` skips only a closed pull request, which merges
 # nothing more. The draft term skips a draft's head, which is safe only if the trigger builds
 # that head when the draft is marked ready: otherwise a draft marked ready with no new push
-# merges with no image built at its head. So gating_filters admits the draft term only while
+# merges with no image built at its head. So gate_events admits the draft term only while
 # every `pull_request` and `pull_request_target` trigger that runs its holder (its own
 # workflow's, and each `workflow_call` caller's: unready_triggers) lists `ready_for_review` in
 # its `types`. A trigger with no `types` gets GitHub's default, opened, synchronize and
 # reopened, so it is refused too. The draft term skips a draft only as a top-level `&&`
-# conjunct of its own neutral terms; inside the filters clause it is one more `||` term, which
-# only widens, so gate_outputs looks for it only among the neutral conjuncts. Their opposites
+# conjunct of its own neutral terms, so read_gate looks for it only among those. Their opposites
 # (`github.event.pull_request.draft`, `== true`, `github.event.action == 'closed'`) skip every
 # build a deployment pins, so they stay refused.
 #
 # `github.run_attempt == '1'` is neutral in the same sense: a re-run attempt runs on the commit
 # attempt 1 ran on, so a term that admits attempt 1 alone narrows by attempt and never by path,
 # and every change still reaches the build on its first attempt. ci.yaml's merge-group runs carry
-# it (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
+# it (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step says
 # why a re-run of a group must do nothing). Only
 # that one comparison is admitted: `github.run_attempt` against any other value, or against
 # nothing at all, can skip the first attempt of a change, so it stays refused.
@@ -301,7 +234,7 @@ RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", 
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
 # A CALL MODE (the GATES paragraph above): `inputs.<name> == ''`, exactly the empty literal, so
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
-# names call_inputs admits for the job's own workflow, the `modes` gate_outputs is handed.
+# names call_inputs admits for the job's own workflow, the `modes` read_gate is handed.
 CALL_MODE = re.compile(r"inputs\.([\w-]+)\s*==\s*''", re.I)
 INPUTS_TERM = re.compile(r"(?<![\w.])inputs\.", re.I)
 
@@ -392,16 +325,6 @@ problems: list[str] = []
 FILES = walk()
 
 
-class AnyOf:
-    """Covers what any one of its filters covers: a job gated on `a == 'true' || b == 'true'`."""
-
-    def __init__(self, filters: list[PathsFilter]):
-        self.filters = filters
-
-    def covers(self, path: str) -> bool:
-        return any(f.covers(path) for f in self.filters)
-
-
 class Unreadable(ValueError):
     """An instruction whose context sources this check cannot name."""
 
@@ -477,62 +400,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     # (workflow file, job id, step id, the step's exact hitting commands, why it builds nothing)
 ]
 
-# THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
-# which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name — and that refusal is right for
-# every gate but one kind, the kind that reads the published image itself and skips the build
-# only where the image a pin names was already built from the inputs the trigger covers. Such
-# a gate cannot hide a changed input: the input is what it reads. This check cannot tell that
-# kind from any other by its shape, so it is admitted as data, one entry per gate, like
-# NOT_A_BUILD_STEPS above.
-#
-# An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
-# matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
-# `if:` of that job or of a step of it — never against a part of a term, and never against
-# another job's or another workflow's `if:`, so a second holder of the same term writes its own
-# entry and is read by a person. Every other conjunct beside it is read by the rules above, so
-# the filter gate of a job that has one stays readable and stays checked.
-#
-# AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its own words, for a later reader:
-# what the term reads, that the thing the trigger exists to guarantee is already true wherever
-# the term is false, and which other gate catches the case where it is not. An entry that
-# excuses no gate fails this check rather than rotting into an exemption nobody reviews again.
-PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
-    # (workflow file, job id, the gate term's exact text, the argument for it)
-    (
-        ".github/workflows/ci-image-build.yaml",
-        "build",
-        "needs.prepare.outputs.publish == 'true'",
-        "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
-        "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
-        "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
-        "tree holds it — the Dockerfile's path, every file of its build context directory, "
-        ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
-        ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. Every path a caller's filter "
-        "(`browser_image`, `pgvector_textsearch_image`) selects that can change the image's "
-        "bytes is therefore inside what the term reads: each filter names its context directory "
-        "(.github/docker/**, .github/pgvector-textsearch/**), and "
-        ".github/workflows/ci-image-build.yaml, which holds the build step, its "
-        "`labels:`, `outputs:`, `platforms:`, `provenance:` and build-args and the pins of the "
-        "action and of the BuildKit image it runs in. Two more of its paths decide whether "
-        "this job runs and reach nothing the build receives beyond the paths this check reads "
-        "per caller: .github/workflows/ci.yaml, which holds the job's `if:` and hands it the "
-        "Dockerfile, the context, the job name and ci-ok-changes, the last two reaching the "
-        "ci-ok report, and the filter's own file under .github/ci-gates. What the "
-        "trigger exists to guarantee, that a change "
-        "to a build input produces the image the row pins, is therefore already true wherever "
-        "the build is skipped, and this gate cannot hide a changed input, because the hash of "
-        "every input is the thing it reads. The other half of the argument is rule 10 of "
-        ".github/scripts/check-ci-images.sh: it refuses a `built:` row if any registered "
-        "platform is missing or carries any other sha256 than the tree's recipe. A head "
-        "whose recipe moved while its build was skipped is refused rather than merging quietly. "
-        "Any failure of the prepare job's registry read leaves the term true and the build runs.",
-    ),
-]
-gate_excusals: list[str] = []
-gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
 
 # A file of this tree that decides what a build pushes and that no Dockerfile names: a build
 # step's `with:` values are not all literals, and a step that computes one reads files. Such a
@@ -544,12 +411,24 @@ gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
 # naming no build of a tree that holds its workflow fails rather than rotting.
 COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
     (
-        ".github/workflows/ci-image-build.yaml",
+        ".github/workflows/browser-image.yaml",
         "build",
         ".github/scripts/ci_images.py",
-        "the prepare job runs this file to choose the matrix platforms and compute the "
-        "label name and recipe hash every leg writes. The platform list is also part "
-        "of the recipe hash, so changing it cannot make the publish gate reuse an old digest.",
+        "that job's build step writes one label, "
+        "legion.browser-image.source-sha256=<the row step's `source` output>, and the row "
+        "step computes that output with this file's recipe_sha256, so this file's bytes "
+        "decide a label of the image the build makes as surely as a `RUN` line does. A change "
+        "here that main's publisher did not build from would leave the pinned image carrying a "
+        "hash this file no longer computes, which rule 10 of .github/scripts/check-ci-images.sh "
+        "refuses, so the build the publisher's trigger starts is the only way the row can move "
+        "onto an image that gate admits.",
+    ),
+    (
+        ".github/workflows/browser-image.yaml",
+        "build",
+        ".github/scripts/browser-image.sh",
+        "recipe_sha256 hashes this shared candidate/probe helper into the image label; "
+        "the workflow and //:browser_image both probe the loaded image through it.",
     ),
     (
         ".github/workflows/worker-image.yaml",
@@ -562,20 +441,31 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
         "leaves out the .git it reads.",
     ),
+    # The files bazel-pins reads and the code that turns them into the build's arguments.
+    *(
+        (
+            ".github/workflows/worker-image.yaml",
+            "build",
+            path,
+            "that job's pins step runs `bazel-pins build-args` and hands each NAME=value line it "
+            "prints to the build as a build argument: the pins the image shares with CI, which "
+            "worker.Dockerfile declares with no default. "
+            f"{what} So this file's bytes decide the tools the image ships as surely as a COPY "
+            "of it would, while the Docker build itself never reads it.",
+        )
+        for path, what in (
+            (".github/ci-tools.yaml", "This file holds the rows each pin's version, address and digest are read from."),
+            ("go.work", "This file's go line is the image's GO_VERSION."),
+            ("MODULE.bazel.lock", "This file's Go SDK entry holds the digest of that release's linux/amd64 archive, the image's GO_SHA256."),
+            ("tools/bazelci/cmd/bazel-pins/main.go", "This file is the command the step runs."),
+            ("tools/bazelci/pins/rows.go", "This file reads the rows."),
+            ("tools/bazelci/pins/buildargs.go", "This file says which value each argument takes."),
+            ("tools/bazelci/pins/inventory.go", "This file names the files the pins are read from."),
+        )
+    ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
 
-
-def excused_gate_terms(workflow: Path, job_name: str) -> dict[str, tuple[str, str, str, str]]:
-    """The gate terms PINNED_IMAGE_GATES admits for this holder, by their text with runs of
-    whitespace collapsed. Empty for a holder no entry names — so a gate is excused only where a
-    reviewer wrote down the workflow and the job it is in. The job is always known: a job's
-    `if:` is read under its own name and a step's under the job it is a step of."""
-    return {
-        " ".join(entry[2].split()): entry
-        for entry in PINNED_IMAGE_GATES
-        if entry[0] == str(workflow) and entry[1] == job_name
-    }
 
 
 # Before the subcommand, an option may take a value. Only a flag whose value can itself read
@@ -760,12 +650,10 @@ NON_BUILDING_ACTIONS = {
     "docker/metadata-action",
     "docker/setup-buildx-action",
     "docker/setup-qemu-action",
-    "dorny/paths-filter",
     "github/codeql-action/analyze",
     "github/codeql-action/autobuild",
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
-    "jdx/mise-action",
     "oven-sh/setup-bun",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
@@ -797,36 +685,6 @@ BUILD_ACTION_INPUTS = {
     "tags",  # names on the result
     "target",  # which stage to stop at; narrows what is read, never widens
 }
-# The `outputs` exporters that write the result somewhere other than a registry: BuildKit's
-# exporters are image, registry, local, tar, oci, docker and cacheonly, and the first two are
-# the ones that publish.
-LOCAL_EXPORTERS = {"cacheonly", "docker", "local", "oci", "tar"}
-
-
-def step_publishes(options: dict) -> bool:
-    """True unless a `docker/build-push-action` step provably publishes nothing, read from the
-    two of its inputs that say where the result goes: `push`, false or unset, and `outputs`,
-    whose every exporter must write somewhere other than a registry. Anything this check cannot
-    read — an expression in `push`, an exporter it does not name — counts as publishing, the
-    safe side: a narrowed gate (output_filter) is admitted only on a job whose builds publish
-    nothing, so reading one wrongly would hide a published image behind a gate narrower than
-    its filter."""
-    if str(options.get("push", "false")).strip().lower() != "false":
-        return True
-    for exporter in str(options.get("outputs", "")).splitlines():
-        fields = {}
-        for field in exporter.split(","):
-            name, _, value = field.strip().partition("=")
-            if name:
-                fields[name] = value.strip()
-        if not fields:
-            continue
-        if fields.get("type", "") not in LOCAL_EXPORTERS:
-            return True
-        if fields.get("push", "false").lower() != "false":
-            return True
-    return False
-
 # A context this check can resolve to a repository path: no expression, no URL, no named
 # context.
 PLAIN_CONTEXT = re.compile(r"[\w.][\w./-]*\Z")
@@ -937,53 +795,28 @@ def unwrap(expression: str) -> str:
     return expression
 
 
-def gate_outputs(
-    condition: str,
-    modes: dict[str, str | None],
-    excused_terms: dict[str, tuple[str, str, str, str]],
-) -> tuple[list[tuple[str, str]], set[str], bool, list[tuple[str, str, str, str]]]:
-    """(job, output) for each paths-filter output an `if:` is gated on, the trigger events it
-    admits, and whether it skips a draft.
+def read_gate(condition: str, modes: dict[str, str | None]) -> tuple[set[str], bool]:
+    """The events an `if:` admits, and whether it skips a draft.
 
     An allowlist, because unknown must mean refused and never ungated: a condition this check
     does not model can narrow the gate on anything at all — `if: false`, `vars.X == 'true'`,
-    `github.ref == 'refs/heads/main'` — and reading it as ungated asserts coverage the job does
-    not have. Each top-level `&&` conjunct is therefore THE filters clause
-    (`needs.<job>.outputs.<name> == 'true'` tests joined by `||`, at most one such conjunct;
-    other `||` terms there only widen, so they are allowed); or made entirely of terms that do
-    not narrow by path — `always()`, `success()`, `!cancelled()`, `needs.<job>.result`, the
-    two event terms `!github.event.pull_request.draft` and `github.event.action != 'closed'`,
-    `github.run_attempt == '1'`, and a CALL_MODE comparison on an input `modes` admits; or an
-    event term — `github.event_name == '<event>'` tests joined by `||`, which admits only those
-    events, or one `github.event_name != '<event>'`, which excludes that event, and which,
-    ||-joined with such neutral terms, excludes none of them; or it is refused, quoting
-    the term. The `if:` skips a draft when one of those neutral conjuncts holds the draft term;
-    in the filters clause the draft term only widens. gating_filters admits that skip only
-    under triggers that list `ready_for_review`; the comment above NEUTRAL says why. `modes`
-    is empty unless the `if:` is a job's, in a workflow whose `workflow_call` declares inputs
-    call_inputs returns. `excused_terms` are the PINNED_IMAGE_GATES terms this holder may
-    carry: a conjunct whose whole text is one of them is passed over rather than read, and the
-    entries passed over are returned, so the caller can say where each was used and refuse one
-    that was used nowhere."""
+    `github.ref == 'refs/heads/main'`, a test of another job's output — and reading it as
+    ungated asserts coverage the job does not have. Each top-level `&&` conjunct is therefore
+    made entirely of terms that do not narrow by path — `always()`, `success()`, `!cancelled()`,
+    `needs.<job>.result`, the two event terms `!github.event.pull_request.draft` and
+    `github.event.action != 'closed'`, `github.run_attempt == '1'`, and a CALL_MODE comparison
+    on an input `modes` admits; or an event term — `github.event_name == '<event>'` tests joined
+    by `||`, which admits only those events, or one `github.event_name != '<event>'`, which
+    excludes that event, and which, ||-joined with such neutral terms, excludes none of them; or
+    it is refused, quoting the term. The `if:` skips a draft when one of those neutral conjuncts
+    holds the draft term. gate_events admits that skip only under triggers that list
+    `ready_for_review`; the comment above NEUTRAL says why. `modes` is empty unless the `if:` is
+    a job's, in a workflow whose `workflow_call` declares inputs call_inputs returns."""
     admitted = set(PATH_EVENTS)
     skips_draft = False
-    taken: list[tuple[str, str, str, str]] = []
     if not condition.strip():
-        return [], admitted, skips_draft, taken
-    conjuncts = [unwrap(part) for part in split_top(unwrap(condition), "&&")]
-    # An excused conjunct is out of the reading altogether, the filters clause included: it is
-    # neither a filter this job is gated on nor a term to refuse.
-    kept = []
-    for part in conjuncts:
-        entry = excused_terms.get(" ".join(part.split()))
-        if entry is None:
-            kept.append(part)
-        else:
-            taken.append(entry)
-    clauses = [part for part in kept if NEEDS_OUTPUT.search(part)]
-    for part in kept:
-        if part in clauses:
-            continue
+        return admitted, skips_draft
+    for part in [unwrap(part) for part in split_top(unwrap(condition), "&&")]:
         terms = [unwrap(term).strip() for term in split_top(part, "||")]
         if all(neutral(term, modes) for term in terms):
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
@@ -1023,69 +856,35 @@ def gate_outputs(
         else:
             hint = ""
         raise Unreadable(
-            f"is narrowed by `{' '.join(part.split())}`, which this check cannot evaluate "
-            f"against a path filter; express which CHANGES reach the job as a "
-            f"dorny/paths-filter output tested `== 'true'`, and leave anything else "
-            f"(`always()`, `success()`, `!cancelled()`, a `needs.<job>.result` comparison that "
-            f"still admits `skipped`, `github.event_name == '<event>'` tests joined by ||, one "
+            f"is narrowed by `{' '.join(part.split())}`, which this check cannot evaluate; a "
+            f"build runs on every change its triggers' paths admit, so leave only terms that do "
+            f"not narrow which changes reach it (`always()`, `success()`, `!cancelled()`, a "
+            f"`needs.<job>.result` comparison that still admits `skipped`, "
+            f"`github.event_name == '<event>'` tests joined by ||, one "
             f"`github.event_name != '<event>'`, `!github.event.pull_request.draft`, "
-            f"`github.event.action != 'closed'`, `github.run_attempt == '1'`) beside it{hint}"
+            f"`github.event.action != 'closed'`, `github.run_attempt == '1'`){hint}"
         )
-    if not clauses:
-        return [], admitted, skips_draft, taken
-    if len(clauses) > 1:
-        raise Unreadable(
-            "tests needs.*.outputs in more than one &&-joined clause, so no single filter's "
-            "match is enough for the job to run; join the filters this job needs with || in "
-            "one clause"
-        )
-    outputs = []
-    for term in split_top(clauses[0], "||"):
-        term = unwrap(term)
-        tested = EQUALS_TRUE.fullmatch(term)
-        if tested:
-            outputs.append(tested.groups())
-        elif NEEDS_OUTPUT.search(term):
-            raise Unreadable(
-                f"tests an output as `{' '.join(term.split())}`, not as "
-                f"`needs.<job>.outputs.<name> == 'true'` joined by ||; write it that way"
-            )
-    return outputs, admitted, skips_draft, taken
+    return admitted, skips_draft
 
 
-def gating_filters(
+def gate_events(
     workflow: Path,
     describe: str,
     holder: dict,
     modes: dict[str, str | None] | None,
-    job_name: str,
-) -> tuple[list[tuple[str, PathsFilter, str]], set[str]]:
-    """The dorny/paths-filter filters an `if:` is gated on, each with the refusal its narrowing
-    term earns ("" when the output hands the filter's value unnarrowed), and the trigger events
-    the `if:` admits. The holder is a job that builds an image, a job that calls a workflow which
-    does, a job either of those needs, or the build step itself, in `workflow`; `modes` are the
-    CALL_MODE inputs its `if:` may test, none for a step. Whether a narrowed output is a fault
-    depends on whether the build the gate decides is published, which only the build loop knows,
-    so the refusal is written here and reported there (narrowed_refusals). A gate this check
-    cannot evaluate is reported, never ignored, since ignoring it would treat a gated build as
-    one that runs on every change. So is a draft term under a trigger that does not build the
-    head once the draft is marked ready (the comment above NEUTRAL). `job_name` is the job the
-    `if:` decides — the holder itself for a job, the job it is a step of for a step — and is
-    what a PINNED_IMAGE_GATES entry is keyed to beside the workflow and the term. It and `modes`
-    carry no default, because every caller has both to hand and a gate read without the job it
-    is in could excuse no term at all."""
-    document = documents[workflow]
+) -> set[str]:
+    """The trigger events the `if:` of the holder admits. The holder is a job that builds an
+    image, a job that calls a workflow which does, a job either of those needs, or the build step
+    itself, in `workflow`; `modes` are the CALL_MODE inputs its `if:` may test, none for a step.
+    A gate this check cannot evaluate is reported, never ignored, since ignoring it would treat a
+    gated build as one that runs on every change. So is a draft term under a trigger that does
+    not build the head once the draft is marked ready (the comment above NEUTRAL)."""
     condition = str(holder.get("if", ""))
     try:
-        outputs, admitted, skips_draft, taken = gate_outputs(
-            condition, modes or {}, excused_gate_terms(workflow, job_name)
-        )
+        admitted, skips_draft = read_gate(condition, modes or {})
     except Unreadable as error:
         problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
-        return [], set(PATH_EVENTS)
-    for entry in taken:
-        gate_matches.setdefault(entry, set()).add(describe)
-        gate_excusals.append(f"{workflow}: {describe} if: `{entry[2]}`")
+        return set(PATH_EVENTS)
     if skips_draft:
         for trigger, event in unready_triggers(workflow):
             problems.append(
@@ -1096,238 +895,7 @@ def gating_filters(
                 f"draft marked ready with no new push builds no image at its head; add "
                 f"ready_for_review to the {event} types of {trigger}, or drop the draft term"
             )
-    jobs = document.get("jobs") or {}
-    found = []
-    for needed, output in outputs:
-        upstream = jobs.get(needed) or {}
-        reference = output_filter(document, needed, output)
-        step = None
-        if reference:
-            step = next(
-                (s for s in paths_filter_steps(upstream) if s.get("id") == reference[0]),
-                None,
-            )
-        if step is None:
-            problems.append(
-                f"::error::{describe} builds or calls an image and is gated on "
-                f"needs.{needed}.outputs.{output}, which is not a dorny/paths-filter filter "
-                f"this check can read; make that output a paths-filter filter, or drop the gate"
-            )
-            continue
-        narrowing = reference[2]
-        refusal = "" if not narrowing else (
-            f"::error::{describe} builds or calls an image its job publishes, and is gated "
-            f"on needs.{needed}.outputs.{output}, which hands it "
-            f"steps.{reference[0]}.outputs.{reference[1]} only while "
-            f"`{' '.join(narrowing.split())}` holds, so a change that filter selects "
-            f"publishes no image and no pin can name that commit; drop the narrowing term "
-            f"from that output, which leaves the filter deciding the job, or keep the "
-            f"narrowed output for a job whose every docker/build-push-action step publishes "
-            f"nothing (no push:, and outputs: exporters that write no registry)"
-        )
-        name = reference[1]
-        options = step.get("with") or {}
-        # dorny/paths-filter v4.0.3 (its `PredicateQuantifier` and the `SOME_WITH_EXCLUDES` case of
-        # its predicate, https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/filter.ts): under the default, `some`, a
-        # file matches a filter when any of its patterns matches it, and picomatch reads a `!`
-        # pattern as the files outside it; under `some-with-excludes`, when a pattern without `!`
-        # matches it and no `!` pattern does. `every` (each pattern matches) is not read.
-        quantifier = str(options.get("predicate-quantifier", "some"))
-        if quantifier not in PathsFilter.QUANTIFIERS:
-            problems.append(
-                f"::error::jobs.{needed} runs dorny/paths-filter with predicate-quantifier: "
-                f"{quantifier}, which this check cannot evaluate; use the default, some, or "
-                f"some-with-excludes to exclude with `!` patterns"
-            )
-            continue
-        filters = step_filters(step)
-        if filters is None:
-            continue  # step_filters has refused the file the step names
-        patterns = filters.get(name)
-        if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
-            problems.append(
-                f"::error::jobs.{needed} filter {name} is not a list of globs, which this "
-                f"check cannot read; write it as a list of path globs"
-            )
-            continue
-        negated = [p for p in patterns if p.startswith("!")]
-        if quantifier == "some" and negated:
-            problems.append(
-                f"::error::jobs.{needed} filter {name} has {negated[0]}, a `!` pattern under "
-                f"predicate-quantifier: some, where it matches every file outside "
-                f"{negated[0][1:]}; give the step predicate-quantifier: some-with-excludes, where "
-                f"it excludes those files and a filter with no `!` pattern reads as under some"
-            )
-            continue
-        # picomatch expands {a,b} and {a..c}; glob_regex would read the brace literally.
-        unread = unread_filter_patterns(patterns)
-        if unread:
-            problems.append(
-                f"::error::jobs.{needed} filter {name} has {unread[0]}, a brace picomatch expands "
-                f"and this check does not read; write one pattern per alternative with `*`, `**`, "
-                f"`[...]` and literal characters"
-            )
-            continue
-        found.append((filter_label(needed, name), PathsFilter(patterns, quantifier), refusal))
-    return found, admitted
-
-
-def filter_label(needed: str, name: str) -> str:
-    return f"jobs.{needed} filter {name}"
-
-
-def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, str] | None:
-    """(step id, filter name, narrowing term) for the paths-filter output
-    `needs.<needed>.outputs.<output>` hands the job, or None when the whole expression is in
-    neither shape this check reads.
-
-    The expression is read WHOLE, never searched: a `steps.<id>.outputs.<name>` of one of the
-    job's paths-filter steps inside a term this check has not read can reach the job narrower than
-    its filter. GitHub's `&&` binds tighter than `||`, so an expression is a `||` of disjuncts,
-    each a `&&` of conjuncts, and exactly one disjunct may hold a paths-filter reference. Two
-    shapes are read:
-
-      * PLAIN, the reference being the whole disjunct: `${{ steps.filter.outputs.x }}`, and
-        `${{ <term> && 'true' || steps.filter.outputs.x }}`, the shape ci.yaml's
-        every-job term writes. An earlier disjunct may only widen, which `widening`
-        holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
-        the literal `'true'` either falls through to the reference or hands the job 'true',
-        and the filter's match reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
-        The term is "".
-      * NARROWED, the reference being the LAST conjunct of its disjunct:
-        `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of a held-back
-        output of `.github/workflows/ci.yaml#changes`, whose
-        <term> is every conjunct beside it. The job then runs on fewer changes than its filter
-        selects, which the build loop admits only for a build that publishes nothing
-        (narrowed_refusals). A
-        disjunct after the reference may only be the literal `'false'`, the fallback that
-        shape writes.
-
-    Anything else is refused by returning None, which gating_filters reports as an output it
-    cannot read: the reference in two disjuncts, a conjunct beside it that is not last, a
-    widening disjunct this check cannot prove yields 'true', any other fallback."""
-    upstream = (document.get("jobs") or {}).get(needed) or {}
-    expression = str((upstream.get("outputs") or {}).get(output, "")).strip()
-    if not (expression.startswith("${{") and expression.endswith("}}")):
-        return None
-    filter_ids = {str(s.get("id")) for s in paths_filter_steps(upstream)}
-
-    def filter_reference(part: str) -> bool:
-        return any(m.group(1) in filter_ids for m in STEP_OUTPUT.finditer(part))
-
-    disjuncts = [unwrap(part) for part in split_top(unwrap(expression), "||")]
-    holders = [index for index, part in enumerate(disjuncts) if filter_reference(part)]
-    if len(holders) != 1:
-        return None
-    index = holders[0]
-    if not all(widening(part) for part in disjuncts[:index]):
-        return None
-    if any(part != "'false'" for part in disjuncts[index + 1 :]):
-        return None
-    conjuncts = split_top(disjuncts[index], "&&")
-    reference = STEP_OUTPUT.fullmatch(unwrap(conjuncts[-1]))
-    if not reference or reference.group(1) not in filter_ids or any(filter_reference(part) for part in conjuncts[:-1]):
-        return None
-    return reference.group(1), reference.group(2), " && ".join(conjuncts[:-1])
-
-
-def widening(disjunct: str) -> bool:
-    """True when a `||` disjunct before the reference can only widen the output: its value,
-    when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    (ci.yaml's every-job term) and a bare `'true'` are the two."""
-    return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
-
-
-def paths_filter_steps(job: dict) -> list[dict]:
-    return [
-        s for s in job.get("steps") or []
-        if isinstance(s, dict) and "dorny/paths-filter" in str(s.get("uses", ""))
-    ]
-
-
-# Each filters file a paths-filter step names, by that path: read once however many gates it
-# decides, as its filters by name, or as None once it could not be read, its refusal recorded.
-FILTER_FILES: dict[str, dict | None] = {}
-
-
-def step_filters(step: dict) -> dict | None:
-    """A paths-filter step's filters, by name, read as dorny/paths-filter v4.0.3 reads its
-    `filters` input (src/main.ts, isPathInput): the path of a file when the text holds no newline
-    and no colon, and inline YAML otherwise. ci.yaml's changes job hands it the file it computes
-    that way. Empty when inline filters are not a mapping. None when inline filters are not valid
-    YAML, a repeated key included, or when the file a step names is absent, refuses the open, is
-    not valid YAML or holds no mapping, each refused here naming the file and which, so the gate it
-    decides is refused rather than read as one with no filter."""
-    given = str((step.get("with") or {}).get("filters", "")).strip()
-    if not given or "\n" in given or ":" in given:
-        try:
-            filters = yaml.load(given, Loader=UniqueKeyLoader) or {}
-        except yaml.YAMLError as error:
-            problems.append(f"::error::a dorny/paths-filter step's inline filters are not "
-                            f"valid YAML: {' '.join(str(error).split())}, so no gate that step decides can be read")
-            return None
-        return filters if isinstance(filters, dict) else {}
-    if given not in FILTER_FILES:
-        path = generated_filters() if given == GENERATED_INPUT else given
-        FILTER_FILES[given] = filters_file(path) if path else None
-    return FILTER_FILES[given]
-
-
-GENERATED_SCRATCH = []  # the scratch directory a computed file is in, removed when the run ends
-
-
-def generated_filters() -> str | None:
-    """The file of the filters ci.yaml's changes job computed: the one CI_FILTERS_FILE names (the
-    lint job hands this check the file its own run's changes job wrote), else one computed here
-    with `.github/scripts/check-ci-filters.sh generate`. None, with the refusal recorded, when
-    neither is there."""
-    if os.environ.get("CI_FILTERS_FILE"):
-        return os.environ["CI_FILTERS_FILE"]
-    import subprocess
-    import tempfile
-    GENERATED_SCRATCH.append(tempfile.TemporaryDirectory(prefix="check-image-trigger-paths."))
-    out = Path(GENERATED_SCRATCH[-1].name) / "ci-filters.yaml"
-    result = subprocess.run([".github/scripts/check-ci-filters.sh", "generate", str(out)], capture_output=True,
-                            text=True)
-    if result.returncode != 0:
-        problems.append(f"::error file=.github/scripts/check-image-trigger-paths.sh::no CI_FILTERS_FILE is given, "
-                        f"and `.github/scripts/check-ci-filters.sh generate` could not compute the changes job's "
-                        f"filters (exit {result.returncode}), so no gate that reads them can be read")
-        return None
-    return str(out)
-
-
-def filters_file(path: str) -> dict | None:
-    """The filters of the file a paths-filter step names, or None with the refusal recorded."""
-    reads = "a dorny/paths-filter step reads its filters from it"
-    try:
-        text = Path(path).read_text()
-    except FileNotFoundError:
-        problems.append(f"::error file={path}::{path} is absent, and {reads}, so no gate that step decides "
-                        f"can be read; restore the file or point the step's filters input at the one that holds them")
-        return None
-    except (OSError, UnicodeError) as error:
-        why = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
-        problems.append(f"::error file={path}::{path} is there and refuses the open ({type(error).__name__}: "
-                        f"{why}), and {reads}, so no gate that step decides can be read")
-        return None
-    if text.startswith(FAIL_OPEN_HEAD):
-        problems.append(f"::error file={path}::{path} is the file .github/scripts/ci-filters-generate.sh writes when "
-                        f"the filters could not be computed, every filter `'**'`, and {reads}, so no gate that step "
-                        f"decides can be held to an image build: {text.splitlines()[0]}")
-        return None
-    try:
-        filters = yaml.load(text, Loader=UniqueKeyLoader)
-    except yaml.YAMLError as error:
-        problems.append(f"::error file={path}::{path} is not valid YAML: {' '.join(str(error).split())}, and "
-                        f"{reads}, so no gate that step decides can be read")
-        return None
-    if not isinstance(filters, dict):
-        problems.append(f"::error file={path}::{path} holds no mapping of filter name to patterns, and {reads}, "
-                        f"so no gate that step decides can be read")
-        return None
-    return filters
+    return admitted
 
 
 documents = {
@@ -1403,129 +971,52 @@ def deciding_jobs(document: dict, job_name: str) -> list[str]:
     return order
 
 
-def inherited_gates(
-    workflow: Path, job_name: str
-) -> list[tuple[str, list[tuple[str, PathsFilter, str]], set[str]]]:
-    """(label, filters, admitted events) for every gate that decides whether `job_name` runs:
-    the `if:` of each of its deciding_jobs, in `workflow`. Each filter carries the refusal a
-    narrowed output earns, which narrowed_refusals reads for a published build."""
+def inherited_gates(workflow: Path, job_name: str) -> list[tuple[str, set[str]]]:
+    """(label, admitted events) for every gate that decides whether `job_name` runs: the `if:` of
+    each of its deciding_jobs, in `workflow`."""
     document = documents[workflow]
     modes = call_inputs(document)
     gates = []
     for name in deciding_jobs(document, job_name):
         job = (document.get("jobs") or {}).get(name) or {}
-        found, admitted = gating_filters(workflow, f"jobs.{name}", job, modes, name)
-        gates.append((f"jobs.{name}.if", found, admitted))
+        gates.append((f"jobs.{name}.if", gate_events(workflow, f"jobs.{name}", job, modes)))
     return gates
 
 
-def narrowed_refusals(gates: list) -> list[str]:
-    """The refusal of every narrowed output among `gates`. A narrowed output hands its job the
-    filter's value only while another term holds, so the job runs on fewer changes than the
-    filter selects: that is a fault only where the build those gates decide is published, and
-    the caller is what knows it."""
-    return [refusal for _, found, _ in gates for _, _, refusal in found if refusal]
-
-
-def apply_gates(triggers: list, gates: list, workflow: Path) -> list:
-    """Drop each trigger whose event a gate does not admit, and AND each gate's filters into the
-    rest. Filters inside one `if:` are ||-joined and widen, but separate gates must all hold.
-    Each trigger's selectors gain the gates' filters, as (workflow, filter label)."""
-    for gate_label, found, admitted in gates:
+def apply_gates(triggers: list, gates: list) -> list:
+    """Drop each trigger whose event a gate does not admit."""
+    for gate_label, admitted in gates:
         for label, event, *_ in triggers:
             if event not in admitted:
                 print(f"{label}: not checked, since {gate_label} admits no {event} run")
         triggers = [trigger for trigger in triggers if trigger[1] in admitted]
-        if not found:
-            continue
-        names = " or ".join(label for label, _, _ in found)
-        either = AnyOf([f for _, f, _ in found])
-        triggers = [
-            (
-                f"{label} + {gate_label} ({names})",
-                event,
-                filters + [either],
-                origin,
-                selectors + tuple((workflow, name) for name, _, _ in found),
-            )
-            for label, event, filters, origin, selectors in triggers
-        ]
     return triggers
 
 
-def triggers_for(workflow: Path, selected_call=None) -> tuple[list[tuple[str, str, list, Path, tuple]], list[str]]:
-    """(label, event, filters that must all cover an input, the workflow whose trigger it is,
-    the paths-filter filters that select it) for every trigger that runs `workflow`, and the
-    refusals the callers' gates earn for a published build. A called workflow's
-    `github.event_name` is its caller's event, so a caller's trigger carries the caller's
-    event."""
+def triggers_for(workflow: Path) -> list[tuple[str, str, list, Path]]:
+    """(label, event, filters that must all cover an input, the workflow whose trigger it is) for
+    every trigger that runs `workflow`. A called workflow's `github.event_name` is its caller's
+    event, so a caller's trigger carries the caller's event."""
     document = documents[workflow]
     found = [
-        (f"{workflow} {label}", event, [f], workflow, ())
+        (f"{workflow} {label}", event, [f], workflow)
         for event, label, f in event_filters(workflow, document)
-    ] if selected_call is None else []
-    refusals = []
+    ]
     for caller, caller_document, job_name in calling_jobs(workflow):
-        if selected_call is not None and selected_call != (caller, job_name):
-            continue
         # The calling job is gated by its own `if:` and by every job it transitively needs,
         # exactly as a building job is.
-        gates = inherited_gates(caller, job_name)
-        refusals += narrowed_refusals(gates)
         base = [
-            (f"{caller} {label}", event, [caller_filter], caller, ())
+            (f"{caller} {label}", event, [caller_filter], caller)
             for event, label, caller_filter in event_filters(caller, caller_document)
         ]
-        filtered = any(gate_filters for _, gate_filters, _ in gates)
         found += [
-            (label if filtered else f"{label} (jobs.{job_name})", *rest)
-            for label, *rest in apply_gates(base, gates, caller)
+            (f"{label} (jobs.{job_name})", *rest)
+            for label, *rest in apply_gates(base, inherited_gates(caller, job_name))
         ]
-    return found, refusals
+    return found
 
 
 builds = []
-
-BUILD_PATH_INPUT = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}")
-
-
-def build_actions_paths(workflow: Path, depth: int, options: dict):
-    """Resolve literal paths, or bind direct string inputs separately for each caller."""
-    values = {"context": str(options.get("context", "."))}
-    if "file" in options:
-        values["file"] = str(options["file"])
-    inputs = {key: match[1] for key, value in values.items() if (match := BUILD_PATH_INPUT.fullmatch(value))}
-    if inputs:
-        call = events(documents[workflow]).get("workflow_call") or {}
-        declared = call.get("inputs") or {}
-        callers = list(calling_jobs(workflow))
-        if depth or not callers or list(event_filters(workflow, documents[workflow])):
-            raise Unreadable("build path inputs require a workflow_call with local callers and no path-triggered event of its own")
-        for name in inputs.values():
-            if (declared.get(name) or {}).get("type") != "string":
-                raise Unreadable(f"build path input {name} must be declared as a string")
-        for caller, document, job_name in callers:
-            passed = document["jobs"][job_name].get("with") or {}
-            resolved = values.copy()
-            for key, name in inputs.items():
-                value = passed.get(name)
-                if not isinstance(value, str) or not PLAIN_CONTEXT.fullmatch(value):
-                    raise Unreadable(f"{caller} jobs.{job_name} must pass {name} as a plain repository path")
-                resolved[key] = value
-            yield (*build_paths(resolved), (caller, job_name))
-    else:
-        yield (*build_paths(values), None)
-
-
-def build_paths(values: dict[str, str]) -> tuple[str, str]:
-    raw = values["context"]
-    if not PLAIN_CONTEXT.fullmatch(raw):
-        raise Unreadable(f"builds from context {raw}, which is not a plain repository path; give it a path so this check can read what the build receives")
-    context = posixpath.normpath(raw)
-    file = values.get("file", posixpath.join(context, "Dockerfile"))
-    if not PLAIN_CONTEXT.fullmatch(file):
-        raise Unreadable(f"builds from file {file}, which is not a plain repository path")
-    return context, posixpath.normpath(file)
 
 
 # The two spellings of this repository a checkout may name: the context that resolves to the
@@ -1602,14 +1093,17 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
                 f"this check can read what the build receives"
             )
             return
-        try:
-            for context, dockerfile, selected_call in build_actions_paths(workflow, depth, options):
-                builds.append((
-                    workflow, job_name, gate_step, context, dockerfile,
-                    step_publishes(options), selected_call,
-                ))
-        except Unreadable as error:
-            problems.append(f"::error file={workflow}::{place} {error}")
+        raw = str(options.get("context", "."))
+        if not PLAIN_CONTEXT.fullmatch(raw):
+            problems.append(
+                f"::error file={workflow}::{place} builds from context {raw}, which is not a "
+                f"plain repository path; give it a path so this check can read what the build "
+                f"receives"
+            )
+            return
+        context = posixpath.normpath(raw)
+        dockerfile = str(options.get("file", posixpath.join(context, "Dockerfile")))
+        builds.append((workflow, job_name, gate_step, context, posixpath.normpath(dockerfile)))
         return
     if uses:
         if action in NON_BUILDING_ACTIONS:
@@ -1784,20 +1278,11 @@ if not builds:
         "delete this check"
     )
 
-# Per pull request trigger path that starts a build, and per merge group trigger that paths-filter
-# filters select, its filters, the workflow whose trigger it is, the paths-filter filters that
-# select it, and every file the builds it starts read: the reverse check below reads them.
+# Per pull request trigger path that starts a build, its filters, the workflow whose trigger it
+# is, and every file the builds it starts read: the reverse check below reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
-# One gate decides every build of its job, so the allowance for a narrowed output is the job's:
-# it holds only while EVERY docker/build-push-action step of the job publishes nothing.
-publishing_jobs = {
-    (workflow, job_name)
-    for workflow, job_name, _, _, _, published, _ in builds
-    if published
-}
-started: dict[str, tuple[list, Path, tuple, set[str]]] = {}
-for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
-    publishes = (workflow, job_name) in publishing_jobs
+started: dict[str, tuple[list, Path, set[str]]] = {}
+for workflow, job_name, step, context, dockerfile in builds:
     if not Path(dockerfile).is_file():
         problems.append(f"::error file={workflow}::{workflow} builds {dockerfile}, which is missing; add the "
         f"Dockerfile, or correct the step's file:")
@@ -1847,28 +1332,23 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
     if str(step.get("if", "")):
         where = step.get("name") or "an unnamed step"
         describe = f"jobs.{job_name} step '{where}'"
-        found, admitted = gating_filters(workflow, describe, step, None, job_name)
-        gates.append((f"{describe} if", found, admitted))
-    reached, caller_refusals = triggers_for(workflow, selected_call)
-    # Whether a narrowed gate is a fault is this loop's to say: the narrowing costs a published
-    # image for a change its filter selects, and nothing at all where the job publishes none.
-    if publishes:
-        problems += caller_refusals + narrowed_refusals(gates)
-    triggers = apply_gates(reached, gates, workflow)
+        gates.append((f"{describe} if", gate_events(workflow, describe, step, None)))
+    triggers = apply_gates(triggers_for(workflow), gates)
     read = {path for _, files in inputs for path in files}
-    for label, event, filters, origin, selectors in triggers:
-        if event in PULL_REQUEST_EVENTS or (event == "merge_group" and selectors):
-            started.setdefault(label, (filters, origin, selectors, set()))[3].update(read)
-    for label, _, filters, _, _ in triggers:
+    for label, event, filters, origin in triggers:
+        if event in PULL_REQUEST_EVENTS:
+            started.setdefault(label, (filters, origin, set()))[2].update(read)
+    for label, _, filters, _ in triggers:
         for name, files in inputs:
-            uncovered = [path for path in files if not all(f.covers(path) for f in filters)]
-            if uncovered:
-                more = f" and {len(uncovered) - 1} more are" if len(uncovered) > 1 else " is"
-                problems.append(
-                    f"::error file={label.split()[0]}::{label} does not cover {name}: "
-                    f"{uncovered[0]}{more} built into the image, so a commit touching only "
-                    f"that builds no image; add a path covering it to that trigger"
-                )
+            uncovered = [path for path in files if not covers_all(filters, path)]
+            if not uncovered:
+                continue
+            more = f" and {len(uncovered) - 1} more are" if len(uncovered) > 1 else " is"
+            problems.append(
+                f"::error file={label.split()[0]}::{label} does not cover {name}: "
+                f"{uncovered[0]}{more} built into the image, so a commit touching only "
+                f"that builds no image; add a path covering it to that trigger"
+            )
         print(
             f"{dockerfile}: checked {len(inputs)} inputs "
             f"({sum(len(files) for _, files in inputs)} files) against {label}"
@@ -1881,11 +1361,13 @@ for workflow, job_name, *_ in builds:
     building_jobs.setdefault(workflow, set()).add(job_name)
 
 # The steps a job may run and still have an image build as its only purpose: the build itself,
-# and steps that prepare or publish it and read no file of the tree. The exception is the
+# and steps that prepare or publish it and read no file of the tree. The exceptions are the
 # router's own report step, which every job ci.yaml runs ends with
 # (.github/actions/ci-ok-report): it reports the job's result rather than doing work of the
 # job's, and the files it reads are its own action and ci.yaml, which is the origin of every
-# trigger that could owe a pattern for it.
+# trigger that could owe a pattern for it; and .github/actions/setup-bazel, which installs Bazel
+# and puts the Go SDK on PATH for the pins step's go run: the files it reads (.bazelversion,
+# .github/ci-tools.yaml, MODULE.bazel.lock) decide no file of the build's context.
 BUILD_PLUMBING = {
     "actions/checkout",
     "docker/build-push-action",
@@ -1894,6 +1376,7 @@ BUILD_PLUMBING = {
     "docker/setup-buildx-action",
     "docker/setup-qemu-action",
     "./.github/actions/ci-ok-report",
+    "./.github/actions/setup-bazel",
 }
 
 # The `run:` steps such a job may hold too: plumbing of that same image build, which a step's
@@ -1918,8 +1401,8 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         ),
         "derives the repository this build pushes to and hands it to the build and push steps "
         "through $GITHUB_ENV; .github/scripts/repo-paths.sh is the one file of the tree it "
-        "reads, and no pattern of the worker_image filter matches that script, so the step "
-        "justifies no breadth of the trigger",
+        "reads, which the job's own step target holds and the image target's data do not, so "
+        "the step justifies no breadth of the trigger",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "meta",
@@ -1986,6 +1469,21 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
         "COMPUTED_BUILD_INPUTS holds the trigger to",
     ),
+    (
+        ".github/workflows/worker-image.yaml", "build", "pins",
+        (
+            'args=$(GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins build-args -root ..)',
+            '{',
+            "echo 'args<<PINS'",
+            'echo "${args//--build-arg /}"',
+            "echo 'PINS'",
+            '} >> "$GITHUB_OUTPUT"',
+        ),
+        "runs bazel-pins, which prints the pins the image shares with CI from the files they live "
+        "in, and writes them to $GITHUB_OUTPUT for the build's arguments, as NAME=value lines; "
+        "the files it reads and the code it runs are what COMPUTED_BUILD_INPUTS holds the "
+        "trigger to",
+    ),
 ]
 
 PINNED_PLUMBING = {(w, j, i): texts for w, j, i, texts, _ in BUILD_PLUMBING_STEPS}
@@ -2020,8 +1518,8 @@ def only_builds(workflow: Path, seen: frozenset = frozenset()) -> bool:
     """True when every job of the workflow is a job whose only purpose is an image build
     (builds_only), or transitively needs one, so whatever starts the workflow starts an image
     build and nothing else. It is builds_only's test and not a looser one of its own, because a
-    job is the same job wherever its steps are written: ci.yaml's jobs hold their steps in a
-    called workflow each (.github/workflows/ci-job-<id>.yaml), so a workflow whose one job
+    job is the same job wherever its steps are written: a job of ci.yaml may hold its steps in a
+    called workflow, so a workflow whose one job
     builds an image and then runs a suite against it would read as building only, and its
     caller's filter - which owes that suite's files - would be refused for matching them."""
     jobs = documents[workflow].get("jobs") or {}
@@ -2051,89 +1549,28 @@ def builds_only(workflow: Path, job_name: str, seen: frozenset = frozenset()) ->
     return all(plumbing_step(workflow, job_name, step) for step in job.get("steps") or [])
 
 
-def jobs_selected_by(workflow: Path, label: str) -> list[str]:
-    """The jobs of the workflow the paths-filter filter `label` decides: one whose `if:`, or
-    that of a job it inherits a gate from (deciding_jobs), or that of one of its steps, tests
-    that filter's output. Every test counts, not only `== 'true'`, so the list errs long."""
-    document = documents[workflow]
-    jobs = document.get("jobs") or {}
-
-    def names(condition) -> set[str]:
-        return {
-            filter_label(needed, reference[1])
-            for needed, output in NEEDS_OUTPUT.findall(str(condition or ""))
-            for reference in [output_filter(document, needed, output)]
-            if reference
-        }
-
-    selected = []
-    for job_name, job in jobs.items():
-        if not isinstance(job, dict):
-            continue
-        conditions = [(jobs.get(name) or {}).get("if") for name in deciding_jobs(document, job_name)]
-        conditions += [step.get("if") for step in job.get("steps") or [] if isinstance(step, dict)]
-        if any(label in names(condition) for condition in conditions):
-            selected.append(job_name)
-    return selected
-
-
-# The other direction, for a pull request and a merge group: a trigger path that starts an image
-# build at every push to a pull request, or at every merge group, whose diff it matches must match
-# nothing the builds it starts do not read (a file the .dockerignore drops, or one no COPY names),
-# or a pull request or a merge group touching only such files builds an image for nothing, in the
-# queue the required checks wait in. A path is held to this when it starts builds and nothing
-# else: when paths-filter filters select it, each of them decides only jobs that only build
-# (builds_only); when none do, the workflow whose trigger it is only builds (only_builds). A merge
-# group is held only where filters select it, since GitHub gives its event no `paths` to narrow.
-# A push, a filter that also decides a job doing more, and a workflow with other jobs are left
+# The other direction, for a pull request: a trigger path that starts an image build at every
+# push to a pull request whose diff it matches must match nothing the builds it starts do not
+# read (a file the .dockerignore drops, or one no COPY names), or a pull request touching only
+# such files builds an image for nothing. A path is held to this when it starts builds and
+# nothing else: when the workflow whose trigger it is only builds (only_builds). A push, a merge
+# group, whose event GitHub gives no `paths` to narrow, and a workflow with other jobs are left
 # alone, since what they start reads more than the image. The workflows involved, the building
 # one and the caller, count as read.
-for label, (filters, origin, selectors, read) in started.items():
-    wider = next(
-        (
-            (name, job_name)
-            for where, name in selectors
-            for job_name in jobs_selected_by(where, name)
-            if not builds_only(where, job_name)
-        ),
-        None,
-    )
-    if wider:
-        print(
-            f"{label}: not checked for files no image build reads, since {wider[0]} gates "
-            f"jobs.{wider[1]}, which does more than build an image"
-        )
+for label, (filters, origin, read) in started.items():
+    if not only_builds(origin):
         continue
-    if not selectors and not only_builds(origin):
-        continue
-    # Two kinds of file a gating filter names that no build reads are passed over: the workflow
-    # whose trigger it is, and the one file of .github/ci-gates that declares that filter (its
-    # `excluded("<name>", ...)` or `gate("<name>", ...)`), which the filter is computed from and
-    # which decides whether the job runs, as a workflow's own `if:` does, reaching no build input.
-    # Any other file no build reads, another gate file among them, is still refused.
-    # A selector names its filter as a label, `jobs.<job> filter <name>`: the name is its last word.
-    own = {declaring_gate_file(name.rsplit(" ", 1)[-1]) for _where, name in selectors} - {None}
-    extra = [
-        path
-        for path in FILES
-        if all(f.covers(path) for f in filters)
-        and path not in read
-        and path != str(origin)
-        and path not in own
-    ]
+    # The workflow whose trigger it is is passed over; any other file no build reads is refused.
+    extra = [path for path in FILES if covers_all(filters, path) and path not in read and path != str(origin)]
     if not extra:
         print(f"{label}: matches only files its image builds read")
         continue
     more = f" and {len(extra) - 1} more" if len(extra) > 1 else ""
-    how = (
-        "under predicate-quantifier: some-with-excludes, a `!` pattern excludes"
-        if selectors
-        else "a `!` pattern after the pattern that matches it excludes"
-    )
     problems.append(
         f"::error file={origin}::{label} matches {extra[0]}{more}, which no image build reads, "
-        f"so a pull request or a merge group touching only that builds an image for nothing; "
-        f"narrow the filter so it matches only files the build reads ({how})"
+        f"so a pull request touching only that builds an image for nothing; "
+        f"narrow the filter so it matches only files the build reads (a `!` pattern after the "
+        f"pattern that matches it excludes)"
     )
 
 # Every excusal is printed, so a reader can audit the list against what it excused.
@@ -2185,30 +1622,10 @@ for workflow_path, job_name, step_id, pinned, reason in BUILD_PLUMBING_STEPS:
             f"entry's commands and its reason, or drop the entry and let the job read as doing more"
         )
 
-# Every gate this run excused is printed with the `if:` it was read in, and an entry that
-# excused none fails: a gate that was reworded, moved to another job or taken out again leaves
-# an entry that stands for nothing, which is how a reviewed exemption becomes a standing one.
-# An entry whose workflow this tree has not got is passed over rather than refused: this script
-# is run from the root of whatever tree holds it, the miniature ones its own tests build among
-# them, and an entry for a workflow that tree does not hold says nothing about that tree.
-for excusal in dict.fromkeys(gate_excusals):
-    print(f"listed in PINNED_IMAGE_GATES: {excusal}")
-
-for entry in PINNED_IMAGE_GATES:
-    if gate_matches.get(entry) or Path(entry[0]) not in documents:
-        continue
-    problems.append(
-        f"::error file={entry[0]}::PINNED_IMAGE_GATES names {entry[0]} job {entry[1]} term "
-        f"{entry[2]!r}, which gates no image build there: no `if:` of that job, and none of a "
-        f"step of it, has that term as a whole &&-joined conjunct. Correct the term, or remove "
-        f"the entry"
-    )
-
 # Every file this run read into a build because a reviewer wrote it down is printed with the
 # argument for it, so the list is audited against what it admitted; and an entry that reached
-# no build of a tree that holds its workflow fails, for the reason the gate list's does. A file
-# the tree has not got fails too: an entry standing for nothing would quietly stop asking the
-# trigger for a path, which is the whole of what it is here to ask.
+# no build of a tree that holds its workflow fails. A file the tree has not got fails too:
+# an entry standing for nothing would quietly stop asking the trigger for that path.
 for entry in COMPUTED_BUILD_INPUTS:
     if computed_matches.get(entry):
         print(

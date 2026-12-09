@@ -157,11 +157,25 @@ done
 # The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts), the base URL
 # a deployed run targets, and CI, which the config reads for its retry count.
 for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT \
-  FAKE_GITHUB_PORT FAKE_MODEL_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
+  FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
   forward="$forward -e $name"
 done
+# What the run reads or writes outside the root, mounted at its own path: the JSON report a caller
+# names (PLAYWRIGHT_JSON_OUTPUT_FILE, a Bazel target's, whose `--output` it names beside it), and
+# the package store the root's node_modules/.bun links to where Bazel placed the install
+# (bazel/tools/with-tools.sh), which a person's own `bun install` writes in the root instead.
+mounts=""
+if [ -n "${PLAYWRIGHT_JSON_OUTPUT_FILE:-}" ]; then
+  report_dir=$(dirname -- "$PLAYWRIGHT_JSON_OUTPUT_FILE")
+  mounts="$mounts -v $report_dir:$report_dir"
+  forward="$forward -e PLAYWRIGHT_JSON_OUTPUT_FILE"
+fi
+if [ -L "$root/node_modules/.bun" ]; then
+  store=$(readlink -f -- "$root/node_modules/.bun")
+  mounts="$mounts -v $store:$store:ro"
+fi
 
-# `$forward` is a list of flags and must split into words, which is what the disable is for.
+# `$forward` and `$mounts` are lists of flags and must split into words, which is what the disable is for.
 # The limits are docs/testing.md's rule for a container a test starts ("In a script, `docker
 # run` takes `--cpus` and `--memory` before the image"), sized to this work: one worker per
 # project and one project at a time, so one Chromium drawing one page, with the test process
@@ -175,6 +189,7 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
   -v "$root:$root" \
   -v "$seed_json:$seed_in_container:ro" \
+  $mounts \
   -w "$root/packages/dispatch" \
   -e HOME=/tmp \
   $forward \

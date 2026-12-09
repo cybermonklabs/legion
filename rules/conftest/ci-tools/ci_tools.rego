@@ -13,6 +13,8 @@ ci_tools := ".github/ci-tools.yaml"
 ci_images := ".github/ci-images.yaml"
 
 bun_pin_path := ".bun-version"
+bazel_pin_path := ".bazelversion"
+
 
 worker_dockerfile := "packages/daemon/docker/worker.Dockerfile"
 
@@ -213,6 +215,10 @@ fields_of(node) := node if is_object(node) else := {}
 text(node, name) := py_strip(value) if { value := fields_of(node)[name]; is_string(value) } else := ""
 items_of(value) := value if is_array(value) else := []
 rows := items_of(root.tools)
+pins := items_of(object.get(root,"pins",[]))
+named_pins := {i | some i, pin in pins; text(pin,"name") != ""}
+first_pin(name) := min({i | some i in named_pins; text(pins[i],"name") == name})
+unique_pins := {i | some i in named_pins; first_pin(text(pins[i],"name")) == i; not text(pins[i],"name") in readable_names}
 entries := items_of(object.get(root,no_second_source,[]))
 registry := text(root,"registry")
 named_rows contains i if { some i, row in rows; text(row,"name") != "" }
@@ -240,7 +246,7 @@ optional_digest(value) if { is_string(value); py_strip(value) == "" }
 optional_digest(value) if digest(value)
 max_time(value) if { is_number(value); value != 0 }
 max_time(value) if nonblank(value)
-address_sources := {"github-release","pypi","pulumi-releases","helm-releases"}
+address_sources := url_sources | {"github-release"}
 second_sources := address_sources | {"ghcr-mirror","npm"}
 row_required := {"name","version","digest","digest_of","primary_source","primary","primary_digest","primary_digest_of","primary_member","second_source","max_time"}
 row_required_text := {"name","version","digest_of","mirror_from","npm_package","npm_member","second_url","pairing_read_from","evaluator_version","apalache_version"}
@@ -297,14 +303,10 @@ pin_names := {text(entry,"pinned_in") | some entry in entries; text(entry,"pinne
 
 # ---------------------------------------------------------- original bytes and inventories
 context := data.ci_tools_context if is_object(data.ci_tools_context) else := {}
-of_kind(value,"object") if is_object(value)
-of_kind(value,"array") if is_array(value)
-of_kind(value,"string") if is_string(value)
-of_kind(value,"boolean") if is_boolean(value)
-fact_classes := {"ci_file_bytes":"object","ci_scan_paths":"array","ci_scan_listing":"string","ci_own_url":"string","ci_model_tools_present":"boolean","ci_pin_is_manifest":"object"}
+fact_classes := {"ci_file_bytes":"object","ci_scan_paths":"array","ci_scan_listing":"string","ci_own_url":"string","ci_model_tools_present":"boolean","ci_bazel_pin_present":"boolean","ci_pin_is_manifest":"object"}
 problems contains preparation(key,sprintf("%s: missing fact or invalid %s value",[key,kind])) if {
 	some key, kind in fact_classes
-	not of_kind(object.get(context,key,null),kind)
+	type_name(object.get(context,key,null)) != kind
 }
 pin_is_manifest := context.ci_pin_is_manifest if is_object(context.ci_pin_is_manifest) else := {}
 problems contains preparation("ci_pin_is_manifest","ci_pin_is_manifest: keys must equal the distinct consumed pinned_in paths") if {
@@ -332,7 +334,9 @@ valid_utf8(encoded) if {
 }
 # Cache successful decodes once per original path, including empty text.
 decoded_text := {path: base64.decode(encoded) | some path, encoded in file_bytes; valid_utf8(encoded)}
-required_paths := {bun_pin_path,worker_dockerfile,pulumitest} | pin_names | {render_nats | "helm" in readable_names}
+bazel_applies if "bazel" in readable_names
+bazel_applies if object.get(context,"ci_bazel_pin_present",null) == true
+required_paths := {ci_tools,bun_pin_path,worker_dockerfile,pulumitest} | pin_names | {render_nats | "helm" in readable_names} | {bazel_pin_path | bazel_applies}
 problems contains preparation(path,sprintf("%s: missing or invalid UTF-8 required input",[path])) if {
 	some path in required_paths
 	not is_string(object.get(decoded_text,path,null))
@@ -605,6 +609,110 @@ problems contains {"at": [3, i, 4, field], "msg": msg} if {
 		[ci_tools, key_line(row, field), name_of(i), field, one_line(member), others[0], version, version],
 	)
 }
+# ------------------------------------------------------------- rule 5: the pins list
+problems contains fatal("pins","/pins: expected null or a native array of pin rows") if {
+	root
+	value := object.get(root,"pins",null)
+	value != null
+	not is_array(value)
+}
+problems contains fatal(["pin",i],sprintf("/pins/%d: expected an object pin row",[i])) if {
+	some i, pin in pins
+	not is_object(pin)
+}
+problems contains fatal(["pin",i,"name"],sprintf("/pins/%d/name: expected a nonblank string name",[i])) if {
+	some i, pin in pins
+	is_object(pin)
+	not nonblank(object.get(pin,"name",null))
+}
+problems contains fatal(["pin",i,"duplicate"],sprintf("/pins/%d/name: %s is also the name of a tools row; %s answers a field of either list by name alone",[i,name,helper])) if {
+	some i in named_pins
+	name := text(pins[i],"name")
+	name in readable_names
+}
+problems contains fatal(["pin",i,"duplicate"],sprintf("/pins/%d/name: %s is also the name of pin /pins/%d; keep one row of that name",[i,name,first_pin(name)])) if {
+	some i in named_pins
+	name := text(pins[i],"name")
+	first_pin(name) != i
+}
+problems contains fatal(["pin",i,"version"],sprintf("/pins/%d/version: the %s pin's version must be one word of [A-Za-z0-9._+~-]",[i,text(pin,"name")])) if {
+	some i in unique_pins
+	pin := pins[i]
+	not regex.match(`^[A-Za-z0-9._+~-]+$`,text(pin,"version"))
+}
+problems contains fatal(["pin",i,field],sprintf("/pins/%d/%s: the %s pin requires 64 lower-case bare hex characters",[i,field,text(pin,"name")])) if {
+	some i in unique_pins
+	pin := pins[i]
+	some field, value in pin
+	endswith(field,"digest")
+	not digest(value)
+}
+problems contains fatal(["pin",i,field,"of"],sprintf("/pins/%d/%s: the %s pin carries %s and no nonblank %s_of",[i,field,text(pin,"name"),field,field])) if {
+	some i in unique_pins
+	pin := pins[i]
+	some field, _ in pin
+	endswith(field,"digest")
+	text(pin,concat("",[field,"_of"])) == ""
+}
+problems contains fatal(["pin",i,field],sprintf("/pins/%d/%s: the %s pin requires an https address",[i,field,text(pin,"name")])) if {
+	some i in unique_pins
+	pin := pins[i]
+	some field, _ in pin
+	endswith(field,"url")
+	not startswith(text(pin,field),"https://")
+}
+
+# ------------------------------------------------------------- rule 6: one reading of a row
+# ParseRows and _tool_row read the first literal two-space `- name: ` line of each name.
+# A non-indented line ends that row. Fields use their first colon and last assignment, with
+# whitespace then double quotes stripped; deeper colon-bearing lines are fields too.
+row_prefix := "  - name: "
+manifest_lines := [trim_suffix(line,"\r") | some line in split(decoded_text[ci_tools],"\n")]
+line_starts := {i | some i, line in manifest_lines; startswith(line,row_prefix)}
+line_boundaries := line_starts | {i | some i, line in manifest_lines; line != ""; not startswith(line," ")}
+line_name(i) := py_strip(substring(manifest_lines[i],count(row_prefix),-1))
+line_first(name) := min({i | some i in line_starts; line_name(i) == name})
+line_owner(i) := max({j | some j in line_boundaries; j < i})
+line_fields := [[owner,i,py_strip(parts[0]),trim(py_strip(concat(":",array.slice(parts,1,count(parts)))),"\"")] |
+	some i, line in manifest_lines
+	startswith(line,"    ")
+	stripped := py_strip(line)
+	not startswith(stripped,"#")
+	contains(stripped,":")
+	owner := line_owner(i)
+	owner in line_starts
+	parts := split(stripped,":")
+]
+line_reading(start) := {field:record[3] |
+	some field in {r[2] | some r in line_fields; r[0] == start}
+	last := max({r[1] | some r in line_fields; r[0] == start; r[2] == field})
+	some record in line_fields
+	record[0] == start
+	record[1] == last
+}
+all_rows := array.concat(rows,pins)
+yaml_first(name) := min({i | some i, row in all_rows; text(row,"name") == name})
+scalar_text(value) := value if is_string(value)
+else := "" if value == null
+else := "True" if value == true
+else := "False" if value == false
+else := sprintf("%v",[value]) if is_number(value)
+same_reading(value,line) if scalar_text(value) == line
+shown_field(row,field) := sprintf("`%s`",[one_line(scalar_text(row[field]))]) if {
+	field in object.keys(row)
+	scalar_text(row[field])
+} else := sprintf("%v",[row[field]]) if field in object.keys(row)
+else := "nothing"
+problems contains fatal(["reading",start,field],sprintf("%s:%d: the %s row's %s is %s to YAML and %s to the line reader of tools/bazelci/pins and bazel/bun/repositories.bzl; write one value for both readers",[ci_tools,start+1,name,field,shown_field(row,field),shown_field(fields,field)])) if {
+	some start in line_starts
+	name := line_name(start)
+	start == line_first(name)
+	row := all_rows[yaml_first(name)]
+	fields := line_reading(start)
+	some field in object.keys(fields) | (object.keys(row) - {"name"})
+	not same_reading(object.get(row,field,{"missing":true}),object.get(fields,field,{"missing":true}))
+}
+
 
 # ------------------------------------------------------------- rule 2: the pins
 problems contains {"at": [4, bun_pin_path], "msg": msg} if {
@@ -623,17 +731,13 @@ problems contains {"at": [4, bun_pin_path], "msg": msg} if {
 
 bun_pin := py_strip(read_file(bun_pin_path).text) if read_file(bun_pin_path).state == "text"
 
+problems contains {"at": [4, bun_pin_path, "blank"], "msg": msg} if {
+	bun_pin == ""
+	msg := sprintf("%s: this file declares no nonblank Bun version, and every bun row of %s carries the version it pins", [bun_pin_path, ci_tools])
+}
+
 # A text input's lines, undefined where that input is missing or not readable as text.
 lines_of(path) := splitlines(decoded_text[path]) if is_string(object.get(decoded_text,path,null))
-
-problems contains {"at": [4, worker_dockerfile], "msg": msg} if {
-	not lines_of(worker_dockerfile)
-	read_file(worker_dockerfile)
-	msg := sprintf(
-		"%s: this file is missing or is not readable as text, and the mise, jj and uv rows of %s carry the versions its ARG MISE_VERSION, ARG JJ_TOOL and ARG UV_VERSION pin",
-		[worker_dockerfile, ci_tools],
-	)
-}
 
 problems contains {"at": [4, pulumitest], "msg": msg} if {
 	not lines_of(pulumitest)
@@ -653,10 +757,9 @@ last_arg(pattern, lines) := values[count(values) - 1] if {
 
 arg_pattern(name) := sprintf(`^ARG%s+%s=(%s+)%s*$`, [sp, name, non_sp, sp])
 
-worker_args := ["MISE_VERSION", "MISE_SHA256", "JJ_TOOL", "UV_VERSION", "UV_SHA256"]
 
-# One extractor serves both worker pins and every Dockerfile decline. Assignment order uses
-# instruction and value indices; later bare ARGs never erase the last assigned value.
+# One extractor serves every Dockerfile decline. Assignment order uses instruction and value
+# indices; later bare ARGs never erase the last assigned value.
 assigned_arg(name, instructions) := unquote(value) if {
 	assigned := [[i,j,substring(v,count(name)+1,-1)] |
 		some i, ins in instructions
@@ -676,7 +779,6 @@ unquote(value) := substring(value,1,count(value)-2) if {
 	startswith(value,quote)
 	endswith(value,quote)
 } else := value
-worker_arg(name) := assigned_arg(name,worker)
 docker_instructions(path) := worker if canonical_path(path) == worker_dockerfile
 else := parsed[0] if {
 	canonical_path(path) != worker_dockerfile
@@ -698,14 +800,16 @@ problems contains preparation(path,sprintf("%s: cannot parse required Dockerfile
 	not docker_instructions(path)
 }
 
-problems contains {"at": [4, worker_dockerfile, name], "msg": msg} if {
-	lines_of(worker_dockerfile)
-	some name in worker_args
-	worker_arg(name) == ""
-	msg := sprintf(
-		"%s: this file declares no ARG %s=<value>, and a row of %s carries what it pins",
-		[worker_dockerfile, name, ci_tools],
-	)
+
+bazel_pin := py_strip(decoded_text[bazel_pin_path]) if bazel_applies
+problems contains {"at":[4,bazel_pin_path],"msg":sprintf("%s: this file is missing or is not readable as text; the bazel row of %s carries its pin",[bazel_pin_path,ci_tools])} if {
+	bazel_applies
+	not is_string(object.get(decoded_text,bazel_pin_path,null))
+}
+problems contains {"at":[4,bazel_pin_path],"msg":sprintf("%s: this file pins Bazel %s and %s holds no bazel row, so bazelisk would download a Bazel no digest is held to",[bazel_pin_path,one_line(decoded_text[bazel_pin_path]),ci_tools])} if {
+	bazel_applies
+	is_string(object.get(decoded_text,bazel_pin_path,null))
+	not "bazel" in readable_names
 }
 
 docker_plugin_pattern := sprintf(`^const%s+DockerPluginVersion%s*=%s*"([^"]*)"%s*$`, [sp, sp, sp, sp])
@@ -768,6 +872,14 @@ problems contains {"at": [6, render_nats, "line"], "msg": msg} if {
 	)
 }
 
+problems contains {"at": [6, render_nats, "malformed", i], "msg": msg} if {
+	"helm" in readable_names
+	some i, line in lines_of(render_nats)
+	startswith(line, "HELM=")
+	not regex.match(helm_pattern, line)
+	msg := sprintf("%s:%d: malformed required HELM= declaration; expected HELM=helm.sh/helm/v<major>/cmd/helm@v<version>", [render_nats, i + 1])
+}
+
 row_pin_problem(i, msg) := {"at": [7, i, msg], "msg": msg}
 
 problems contains row_pin_problem(i, msg) if {
@@ -781,73 +893,14 @@ problems contains row_pin_problem(i, msg) if {
 	)
 }
 
-problems contains row_pin_problem(i, msg) if {
+problems contains row_pin_problem(i,msg) if {
 	some i in readable
-	name_of(i) == "mise"
-	declared := worker_arg("MISE_VERSION")
-	declared != ""
-	wanted := trim_prefix(declared, "v")
-	version_of(i) != wanted
-	msg := sprintf(
-		"%s %s: the mise row's version is %s and %s pins ARG MISE_VERSION=%s, which is %s without its leading v. Move the row and the worker pin together.",
-		[ci_tools, key_line(rows[i], "version"), version_of(i), worker_dockerfile, declared, wanted],
-	)
+	name_of(i) == "bazel"
+	bazel_pin != ""
+	version_of(i) != bazel_pin
+	msg := sprintf("%s %s: the bazel row's version is %s and %s pins %s; bazelisk would download a Bazel no digest is held to. Move the bazel rows and the file together.",
+		[ci_tools,key_line(rows[i],"version"),version_of(i),bazel_pin_path,bazel_pin])
 }
-
-problems contains row_pin_problem(i, msg) if {
-	some i in readable
-	name_of(i) == "mise"
-	declared := worker_arg("MISE_SHA256")
-	declared != ""
-	text(rows[i], "digest") != declared
-	msg := sprintf(
-		"%s %s: the mise row's digest is %s and %s pins ARG MISE_SHA256=%s. Both check the same bytes; move the digest and the ARG together.",
-		[ci_tools, key_line(rows[i], "digest"), text(rows[i], "digest"), worker_dockerfile, declared],
-	)
-}
-
-problems contains row_pin_problem(i, msg) if {
-	some i in readable
-	name_of(i) == "jj"
-	declared := worker_arg("JJ_TOOL")
-	declared != ""
-	wanted := after_last(declared, "@")
-	version_of(i) != wanted
-	msg := sprintf(
-		"%s %s: the jj row's version is %s and %s pins ARG JJ_TOOL=%s, whose version is %s. Move the row and the worker pin together.",
-		[ci_tools, key_line(rows[i], "version"), version_of(i), worker_dockerfile, declared, wanted],
-	)
-}
-
-problems contains row_pin_problem(i, msg) if {
-	some i in readable
-	name_of(i) == "uv"
-	declared := worker_arg("UV_VERSION")
-	declared != ""
-	version_of(i) != declared
-	msg := sprintf(
-		"%s %s: the uv row's version is %s and %s pins ARG UV_VERSION=%s. Move this row to the ARG's version, or the ARG to the row's.",
-		[ci_tools, key_line(rows[i], "version"), version_of(i), worker_dockerfile, declared],
-	)
-}
-
-problems contains row_pin_problem(i, msg) if {
-	some i in readable
-	name_of(i) == "uv"
-	declared := worker_arg("UV_SHA256")
-	declared != ""
-	primary_digest := text(rows[i], "primary_digest")
-	primary_digest != declared
-	shown := one_line(primary_digest)
-	msg := sprintf(
-		"%s %s: the uv row's primary_digest is %s and %s pins ARG UV_SHA256=%s. Both check the tarball; move this primary_digest and the ARG together.",
-		[ci_tools, key_line(rows[i], "primary_digest"), or_empty(shown), worker_dockerfile, declared],
-	)
-}
-
-or_empty(s) := s if s != ""
-
-else := "empty"
 
 problems contains row_pin_problem(i, msg) if {
 	some i in readable
@@ -1001,6 +1054,7 @@ problems contains {"at":[8,i,field],"msg":msg} if {
 	some [i,_,field,side] in row_addresses
 	side != ""
 	text(rows[i],side) in url_sources
+	text(rows[i],field) != ""
 	not url_host(text(rows[i],field))
 	msg := sprintf("%s %s: the %s row's %s is %s; this gate cannot name the host its source serves from (malformed URL-source address)",
 		[ci_tools,key_line(rows[i],field),name_of(i),field,one_line(text(rows[i],field))])
@@ -1314,8 +1368,8 @@ pin_checked(j) if {
 	not digest_unpinned(j)
 }
 
-# Native instruction indices are not physical lines. The value check uses the same extractor
-# as worker pins, including quotes, multi-assignment instructions and later bare ARGs.
+# Native instruction indices are not physical lines. The value check preserves quotes,
+# multi-assignment instructions and later bare ARGs.
 holders(j) := [[n, name] |
 	some n, ins in docker_instructions(pinned(j).path)
 	native_instruction(ins)
@@ -1424,8 +1478,8 @@ unread_clause := "" if count(unread) == 0
 else := sprintf("; %d file(s) under .github are not valid UTF-8, so neither rule read them: %s", [count(unread), concat(", ", unread)])
 
 summary := sprintf(
-	"%s holds %d row(s), each agreeing with the pin that installs it, and %d %s %s; %d tool URL(s) fetched by the %d file(s) under .github that rule 3 reads, this manifest not among them, name one of those; of %d file(s) under .github swept, none names a tool blob by a registry reference%s",
-	[ci_tools, count(readable), count(declines), no_second_source, entry_word, count(named), count(reach), count(swept), unread_clause],
+	"%s holds %d row(s), each agreeing with the pin that installs it, %d %s %s and %d pins row(s); %d tool URL(s) fetched by the %d file(s) under .github that rule 3 reads, this manifest not among them, name one of those; of %d file(s) under .github swept, none names a tool blob by a registry reference%s",
+	[ci_tools, count(readable), count(declines), no_second_source, entry_word, count(unique_pins), count(named), count(reach), count(swept), unread_clause],
 )
 
 entry_word := "entry" if count(declines) == 1

@@ -64,5 +64,7 @@ test_bad_row_shape if refuses(array.concat(fixture_rows,[7]),"nonblank string na
 test_unicode_blank_name if refuses(array.concat(fixture_rows,[{"name":"\u3000"}]),"nonblank string name")
 test_diagnostic_is_one_line if {
 	result := evaluate(updated("quint",{"version":"tab\tnewline\n"}))
+	some p in result
+	contains(p.msg,"version must be a release version")
 	every p in result { not contains(p.msg,"\n"); not contains(p.msg,"\t") }
 }

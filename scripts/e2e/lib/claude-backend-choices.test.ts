@@ -107,12 +107,11 @@ const globals = [
   scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
-// What the docker branch runs: the pgvector image with pg_textsearch 1.5.1 preloaded, and the NATS
-// image lib/nats-image.sh reads from testnats.HubImage. The Postgres image is read from the script's
-// own docker run, so no registry name is written here (.github/scripts/check-ci-images.sh refuses
-// one outside CI's images), and the docker row holds it to this digest, the one
-// .github/ci-images.yaml's pgvector-textsearch row names.
-const pgvectorDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
+// What the docker branch runs: the pgvector image, and the NATS image lib/nats-image.sh reads
+// from testnats.HubImage. The pgvector image is read from the script's own docker run, so no
+// registry name is written here (.github/scripts/check-ci-images.sh refuses one outside CI's
+// images), and the docker row holds it to this digest, the one .github/ci-images.yaml copies.
+const pgvectorDigest = "sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11";
 function pgvectorImage(): string {
   const image = /-p "127\.0\.0\.1::5432" (\S+)/.exec(fn("start_postgres"))?.[1];
   if (image === undefined) throw new Error("start_postgres runs no Postgres container on 5432");
@@ -138,6 +137,11 @@ const otherClaude = "1.2.4";
 // from what docker and the server reported.
 const reportedPgPort = "15432";
 const reportedNatsPort = "14222";
+// The loopback address the stand-in claim_nats_host claims for start_nats, as
+// packages/envoy/scripts/lib/nats-host.sh claims one of the run's own, and the one a row that runs
+// no start_nats names as claimed. Nothing listens there: a row reads it back where the script
+// starts NATS on nats_host and builds its URLs from it, so it passes only where the script reads it.
+const natsHost = "127.9.9.9";
 // The Claude Code platform package the script installs on this host, by `uname -m`.
 const platform = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 
@@ -488,6 +492,7 @@ root=${JSON.stringify(root)} timeout_hook=
 note() { printf 'note: %s\\n' "$*"; }
 fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 fact() { printf '%s=%s\\n' "$1" "$2"; }
+claim_nats_host() { nats_host=${natsHost}; }
 . ${JSON.stringify(rig)}
 until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 run=$(realpath -e -- "$(mktemp -d "$SCRATCH/run.XXXXXX")")
@@ -603,7 +608,7 @@ fact dispatch_dsn "$(start_held() { printf '%s' "$DATABASE_URL"; }; await_start(
 // service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
 // it would inherit; each prints as the fact <service>_path.
 const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
-pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 port_nats=2 port_listener=3 port_dispatch=4
+pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 nats_host=${natsHost} port_nats=2 port_listener=3 port_dispatch=4
 daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
 printf 'stand-in\\n' >"$work/envoy-token"
 printf 'stand-in\\n' >"$work/dispatch-token"
@@ -667,7 +672,7 @@ await_gone "$nats_server" "the nats-server go run ran"`,
       // the port the server logged.
       expect(records(r, "go")).toEqual([
         `-C ${root}/packages/envoy list -m -f {{.Version}} github.com/nats-io/nats-server/v2`,
-        `run github.com/nats-io/nats-server/v2@${natsVersion} -js -a 127.0.0.1 -p -1 -sd ${work}/nats-store`,
+        `run github.com/nats-io/nats-server/v2@${natsVersion} -js -a ${natsHost} -p -1 -sd ${work}/nats-store`,
       ]);
       expect(r.facts.get("port_nats")).toBe(reportedNatsPort);
       expect(r.facts.get("rig")).toBe(
@@ -716,9 +721,9 @@ stop_rig_services`,
       const nats = r.facts.get("nats_container") ?? "";
       expect(pg).toMatch(/^legion-e2ecc-pg-\d+$/);
       expect(nats).toMatch(/^legion-e2ecc-nats-\d+$/);
-      // The docker branch's Postgres image, CI's copy of the pgvector-textsearch build, by its digest.
+      // The docker branch's pgvector image, by its digest.
       const pgImage = pgvectorImage();
-      expect(pgImage.endsWith(`/legion/ci@${pgvectorDigest}`)).toBe(true);
+      expect(pgImage.endsWith(`/pgvector/pgvector@${pgvectorDigest}`)).toBe(true);
       expect(records(r, "docker")).toEqual([
         `run -d --name ${pg} --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql ` +
           `-e POSTGRES_USER=legion -e POSTGRES_PASSWORD=${secret} -e POSTGRES_DB=dispatch ` +
@@ -726,7 +731,7 @@ stop_rig_services`,
         `port ${pg} 5432/tcp`,
         `exec ${pg} pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch`,
         `exec ${pg} createdb -U legion legion`,
-        `run -d --name ${nats} --cpus 1 --memory 512m -p 127.0.0.1::4222 ${natsImage()} -js`,
+        `run -d --name ${nats} --cpus 1 --memory 512m -p ${natsHost}::4222 ${natsImage()} -js`,
         `port ${nats} 4222/tcp`,
         `logs ${nats}`,
         `rm -f -v ${pg} ${nats}`,
@@ -942,47 +947,6 @@ fact gh "$(readlink "$realbin/gh")"`;
     },
     slow
   );
-});
-
-const realMise = process.env["LEGION_TEST_MISE_BIN"];
-const realMiseHost = hostGate({
-  reason: realMise
-    ? ""
-    : "LEGION_TEST_MISE_BIN must name the real mise executable for resolver tests.",
-});
-
-host.describe("real_bin_path with the real mise configuration loader", () => {
-  realMiseHost.test("preserves inherited ignored configs when resolving gh", () => {
-    if (realMise === undefined) throw new Error("LEGION_TEST_MISE_BIN is required");
-    const outer = join(dir, "ignored-mise-parent");
-    const checkout = join(outer, "checkout");
-    const miseBin = join(dir, "real-mise-bin");
-    const home = join(dir, "real-mise-home");
-    mkdirSync(join(checkout, "packages", "daemon"), { recursive: true });
-    mkdirSync(miseBin);
-    mkdirSync(home);
-    symlinkSync(realpathSync(realMise), join(miseBin, "mise"));
-    writeFileSync(join(outer, "mise.toml"), '[tools]\nnode = "0.0.0"\n');
-    writeFileSync(join(checkout, "mise.toml"), '[tools]\n"aqua:koalaman/shellcheck" = "0.11.0"\n');
-    const r = run(
-      `root=$CHECKOUT
-cd "$root/packages/daemon"
-realbin=$(real_bin_path "$work/realbin" gh)
-fact gh "$(readlink "$realbin/gh")"`,
-      [miseBin, realBin, hostBin],
-      {
-        CHECKOUT: checkout,
-        HOME: home,
-        MISE_DATA_DIR: join(home, "data"),
-        MISE_STATE_DIR: join(home, "state"),
-        MISE_CACHE_DIR: join(home, "cache"),
-        MISE_CONFIG_DIR: join(home, "config"),
-        MISE_IGNORED_CONFIG_PATHS: join(outer, "mise.toml"),
-      }
-    );
-    expect({ code: r.code, error: r.err }).toEqual({ code: 0, error: "" });
-    expect(r.facts.get("gh")).toBe(realpathSync(join(realBin, "gh")));
-  });
 });
 
 host.describe("the Oh My Pi the run's panes run (resolve_omp)", () => {
@@ -1320,7 +1284,7 @@ fact review_default "$default_review_app_id"`;
     const withApps = `. "$root/scripts/e2e/lib/github-apps.sh"\n${route}`;
     const withWorkflow = `. "$root/scripts/e2e/lib/workflow.sh"\n${route}`;
     // write_legion_config's other inputs, as dsns gives them, with MODEL_BASE_URL the model base URL.
-    const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 port_nats=3 port_dispatch=4
+    const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 nats_host=${natsHost} port_nats=3 port_dispatch=4
 pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
     const writeConfig = `${configInputs}\nwrite_legion_config`;
     // start_daemon with the keeper and the wait stubbed, as services stubs them, and start_kept

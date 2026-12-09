@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fetch",
+    srcs = ["fetch.go"],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/fetch",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "fetch_test",
+    srcs = ["fetch_test.go"],
+    # The runtime-fetcher inventory the tests hold to R13's eight exceptions.
+    data = ["//bazel/fetch:targets.json"],  # keep
+    deps = [":fetch"],
+)

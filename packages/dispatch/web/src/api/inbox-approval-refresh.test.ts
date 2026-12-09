@@ -13,11 +13,7 @@ const VIEWER = "alice@example.com";
 const ISSUE_KEY = "CORE-1";
 const SPEC_ID = `${ISSUE_KEY}-spec`;
 const APPROVAL_GATE: ApprovalGateLine[] = [
-  {
-    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
-    artifact_id: SPEC_ID,
-    step: "spec",
-  },
+  { approval: { latest_version: 1, state: "awaiting" }, artifact_id: SPEC_ID, step: "spec" },
 ];
 
 function event(

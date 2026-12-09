@@ -160,14 +160,14 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  whose estimates are a tenth of the leg (`tableWarnings`), which the runner shows on the run's
  *  summary.
  *
- *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - the shard job's, which the leg uploads
- *  beside its blob report - it writes two lists there, one row a line (`rowId`, e2e/leg-rows.ts):
- *  `shard-N.selection.jsonl`, every row of the selection as `preprocess` reads it before any
- *  exclusion, and `shard-N.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
- *  schedules on this leg after every filter. The merge job's reading one holds the legs'
- *  lists against each other (e2e/tools/leg-rows.ts): a row of the selection that no leg ran, or
- *  that two ran, fails it by name. The second list is read from Playwright and not from this
- *  hook's own choice, so a fault in the choice cannot hide in both. */
+ *  Where DISPATCH_E2E_LEG_ROWS_DIR names a directory - the shard leg's, under its Bazel test
+ *  outputs beside its blob report - it writes two lists there, one row a line (`rowId`,
+ *  e2e/leg-rows.ts): `shard-N.selection.jsonl`, every row of the selection as `preprocess` reads it
+ *  before any exclusion, and `shard-N.ran.jsonl`, the rows `onBegin` is handed, which is what
+ *  Playwright schedules on this leg after every filter. A reader of one leg opens them to see
+ *  which rows it was given and which it ran; e2e/__tests__/shard-split.test.ts holds the legs'
+ *  placement to the same check (`legRowFaults`). The second list is read from Playwright and not
+ *  from this hook's own choice, so a fault in the choice cannot hide in both. */
 export default class ShardReporter implements Reporter {
   /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
    *  the run is not sharded or names no directory. */

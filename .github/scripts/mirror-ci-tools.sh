@@ -26,17 +26,22 @@
 # rule of its own would redden the run during the outage the copy exists to survive.
 #
 # WHAT EACH REQUEST CARRIES.
+# This script takes no GITHUB_TOKEN or GITHUB_ACTOR and reads no login file. It passes no upload
+# credential through the environment, command line or standard input of a process it starts.
 # The package is public to read, so every read this run makes of it carries the anonymous `pull`
 # token an install carries, from the helper's one token request (`ci_tools_ghcr_token`): the
 # HEADs of each row's blob and tag, the read-back after a fill, and the read of a blob whose tag
-# it repairs. No read carries the push credential.
-# The one write is `oras push`. It takes GITHUB_ACTOR as its user name and GITHUB_TOKEN on its
-# standard input from printf, a shell builtin (`--password-stdin`), so the credential is in no
-# process's command line, and a registry configuration of this run's own that holds nothing
-# (`--registry-config`), so the login ci.yaml's ci-images job holds for its image copy lends this
-# push nothing and the credential is written to no file. ORAS asks the registry's own token
-# service for its push token. ci.yaml's ci-images job holds `packages: write` and sets both
-# variables, and a run with either of them empty is refused before it reads anything.
+# it repairs. The fetch of ORAS itself, from its release asset or from its copy, is the anonymous
+# fetch every install makes, held to the same digest.
+# The one write is `oras push`, and it is the one process of this run that authenticates. It is
+# given no user name, no password, no standard input and no `--registry-config`, so ORAS reads
+# the Docker login it documents for a registry: $DOCKER_CONFIG/config.json, or
+# ~/.docker/config.json where DOCKER_CONFIG is unset. In CI that is the login ci.yaml's changes
+# job writes with docker/login-action before its image copy, under the job's `packages: write`,
+# and the tool-copy step itself holds no token. ORAS asks the registry's own token service for
+# its push token with that login. A runner with no login for the registry's host still reads
+# every row: held and cold rows are reported as they are, and the first row that needs a push is
+# refused with the push's exit.
 #
 # ORAS IS PREPARED AT THE FIRST ROW THAT NEEDS A PUSH, AND NEVER BEFORE.
 # A run whose rows are all held or cold pushes nothing and fetches no ORAS, so an outage that
@@ -107,8 +112,7 @@
 #
 # THE PUSH, from a directory of this run that holds the verified bytes under the layer's title:
 #
-#   oras push --force --no-tty --registry-config <this run's empty file>
-#     --username "$GITHUB_ACTOR" --password-stdin [--plain-http] <reference> <title>:<media type>
+#   oras push --force --no-tty [--plain-http] <reference> <title>:<media type>
 #
 # The reference is <the host of the registry base>/<the package's path>:<the row's tag>. ORAS
 # names a registry by its host and reads the registry API at the root of that host, so a
@@ -138,11 +142,12 @@
 #                         `primary`.
 #
 # .github/scripts/mirror-ci-tools.test.sh serves the package and the release host from a local
-# HTTP origin through those seams, with a real ORAS, so no case of it reaches the network.
+# HTTP origin through those seams, with a real ORAS, and gives each run a Docker login of its own
+# through DOCKER_CONFIG, so no case of it reaches the network or reads a runner's login.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
-# CI runs it in ci.yaml's ci-images job, after that job's image copy. Its tests run in ci.yaml's
-# test job.
+# CI runs it in ci.yaml's changes job, after that job's image copy, under the login that job
+# already holds for the package.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -165,11 +170,6 @@ MEMBER_LAYER=application/octet-stream
 MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 
 error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
-
-if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
-  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to push with, and it writes to the package ci.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
-  exit 1
-fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/mirror-ci-tools.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -245,7 +245,7 @@ prepare_oras() {
   [ -z "$oras" ] || return 0
   case "$(uname -m)" in
     x86_64) oras_row=oras ;;
-    aarch64 | arm64) oras_row=oras-aarch64 ;;
+    aarch64 | arm64) oras_row='oras-aarch64' ;;
     *)
       error "$name: this row needs a push, and this run prepares ORAS for an x86_64 or an aarch64 runner alone, which this $(uname -m) runner is not. Nothing is pushed."
       exit 1
@@ -261,26 +261,21 @@ prepare_oras() {
   fi
   rm -f -- "$archive"
   chmod 0755 "$work/oras"
-  # The registry configuration ORAS reads instead of ~/.docker/config.json, which holds nothing,
-  # so the push authenticates with the credential on its standard input alone. It is in this
-  # run's work directory, which mktemp made private to this user.
-  printf '{}\n' > "$work/oras-registry.json"
   oras="$work/oras"
 }
 
 # push <row> <directory> <title> <media type> <tag>: `oras push` of the verified bytes the
 # directory holds under <title>, as the one layer of the copy at <tag>, from that directory, so
-# the layer's title is that name. The credential reaches ORAS on its standard input from printf.
+# the layer's title is that name. ORAS authenticates with the Docker login it reads itself (WHAT
+# EACH REQUEST CARRIES above), and is handed no credential and no standard input.
 push() {
   local name=$1 directory=$2 title=$3 media=$4 tag=$5 status=0
   prepare_oras "$name"
-  (cd "$directory" && printf '%s' "$GITHUB_TOKEN" |
-    "$oras" push --force --no-tty --registry-config "$work/oras-registry.json" \
-      --username "$GITHUB_ACTOR" --password-stdin ${plain_http[@]+"${plain_http[@]}"} \
-      "$reference:$tag" "$title:$media") || status=$?
+  (cd "$directory" && "$oras" push --force --no-tty ${plain_http[@]+"${plain_http[@]}"} \
+    "$reference:$tag" "$title:$media" < /dev/null) || status=$?
   rm -rf -- "$directory"
   if [ "$status" -ne 0 ]; then
-    error "$name: oras push of $reference:$tag exited $status, so this row's copy is not filled. A push that stopped part way can leave the blob in the package under no tag, which the next run reads as a blob whose tag is missing and repairs."
+    error "$name: oras push of $reference:$tag exited $status, so this row's copy is not filled, and ORAS's own message above says why. The push authenticates with the Docker login ORAS reads for $base_host (\$DOCKER_CONFIG/config.json, else ~/.docker/config.json), which ci.yaml's changes job writes before this step. A push that stopped part way can leave the blob in the package under no tag, which the next run reads as a blob whose tag is missing and repairs."
     exit 1
   fi
 }
@@ -367,7 +362,7 @@ for name in $rows; do
   fi
 
   if [ "$tag_status" = 200 ]; then
-    error "$name: the package resolves $tag and holds no blob sha256:$digest, so it held this blob and does not hold it now. That is the garbage collection the tag exists to stop, and a run that filled it again would hide it. Read the package's versions for this tag, then re-run the ci-images job."
+    error "$name: the package resolves $tag and holds no blob sha256:$digest, so it held this blob and does not hold it now. That is the garbage collection the tag exists to stop, and a run that filled it again would hide it. Read the package's versions for this tag, then re-run ci.yaml's changes job."
     exit 1
   fi
 
@@ -375,13 +370,14 @@ for name in $rows; do
   status=0
   ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
   if [ "$status" -ne 0 ]; then
+    # shellcheck disable=SC2154 # ci-tools.sh defines the shared curl write-error status.
     if [ "$status" -eq "$ci_tools__write_error" ]; then
       error "$name: this run could not write $asset (curl exit $status), so nothing is pushed. This is a local write failure, not an unavailable source."
       exit 1
     fi
     printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
     printf '::warning::%s\n' \
-      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
+      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of ci.yaml's changes job fills the copy." >&2
     rm -rf -- "$asset" "$directory"
     cold=$((cold + 1))
     continue
@@ -414,7 +410,7 @@ for name in $rows; do
   # defect of this run and never an outage.
   blob_status=$(registry_head "$blob_url")
   if [ "$blob_status" != 200 ]; then
-    error "$name: this run pushed the copy at $reference:$tag, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
+    error "$name: this run pushed the copy at $reference:$tag, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run ci.yaml's changes job."
     exit 1
   fi
   echo "filled $name sha256:$digest ($tag)"

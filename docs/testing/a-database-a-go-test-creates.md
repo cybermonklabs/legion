@@ -50,14 +50,6 @@ A pool writes its refusals, and `Transact`'s lines about a commit over that `*Po
 each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
 
-A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs every one of Dispatch's migrations before it serves.
-The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
-A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
-A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
-The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and a drop that fails makes the run fail.
-A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
-
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
 Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
 A run builds one template for each version its tests ask for, from the template of the nearest version below it, and an ask waits only for the build of the template it answers (`templateLadder`); the package's `TestMain` drops them all when the run ends.
@@ -163,3 +155,10 @@ The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
+
+Every helper that hands a test its server skips that test where the server's variable is unset (`LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` or the variable `DISPATCH_TEST_DATABASE_URL_FROM` names, `BROKER_TEST_DATABASE_URL`) and fails it there under `GITHUB_ACTIONS=true`, naming the variable and Postgres:
+the daemon's `testdb` and `testpg`, the `testDSN` of `internal/store` and `internal/daemon`, Dispatch's and the broker's `storetest`, and each package's own `testServer`, `testDatabaseURL` or `fixtureServer`, all through `testdb.SkipOutsideCI` of their module.
+A test that reads the variable itself does the same;
+in TypeScript a case gates on `@legion/test-fixtures/host-tools`' `hostGate`, whose `reason` names the missing server and whose `skipFor` keeps a missing program such as `psql` a skip on every host.
+A test that starts a copy of its test binary to watch a case skip without a server takes `GITHUB_ACTIONS` out of the copy's environment along with the variable (`outbox`'s `TestTheClaimRowSkipsWithoutADatabase`, `ompsessions`' `TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI`).
+A skip for what a server lacks rather than for no server (TLS, a major below 17, a collation, a setting) keeps its own rule.

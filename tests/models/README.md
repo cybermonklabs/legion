@@ -110,7 +110,6 @@ go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models select --depth ci --all
 go -C tools run ./models/cmd/models select --depth deep --model fixture
 go -C tools run ./models/cmd/models tools
-go -C tools run ./models/cmd/models reads
 go -C tools run ./models/cmd/models run fixture --depth ci
 go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
 go -C tools run ./models/cmd/models run airlock --depth ci
@@ -122,13 +121,6 @@ For source and patch headers, the validator reads UTF-8 and treats CRLF and lone
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
-`reads` prints the generated CI input globs for the manifest.
-The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
-For Go tests, `reads` lists `go.work` and `go.work.sum`.
-It lists the `go.mod` and `go.sum` pins of workspace members and local replacements, even when a pin is absent.
-Until the pin exists, the CI gate covers its nearest existing parent directory.
-`reads` lists the manifest's code paths and named test packages, not entire workspace modules.
-The CI gate follows Go test imports in the checkout's root `go.work` to select the packages those tests compile.
 `build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
@@ -375,7 +367,8 @@ A relative replacement in `go.work` or in a member's `go.mod` keeps its text. An
 A fault's patch may name a module no input of the model names: its patched workspace is read while the copy is still open, and each module it reaches that the workspace before the patch did not is copied then, also when the tree holds part of it, such as a `go.mod` the patch changes. The copy replaces no file the patch wrote and restores no path the patch deletes or renames away, as `git apply --summary` names them.
 The metadata reads are `go mod edit -json` and `go work edit -json`, under the caller's context, with `GOWORK=off` and `GOTOOLCHAIN=local` over the environment, so neither reads a workspace it was not given nor downloads a toolchain. They honour the `GOFLAGS` entries those two commands define, such as `-json`; `go` ignores the other entries, and an entry no `go` command defines fails the read. The rewrite of an absolute replacement is `go mod edit` under the same context and settings, with `GOFLAGS` cleared, because an entry such as `-json` would print the `go.mod` instead of writing it. A `-replace` without a version rewrites every line of its module, exact versions too, so the rewrite drops each line of a module it rewrites and writes each back by its exact key.
 Replacement symlink chains keep each link's immediate target, so fault patches can retarget an intermediate link. Relative target text is preserved; absolute targets are re-rooted into the scratch tree. A link's text is followed one component at a time, as the kernel does: a path that goes on after a file, or that follows more than 40 links in one lookup, is refused by name. An absolute target that holds a `..` is refused by name too, because such a target is measured against the repository boundary as text. A fault may retarget only a relative link: validation refuses a fault patch that touches a symlink with an absolute target, the runner refuses such a fault before it copies the tree, and both name the link. A replacement target may be reached through links, but a member of a Go test's workspace may not: manifest validation, and the runner where it runs without validation, refuse a Go test whose module, the `tools` module or a module the root `go.work` uses has a path, as the manifest or the `go.work` names it, that passes through a symbolic link, and name the module and the link. Go joins a member's relative replacement paths to that path, while the scratch tree names the member where the link leads, so the two could build different modules.
-Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, installer and tool pins, so nested commands can load the complete manifest before selecting a model.
+Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, the complete model-tool installer action (including prerequisite preparation), `.github/scripts/ci-tools.sh`, `.github/ci-tools.yaml` and `rules/conftest/quint-pairing`.
+Nested commands can load the complete manifest before selecting a model and can prepare and validate their tools.
 The runner refuses to copy a symlink that leaves the repository or a non-regular file. A Go tree follows each link as the kernel does, by the rules above. Any other tree copies what a link leads to through `os.Root`, so it also refuses a directory cycle, a link with an absolute target and a chain past eight links.
 If the runner refuses a copy, the check gives `NORESULT`.
 The runner removes its scratch trees after the checks.
@@ -385,8 +378,8 @@ The runner removes its scratch trees after the checks.
 `tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
 `run` installs these tools only if it selects a Quint model.
 The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, jq and Python 3 with PyYAML.
-The public `tools` and `run` commands first prepare the architecture's checksum-verified Conftest through the same shared fetcher, without mise or an OCI client.
-Preparation caches only a verified archive under the private tools directory, rechecks it on each use and derives the executable from those bytes.
+The public `tools` and `run` commands first prepare the architecture's checksum-verified Conftest in a private prerequisite cache, without mise or an OCI client.
+They pass the returned absolute executable path to the installer as `CI_TOOLS_CONFTEST`.
 The installer then evaluates the native manifest with the same `ci_tools.pairing` policy as the CI tool gate, before downloading any model payload.
 Missing prerequisites, preparation failures and policy denials print diagnostics only to stderr.
 For direct script use, prepare Conftest explicitly:
@@ -396,11 +389,23 @@ conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh "$HOME/.
   CI_TOOLS_CONFTEST="$conftest" bash .github/actions/install-model-tools/install.sh <tools dir>
 ```
 
+The native Quint targets, including `//tests/models:fixture_sim_test`, declare the original Conftest release archive as `@conftest_archive//:tarball` and its placement metadata as `@conftest_archive//:root`.
+The `ci_tool` whole-file declaration selects the canonical `conftest` or `conftest-aarch64` row for the supported host architecture.
+Before starting the CLI, `tests/models/models.sh` requires both runfiles and copies the archive bytes into its fresh, owned private `MODELS_TOOLS_DIR/.prerequisites/<row>-<digest>.tar.gz` as a regular file, not a symlink.
+The producer's `.root` records the row, version and digest for placement; it does not verify the copy.
+The normal Go launcher still invokes `prepare-conftest.sh`, which rehashes that cached archive against the canonical manifest and extracts a fresh executable before the installer evaluates the real pairing policy.
+No Conftest runtime fetch is needed because the declared archive occupies the preparer's existing cache entry.
+Missing archive or metadata and staging failures stop before the CLI; corrupt archive bytes fail the preparer's checksum check without a download fallback.
+
 Set `MODELS_TOOLS_DIR` to choose an install directory.
 A relative `MODELS_TOOLS_DIR` is relative to the repository root.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
 `tools` creates the directory with mode `0700` and refuses a symlink, a directory you do not own, or a directory group or others can write to.
+Each destination has a publication lock.
+Concurrent installers reuse a complete matching tree without replacing files that another consumer reads.
+A dead lock owner causes a refusal, not automatic lock removal.
 The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.
+After preparation and installer validation succeed, `tools` prints the installer's assignments in their original order, preserving spaces in values; preparation output and diagnostics do not join those assignments.
 Export those settings and add the directory that contains `QUINT` to `PATH`:
 
 ```bash
@@ -472,11 +477,9 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
-6. Regenerate the CI read list with `go -C tools run ./models/cmd/models reads > tests/models/reads.txt`.
 
-The tools module's tests validate the manifest and compare the generated list with the committed file.
-The text-checks job runs these tests when a change touches `tests/models/` or a listed input.
-A missing path uses its nearest existing parent directory so the job still runs for a deletion or rename.
+The tools module's tests validate the manifest.
+The text-checks job runs these tests, `//tools/...` being among its Bazel targets, when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.
@@ -486,5 +489,7 @@ For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
 The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
-Declare the repository files the test reads with `//ci:reads` comments after the package clause.
+Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
+The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
+The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

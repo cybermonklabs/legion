@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrPriorityMembersProgressGone is the progress row 20261203101734 creates for the
@@ -24,6 +25,15 @@ var ErrPriorityMembersFieldsProgressGone = errors.New("the priority_members fiel
 // holding the advisory lock for milliseconds so concurrent writers wait at most one batch.
 // FillPriorityMembersFields takes batches of the same size.
 const PriorityMembersBatch = 500
+
+// priorityMembersBatchSize is the batch size both fills of priority_members use, and
+// priorityMembersProgressEvery how often a running fill logs where it has got to. They are
+// variables only so a test can force multi-batch passes over a small fixture and observe progress
+// lines without seeding a large deployment (setCursorFillPace).
+var (
+	priorityMembersBatchSize     = PriorityMembersBatch
+	priorityMembersProgressEvery = 30 * time.Second
+)
 
 const (
 	priorityMembersFillBeganLine    = "dispatch: the priority_members fill began"
@@ -54,8 +64,8 @@ var PriorityMembersFill = CursorFill{
 	fillingLine:   priorityMembersFillFillingLine,
 	finishedLine:  priorityMembersFillFinishedLine,
 	nothingLine:   priorityMembersFillNothingLine,
-	batchSize:     PriorityMembersBatch,
-	progressEvery: cursorFillProgressEvery,
+	batchSize:     &priorityMembersBatchSize,
+	progressEvery: &priorityMembersProgressEvery,
 }
 
 // PriorityMembersFieldsFill is the fill of the fields: it writes the seven issue values
@@ -87,8 +97,8 @@ var PriorityMembersFieldsFill = CursorFill{
 	fillingLine:   priorityMembersFieldsFillFillingLine,
 	finishedLine:  priorityMembersFieldsFillFinishedLine,
 	nothingLine:   priorityMembersFieldsFillNothingLine,
-	batchSize:     PriorityMembersBatch,
-	progressEvery: cursorFillProgressEvery,
+	batchSize:     &priorityMembersBatchSize,
+	progressEvery: &priorityMembersProgressEvery,
 }
 
 // PriorityMembersFillDone answers whether the priority_members boot fill has recorded itself

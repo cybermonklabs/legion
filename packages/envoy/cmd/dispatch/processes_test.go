@@ -10,7 +10,7 @@
 //
 // This file carries no build constraint, so every build of the tests compiles it too. It holds no
 // test, only what the tagged suites call: a constraint naming two tags (`multiprocess ||
-// twobuild`) is a shape .github/scripts/go-tagged-tests.sh refuses, since it reads only a bare
+// twobuild`) is a shape `bazel-shards tagged-tests` refuses, since it reads only a bare
 // tag, and each suite's file keeps its own bare tag.
 
 package main
@@ -152,42 +152,11 @@ type otherBuild struct {
 
 func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, beside string) otherBuild {
 	t.Helper()
-	remove, err := tryRegisterOtherBuild(ctx, databaseURL, commit, beside)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop := func() {
-		if err := remove(); err != nil {
-			t.Error(err)
-		}
-	}
-	t.Cleanup(stop)
-	return otherBuild{stop: stop}
-}
-
-// tryRegisterOtherBuild lets a window worker register beside its ready server without ending the
-// test on error. The caller owns the returned stop function.
-func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside string) (stop func() error, err error) {
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("connect to register a process of the build %s: %w", commit, err)
+		t.Fatalf("connect to register a process of the build %s: %v", commit, err)
 	}
 	instance := uuid.NewString()
-	remove := func() error {
-		// The test's request context may already be cancelled when its cleanup runs.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		defer conn.Close(cleanup)
-		if _, err := conn.Exec(cleanup, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
-			return fmt.Errorf("remove the process of the build %s: %w", commit, err)
-		}
-		return nil
-	}
-	defer func() {
-		if err != nil {
-			_ = remove()
-		}
-	}()
 	tag, err := conn.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
@@ -195,7 +164,7 @@ func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside stri
 		from server_processes where commit = $3 order by heartbeat_at desc limit 1
 	`, instance, commit, beside, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable)
 	if err != nil || tag.RowsAffected() != 1 {
-		return nil, fmt.Errorf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
+		t.Fatalf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
 	// The row carries the owner lock protocol of the build beside, as a process of the base
 	// release registers the same one (processes.Register, store.OwnerLockProtocol): a row at the
@@ -210,16 +179,15 @@ func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside stri
 			public.owner_lock_fleet($2, $3)`,
 		instance, store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockMarkWindow.Seconds(),
 	).Scan(&protocol, &marked, &legacy); err != nil {
-		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %w", commit, err)
+		t.Fatalf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %v", commit, err)
 	}
 	if protocol != store.OwnerLockProtocol || marked || legacy {
-		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
+		t.Fatalf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
 			commit, protocol, marked, legacy, store.OwnerLockProtocol)
 	}
 	done := make(chan struct{})
 	var wait sync.WaitGroup
 	wait.Add(1)
-	heartbeatContext := context.WithoutCancel(ctx)
 	go func() {
 		defer wait.Done()
 		ticker := time.NewTicker(2 * time.Second)
@@ -229,19 +197,23 @@ func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside stri
 			case <-done:
 				return
 			case <-ticker.C:
-				_, _ = conn.Exec(heartbeatContext, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, instance)
+				_, _ = conn.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, instance)
 			}
 		}
 	}()
 	var once sync.Once
-	return func() (err error) {
+	stop := func() {
 		once.Do(func() {
 			close(done)
 			wait.Wait()
-			err = remove()
+			if _, err := conn.Exec(ctx, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
+				t.Errorf("remove the process of the build %s: %v", commit, err)
+			}
+			_ = conn.Close(ctx)
 		})
-		return err
-	}, nil
+	}
+	t.Cleanup(stop)
+	return otherBuild{stop: stop}
 }
 
 // earlierBuildStamp is the commit a row registerOtherBuild keeps names in a suite that starts no

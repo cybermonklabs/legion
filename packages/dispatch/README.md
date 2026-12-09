@@ -57,7 +57,6 @@ Compact previews keep their inline-code surface and use a light or dark token pa
 The editor takes the host's optional `highlightCode` callback and applies token ranges as ProseMirror decorations.
 Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
 Existing editor colours stay mapped through edits until fresh tokens arrive.
-When colours arrive after a key moved the caret and before the editor read that move, the editor reads the move first, so the next character goes where the key put the caret.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
 A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
@@ -89,6 +88,10 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+
+CI runs two checks of this package's structure, each from this package as a person runs it.
+`bun run census:structure` is the structure census (`web/scripts/census/census.ts`, whose `--group <name>` runs one group of `web/scripts/census/groups/`), which the `lint` configuration of `.github/ci/configurations.json` runs as `//packages/dispatch:census_names` and `//packages/dispatch:census_guidance_scripts`.
+`bun run check:clones` is the clone ratchet (`web/scripts/clone-gate.ts`), which the `lint-base` configuration runs as `//packages/dispatch:check_clones`.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 

@@ -1,0 +1,40 @@
+load(":tool_row_test.bzl", "tool_row_test")
+
+exports_files(
+    ["runner.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# The wrapper every bun_test runs its command under (runner.sh's --junit), and the module of the
+# rule it imports from beside it: defs.bzl adds the group to each bun_test's data. bun_test is a
+# legacy macro, whose labels Bazel checks against each package that calls it, so the group is
+# public, and .github/scripts exports the two files to this package, not to each of those.
+filegroup(
+    name = "bun_test_run",
+    srcs = [
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The test of tools/bazelci/cmd/bun-manifest-fields holds bun_install's _MANIFEST_FIELDS equal to
+# the fields that command writes.
+exports_files(
+    ["repositories.bzl"],
+    visibility = ["//tools/bazelci/cmd/bun-manifest-fields:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The Starlark reader and tools/bazelci/pins's TestRowsGolden use the same golden fixtures.
+# tool_row_test.bzl reads them through the repository MODULE.bazel declares.
+tool_row_test(
+    name = "tool_row_test",
+    data = ["//:bazel_pins"],
+)

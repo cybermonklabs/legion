@@ -117,10 +117,9 @@ Two checks hold the list. packages/daemon/cmd/legion/release_list_test.go
 and fails naming each package the list misses, with the targets that link it, or that no target
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
-list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change the go_notices filter selects, which names release.yaml, the target list, the check
-and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
-runs it after the module cache that filter restores: it reads the step that
+list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) in
+every run whose plan requests //.github/scripts:check_legion_release_paths, a target of the lint
+configuration: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
@@ -165,8 +164,7 @@ restore less, and `skip_attest` skips an attestation.
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
 bounds a lost runner only. It is a job of its own in each workflow, never a step of a job that
 runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
-release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
-dispatch-grant-backfill.yaml carry copies of it.
+release-envoy-listener.yaml, release-envoy-infra.yaml and docs-pages.yaml carry copies of it.
 
 ## What legion_build releases and why it holds no credential
 
@@ -252,6 +250,14 @@ every publish step is safe to repeat: npm reuses a published version, `release-p
 release` reuses a published release and publishes a draft one, and `tag` accepts its own
 tag on this commit. Otherwise it bumps from the newest pi-envoy-v* tag over the paths
 $PI_ENVOY_VERSION_ARGS names (the workflow's `env:` says why each is there).
+
+## Why the Envoy plugin's manifest names the packed bundle
+
+The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts (dev
+sessions) load the source without a build. The published tarball ships only the
+self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
+omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job commits
+a version, so the committed manifest keeps whatever it last held.
 
 ## What the Envoy plugin's changelog step renders
 
@@ -504,9 +510,10 @@ released it.
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
 `inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
-block (the build, with actions: read and checks: write for the ci-ok report its build runs
-only on ci.yaml's merge_group call,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
+block (the build, with actions: read and checks: write for the build's ci-ok report, which runs
+only on a call whose ci-ok-changes payload selects as a pull request, and no workflow of this
+repository makes such a call: no pull request's plan requests the worker image,
+.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets) and its `attest` job's (id-token and attestations:
 write, for the image's GitHub attestation). The release note, which needs contents: write,
 and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
 

@@ -91,11 +91,11 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
-			return intakeKeyWithoutWindow(msg)
+			return intakeKey(msg, nil)
 		}, func(*intakeDelivery, intakeMessage) {})
 	holdClock := fakeIntakeClock()
 	durable.holdClock = holdClock
-	if durable.takeHold(ctx); !durable.holds() {
+	if !durable.takeHold(ctx) {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	keepHoldRowLive(t, pool, durable.holder)

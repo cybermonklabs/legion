@@ -194,10 +194,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //   - the block id of the ask's anchor, where the shadow gives an anchor that names no block and
 //     the backfill of anchor blocks may have written its block id before the cut with no event
 //     (reason E, asof.AskAnchorBlocksNotGivenStatement). The statement is sent only where an ask
-//     holds such an anchor;
-//   - rewrite, of every ask: a Rewrite that runs or failed is read from ask_rewrites, which keeps
-//     each ask's newest run alone, and whether that run still goes on is a read of the present
-//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, loadAskEditsAndRewrite).
+//     holds such an anchor.
 //
 // It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
 // out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
@@ -227,7 +224,7 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 	}
 	for index, ask := range asks {
 		place := at(index)
-		leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
+		leaveOut(ctx, place+"/"+model.ReferencedByCountKey)
 		leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
 		if wordingUnknown[ask.ID] {
 			leaveOutAskWording(ctx, place, trees)

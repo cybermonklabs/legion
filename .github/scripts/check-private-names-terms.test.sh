@@ -16,7 +16,6 @@
 # the last case runs the guard over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names-terms.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print every term the cases below expand.
@@ -286,11 +285,12 @@ check "names the page and its line" \
   "$(contains "$out" '^::error file=docs/site/dist/reference/tools.html,line=1::docs/site/dist/reference/tools.html:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
-echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action scans them"
-# The action lays the tarball's two directories out at packages/claude-envoy below a directory of
-# its own, which is no git repository, and runs the checkout's script from that directory with
-# PRIVATE_NAME_SCAN_ROOT naming it, over the two paths: so the vendored NATS client's exception,
-# a path, holds for that client's bundle there as in the repository, and for no other file.
+echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action and the pack target scan them"
+# The action, and packages/claude-envoy/tests/pack-check.sh in //packages/claude-envoy:pack, lay
+# the tarball's two directories out at packages/claude-envoy below a directory of their own, which
+# is no git repository, and run the checkout's script from that directory with
+# PRIVATE_NAME_SCAN_ROOT naming it, over the two paths: so the vendored NATS client's exception, a
+# path, holds for that client's bundle there as in the repository, and for no other file.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
 # run_plugin_tree: this checkout's script, run from plugin_tree with PRIVATE_NAME_SCAN_ROOT naming
@@ -325,6 +325,19 @@ check "a packed file naming a term fails" "$(is "$status" 1)"
 check "names the file and its line" \
   "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+# The pack target's run holds no list and is public-only: the rules this script spells still
+# refuse a packed file that names the deployment repository.
+printf '%s\n' "$key-7" > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
+set +e
+out=$(
+  export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' PRIVATE_NAME_SCAN_ROOT=$plugin_tree
+  cd "$plugin_tree" && "$check_script" "${plugin_paths[@]}" 2>&1
+)
+status=$?
+set -e
+check "a public-only run over the packed layout fails on a packed file naming the deployment repository" "$(is "$status" 1)"
+check "names that file and its line" \
+  "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names the private deployment repository')"
 
 echo "case: a release's rendered changelog entries, scanned as the private-names-release-notes action scans them"
 # The action downloads the entries a release's build job rendered (release-push.sh fold-notes) to
@@ -413,10 +426,12 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci-job-lint.yaml's private-names job, docs-site.yaml's build job, the packed plugin's check in
-# ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs run a pull request's own
-# workflow files, on its events and on the merge queue's group, so they hold no secret and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
+# The lint configuration's two public scans (the repository's and the Claude Code plugin's build),
+# the packed plugin's check in //packages/claude-envoy:pack, //docs/site:build's check of the site
+# it builds, ci.yaml's private-names job, docs-site.yaml's build job and both pr-title jobs run a
+# pull request's own workflow files or a job that runs dependency code, on its events and on the
+# merge queue's group, so they hold no secret and say so; private-names.yaml's job reads the list,
+# with the base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"

@@ -59,7 +59,7 @@ loopback database: `e2e/seed.ts` empties it before every row and never selects a
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
 never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
-`FAKE_GITHUB_PORT`, `FAKE_MODEL_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
+`FAKE_GITHUB_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
 inputs, resolved for the whole suite by `e2e/harness-ports.ts`. Unset, each
 server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
@@ -83,10 +83,8 @@ credential-request feature is on, and tests seed its pending requests with
 `setPendingCredentialRequests` from `e2e/fake-broker-helpers.ts`; an empty
 `DISPATCH_E2E_AGENT_SECRETS_URL` runs the suite with no broker instead, as a
 deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
-switch).
-It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
-The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
-It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+switch). It also starts
+`e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -124,7 +122,7 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
+For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
 must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
@@ -168,27 +166,6 @@ bunx playwright test --config e2e/playwright.config.ts --ui
 recipe written as a script, for the container it runs Playwright in. A session
 of the stubbed layer alone needs no stack at all, since it addresses none:
 `--project=stub --ui` opens as it is.
-
-`bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
-menu and Quote reply specs in Chromium and the iPhone project against the real stack.
-
-The ask card's 25 pictures (check e9277b51) are one row of
-`e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
-project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's
-fixture text (`e2e/ask-card-fixtures.ts`) through the stack's server, with the
-stand-in model, and writes each picture under the row's output directory. With
-`DISPATCH_E2E_ASK_CARD_DEMO` naming a directory of the demo's pictures it lays
-each beside the demo's with its share of changed pixels
-(`bunx pixelmatch@5.3.0`), and
-`bun e2e/tools/ask-card-pictures-diff.ts <built> <demo> <out>` does the same for
-pictures taken elsewhere. The pictures are drawn in Inter, as the demo's were,
-and the app asks for the family `Inter`. On a machine that lacks it, point
-Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
-`InterVariable.ttf` (from `Inter-4.1.zip`, the release
-`web/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
-`Inter Variable`, the name that file gives itself; without that mapping
-Chromium draws every screen in a fallback, and each picture differs from the
-demo's in every line of text.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
@@ -313,7 +290,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -335,12 +312,22 @@ While a process is stopped, the proxy sends every request and websocket meant fo
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-`--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, which is CI's B, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
-It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
+CI's B is `//packages/envoy/scripts:dispatch_previous_build`, which Bazel builds with that script from GitHub's archive of the release `packages/envoy/scripts/dispatch-previous-build-commit.txt` pins; from the repository root:
 
 ```bash
-git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
+bazel build //packages/envoy/scripts:dispatch_previous_build
+dir="$(bazel info bazel-bin)/packages/envoy/scripts/dispatch_previous_build"
+```
+
+Any other release from `legion-envoy-v30.11.0` on builds from its `git archive`, as `e2e/tools/retention-pair.ts` builds each release it tries; a clone may have to fetch the release tags first:
+
+```bash
+git fetch origin '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+commit=$(git rev-parse '<tag>^{commit}')
+git archive --format=tar.gz --prefix=release/ --output="$TMPDIR/release.tar.gz" "$commit"
+printf '%s\n' "$commit" >"$TMPDIR/release.commit"
+packages/envoy/scripts/build-dispatch-build.sh --archive "$TMPDIR/release.tar.gz" \
+  --commit-file "$TMPDIR/release.commit" --out "$TMPDIR/dispatch-release"
 ```
 
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
@@ -351,7 +338,7 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+That build must be `legion-envoy-v30.11.0` or later, which the steps that write a pin refuse to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 
@@ -367,7 +354,7 @@ The walk and focus rows run either kind.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 A direction with no witness cannot show that the survivor answered the outgoing build's own files, so where the pair lacks one either way, the retention rows run the roll again with B serving the newest earlier release that holds witnesses both ways with A.
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
-It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
+It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first, each from its `git archive` with `build-dispatch-build.sh`, until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
@@ -391,21 +378,16 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the timeout diagnostics of two bounded rows: the generic bounded child and the public leg's T5 relay hold.
-Each row then names its own forced timeout, so its result does not rely on machine load.
+`e2e/tools/forced-bounded-diagnostic.sh` forces the two timeout diagnostics that INFRA-3904's checks record.
 Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
 At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
 At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-Before it runs the tests, the script copies three files from the head into the base: the two test files and `e2e/__tests__/outside-agent-fixture.ts`.
-The public test imports that fixture.
-The script copies no `e2e/__tests__/bounded-subprocess.ts`.
-The fixture runs no leg and imports no `bounded-subprocess.ts`.
-So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
+The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
 ## Projects
 
-`e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
+The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
@@ -502,8 +484,6 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
-`ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
-where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
 
 ## The Playwright configuration

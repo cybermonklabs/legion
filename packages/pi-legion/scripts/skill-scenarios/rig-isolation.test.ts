@@ -21,9 +21,6 @@ import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 // `rig.sh run askgate on <n> <index> <start>`. The rig.sh under test is this one, copied into a
 // checkout that holds its e2e helpers and stand-ins for what a run reaches:
 //   - docker: the batch's Postgres container;
-//   - go: the build of Dispatch's server that start_dispatch makes before the server's readiness
-//     wait, since this checkout holds no Go module: `go build ... -o <path>` writes an executable
-//     at <path>;
 //   - packages/dispatch/e2e/run-server.sh: a server that answers every request with the database
 //     its DATABASE_URL names;
 //   - seed.ts: records the Dispatch that each seed reached, and writes the fixture;
@@ -69,7 +66,8 @@ function put(file: string, text: string, mode = 0o644) {
 
 // The checkout: this rig.sh, the world it reads (rig-world.json) and rpc.sh, which it sources
 // beside it, run-names.ts, which it reads each run's name with (run_name), the e2e helpers it
-// sources and packages/envoy's pg-url.sh, which it sources too, with the two Dispatch stand-ins.
+// sources and packages/envoy's pg-url.sh and nats-host.sh, which it sources too, with the two
+// Dispatch stand-ins.
 const co = path.join(scratch, "checkout");
 const rig = path.join(co, "packages/pi-legion/scripts/skill-scenarios/rig.sh");
 const stub = path.join(scratch, "stub");
@@ -85,15 +83,16 @@ stagings.push(() => {
   for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
-    "rig.sh",
-    "process-tree.sh",
-    "loopback-dsn.sh",
-    "loopback-dsn.py",
-    "port-file.sh",
-    "held-port.py",
+    "scripts/e2e/lib/rig.sh",
+    "scripts/e2e/lib/process-tree.sh",
+    "scripts/e2e/lib/loopback-dsn.sh",
+    "scripts/e2e/lib/loopback-dsn.py",
+    "scripts/e2e/lib/port-file.sh",
+    "scripts/e2e/lib/held-port.py",
+    "packages/envoy/scripts/lib/nats-host.sh",
   ]) {
-    mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
-    copyFileSync(path.join(root, "scripts/e2e/lib", lib), path.join(co, "scripts/e2e/lib", lib));
+    mkdirSync(path.dirname(path.join(co, lib)), { recursive: true });
+    copyFileSync(path.join(root, lib), path.join(co, lib));
   }
   const pgUrl = "packages/envoy/scripts/lib/pg-url.sh";
   mkdirSync(path.dirname(path.join(co, pgUrl)), { recursive: true });
@@ -163,22 +162,6 @@ put(
     "#!/usr/bin/env bash",
     'printf \'%s\\n\' "$*" >>"$STUB_DIR/docker.log"',
     "case $1 in inspect) echo stub-postgres /stub/pg-socket ;; exec) ;; *) exit 1 ;; esac",
-    "",
-  ].join("\n"),
-  0o755
-);
-// go build ... -o <path> ...: writes an executable at <path>, under the working directory
-// start_dispatch builds in (packages/envoy), which the run-server.sh stand-in never runs. Any other
-// call fails.
-put(
-  path.join(bin, "go"),
-  [
-    "#!/usr/bin/env bash",
-    'printf \'%s\\n\' "$*" >>"$STUB_DIR/go.log"',
-    '[ "$1" = build ] || exit 1',
-    'while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done',
-    "[ $# -ge 2 ] || exit 1",
-    'printf \'#!/usr/bin/env bash\\n\' >"$2" && chmod +x "$2"',
     "",
   ].join("\n"),
   0o755

@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package api
 
 import (
@@ -18,7 +20,8 @@ import (
 // (scripts/corpus-copy.sh) and logs its p50, p95 and maximum. It sets no absolute bound: what a
 // copy answers in depends on the machine and its load, so scripts/search-latency-compare.sh runs
 // this test from a base checkout and this one against the same copy, alternately, and gates on
-// the two. It is deliberately env-gated so CI never runs it.
+// the two. It runs only where DISPATCH_BENCH_DATABASE_URL names a copy, and this file builds only
+// under the benchdb tag (go test -tags benchdb), so no CI target runs it.
 func TestSearchLatencyOnCorpus(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")

@@ -6,35 +6,36 @@
 #
 # Schema owns static fields, source-specific required pairs, native value classes, allowed
 # null/empty fields and digest formats. Both native readers guard the declared value classes.
-# Rego owns the relationships: unique trimmed names; version-bearing URLs and archive members;
-# primary member/archive digest coupling; Bun, worker ARG, Go constant and conditional Helm
-# pins; architecture pairs; and the shared Quint/evaluator/Apalache pairing. A bundle row or
-# the actual model-tools directory, including an empty directory, requires the pairing policy.
+# Rego owns unique names across tools and pins, version-bearing URLs and archive members,
+# primary member/archive digest coupling, Bun and Bazel pins, Go constants, conditional Helm
+# pins, architecture pairs and shared Quint/evaluator/Apalache pairing. It also holds YAML
+# fields to the line reading used by tools/bazelci/pins and bazel/bun/repositories.bzl.
+# The worker image's bare ARGs receive manifest values through bazel-pins build-args.
+# A bundle row or the actual model-tools directory requires the pairing policy.
 #
 # Rule 3 reads original text in every file under .github, except this manifest and basenames
 # holding .test., for release-asset URLs and download hosts derived from declared source URLs.
-# Its npm half reads only lower-case .yml/.yaml under actions and workflows. The measured URL
-# patterns and their explicit reach boundaries live beside asset_body/api_body in the policy.
-# Own-repository assets, exact declared URLs and valid single-source entries are allowed.
-# Declines require a live URL, real digest-bearing pin file, Dockerfile ARG identity where
-# applicable, no already-covered repository and a substantive reason. Rule 4 refuses short
-# tool-blob registry references in every scanned file except .github/ci-images.yaml.
+# Its npm half reads only lower-case .yml/.yaml under actions and workflows. Own-repository
+# assets, exact declared URLs and valid single-source entries are allowed. Declines require
+# a live URL, real digest-bearing pin file, Dockerfile ARG identity where applicable, no
+# already-covered repository and a substantive reason. Rule 4 refuses short tool-blob registry
+# references in every scanned file except .github/ci-images.yaml.
 #
-# ci-tools-inputs.sh is a separate checked Bash process. It supplies only original bytes,
-# an original NUL filename inventory and separate load stream, successful repo-paths output, directory presence and
-# standard -ef pin/manifest identities under data.ci_tools_context. Required read/encoding/process
-# failures refuse; identity facts require exactly the distinct consumed pin paths and booleans.
-# Arbitrary scanned invalid UTF-8 alone is a named skip. Diagnostics use original source paths and actual raw-text
-# lines, or manifest row/index/field JSON pointers. No YAML physical line is invented.
+# ci-tools-inputs.sh inventories the filesystem once with GNU find. A separate cp preserves
+# the NUL load stream; base64 encodes filenames and bodies before jq checks framing and both
+# inventories under data.ci_tools_context. Required read and process failures refuse before
+# policy evaluation. Only arbitrary scanned invalid UTF-8 is a named skip. Diagnostics use
+# original paths and raw-text lines or manifest JSON pointers, never invented YAML lines.
 #
-# The actual Conftest status and standard JSON report must agree: status 0 with no failures
-# passes, and status 1 with failures is a domain denial. Any other pairing, and an engine, read,
-# malformed-report or zero-rule failure, is an evaluation failure, not a domain denial.
-# The main namespace must evaluate at least one rule.
+# Conftest status 0 with no failures passes; status 1 with failures is a domain denial.
+# Engine, read, malformed-report and zero-rule failures are evaluation failures.
+# The expected main namespace must evaluate at least one rule.
 # Run from anywhere: bash .github/scripts/check-ci-tools.sh
-# mise run check:ci-tools verifies both policy directories, then invokes this entry once.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+for tool in jv conftest jq base64; do
+  command -v "$tool" > /dev/null || { printf 'check-ci-tools: missing required tool: %s\n' "$tool" >&2; exit 1; }
+done
 CI_TOOLS=.github/ci-tools.yaml
 SCHEMA=.github/ci-tools.schema.json
 POLICY=rules/conftest/ci-tools
@@ -71,8 +72,8 @@ if ! jq -e '
 ' "$work/verdict.json" > /dev/null 2>&1; then
   printf '::error file=%s::conftest evaluation failed (status %s): malformed report, wrong main namespace, builtin error or zero evaluated rules\n' "$POLICY" "$policy_status" >&2
   cat "$work/conftest.stderr" >&2
-  # parse_config errors have no filename argument. Keep the original required identities and
-  # declaring pointers beside engine diagnostics, without claiming which input caused them.
+  # parse_config errors have no filename argument. Preserve required source identities beside
+  # engine diagnostics without claiming which input caused them.
   jq -r '.[] | "\(.path) (\(.declaration)): required input in this failed evaluation"' "$work/required.json" >&2
   exit 1
 fi

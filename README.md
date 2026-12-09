@@ -139,14 +139,23 @@ bun run docs:dev
 
 ## Development
 
-You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
-names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
-(`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
-selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
-raise them. `tools/` is a module of its own workspace (`tools/go.work`); the TypeScript packages
-and the documentation site are Bun workspaces of the root `package.json`.
+You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
+Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
+The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+so each resolves the same version of every module it shares with another. Its `replace` holds
+`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
+(`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
+documentation site are Bun workspaces of the root `package.json`.
+
+The Linux model-tool installer needs Bash 4.2 or later, GNU coreutils, curl, tar, jq,
+and Python 3 with PyYAML.
+Shared ZIP-member fetches also need `unzip`.
+The manifest gate uses GNU `find`, GNU `base64`, jq, jv and Conftest.
+Its native Bazel target supplies jv and Conftest from the canonical `.github/ci-tools.yaml` rows.
+It installs no checker through mise.
+[`tests/models/README.md`](tests/models/README.md#tools) describes the independent model-tool installer and its Conftest preparation.
 
 ```sh
 bun install                                                  # every workspace
@@ -162,44 +171,13 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
+bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
+bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
+bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
-
-The lint checks are the check tasks of the root `mise.toml`, which also pins their tools:
-golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv.
-`mise.lock` holds each release tarball and checksum for linux-x64, linux-arm64, macos-x64 and macos-arm64, so installation needs no Go.
-No task installs or downloads anything.
-Prepare the checkout first, then run every check task:
-
-```sh
-mise install --locked              # the six tools mise.toml pins, as mise.lock holds them
-bun install --frozen-lockfile      # the node_modules that check:biome and check:guide-line-breaks read
-go -C packages/envoy mod download  # the modules check:golangci-boundaries loads with GOPROXY=off
-mise run check:fast                # every check task of mise.toml
-```
-
-The preparation needs mise 2026.12.4 or later: an older mise warns
-`unsupported lockfile version 5`, and mise 2026.8.12's `mise install <tool>` rewrites `mise.lock`.
-It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:gofmt` and
-`check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
-Bun at the version `.bun-version` pins.
-`check:census` and `check:shellcheck` run Git.
-`check:ci-tools` reads native YAML/Dockerfile input with jv and Conftest; its filesystem preparation needs Bash, find, base64, jq and Python 3, whose standard library encodes the bytes of the files it reads.
-The self-contained `models tools` and `models run` commands also need Python 3 with PyYAML for the shared tool-row reader.
-They prepare checksum-verified Conftest before the native pairing preflight and model downloads, without requiring mise.
-`check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too.
-`mise run <task>` runs one task, such as `mise run check:actionlint`.
-CI's lint job runs the same tasks in two
-groups: `mise run --continue-on-error ci:lint`, the eight that load no Go package, on every run,
-and `mise run --continue-on-error ci:lint-go`, `check:golangci-boundaries` alone, when the change
-selects the `go_notices` filter or the `changes` job did not succeed; that filter holds every
-input of the task. Each command runs every task of its group and fails naming each
-one that failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and
-`GIT_NO_LAZY_FETCH=1`, and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to
-the commit the change is measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck`
-reads every shell file and `check:census` compares the class values with `HEAD`'s own;
-`MISE_AFFECTED_BASE=$(git merge-base origin/main HEAD)` checks a branch's own change, as a pull
-request's lint job checks it.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
@@ -217,10 +195,9 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
 place of those heavy runs to the project's deployment instructions. These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+back, in the merge queue. CI runs the lanes of `packages/dispatch`'s `test` script as targets of
+`packages/dispatch/BUILD.bazel` in its shard jobs, which start a Postgres and hand its address to
+each test as `LEGION_TEST_PG_DSN` (`.bazelrc`'s ci configuration). Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
@@ -257,8 +234,8 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
-`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
+`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
@@ -303,9 +280,9 @@ skills, and `CONTRIBUTING.md` the pull request process. The documentation site's
 Apache License 2.0; see [LICENSE](LICENSE). Code copied from other projects keeps its own license in
 a `LICENSE` file beside it.
 
-Every artifact this repository ships — each release, and the documentation site, which the
-`.github/workflows/docs-pages.yaml` builds and deploys on a push to `main` whose change selects
-the `docs` build rather than on a release — carries the licenses of the third-party
+Every artifact this repository ships — each release, and the documentation site, which
+`.github/workflows/docs-pages.yaml` builds and deploys on each push to `main` rather than on a
+release — carries the licenses of the third-party
 code in it, written at build time from what the build included, and the build fails when a
 dependency's license cannot be determined:
 

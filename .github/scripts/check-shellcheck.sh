@@ -1,117 +1,80 @@
 #!/usr/bin/env bash
-# check:shellcheck of the root mise.toml:
-# ShellCheck at error severity over the shell-class files of the change, with the ShellCheck that
-# mise.toml pins on the PATH that mise gives the task. It only selects files and passes
-# ShellCheck's own exit status through: it reads no diagnostic, and ShellCheck prints its own.
+# ShellCheck at error severity over each `shell`-class file (the root .gitattributes' quality-class)
+# that the change adds or edits: `git diff --no-renames --diff-filter=d` from the base commit to
+# HEAD, through the pathspec `:(attr:quality-class=shell)`. When the change edits .gitattributes,
+# this file or the shellcheck rows of .github/ci-tools.yaml, it reads every `shell`-class file
+# instead, because a reclassified file or another ShellCheck then reaches files the diff does
+# not list. `--norc` and no `-x` make the result for each file depend on that
+# file alone, so once main holds no error, the changed files are the whole set that can hold a new
+# one. When the class lists no tracked file it fails UNKNOWN: an edit of .gitattributes that leaves
+# the class empty would leave this nothing to read and a pass.
+# (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate)
 #
-# The files are those of the `shell` class, `git ls-files ':(attr:quality-class=shell)'`, and a
-# class with no tracked file is refused as UNKNOWN. With MISE_AFFECTED_BASE set and not empty (the
-# change's base, which sets `mise run --affected-base` too), they are the shell-class files that
-# `git diff --name-only --no-renames --diff-filter=d <base> HEAD` names, and the whole class where
-# that diff holds .gitattributes, mise.toml, mise.lock or .github/workflows/ci-job-lint.yaml, each
-# of which can change what the class holds or how ShellCheck runs; a change to this script is held
-# by its harness. A base this clone lacks is refused, since the task fetches nothing: the root
-# mise.toml's header says no task downloads anything, and the lint job runs its Git checks with
-# GIT_NO_LAZY_FETCH=1. With no base, or an empty one (the lint job's on a
-# dispatched or scheduled run), they are the whole class.
+# The base is the commit the run is measured against, CI_BASE_SHA
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), which
+# //.github/scripts:shellcheck_check passes. Where the checkout lacks it (a checkout one commit
+# deep), it is fetched from origin, one commit deep and without blobs: the diff of two trees needs
+# no blob.
 #
-# It runs one `shellcheck --norc --severity=error --format=gcc -- <file>` for each file, in
-# `git ls-files` order, as many at once as the machine has CPUs (getconf _NPROCESSORS_ONLN).
-# Measured with ShellCheck 0.11.0 on 4 CPUs in that order, the whole class took 137 s at 4 at once
-# with a peak of 2.58 GiB; the largest file, check-ci-filters.test.sh, peaks at 2.30 GiB alone.
-# Largest first would start the four largest files together, whose own peaks add to 4.38 GiB
-# (measured on 2026-12-07). ShellCheck 0.11.0 refuses
-# GHC's heap limits, so nothing caps one process.
+# One ShellCheck process per file: one process holds the memory of every file it read, and the
+# largest shell files take gigabytes alone. So a file of 400 KiB or more runs alone, one after
+# another. The rest run from a per-file queue, starting the next file as soon as a slot is free,
+# with as many files at once as the available memory holds in 4 GiB parts, at least one and no
+# more than the CPUs. A file with a finding prints it in gcc form; any other status of ShellCheck
+# on a file prints an error naming the file and the status.
 #
-# It exits with the highest status any ShellCheck process returned: 0, 1 for findings, and 2 to 4
-# for ShellCheck's own errors (2 for a file it cannot read), naming the file of each status above
-# 1, and it prints how many files ShellCheck read. A file whose status went unrecorded counts as 2,
-# named. It exits 2 too, before ShellCheck runs, for an empty class and a base the clone lacks.
-#
-# Run from anywhere: .github/scripts/check-shellcheck.sh, or `mise run check:shellcheck`.
-# CI runs it in ci.yaml's lint job as that task, and its tests (check-shellcheck.test.sh) in
-# ci.yaml's test job.
+# Usage: .github/scripts/check-shellcheck.sh <base commit>
+# ShellCheck is the one first on PATH (the target holds the pinned one, bazel/tools/defs.bzl).
 set -euo pipefail
 
+base=${1:?usage: check-shellcheck.sh <base commit>}
 cd "$(dirname "$0")/../.."
-export GIT_NO_LAZY_FETCH=1
-# --norc keeps a .shellcheckrc from changing what is read; SHELLCHECK_OPTS would do the same from
-# the environment, so a contributor's run reads what CI's reads.
-unset SHELLCHECK_OPTS
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
-shell_class=':(attr:quality-class=shell)'
-git ls-files -z -- "$shell_class" > "$work/class"
-if [ ! -s "$work/class" ]; then
-  echo "check-shellcheck: UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"
-  exit 2
+if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+  git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
 fi
+[ -n "$(git ls-files ':(attr:quality-class=shell)')" ] ||
+  { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 1; }
 
-base=${MISE_AFFECTED_BASE:-}
-if [ -z "$base" ]; then
-  scope="the whole shell class, since MISE_AFFECTED_BASE names no base"
-  cp "$work/class" "$work/files"
-else
-  if ! git cat-file -e "$base^{commit}" 2> /dev/null; then
-    echo "check-shellcheck: the base $base (MISE_AFFECTED_BASE) is not a commit in this clone, and this task fetches nothing: fetch it before the task runs"
-    exit 2
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+scope=(diff -z --name-only --no-renames --diff-filter=d "$base" HEAD)
+if [ -n "$(git diff --name-only "$base" HEAD -- .gitattributes .github/scripts/check-shellcheck.sh)" ]; then
+  scope=(ls-files -z)
+elif [ -n "$(git diff --name-only "$base" HEAD -- .github/ci-tools.yaml)" ]; then
+  # Only the ShellCheck rows change which executable reads the selected files. An unreadable
+  # manifest or an empty selection cannot establish that the executable stayed the same.
+  base_manifest="$scratch/base-ci-tools.yaml"
+  rows_unchanged=false
+  if git show "$base:.github/ci-tools.yaml" > "$base_manifest"; then
+    if [ -n "${BAZEL_PINS:-}" ]; then
+      if "$BAZEL_PINS" rows-changed --base "$base_manifest" --head .github/ci-tools.yaml --prefix shellcheck; then
+        rows_unchanged=true
+      fi
+    elif command -v go >/dev/null 2>&1; then
+      if GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins rows-changed --base "$base_manifest" --head "$PWD/.github/ci-tools.yaml" --prefix shellcheck; then
+        rows_unchanged=true
+      fi
+    fi
   fi
-  git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD > "$work/diff"
-  sweep=""
-  while IFS= read -r -d '' changed; do
-    case $changed in
-      .gitattributes | mise.toml | mise.lock | .github/workflows/ci-job-lint.yaml)
-        sweep=$changed
-        break
-        ;;
-    esac
-  done < "$work/diff"
-  if [ -n "$sweep" ]; then
-    scope="the whole shell class, since the change from $base edits $sweep"
-    cp "$work/class" "$work/files"
-  else
-    scope="the shell-class files that the change from $base adds or edits"
-    git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD -- "$shell_class" > "$work/files"
+  if [ "$rows_unchanged" != true ]; then
+    scope=(ls-files -z)
   fi
 fi
+git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$scratch/shell-files"
+echo "ShellCheck $(shellcheck --version | sed -n 's/^version: //p') reads $(tr -cd '\0' < "$scratch/shell-files" | wc -c) shell-class files"
 
-count=$(($(tr -cd '\0' < "$work/files" | wc -c)))
-echo "check-shellcheck: ShellCheck reads $count file(s): $scope"
-if [ "$count" -eq 0 ]; then
-  echo "check-shellcheck: ShellCheck read 0 files"
-  exit 0
-fi
+: > "$scratch/alone"
+: > "$scratch/together"
+while IFS=$'\t' read -r -d '' size file; do
+  if [ "$size" -ge 409600 ]; then printf '%s\0' "$file" >> "$scratch/alone"; else printf '%s\0' "$file" >> "$scratch/together"; fi
+done < <(du -0b --files0-from="$scratch/shell-files")
+read -r jobs < <(awk '/^MemAvailable:/ { j = int($2 / 4194304); print (j < 1 ? 1 : j) }' /proc/meminfo)
+jobs=$((jobs > $(nproc) ? $(nproc) : jobs))
 
-# xargs takes each file with its place in the list, and each process writes ShellCheck's status
-# to a file named by that place, since xargs keeps no status of its own but whether one failed.
-i=0
-while IFS= read -r -d '' file; do
-  i=$((i + 1))
-  printf '%s\0%s\0' "$i" "$file"
-done < "$work/files" > "$work/queue"
-mkdir "$work/status"
-# shellcheck disable=SC2016 # the shell xargs starts expands these, once for each file
-STATUS_DIR="$work/status" xargs -0 -n 2 -P "$(getconf _NPROCESSORS_ONLN)" \
-  sh -c 'shellcheck --norc --severity=error --format=gcc -- "$2"; echo "$?" > "$STATUS_DIR/$1"' sh < "$work/queue" ||
-  echo "check-shellcheck: xargs exited $?; each file whose status it left unrecorded is named below"
-
-highest=0
-i=0
-while IFS= read -r -d '' file; do
-  i=$((i + 1))
-  status=""
-  if [ -s "$work/status/$i" ]; then
-    read -r status < "$work/status/$i"
-  fi
-  if [ -z "$status" ]; then
-    echo "check-shellcheck: no ShellCheck status was recorded for $file, which counts as 2"
-    status=2
-  elif [ "$status" -gt 1 ]; then
-    echo "check-shellcheck: ShellCheck exited $status on $file"
-  fi
-  [ "$status" -le "$highest" ] || highest=$status
-done < "$work/files"
-echo "check-shellcheck: ShellCheck read $count file(s), and the highest status it exited with is $highest"
-exit "$highest"
+# shellcheck disable=SC2016 # the check's own script, expanded by the shell xargs starts
+check='for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
+alone=0
+xargs -0 -r -n 1 -a "$scratch/alone" bash -c "$check" sh || alone=$?
+xargs -0 -r -n 1 -P "$jobs" -a "$scratch/together" bash -c "$check" sh
+exit "$alone"

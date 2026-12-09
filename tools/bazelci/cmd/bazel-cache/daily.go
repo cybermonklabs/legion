@@ -64,7 +64,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		Short: "Compare each test spawn of a daily audit-mode run with the entry the cache holds for its input key",
 		Long: "Compare each test spawn of the job's invocations with the entry the cache holds for each action digest the index gives its input key, and fail on a difference or a missing comparison.\n" +
 			"EVENTS is the job's results root, which holds one directory for each invocation of the job (each a results directory, bazel-cache bundle's, or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner) beside files such as the job's s3-requests.jsonl, which the comparison does not read; or EVENTS is one invocation's directory itself. " +
-			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the reader role, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
+			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, the reader role's session, which the daily step's own env takes from setup-bazel's outputs, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch {

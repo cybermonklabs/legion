@@ -1,15 +1,12 @@
 name: Docs site
 
-# The documentation site's build, in one place. ci.yaml's docs job calls it for a pull request and
-# a merge group. docs-pages.yaml's build job calls it for a push to main, and then publishes what
-# it built to GitHub Pages. Both callers ran these same steps side by side before, and nothing
-# held the two copies equal: a step changed in one copy alone made main build what no pull request
-# built.
-#
-# Three inputs carry the only difference between the callers. Two booleans add trailing steps that
-# only docs-pages.yaml needs, upload-pages-artifact the two uploads of the site and save-cache the
-# cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok report its own jobs end
-# with. Every other step is the same for both.
+# The documentation site's build, called by docs-pages.yaml's build job for a push to main or a
+# manual dispatch. That workflow publishes what this one built to GitHub Pages.
+# upload-pages-artifact adds the two uploads of the site: the docs-site-dist artifact that
+# docs-pages.yaml's site_names job scans, and the Pages upload. The optional ci-ok-changes input
+# enables the job's ci-ok report; docs-pages.yaml passes none, so it reports no ci-ok. A pull
+# request's and a merge group's run build and scan the site as //docs/site:build, a target of
+# ci.yaml's x86-64-docs-site configuration.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -24,14 +21,10 @@ name: Docs site
 # runs under the calling job's `permissions:`, and a caller that declares none hands it the default
 # GITHUB_TOKEN permissions rather than its own workflow's block (GitHub's reusable-workflow
 # reference, "Supported keywords for jobs that call a reusable workflow"). So what this job gets is
-# the calling job's to declare: ci.yaml's docs job declares `contents: read` for the checkout and
-# the `actions: read` and `checks: write` its ci-ok report needs. docs-pages.yaml's build job
-# declares `contents: read` alone; that call passes no `ci-ok-changes`, so the report step skips
-# and the checkout is the whole of what it asks the token for.
+# the calling job's to declare. docs-pages.yaml's build job declares `contents: read` alone;
+# that call passes no `ci-ok-changes`, so the report step skips and the checkout is the whole of
+# what it asks the token for.
 #
-# .github/scripts/ci_job_reads.py's docs gate cites the steps below by name, and
-# .github/scripts/check-ci-filters.sh fails when a cited step is gone. The docs filter of ci.yaml
-# names this file, and so does docs-pages.yaml's on.push.paths, so a change here selects the job.
 on:
   workflow_call:
     inputs:
@@ -41,26 +34,18 @@ on:
           site_names job scans, and as the run's github-pages artifact, for a deploy job to publish.
         type: boolean
         default: false
-      save-cache:
-        description: Save the go-docs cache entry, on a push to main whose restore missed the exact key.
-        type: boolean
-        default: false
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends, for its docs job. Empty for
-          docs-pages.yaml, which reports nothing.
+          Optional changes payload for the job's ci-ok report (.github/actions/ci-ok-report).
+          Empty for docs-pages.yaml, which reports nothing.
         type: string
         default: ""
 
 env:
-  # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-  # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-  # proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-  # go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-  # straight from the source and checks them against go.sum, so this is a second path, not a weaker
-  # check.
-  GOPROXY: https://proxy.golang.org|direct
+  # One module host and the installed Go, as in every workflow that runs Bazel (R13).
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   build:
@@ -68,17 +53,20 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The database the screenshots' Dispatch boots on (the postgres service below), which the
+      # site's target reads through --test_env.
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
       postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -91,63 +79,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      # Astro runs on Node.js (22.12 or newer).
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-      # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
-      # the screenshots step builds the Dispatch server; both modules name the same Go.
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-docs is a cache family of its own. This build compiles the daemon's legion command and
-      # envoy's dispatch, broker and agent-secrets commands. envoy-e2e-local's go-envoy entry
-      # holds the listener and natsd alone, so one key for both let whichever job saved first own
-      # it. .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs says
-      # how every family is kept. This step restores go-docs in the form
-      # docs/solutions/github/join-a-job-to-the-ci-router.md gives: off main by the prefix too, on
-      # main by the exact key alone. The save-cache input names the one caller that writes the
-      # entry, and that caller is docs-pages.yaml.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - run: bun install --frozen-lockfile
-      - name: Typecheck the docs site
-        run: bun run typecheck
-        working-directory: docs/site
-      # The pages' screenshots are made, not committed (docs/site/media/README.md): Dispatch on
-      # the e2e harness, seeded with example data, captured in Chromium.
-      - name: Build the Dispatch dashboard the screenshots show
-        run: bun run build:web
-        working-directory: packages/dispatch
-      - name: Install Playwright Chromium
-        # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
-        # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
-        # Playwright's `tools` list: the CJK, Thai and Cyrillic font packages and xvfb. Measured
-        # for that same install in job 127214381394, which the `multiprocess` job's section of
-        # .github/ci-notes/dispatch-browser.md records against its step of this name, that
-        # was `0 upgraded, 9 newly installed`, `Need to get 21.1 MB of archives`, plus 12.8 MB of
-        # package indexes in `apt-get update`. The shots want none of it: they are taken in a
-        # headless Chromium (`docs/site/media/shots.ts#chromium.launch()` and
-        # `docs/site/media/walkthrough.ts#chromium.launch()` call
-        # `chromium.launch()` with no options) and compared against no committed baseline
-        # (docs/site/media/README.md), and fonts-liberation and fonts-noto-color-emoji are on
-        # the image already. With the apt call goes this step's removal of the runner image's
-        # chrome-stable apt source, which it carried only because that source's index
-        # intermittently failed `apt-get update` and took `--with-deps` down with it.
-        run: bunx playwright install chromium
-        working-directory: docs/site
+      # The site's target holds what it runs (bazel/tools/defs.bzl): the pinned Node.js Astro runs
+      # on (the node row of .github/ci-tools.yaml), the pinned Bun and @bun_deps' install, which it
+      # places in the checkout, the Go SDK that docs/site/scripts/build-binaries.sh and the
+      # screenshots' Dispatch build with, and the Chromium the pinned @playwright/test names
+      # (PLAYWRIGHT_BROWSERS_PATH), which takes the screenshots headless
+      # (`docs/site/media/shots.ts#chromium.launch()`), so no step installs any of them.
       # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
       # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
       # waits for the runner's disk. With it on, a write a closed page left in flight can hold a
@@ -160,13 +97,20 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Take the screenshots
-        run: bun run docs:media
-        # A step of the run that hangs fails it within two minutes (STEP_TIMEOUT_MS in
-        # docs/site/media/harness.ts); this bounds the rest, the build and the boot.
-        timeout-minutes: 15
-        env:
-          DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: docs
+      # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
+      # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
+      # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
+      # it within two minutes, STEP_TIMEOUT_MS in docs/site/media/harness.ts), then generates the
+      # reference pages and builds the site, which starlight-links-validator fails on a broken
+      # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
+      # failing on a package whose license cannot be determined. All of it in the checkout, where
+      # the uploads below read it.
+      - name: Typecheck and build the docs site with Bazel for the caller's deploy
+        run: bazel test --config=ci --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -196,19 +140,13 @@ jobs:
             docs/site/media/.work/failed-shots
             docs/site/media/.work/harness
           if-no-files-found: ignore
-      # Generates the reference pages, then builds the site; starlight-links-validator fails it on a
-      # broken internal link. The build writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
-      # failing on a package whose license cannot be determined; the listing shows the site ships it.
-      - name: Build the docs site
-        run: |
-          bun run docs:build
-          ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt
       # The built site, generated reference pages and copied media captions include no private
-      # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml
-      # checks the sources, on a pull request and on a merge group alike. A pull request's own
-      # workflow files run this file, so the job holds no secret and the check runs public-only;
-      # docs-pages.yaml's site_names job checks the site it deploys for the deployment's own term
-      # list too, in a job of its own. The check runs before both uploads below, so
+      # deployment repository, company, internal host or Tailscale MagicDNS host. The lint
+      # configuration's public private-name scan checks the sources, on a pull request and on a
+      # merge group alike, and //docs/site:build runs this same check over the site it builds there.
+      # This job runs dependency code (Bun, Astro, the Go builds), so it holds no secret and the
+      # check runs public-only; docs-pages.yaml's site_names job checks the site it deploys for the
+      # deployment's own term list too, in a job of its own. It runs before both uploads below, so
       # docs-pages.yaml's deploy publishes nothing it refused.
       - name: Check the built site has no private name, internal host or tailnet host
         env:
@@ -233,18 +171,9 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/site/dist
-      - if: inputs.save-cache && github.event_name == 'push' && success() && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
-      # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
-      # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
-      # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).
-      # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
-      # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
+      # A caller that passes ci-ok-changes enables the report. On a merge-group run whose group
+      # this job's own result decides, it posts the failing ci-ok at once
+      # (.github/actions/ci-ok-report says how). docs-pages.yaml passes no ci-ok-changes, so it skips.
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report

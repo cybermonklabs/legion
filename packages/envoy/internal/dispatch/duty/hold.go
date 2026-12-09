@@ -81,15 +81,12 @@ const (
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
-	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
-	// from its row: what holdExpiry and holdToken select.
-	holdLeft = `(extract(epoch from expires_at - now()) * 1000000)::bigint
-		from duty_holds where name = $1`
 	// holdExpiry is how long name's hold has left, in microseconds on the database's clock.
-	holdExpiry = `select ` + holdLeft
-	// holdToken is the token name's row records, and how long it has left, in microseconds on the
+	holdExpiry = `select (extract(epoch from expires_at - now()) * 1000000)::bigint
+		from duty_holds where name = $1`
+	// holdToken is the token name's row records, and whether a holder holds it live, on the
 	// database's clock.
-	holdToken = `select token, ` + holdLeft
+	holdToken = `select token, expires_at > now() from duty_holds where name = $1`
 )
 
 // Hold is one process's hold on a name: a row of duty_holds naming this holder, which the hold
@@ -221,8 +218,8 @@ func (h *Hold) Release(ctx context.Context) error {
 // Lapse is Release for a holder whose token the next holder must read: it stops the renewal and
 // closes Lost as Release does, but keeps the row while it still names this holder, with its expiry
 // set to the database's now(), and notifies HoldReleasedChannel in the same transaction. The name
-// is free at once, and HoldToken still answers the token, with no time left. A row another holder
-// has taken is left alone and wakes nobody.
+// is free at once, and HoldToken still answers the token, not held. A row another holder has taken
+// is left alone and wakes nobody.
 func (h *Hold) Lapse(ctx context.Context) error {
 	return h.end(ctx, "lapse", lapseHold)
 }
@@ -243,22 +240,19 @@ func Expiry(ctx context.Context, db Holds, name string) (remaining time.Duration
 	return time.Duration(micros) * time.Microsecond, true, nil
 }
 
-// HoldToken reads the token name's hold records, and how long it has left as expires_at - now() on
-// the database's clock: positive while a holder holds it live, so a standby that finds it held can
-// arm one timer to its lapse, as with Expiry, from the same read. A lapsed row that nobody has
-// taken over or released answers its token with remaining zero or negative; no row answers "" and
-// zero. TryHold records its own token as it takes a lapsed hold, so a holder that needs the token
-// the lapsed hold recorded reads it here first.
-func HoldToken(ctx context.Context, db Holds, name string) (token string, remaining time.Duration, err error) {
-	var micros int64
-	err = db.QueryRow(ctx, holdToken, name).Scan(&token, &micros)
+// HoldToken reads the token name's hold records, and whether a holder holds it live on the
+// database's clock. A lapsed row that nobody has taken over or released answers its token with
+// held false; no row answers "" and false. TryHold records its own token as it takes a lapsed
+// hold, so a holder that needs the token the lapsed hold recorded reads it here first.
+func HoldToken(ctx context.Context, db Holds, name string) (token string, held bool, err error) {
+	err = db.QueryRow(ctx, holdToken, name).Scan(&token, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("read hold %q token: %w", name, err)
+		return "", false, fmt.Errorf("read hold %q token: %w", name, err)
 	}
-	return token, time.Duration(micros) * time.Microsecond, nil
+	return token, held, nil
 }
 
 // renew renews the hold every Renew until ctx ends or the hold is lost. Each renewal waits at most

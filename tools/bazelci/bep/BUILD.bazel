@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bep",
+    srcs = [
+        "artifact.go",
+        "bep.go",
+        "bundle.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tools/bazelci/bucket",
+        "//tools/bazelci/execlog",
+    ],
+)
+
+go_test(
+    name = "bep_test",
+    srcs = [
+        "artifact_test.go",
+        "bep_test.go",
+        "bundle_test.go",
+        "main_test.go",
+    ],
+    data = ["//tools/bazelci:fixtures"],  # keep
+    deps = [
+        ":bep",
+        "//tools/bazelci/bucket",
+        "//tools/bazelci/execlog",
+        "//tools/internal/testcheckout",
+        "@org_golang_google_protobuf//encoding/protowire",
+    ],
+)

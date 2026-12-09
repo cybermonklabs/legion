@@ -149,9 +149,6 @@ func describeApproval(read approvalRead) string {
 	if approval.Reason != nil {
 		described += fmt.Sprintf(", reason %q", *approval.Reason)
 	}
-	if approval.CarriesVersion != nil {
-		described += fmt.Sprintf(", carrying version %d", *approval.CarriesVersion)
-	}
 	return described
 }
 
@@ -262,8 +259,7 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	carried := read.Approval
 	if carried == nil || carried.State != "approved" || carried.LatestVersion != closed || carried.Version == nil || *carried.Version != closed ||
 		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil ||
-		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved.Version)) ||
-		carried.CarriesVersion == nil || *carried.CarriesVersion != approved.Version {
+		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved.Version)) {
 		t.Fatalf("approval after the reopen = %s, want approved at version %d by alice, carried from her approval of version %d",
 			describeApproval(read), closed, approved.Version)
 	}

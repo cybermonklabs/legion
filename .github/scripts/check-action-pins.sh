@@ -14,7 +14,7 @@
 # One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
 # job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. Dispatch
 # takes a push run only where its referenced workflows name that file at `refs/heads/main`, so a
-# call pinned to a SHA gives no result; rule 27 (p) of check-ci-filters.sh holds that
+# call pinned to a SHA gives no result; rule 19 (p) of check-workflow-files.sh holds that
 # call exactly, and a person approved this one exemption. The same text in another file, as a
 # step's `uses:`, or at another ref, and every other `uses:` of that file, is held to the pin as
 # any other. When the tree holds the admitted call, a pass names it, so the line claims no more
@@ -38,7 +38,7 @@
 # Missing cleanup, true and other values, including no and off, are refused.
 # A refusal names the workflow job. An aliased step is checked in every job that runs it.
 # A pass counts the buildx steps checked and adds no buildx clause when there are none.
-# why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+# why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
 #
 # Scope: every workflow (.github/workflows/*.yml, *.yaml) and every composite action
 # (**/action.yml, **/action.yaml), read as YAML, every step's `uses:` and every job's `uses:`
@@ -51,7 +51,7 @@
 # composite action committed there is one a workflow can call.
 #
 # Run from anywhere: .github/scripts/check-action-pins.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -140,7 +140,7 @@ BUILDX = "docker/setup-buildx-action"
 # reaches the action as 'false', and a quoted one as the string it quotes.
 FALSE_INPUTS = {"false", "False", "FALSE"}
 # The one job-level call admitted at a ref that is no commit SHA, in the one file, as the header
-# says: compared exactly, as rule 27 (p) compares it.
+# says: compared exactly, as rule 19 (p) compares it.
 MAIN_CALL_FILE = Path(".github/workflows/ci-results-push.yaml")
 MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
 # Set when the tree holds that call, so a pass names it instead of saying every action is pinned.

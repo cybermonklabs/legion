@@ -1,14 +1,15 @@
-# The image every CI job that can launch WebKit or Firefox runs in: Playwright's own browser
+# The image browser targets that can launch WebKit or Firefox run in: Playwright's own browser
 # host image, with the few tools the Dispatch end-to-end harness needs added at image-build
 # time, so that no CI job installs a browser host package from Ubuntu's apt mirror pool
 # (dispatch://INFRA-1443).
 #
-# .github/workflows/ci-image-build.yaml builds and publishes it, and .github/ci-images.yaml holds
-# its row: `built: .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
-# the digest the two `container:` jobs of .github/workflows/dispatch-browser.yaml pin, `shard`
-# and `alone`. They are named and not numbered: a line number in another file goes stale at the
-# next edit there, and a job name is what a reader greps for anyway. ci.yaml declares no
-# `container:` of its own: it reaches those jobs by calling that workflow.
+# .github/workflows/browser-image.yaml builds it, .github/workflows/browser-image-publish.yaml
+# publishes it from main, and .github/ci-images.yaml holds its row: `built:
+# .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
+# the digest .github/scripts/dispatch-browser-target.sh pins for shard and alone targets.
+# CI requests those Bazel targets through its existing shard and browser jobs.
+# The image's build and loaded-image probe run as //:browser_image without publication.
+# Only main's publisher pushes it, before an independent trusted pin update.
 #
 # The base bakes the browsers and every host package they need under /ms-playwright, with
 # PLAYWRIGHT_BROWSERS_PATH pointing at it, and its Playwright version is the one bun.lock
@@ -18,69 +19,22 @@
 # the Playwright release out of that row's upstream tag. The base is this repository's own copy
 # of mcr.microsoft.com/playwright:v1.64.1-noble, row playwright-v1.64.1-noble-2f05f8a7;
 # 990,220,611 bytes compressed in 7 layers for linux/amd64.
+# A shard target starts the file store from this image's weed binary on 127.0.0.1:18333.
+# dispatch-browser-target.sh runs the target through docker run without a Docker daemon inside.
+# The source is this repository's own copy of chrislusf/seaweedfs:3.97, row
+# seaweedfs-3.97-bb05d66d of .github/ci-images.yaml. Its /usr/bin/weed is a static ELF,
+# so it needs nothing else copied with it.
 #
-# PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, and the server's postgresql.conf.sample
-# preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
-# preloads it (packages/dispatch/e2e/harness-postgres.ts).
-#
-# The file store the Dispatch browser suite uploads through, which CI ran as a `docker run` of
-# chrislusf/seaweedfs:3.97 published on 127.0.0.1:18333. A job inside a container cannot reach a
-# container the job started, so the binary is baked in below and the job starts it on that same
-# address. The source is this repository's own copy of that image, row seaweedfs-3.97-bb05d66d
-# of .github/ci-images.yaml; `weed` lives at /usr/bin/weed there and is a static ELF, so it
-# needs nothing else copied with it.
-#
-# The SHA-256 of apt.postgresql.org's armored signing key, checked in both stages that read that
-# repository (textsearch-build and the final stage) before apt reads one index signed by it: apt
-# trusts every package the key signs, so a rotated or re-exported key has to fail this build and
-# be read by a person rather than be trusted as served. It is the same key, from the same URL,
-# that packages/daemon/docker/worker.Dockerfile fetches, and this value is that file's own ARG
-# PGDG_KEY_SHA256 copied across; its header records which key it stands for, RSA-4096 B97B 0AFC
-# AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository". It is declared
-# before the first FROM so both stages take one value.
-ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
-
 # A named stage, and never `COPY --from=<a registry reference>`:
 # .github/scripts/check-ci-images.sh reads a FROM argument and does not read a COPY --from, so
 # the second form would take this digest past the gate that holds every CI image to a row of
 # .github/ci-images.yaml.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e AS weed
 
-# pg_textsearch is built from source in a stage of its own, so the final image carries only its
-# installed files and none of postgresql-server-dev-18 or the source tree. The stage starts from
-# the same Playwright base, whose git and curl it uses, and builds against noble-pgdg's 18, the
-# server the final stage installs.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f AS textsearch-build
-ARG PGDG_KEY_SHA256
-# Use the same noble-pgdg headers and checked key as the server below.
-# hadolint ignore=DL3008
-RUN set -eu; \
-    install -d /usr/share/postgresql-common/pgdg; \
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-      -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
-    printf '%s  %s\n' "$PGDG_KEY_SHA256" \
-      /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /tmp/pgdg-key.sha256; \
-    sha256sum --check --strict /tmp/pgdg-key.sha256; \
-    rm -f /tmp/pgdg-key.sha256; \
-    echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' \
-      > /etc/apt/sources.list.d/pgdg.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18; \
-    rm -rf /var/lib/apt/lists/*
-
-WORKDIR /src/pg_textsearch
-# v1.5.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
-# the commit, not a movable tag, and skip PGXS's LLVM bitcode.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
-    && git checkout --detach FETCH_HEAD \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
-
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18, pgvector and pg_textsearch 1.5.1, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
+LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18 and pgvector, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
 
 # What the base image already carries, read from its own config history and then from the built
 # image rather than guessed: node 26 and npm (NODE_VERSION=26, not 24), yarn, curl, wget, gpg,
@@ -103,16 +57,23 @@ ARG DEBIAN_FRONTEND=noninteractive
 # harness's migration 0072 needs a `vector` extension built against the server it runs
 # (packages/dispatch/e2e/harness-postgres.ts). noble-pgdg carries postgresql-18 18.6 and
 # postgresql-18-pgvector 0.8.7.
-# pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
-ARG PGDG_KEY_SHA256
-# The uid GitHub's ubuntu-24.04 runner runs as, and the uid that owns $GITHUB_WORKSPACE and
-# every bind mount a `container:` job gets. `initdb` refuses to run as root, so the job runs the
-# container as this uid -- and `initdb` refuses a uid with no passwd entry too. This base
-# already answers for uid 1001: it is `pwuser`, created by the base image's own `adduser
-# pwuser`. Nothing here creates that user, so the assertion block below is what holds the
-# promise: a future base that numbers pwuser differently fails the build by name instead of
-# publishing an image whose steps run as somebody else.
+# The SHA-256 of that repository's armored signing key, checked below before apt reads one index
+# signed by it: apt trusts every package the key signs, so a rotated or re-exported key has to
+# fail this build and be read by a person rather than be trusted as served. It is the same key,
+# from the same URL, that packages/daemon/docker/worker.Dockerfile fetches, and this value repeats
+# the digest of the pgdg-key row of .github/ci-tools.yaml, whose comment records which key it
+# stands for, RSA-4096 B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian
+# Repository"; tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow holds it to that row.
+# This build reads no row. The recipe hash labels the image's identity.
+# Native input keys decide candidate execution, and main's publisher builds changed recipes.
+# A value passed in from the row would leave the recipe hash as it was.
+ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+# The uid GitHub's ubuntu-24.04 runner runs as, which owns $GITHUB_WORKSPACE and its bind mounts.
+# dispatch-browser-target.sh uses docker run with the runner's uid, not a container: job.
+# initdb refuses root and a uid with no passwd entry.
+# The base already provides uid 1001 as pwuser, created by its own adduser pwuser.
+# Nothing here creates that user. The assertion below refuses a base that numbers pwuser differently.
 ARG RUNNER_UID=1001
 
 # One layer for everything that is installed. The apt lists are removed in the same layer, so
@@ -197,14 +158,6 @@ RUN set -eux; \
 
 # The `weed` of the stage above, in the one place a PATH lookup finds it.
 COPY --from=weed /usr/bin/weed /usr/local/bin/weed
-COPY --from=textsearch-build /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
-COPY --from=textsearch-build /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
-COPY --from=textsearch-build /src/pg_textsearch/LICENSE /usr/share/doc/pg_textsearch/copyright
-
-# initdb copies this sample into each new cluster, including the harness's template.
-RUN set -eu; \
-    sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
-    printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
 
 # initdb and pg_ctl live only in the version directory (the DISPATCH_E2E_PG_BIN the suite
 # names); psql, pg_config and the rest are also reachable through postgresql-common's wrappers
@@ -239,13 +192,11 @@ RUN set -eux; \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \
       printf '%-10s %s\n' "$tool" "$(command -v "$tool")"; \
     done; \
-    # The uid every `container:` job of .github/workflows/dispatch-browser.yaml runs as
-    # (`--user 1001`), which the base's own `adduser pwuser` answers for. Nothing in this file
-    # creates it, so this read is what holds that promise: a base numbering pwuser differently
-    # fails the build here by name, rather than publishing an image whose steps run as a uid
-    # with no passwd entry -- which `initdb` refuses outright.
+    # dispatch-browser-target.sh runs browser targets through docker run as the runner's uid.
+    # The base's adduser pwuser provides uid 1001. Nothing here creates it.
+    # Refuse a base numbering pwuser differently, since initdb requires a passwd entry.
     getent passwd "${RUNNER_UID}" \
-      || { echo "::error::no passwd entry holds uid ${RUNNER_UID}, which every container: job runs as"; exit 1; }; \
+      || { echo "::error::no passwd entry holds uid ${RUNNER_UID}, which native browser targets run as"; exit 1; }; \
     # The generic family the docs site's screenshots and the suite's layout rows measure text
     # in. This image must answer it as GitHub's ubuntu-24.04 runner does, which is the whole
     # reason fonts-dejavu-core is installed above; without it fontconfig falls through to
@@ -261,30 +212,3 @@ RUN set -eux; \
     # second-source step, which runs before any browser step, needs it.
     python3 -c 'import yaml; print("python3 yaml", yaml.__version__)'; \
     weed version
-
-# Boot from the sample as the same user as the browser jobs, with no TCP listener.
-RUN set -eu; \
-    pgbin=/usr/lib/postgresql/18/bin; \
-    sharedir=$("$pgbin/pg_config" --sharedir); \
-    grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*$" \
-      "$sharedir/extension/pg_textsearch.control" \
-      || { echo 'pg_textsearch.control: expected default_version 1.5.1' >&2; exit 1; }; \
-    test -f "$("$pgbin/pg_config" --pkglibdir)/pg_textsearch.so"; \
-    grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$sharedir/postgresql.conf.sample"; \
-    test "$(id -u pwuser)" = "$RUNNER_UID"; \
-    scratch=$(mktemp -d /tmp/pg-textsearch.XXXXXXXX); \
-    trap 'runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT; \
-    chown "$RUNNER_UID" "$scratch"; \
-    runuser -u pwuser -- "$pgbin/initdb" -D "$scratch/data"; \
-    runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -l "$scratch/postgres.log" \
-      -o "-c listen_addresses='' -k $scratch" -w start \
-      || { cat "$scratch/postgres.log"; exit 1; }; \
-    loaded=$(runuser -u pwuser -- "$pgbin/psql" -XAt -v ON_ERROR_STOP=1 -h "$scratch" -d postgres \
-      -c 'show shared_preload_libraries'); \
-    test "$loaded" = pg_textsearch \
-      || { echo "shared_preload_libraries: expected pg_textsearch, got '$loaded'" >&2; exit 1; }; \
-    runuser -u pwuser -- "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$scratch" -d postgres \
-      -c 'create extension pg_textsearch'; \
-    runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -m fast -w stop; \
-    rm -rf "$scratch"; \
-    trap - EXIT

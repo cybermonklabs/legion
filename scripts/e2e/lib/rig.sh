@@ -64,24 +64,17 @@
 # host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
 # never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
 # where mise pins no NAME and no NAME on PATH is the program itself.
-# Both mise calls add the checkout's root mise.toml, the lint tools' pins, to any
-# MISE_IGNORED_CONFIG_PATHS the caller set (mise reads that list split on colons), on those two
-# calls alone, so a config the caller excludes stays excluded: they ask whether mise pins NAME,
-# which that file never does for these names (.github/scripts/check-bun-version.sh refuses a Bun
-# line there), and at mise 2026.12.4 `mise ls --current --missing` run anywhere inside a checkout
-# whose root tools are not installed lists those tools, which would fail this function on every
-# such host (measured on 2026-12-07).
 real_bin_path() {
   local dest=$1 name target said missing
   shift
   mkdir -p "$dest"
   for name in "$@"; do
-    if ! target=$(MISE_IGNORED_CONFIG_PATHS="$root/mise.toml${MISE_IGNORED_CONFIG_PATHS:+:$MISE_IGNORED_CONFIG_PATHS}" mise which "$name" 2>"$work/real-bin-path.err"); then
+    if ! target=$(mise which "$name" 2>"$work/real-bin-path.err"); then
       said=$(<"$work/real-bin-path.err")
       said=${said//$'\n'/; }
       [[ $said == *"mise ERROR $name is not a mise bin."* ]] ||
         fail "real_bin_path: mise which $name failed: ${said:-mise said nothing on stderr}"
-      missing=$(MISE_IGNORED_CONFIG_PATHS="$root/mise.toml${MISE_IGNORED_CONFIG_PATHS:+:$MISE_IGNORED_CONFIG_PATHS}" mise ls --current --missing 2>"$work/real-bin-path.err") ||
+      missing=$(mise ls --current --missing 2>"$work/real-bin-path.err") ||
         fail "real_bin_path: mise which $name failed ($said), and mise ls --current --missing, which names the pins mise has not installed, failed: $(<"$work/real-bin-path.err")"
       [ -z "$missing" ] ||
         fail "real_bin_path: mise which $name failed ($said), and mise pins tools it has not installed, any of which may be $name's (mise install installs them): ${missing//$'\n'/; }"
@@ -220,6 +213,18 @@ report_port() {
   _match=$(grep -m1 -oE -- "$2[0-9]+" "$1" 2>/dev/null) || return 1
   _match=${_match%%$'\n'*}
   printf '%s\n' "${_match##*[!0-9]}"
+}
+
+# report_address LOG PATTERN prints the address a process that bound port 0 itself reported, as
+# HOST:PORT: the word right after the first match of the extended regular expression PATTERN in
+# LOG, which ends at the space before it (natsd: 'Listening for client connections on ', on a
+# loopback address natsd claimed for itself, so never 127.0.0.1 on Linux). It fails while LOG
+# holds no such line, so it is also the poll that waits for one.
+report_address() {
+  local _match
+  _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
+  _match=${_match%%$'\n'*}
+  printf '%s\n' "${_match##* }"
 }
 
 # port_answers PORT succeeds when something accepts a connection on 127.0.0.1:PORT.

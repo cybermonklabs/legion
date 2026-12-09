@@ -356,8 +356,8 @@ func renewedOnceDue(renewed *x509.Certificate, due time.Time) (ok bool, earliest
 // by can refuse: renewsWhenDue answers no for the moment this broker records, and renewedOnceDue
 // answers no for the certificate it takes. That certificate starts at the recorded moment plus the
 // real time the renewal took, less the 5-minute backdate, so renewedOnceDue refuses it unless the
-// renewal took an hour or more; an hour is past the test binary's -timeout (20m in the unit step
-// of .github/workflows/ci-job-envoy-go.yaml), where testwait.Until gives up first, so no verdict
+// renewal took an hour or more; an hour is past the test binary's -timeout (20m in CI, the
+// configuration arm64-envoy of .github/ci/configurations.json), where testwait.Until gives up first, so no verdict
 // rests on how long the renewal took.
 func TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly(t *testing.T) {
 	t.Parallel()

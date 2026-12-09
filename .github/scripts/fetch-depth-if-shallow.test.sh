@@ -10,7 +10,6 @@
 # directory that is no repository, and a git whose shallow answer is neither true nor false.
 #
 # Run from anywhere: .github/scripts/fetch-depth-if-shallow.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -69,8 +69,6 @@ import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { quoteInto } from "../threads/quote-reply";
-import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -116,12 +114,7 @@ import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useFollowLatest } from "./use-follow-latest";
 import { useAgents } from "./useAgents";
-import {
-  phoneThreadComposerKey,
-  threadRepliesSendKey,
-  threadReplySendKey,
-  usePhoneThread,
-} from "./usePhoneThread";
+import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
@@ -225,10 +218,6 @@ function replyTargetFor(
   };
 }
 
-/** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
- *  `target`, and the words' Markdown blocks go at the end of what it holds. */
-type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
-
 /** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
  *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
  *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
@@ -237,7 +226,6 @@ function ConversationReply({
   currentReplyId,
   issueKey,
   markRef,
-  onQuoteReply,
   onReply,
   reply,
   replyDisabled,
@@ -249,8 +237,6 @@ function ConversationReply({
   /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
   markRef?: DwellRef;
   onReply: (target: ReplyTarget) => void;
-  /** Quote reply on the reply's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
   reply: MessageWithTrees;
   replyDisabled: boolean;
   root: MessageConversation;
@@ -277,21 +263,13 @@ function ConversationReply({
       at={reply.created_at}
       author={reply.author}
       body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(replyTargetFor(reply, root, issueKey), blocks)
-          }
-        >
-          <PostBody
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey)}
-            surface="conversation-reply"
-            tree={reply.body_tree}
-          />
-        </QuotableText>
+        <PostBody
+          deleted={postDeletion(reply)}
+          markdown={reply.body}
+          source={textSourceOf("message", reply.id, issueKey)}
+          surface="conversation-reply"
+          tree={reply.body_tree}
+        />
       }
       current={reply.id === currentReplyId}
       deleted={postDeletion(reply)}
@@ -337,7 +315,6 @@ function Thread({
   agents,
   currentReplyId,
   issueKey,
-  onQuoteReply,
   onReply,
   replyDisabled,
   root,
@@ -345,7 +322,6 @@ function Thread({
   agents: readonly Agent[] | undefined;
   currentReplyId: string | undefined;
   issueKey: string;
-  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   replyDisabled: boolean;
   root: MessageConversation;
@@ -373,7 +349,6 @@ function Thread({
           issueKey={issueKey}
           key={reply.id}
           markRef={reply === newest ? markRef : undefined}
-          onQuoteReply={onQuoteReply}
           onReply={onReply}
           reply={reply}
           replyDisabled={replyDisabled}
@@ -388,49 +363,6 @@ function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): Rea
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
 }
 
-/** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
- *  is a row of the reading list, which a mount names in its own `surface` as written, so each
- *  kind has its mount. */
-function MessageTurnText({
-  issueKey,
-  item,
-  onQuoteReply,
-}: {
-  issueKey: string;
-  item: Extract<Conversation, { kind: "message" | "targeted-message" }>;
-  onQuoteReply: QuoteReply | undefined;
-}): ReactNode {
-  const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey);
-  return (
-    <QuotableText
-      onQuote={
-        onQuoteReply === undefined || deleted !== null
-          ? undefined
-          : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
-      }
-    >
-      {item.kind === "message" ? (
-        <PostBody
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-message"
-          tree={item.root.body_tree}
-        />
-      ) : (
-        <PostBody
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-targeted-message"
-          tree={item.root.body_tree}
-        />
-      )}
-    </QuotableText>
-  );
-}
-
 function MessageTurn({
   agents,
   current,
@@ -439,7 +371,6 @@ function MessageTurn({
   issueKey,
   item,
   onPin,
-  onQuoteReply,
   onReply,
   pinned,
   register,
@@ -452,8 +383,6 @@ function MessageTurn({
   issueKey: string;
   item: Extract<Conversation, { kind: "message" }>;
   onPin: () => void;
-  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   pinned: boolean;
   register?: DwellRef;
@@ -478,7 +407,13 @@ function MessageTurn({
             </span>
             {item.unread ? <UnreadMark /> : null}
           </p>
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+          <PostBody
+            deleted={postDeletion(item.root)}
+            markdown={item.root.body}
+            source={textSourceOf("message", item.root.id, issueKey)}
+            surface="conversation-message"
+            tree={item.root.body_tree}
+          />
         </div>
         <TurnActions>
           <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
@@ -495,7 +430,6 @@ function MessageTurn({
         agents={agents}
         currentReplyId={currentReplyId}
         issueKey={issueKey}
-        onQuoteReply={onQuoteReply}
         onReply={onReply}
         replyDisabled={replyDisabled}
         root={item}
@@ -909,24 +843,6 @@ function CommentTurn({
     }
     setExpanded(!expanded);
   };
-  // Quote reply on the thread's words goes where a reply to it goes: the composer already
-  // answering it (the docked one), on a phone the thread's own composer, which its Reply opens,
-  // and otherwise the card's reply box, opened. None while a send of the tab's is out, the
-  // card's own reply among them (`replyDisabled`).
-  const quoteReply = (blocks: readonly string[]) => {
-    if (isPhone) {
-      if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
-        quoteInto(phoneThreadComposerKey(sendKey), blocks);
-      }
-      return;
-    }
-    if (hideReplyComposer) {
-      quoteInto(sendKey, blocks);
-      return;
-    }
-    if (!currentExpanded) setExpanded(true);
-    quoteInto(replySendKey, blocks);
-  };
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -954,7 +870,6 @@ function CommentTurn({
         onEdit={editComment}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
-        onQuoteReply={replyDisabled ? null : quoteReply}
         onToggle={toggleThread}
         owner={{ key: issueKey, kind: "issue" }}
         pendingAction={pendingAction}
@@ -1019,7 +934,6 @@ function TargetedMessageTurn({
   currentReplyId,
   issueKey,
   item,
-  onQuoteReply,
   onReply,
   register,
   replyDisabled,
@@ -1029,8 +943,6 @@ function TargetedMessageTurn({
   currentReplyId: string | undefined;
   issueKey: string;
   item: Extract<Conversation, { kind: "targeted-message" }>;
-  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
-  onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   register?: DwellRef;
   replyDisabled: boolean;
@@ -1062,7 +974,13 @@ function TargetedMessageTurn({
             <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
             {item.unread ? <UnreadMark /> : null}
           </p>
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+          <PostBody
+            deleted={postDeletion(item.root)}
+            markdown={item.root.body}
+            source={textSourceOf("message", item.root.id, issueKey)}
+            surface="conversation-targeted-message"
+            tree={item.root.body_tree}
+          />
         </>
       }
       canAside={capabilities?.includes("aside") !== false}
@@ -1083,7 +1001,6 @@ function TargetedMessageTurn({
           agents={agents}
           currentReplyId={currentReplyId}
           issueKey={issueKey}
-          onQuoteReply={onQuoteReply}
           onReply={onReply}
           replyDisabled={replyDisabled}
           root={item}
@@ -1308,13 +1225,6 @@ export function ConversationTab({
     setReplyTo(reply);
     return reply.id === target.id;
   };
-  // Quote reply on a message's words: the docked composer answers the message, and the words go
-  // at the end of what it holds (`threads/quote-reply.ts`). None while a send of the tab's is out.
-  const quoteMessage: QuoteReply | undefined = composerSending
-    ? undefined
-    : (target, blocks) => {
-        if (beginReply(target)) quoteInto(sendKey, blocks);
-      };
   // The thread composer shows in the thread its reply answers, unless the reader's Cancel reply
   // put it away there (`parked`).
   const phoneReplyTargetsThread =
@@ -1627,7 +1537,6 @@ export function ConversationTab({
                 issueKey={issueKey}
                 item={item}
                 key={item.id}
-                onQuoteReply={quoteMessage}
                 onReply={beginReply}
                 register={register}
                 replyDisabled={composerSending}
@@ -1644,7 +1553,6 @@ export function ConversationTab({
                 item={item}
                 key={item.id}
                 onPin={() => pinConversation(item.id)}
-                onQuoteReply={quoteMessage}
                 onReply={beginReply}
                 pinned={pinned}
                 register={register}

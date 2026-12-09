@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pins",
+    srcs = [
+        "buildargs.go",
+        "inventory.go",
+        "rows.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/pins",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "pins_test",
+    srcs = [
+        "buildargs_test.go",
+        "inventory_test.go",
+        "rows_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # The pin sources and the files written from them, which the inventory, the build
+        # arguments of the tree, the Claude Code pin's test and the browser image's key test
+        # read.
+        "//:.bun-version",  # keep
+        "//:.github/ci-tools.yaml",  # keep
+        "//:.github/docker/browser.Dockerfile",  # keep
+        "//:MODULE.bazel",  # keep
+        "//:MODULE.bazel.lock",  # keep
+        "//:go_work",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//packages/daemon:files_docker_claude_code_all",  # keep
+    ],
+    embed = [":pins"],
+)
+
+# The golden fixtures MODULE.bazel exposes through @tool_row_fixture for the Starlark reader.
+# keep
+exports_files(
+    [
+        "testdata/rows.golden.json",
+        "testdata/rows.yaml",
+    ],
+    visibility = [
+        "//:__pkg__",
+    ],
+)

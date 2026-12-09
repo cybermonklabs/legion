@@ -4,29 +4,34 @@
 # package holds every row reads nothing outside that package, it refuses a library/golang row —
 # held or being copied — whose image carries another Go than the row's tag names, it reads which
 # repository a row names as .github/scripts/ci_images.py does, it copies nothing and reads no
-# registry for a row this repository builds rather than copies, and it fails naming the row
-# when a copy lands at another digest.
+# registry for a row this repository builds rather than copies, and it fails naming the row when
+# a copy lands at another digest. Its
+# `pin-built` command moves a built row and every pin of it onto the image main published from
+# the tree's recipe, and only after that image's label and its attestation say so.
 #
 # NO CASE REACHES THE NETWORK. Every case puts a stand-in `crane` first on PATH, which reads and
 # writes a stand-in registry under $CRANE_STATE: `tags` is one `<reference>\t<digest>` line per
 # tag `crane digest` can read, `upstreams` is one `<reference>\t<digest>` line per reference a
 # copy can read, `configs` is one `<reference>\t<GOLANG_VERSION>` line per reference
-# `crane config` can read, `package` is one digest per line, `copied` is one reference per line
-# the stand-in copied, and `references` is every reference the stand-in was asked for, in the
-# order it was asked, which is what a case reads to say where a run went. The cases before the
+# `crane config` can read, `config-labels` is one `<reference>\t<label>` line per reference whose
+# config carries a legion.browser-image.source-sha256 label, `package` is one digest per line,
+# `copied` is one reference per line the stand-in copied, and `references` is every reference the
+# stand-in was asked for, in the order it was asked, which is what a case reads to say where a run
+# went. A stand-in `gh` beside it answers `repo view` and `attestation verify`: `attested` is one
+# `<subject>\t<certificate identity>` line per attestation it holds, and `gh-calls` is every call
+# it was given. The cases before the
 # last build a miniature repository under a temporary directory and symlink the real script, and
 # the reference grammar it reads a row with (ci_images.py), into it, so the script under test is
 # the file CI runs: it resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
 # the symlink puts at the fixture root.
 #
-# The last case is the ordering ci.yaml's ci-images job keeps: the package mode of
+# The last case is the ordering ci.yaml's changes and shard jobs keep: the package mode of
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
 # CI_IMAGES_MANIFEST_HEAD seam.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -50,15 +55,17 @@ BUN=sha256:1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
 GOLANG=sha256:3d4e5f60718293a43d4e5f60718293a43d4e5f60718293a43d4e5f60718293a4
 OTHER=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
+BROWSER_NEXT=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 
 # The stand-in crane: `digest` prints what the registry's tag points at, and exits 1 where it
 # points at nothing, as crane does for a tag the registry does not hold. `copy` reads the
 # upstream's digest and writes it under the tag, so a copy lands where `upstreams` says.
 # `config` prints an image config of the shape library/golang's own build writes, carrying the
-# Go version `configs` gives that reference. Every reference it is asked for, whichever
-# subcommand asks, it appends to `references`: that file is what a case reads to say which
-# registries a run went to, and a real crane would reach the network for each line of it.
+# Go version `configs` gives that reference, or a config whose labels carry the recipe sha256
+# `config-labels` gives it. Every reference it is asked for, whichever subcommand asks, it
+# appends to `references`: that file is what a case reads to say which registries a run went to,
+# and a real crane would reach the network for each line of it.
 mkdir -p "$work/bin"
 cat > "$work/bin/crane" <<'SH'
 #!/usr/bin/env bash
@@ -93,12 +100,17 @@ case "${1:-}" in
     # The reference comes last, after the platform the branch above read off the front.
     printf '%s\n' "${1:-}" >> "$state/references"
     version=$(awk -F'\t' -v reference="${1:-}" '$1 == reference { print $2 }' "$state/configs")
-    if [ -z "$version" ]; then
+    label=$(awk -F'\t' -v reference="${1:-}" '$1 == reference { print $2 }' "$state/config-labels" 2>/dev/null || true)
+    if [ -n "$label" ]; then
+      printf '{"architecture":"amd64","os":"linux","config":{"Labels":{"legion.browser-image.source-sha256":"%s"}}}\n' \
+        "$label"
+    elif [ -n "$version" ]; then
+      printf '{"architecture":"amd64","os":"linux","config":{"Env":["PATH=/usr/local/go/bin:/usr/local/bin:/bin","GOLANG_VERSION=%s","GOTOOLCHAIN=local","GOPATH=/go"]}}\n' \
+        "$version"
+    else
       echo "crane: ${1:-} is in no config of this test" >&2
       exit 1
     fi
-    printf '{"architecture":"amd64","os":"linux","config":{"Env":["PATH=/usr/local/go/bin:/usr/local/bin:/bin","GOLANG_VERSION=%s","GOTOOLCHAIN=local","GOPATH=/go"]}}\n' \
-      "$version"
     ;;
   *)
     echo "crane: this test's stand-in reads digest, copy and config, not ${1:-nothing}" >&2
@@ -107,6 +119,44 @@ case "${1:-}" in
 esac
 SH
 chmod +x "$work/bin/crane"
+
+# The stand-in gh: `repo view` names the repository a checkout of this one would, and
+# `attestation verify <subject> … --cert-identity <identity> …` passes only where `attested` holds
+# that subject with that identity, as GitHub's own verification passes only an attestation whose
+# certificate names the identity asked for. Every call is appended to `gh-calls`.
+cat > "$work/bin/gh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+state=${CRANE_STATE:?CRANE_STATE names the stand-in registry}
+printf '%s\n' "$*" >> "$state/gh-calls"
+case "${1:-} ${2:-}" in
+  "repo view")
+    echo "cybermonklabs/legion"
+    ;;
+  "attestation verify")
+    subject=${3:-}
+    identity=
+    shift 3
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --cert-identity) identity=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if grep -qxF -- "$subject"$'\t'"$identity" "$state/attested"; then
+      echo "Verification succeeded!"
+      exit 0
+    fi
+    echo "Error: no attestation of $subject has the certificate identity $identity" >&2
+    exit 1
+    ;;
+  *)
+    echo "gh: this test's stand-in reads repo view and attestation verify, not $*" >&2
+    exit 1
+    ;;
+esac
+SH
+chmod +x "$work/bin/gh"
 
 # The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
 # holds, 404 for one it does not, and after a 200 the legion.browser-image.source-sha256 label
@@ -138,6 +188,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/state"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -154,6 +205,9 @@ YAML
   printf '%s\t%s\n' "$REGISTRY:nats-2.10-0a1b2c3d" "$NATS" > "$root/state/tags"
   printf '%s\n' "$NATS" > "$root/state/package"
   : > "$root/state/configs"
+  : > "$root/state/config-labels"
+  : > "$root/state/attested"
+  : > "$root/state/gh-calls"
   : > "$root/state/copied"
   : > "$root/state/references"
   echo "$root"
@@ -181,7 +235,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/ci-image-build.yaml pushes. The stand-in registry is given no tag and no
+# .github/workflows/browser-image-publish.yaml pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -192,14 +246,15 @@ browser_row() {
 YAML
 }
 
-# run_mirror <root>: runs the script under test against that tree, with the stand-in crane first
-# on PATH, setting `out` to its combined output and `status` to its exit code. Not a subshell, so
-# both survive the call.
+# run_mirror <root> [arguments...]: runs the script with the stand-in crane and gh first on PATH.
+# GITHUB_REPOSITORY is unset so pin-built reads the checkout's repository from gh.
+# Sets out to the combined output and status to the exit code.
 run_mirror() {
   local root=$1
+  shift
   set +e
-  out=$(PATH="$work/bin:$PATH" CRANE_STATE="$root/state" \
-    "$root/.github/scripts/mirror-ci-images.sh" 2>&1)
+  out=$(env -u GITHUB_REPOSITORY PATH="$work/bin:$PATH" CRANE_STATE="$root/state" \
+    "$root/.github/scripts/mirror-ci-images.sh" "$@" 2>&1)
   status=$?
   set -e
 }
@@ -230,8 +285,9 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
-# and that workflow pushes it: this script copies nothing for it and asks no registry about it.
+# A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
+# and .github/workflows/browser-image-publish.yaml pushes it: this script copies nothing for it
+# and asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
 browser_row "$root"
@@ -343,10 +399,155 @@ check "fails" "$(is "$status" 1)"
 check "names the row and both digests" \
   "$(contains "$out" "$REGISTRY:bun-1.3.14-1b2c3d4e landed at $OTHER, and the row says $BUN")"
 check "names the reference it copied" "$(contains "$out" "This copy read docker.io/oven/bun:1.3.14@$BUN")"
-check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
+
+recipe() {
+  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
+from ci_images import BUILD_WORKFLOW, recipe_sha256
+
+print(recipe_sha256(".github/docker/browser.Dockerfile", BUILD_WORKFLOW))
+')
+}
+
+pin_files=(
+  .github/ci-images.yaml
+  .github/workflows/dispatch-browser.yaml
+  .github/scripts/dispatch-browser-target.sh
+)
+
+# pin_fixture <name>: a built row, its complete recipe, two YAML pins and the real shell
+# consumer shape. The stand-in package holds the main-published recipe tag and matching label
+# at BROWSER_NEXT, with the required main-publisher attestation.
+# Each refusal case removes one of those conditions. Echoes the fixture root.
+pin_fixture() {
+  local root recipe
+  root=$(fixture "$1")
+  browser_row "$root"
+  mkdir -p "$root/.github/docker" "$root/.github/workflows"
+  printf 'FROM scratch\n' > "$root/.github/docker/browser.Dockerfile"
+  printf 'name: Browser Image\non: [workflow_call]\n' > "$root/.github/workflows/browser-image.yaml"
+  cat > "$root/.github/workflows/dispatch-browser.yaml" <<YAML
+jobs:
+  shard:
+    container:
+      image: $REGISTRY@$BROWSER
+  alone:
+    container:
+      image: $REGISTRY@$BROWSER
+YAML
+  cat > "$root/.github/scripts/dispatch-browser-target.sh" <<SH
+#!/usr/bin/env bash
+docker run --name "\$container" --rm --init --ipc=host --network host \\
+  --user "\$(id -u):\$(id -g)" --cpus 4 --memory 15g \\
+  $REGISTRY@$BROWSER \\
+  "\$@" &
+wait "\$!"
+SH
+  recipe=$(recipe "$root")
+  printf '%s\t%s\n' "$REGISTRY:browser-recipe-${recipe:0:12}" "$BROWSER_NEXT" >> "$root/state/tags"
+  printf '%s\t%s\n' "$REGISTRY@$BROWSER_NEXT" "$recipe" >> "$root/state/config-labels"
+  printf '%s\t%s\n' "oci://$REGISTRY@$BROWSER_NEXT" \
+    "https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main" \
+    >> "$root/state/attested"
+  echo "$root"
+}
+
+# run_pin <root>: snapshots the row and consumers before running the pin command.
+run_pin() {
+  local file
+  for file in "${pin_files[@]}"; do
+    cp "$1/$file" "$1/state/${file##*/}.before"
+  done
+  run_mirror "$1" pin-built .github/docker/browser.Dockerfile
+}
+
+# unchanged <root>: compares every byte of the row and both consumer fixtures with their snapshots.
+unchanged() {
+  local file
+  for file in "${pin_files[@]}"; do
+    if ! cmp -s "$1/$file" "$1/state/${file##*/}.before"; then
+      echo false
+      return
+    fi
+  done
+  echo true
+}
+
+echo "case: pin-built moves the row and both container pins"
+root=$(pin_fixture pin-moves)
+recipe=$(recipe "$root")
+run_pin "$root"
+check "exits 0" "$(is "$status" 0)"
+check "the row carries the new digest" "$(contains "$(cat "$root/.github/ci-images.yaml")" "^    digest: $BROWSER_NEXT\$")"
+check "and the tag that digest gives it" "$(contains "$(cat "$root/.github/ci-images.yaml")" '^    tag: browser-8293a4b5$')"
+check "both container pins name the new digest" \
+  "$(is "$(grep -c "$REGISTRY@$BROWSER_NEXT\$" "$root/.github/workflows/dispatch-browser.yaml")" 2)"
+check "and none names the old one" "$(is "$(contains "$(cat "$root/.github/workflows/dispatch-browser.yaml")" "$BROWSER")" false)"
+check "the real shell-script consumer shape names the new digest" \
+  "$(contains "$(cat "$root/.github/scripts/dispatch-browser-target.sh")" "$REGISTRY@$BROWSER_NEXT")"
+check "and keeps no old shell pin" \
+  "$(is "$(contains "$(cat "$root/.github/scripts/dispatch-browser-target.sh")" "$REGISTRY@$BROWSER")" false)"
+check "names each file it changed" \
+  "$(is "$(contains "$out" '^changed \.github/ci-images\.yaml$'):$(contains "$out" '^changed \.github/workflows/dispatch-browser\.yaml$')" true:true)"
+check "read the recipe tag main's publisher writes" \
+  "$(contains "$(cat "$root/state/references")" "^$REGISTRY:browser-recipe-${recipe:0:12}\$")"
+check "and asked for the publisher's attestation on main" \
+  "$(contains "$(cat "$root/state/gh-calls")" "^attestation verify oci://$REGISTRY@$BROWSER_NEXT --repo cybermonklabs/legion --cert-identity https://github.com/cybermonklabs/legion/\.github/workflows/browser-image-publish\.yaml@refs/heads/main --source-ref refs/heads/main --deny-self-hosted-runners\$")"
+check "reports the changed shell-script consumer" \
+  "$(contains "$out" '^changed \.github/scripts/dispatch-browser-target\.sh$')"
+
+echo "case: pin-built matches a path-equivalent built row"
+root=$(pin_fixture pin-path-equivalent)
+sed -i 's|built: .github/docker/browser.Dockerfile|built: ./.github/docker/browser.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+run_pin "$root"
+check "the path-equivalent row is pinned" "$(is "$status" 0)"
+check "the shell consumer moves with it" \
+  "$(contains "$(cat "$root/.github/scripts/dispatch-browser-target.sh")" "$REGISTRY@$BROWSER_NEXT")"
+
+echo "case: pin-built refuses an unattested image"
+# The tag and the label are what any writer of the package can set; the attestation's
+# certificate names the workflow and the ref that made it, which only main's publisher has.
+root=$(pin_fixture pin-unattested)
+printf '%s\t%s\n' "oci://$REGISTRY@$BROWSER_NEXT" \
+  "https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/pull/1/merge" \
+  > "$root/state/attested"
+run_pin "$root"
+check "fails" "$(is "$status" 1)"
+check "names the main-publisher identity it required" \
+  "$(contains "$out" "github\.com/cybermonklabs/legion/\.github/workflows/browser-image-publish\.yaml@refs/heads/main")"
+check "and changes no file" "$(unchanged "$root")"
+
+echo "case: pin-built refuses a label of another recipe"
+root=$(pin_fixture pin-other-recipe)
+other=0000000000000000000000000000000000000000000000000000000000000000
+printf '%s\t%s\n' "$REGISTRY@$BROWSER_NEXT" "$other" > "$root/state/config-labels"
+run_pin "$root"
+check "fails" "$(is "$status" 1)"
+check "names the label it read" "$(contains "$out" "$other")"
+check "and changes no file" "$(unchanged "$root")"
+
+echo "case: pin-built with no recipe tag"
+# main has not published this recipe yet: the pull request that changed it has not merged, or
+# the publisher's run on that merge has not finished.
+root=$(pin_fixture pin-no-tag)
+grep -v 'browser-recipe-' "$root/state/tags" > "$root/state/tags.kept"
+mv "$root/state/tags.kept" "$root/state/tags"
+run_pin "$root"
+check "fails" "$(is "$status" 1)"
+check "names the tag it looked for" "$(contains "$out" "$REGISTRY:browser-recipe-[0-9a-f]\{12\}")"
+check "and changes no file" "$(unchanged "$root")"
+check "and asks gh nothing about it" "$(is "$(contains "$(cat "$root/state/gh-calls")" 'attestation')" false)"
+
+echo "case: an argument the script does not take"
+root=$(fixture unknown-argument)
+set +e
+out=$(PATH="$work/bin:$PATH" CRANE_STATE="$root/state" "$root/.github/scripts/mirror-ci-images.sh" pin 2>&1)
+status=$?
+set -e
+check "fails" "$(is "$status" 1)"
 
 echo "case: the gate's rule 9 before the copy, and after it"
-# ci.yaml's ci-images job runs this script and then the gate's package mode, in that order,
+# ci.yaml's changes job runs this script before a shard job runs the gate's package mode,
 # because that mode reads which rows the package holds. Here the stand-in package holds every
 # row of .github/ci-images.yaml but the last one this script copies.
 state="$work/ordering"
@@ -360,7 +561,7 @@ import sys
 
 import yaml
 
-from ci_images import BUILT_WORKFLOW, recipe_sha256
+from ci_images import recipe_sha256
 
 repository, state = sys.argv[1], sys.argv[2]
 document = yaml.safe_load(open(f"{repository}/.github/ci-images.yaml"))
@@ -395,18 +596,18 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
             tags.write(f"{registry}:{row['tag']}\t{row['digest']}\n")
         package.write(f"{row['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
-# Dockerfile belongs to — every file of its context directory and the workflow that builds it
-# — which that workflow stamps into the image it pushes and the gate's rule 10 reads back out
-# of the published image. The stand-in head prints it after the status for that row's digest,
-# because a status alone would answer for the manifest and not for the label, and rule 10
-# refuses a built row answered that way. recipe_sha256 reads both paths from the repository
-# root, which is where every reader of a row runs, so the hash is taken there, and it is the
-# gate's own function rather than a second copy of the rule.
+# Dockerfile belongs to: its path, context, workflow and shared build/probe helper.
+# The workflow or native helper stamps that hash into the image.
+# The gate's rule 10 reads it from the pinned digest.
+# The stand-in head prints the label after the status.
+# A status alone would answer for the manifest, not the label, and rule 10 refuses it.
+# recipe_sha256 reads these paths from the repository root, where every reader runs.
+# The gate and harness use the same recipe rule.
 os.chdir(repository)
 with open(f"{state}/labels", "w") as labels:
     for row in rows:
         if "built" in row:
-            recipe = recipe_sha256(row["built"], BUILT_WORKFLOW)
+            recipe = recipe_sha256(row["built"], ".github/workflows/browser-image.yaml")
             labels.write(f"{row['digest']}\t{recipe}\n")
 print(held_back["tag"])
 PY

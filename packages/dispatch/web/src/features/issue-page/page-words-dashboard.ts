@@ -26,7 +26,6 @@ import {
   ASK_HAND_ON_WORDS,
   ASK_LINE_WORDS,
   ASK_LINK_WORDS,
-  ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
 } from "../ask-body/ask-body-words";
@@ -138,7 +137,6 @@ const {
   stopped: declineStopped,
   ...declineWords
 } = ASK_DECLINE_WORDS;
-const { rewrite_refused, ...menuWords } = ASK_MENU_WORDS;
 const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 
 /**
@@ -157,7 +155,6 @@ export const ASK_BODY_WORDS = freeze({
   hand_on: handOnWords,
   line: ASK_LINE_WORDS,
   link: ASK_LINK_WORDS,
-  menu: menuWords,
   record: ASK_RECORD_WORDS,
   urgency: { ...ASK_SHARED_WORDS.urgency },
 } as const);
@@ -177,7 +174,6 @@ export const ASK_BODY_ANSWERS = freeze({
     stopped: answerStopped,
   },
   hand_on: { failed: handOnFailed, handing_on },
-  menu: { rewrite_refused },
 } as const);
 
 /** The decision card's words that it draws wherever it draws the part that holds them: every

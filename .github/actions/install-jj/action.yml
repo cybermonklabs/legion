@@ -1,18 +1,18 @@
 name: Install jj
 description: >-
-  Installs the jj the worker image ships, the fork pinned by `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL`, with the mise .github/ci-tools.yaml pins, as the image
+  Installs the jj the worker image ships, the fork the `jj` row of .github/ci-tools.yaml pins, with
+  the mise that file's `mise` row pins, as the image
   does: the binary itself at ~/.local/bin/jj, never a mise shim. Provisioning's tests give jj a
   fresh XDG_CONFIG_HOME, as a pod's init container has, and a shim looks its version up in the mise
-  configuration under it ("No version is set for shim: jj"). mise comes from
-  .github/actions/install-mise with `tools: none`, which puts it at ~/.local/share/mise/bin/mise,
-  on PATH for later steps, and this action calls it by that name. Needs the repository checked
-  out, and an x86_64 or an aarch64 runner: those are the builds .github/ci-tools.yaml holds rows
-  for, `mise` and `jj` for the one and `mise-aarch64` and `jj-aarch64` for the other.
+  configuration under it ("No version is set for shim: jj"). mise stays at ~/.local/bin/mise, on
+  PATH for later steps. Needs the repository checked out, and an x86_64 or an aarch64 runner:
+  those are the builds .github/ci-tools.yaml holds rows for, `mise` and `jj` for the one and
+  `mise-aarch64` and `jj-aarch64` for the other.
 
-  install-mise reads mise's version and digest from the `mise` row of .github/ci-tools.yaml, so
-  this action names no URL and no digest of its own, and .github/scripts/check-ci-tools.sh holds
-  that row's digest to the `ARG MISE_SHA256` the Dockerfile pins, so both this action and the
-  worker image's own `tools` stage install the one mise. That install reads no token.
+  mise itself comes through .github/scripts/ci-tools.sh, so this action names no URL and no digest
+  of its own: the `mise` row of .github/ci-tools.yaml holds both, and the worker image's own
+  `tools` stage takes its mise from that row too, so both install the one mise. That step reads
+  no token.
 
   The jj binary's own sha256 is checked against the `jj` row of .github/ci-tools.yaml whichever
   path installed it, so a jj that mise fetched from the GitHub release asset is held to the same
@@ -27,9 +27,31 @@ description: >-
 runs:
   using: composite
   steps:
-    - uses: ./.github/actions/install-mise
-      with:
-        tools: none
+    - name: Install mise
+      shell: bash
+      run: |
+        set -euo pipefail
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) mise_row=mise ;;
+          aarch64 | arm64) mise_row=mise-aarch64 ;;
+          *)
+            echo "this action installs the x86_64 and aarch64 builds alone, and .github/ci-tools.yaml holds no row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        dir="$RUNNER_TEMP/mise-install"
+        mkdir -p "$dir"
+        archive="$dir/$(basename "$(ci_tools_field "$mise_row" primary)")"
+        ci_tools_fetch "$mise_row" "$archive"
+        tar -xzf "$archive" -C "$dir"
+        mkdir -p "$HOME/.local/bin"
+        install -m 0755 "$dir/mise/bin/mise" "$HOME/.local/bin/mise"
+        rm -rf "$dir"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        "$HOME/.local/bin/mise" --version
 
     - name: Install the worker image's jj
       shell: bash
@@ -39,29 +61,22 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        dockerfile=packages/daemon/docker/worker.Dockerfile
-        jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
-        if [ -z "$jj_tool" ]; then
-          echo "$dockerfile names no ARG JJ_TOOL" >&2
-          exit 1
-        fi
-        # install-mise refused any other machine, so these two are the whole of the choice.
+        # The tool spec mise installs, github:<owner>/<repo>@<version>, read from the row as the
+        # worker image's build reads it.
+        jj_tool=$(ci_tools_github_pin jj)
+        # The step above refused any other machine, so these two are the whole of the choice.
         case "$(uname -m)" in
           x86_64) jj_row=jj ;;
           *) jj_row=jj-aarch64 ;;
         esac
-        # ~/.local/bin is where jj goes, and it is on PATH for every later step of the job from
-        # here: a runner applies a step's $GITHUB_PATH whether that step passed or failed.
-        mkdir -p "$HOME/.local/bin"
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        if mise install "$jj_tool"; then
+        if "$HOME/.local/bin/mise" install "$jj_tool"; then
           # mise fetched the bytes from the GitHub release asset, so that is the source named.
           source=$(ci_tools_source_name "$jj_row" primary)
           # The binary is held to the row where mise put it, and copied to ~/.local/bin/jj only
-          # after that passes. ~/.local/bin is on $GITHUB_PATH from above, so a binary written
-          # there before the check is one a later step of this job runs whatever this step then
-          # exits with.
-          installed=$(mise x "$jj_tool" -- sh -c 'command -v jj')
+          # after that passes. ~/.local/bin is on $GITHUB_PATH from the step above, so a binary
+          # written there before the check is one a later step of this job runs whatever this
+          # step then exits with.
+          installed=$("$HOME/.local/bin/mise" x "$jj_tool" -- sh -c 'command -v jj')
           echo "mise installed $jj_tool at $installed"
           ci_tools_verify "$jj_row" "$installed" "$source"
           install -m 0755 "$installed" "$HOME/.local/bin/jj"

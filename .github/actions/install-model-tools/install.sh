@@ -14,7 +14,10 @@
 # Standard output holds only NAME=value lines (QUINT, QUINT_VERSION, QUINT_HOME,
 # QUINT_EVALUATOR_VERSION, and with --java JAVA_HOME and APALACHE_VERSION), so a caller can append
 # it to $GITHUB_ENV; every other line goes to standard error. A row already installed from the
-# same digest is not fetched again. This script never runs Java.
+# same digest is not fetched again. Writers share a mkdir lock at the canonical destination;
+# a waiting writer reuses a complete tree without replacing it. The publication_lock_timeout
+# bound is 300 seconds; incomplete owner records get a two-second grace. A dead owner is refused
+# without stealing its lock. This script never runs Java.
 set -euo pipefail
 
 with_java=false
@@ -122,11 +125,12 @@ mkdir -p -m 0755 -- "$1"
 tools_dir=$(cd -- "$1" && pwd -P)
 quint_home="$tools_dir/quint-home"
 
-# Install one row. The staging directory and destination share a parent so the final move
-# publishes the complete payload and its marker in one rename.
+# Install one row under a canonical-destination lock. The staging directory and destination
+# share a parent so the final move publishes the complete payload and marker in one rename.
 install_row() (
   local row=$1 version=$2 dest=$3 executable=$4 required_file=${5:-}
-  local digest marker stage payload
+  local digest marker stage='' payload lock owner=$BASHPID owns_lock=false deadline owner_pid current_owner pid_polls=0
+  local -r publication_lock_timeout=300
   digest=$(ci_tools_digest "$row")
   marker=".ci-tools-$row"
   complete_install() {
@@ -135,14 +139,67 @@ install_row() (
   log_install() {
     printf 'install-model-tools: %s %s sha256 %s: %s\n' "$row" "$version" "$digest" "$1" >&2
   }
+  dest=$(realpath -m -- "$dest")
   if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
     log_install 'existing-install, already installed; nothing to install'
     return 0
   fi
 
   mkdir -p -- "${dest%/*}"
+  lock="$dest.lock"
+  cleanup_install() {
+    [[ -z $stage ]] || rm -rf -- "$stage"
+    if [[ $owns_lock == true ]]; then
+      rm -f -- "$lock/pid" "$lock/.pid-$owner"
+      rmdir -- "$lock"
+    fi
+  }
+  trap cleanup_install EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  # Stay inside the Go launcher's 30-minute context and the fallback action's 11-minute step.
+  deadline=$((SECONDS + publication_lock_timeout))
+  until mkdir -- "$lock" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      log_install "timed out after $publication_lock_timeout seconds waiting for publication lock $lock (owner PID ${owner_pid:-unavailable})"
+      return 1
+    fi
+    # The owner may release the directory between mkdir's failure and this inspection.
+    if [[ -L $lock || ( ! -d $lock && -e $lock ) ]]; then
+      log_install "cannot create publication lock $lock"
+      return 1
+    fi
+    owner_pid=''
+    { IFS= read -r owner_pid < "$lock/pid"; } 2>/dev/null || owner_pid=''
+    if [[ ! $owner_pid =~ ^[1-9][0-9]*$ ]]; then
+      # Creation, publication and release can each leave no readable owner briefly.
+      pid_polls=$((pid_polls + 1))
+      if (( pid_polls > 20 )); then
+        log_install "publication lock $lock has invalid owner PID ${owner_pid:-unavailable}"
+        return 1
+      fi
+    else
+      pid_polls=0
+      if ! kill -0 "$owner_pid" 2>/dev/null; then
+        # A PID read before release can have exited after removing its owner record.
+        current_owner=''
+        { IFS= read -r current_owner < "$lock/pid"; } 2>/dev/null || current_owner=''
+        [[ $current_owner == "$owner_pid" ]] || continue
+        log_install "stale publication lock $lock belongs to dead PID $owner_pid; remove it only after checking the owner"
+        return 1
+      fi
+    fi
+    sleep 0.1
+  done
+  owns_lock=true
+  printf '%s\n' "$owner" > "$lock/.pid-$owner"
+  mv -T -- "$lock/.pid-$owner" "$lock/pid"
+  if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
+    log_install 'existing-install, already installed; nothing to install'
+    return 0
+  fi
   stage=$(mktemp -d "${dest%/*}/.$row.XXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
   ci_tools_fetch "$row" "$stage/asset" >&2 || return
 
   payload="$stage/payload"

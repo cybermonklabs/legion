@@ -19,8 +19,9 @@ command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-(cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
-(cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
+# The test builds only under the benchdb tag; a base checkout from before the tag ignores it.
+(cd "$base_envoy" && go test -c -tags benchdb -o "${workdir}/base.test" ./internal/dispatch/api)
+(cd "$head_envoy" && go test -c -tags benchdb -o "${workdir}/head.test" ./internal/dispatch/api)
 
 # Appends one run's "p50=<duration> p95=<duration>" line to runs.txt, read whether or not the test
 # passed: an older checkout's test also fails on an absolute bound after logging it.

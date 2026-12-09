@@ -42,7 +42,7 @@
 # request (gh-read.sh's header lists those).
 #
 # Run from the checkout: .github/scripts/find-pr-payload.sh
-# Its tests are in find-pr-payload.test.sh, which ci.yaml's test job runs.
+# Its tests are in find-pr-payload.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

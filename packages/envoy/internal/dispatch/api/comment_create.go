@@ -1208,10 +1208,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	if comment.AskID != nil || comment.ReplyTo != nil {
 		if login := directPersonLogin(comment.Author); login != "" {
-			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(r.Context(), b, "", login, commentThread(comment), comment.CreatedAt)
-				return nil
-			}); err != nil {
+			if err := queueExec(ledger, ownReplyDismissal, login, commentThread(comment), comment.CreatedAt); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -1245,10 +1242,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	// Publishing stores the event's body tree. Store the full body only if the event cut it.
-	if event.Payload.(model.CommentEventPayload).BodyTruncated {
-		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	}
+	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	// On a context the client's going away does not cancel: a send this sender refuses gives its
 	// attempt's claim back, which must not be left undone because the caller hung up.
 	//

@@ -36,13 +36,25 @@ func TestLib(t *testing.T) { if lib.Value()!=1 { t.Fatal("replacement changed") 
 
 func TestTreeCopiesEachLocalReplacementAndOwnWorkspace(t *testing.T) {
 	s, m := replacementFixture(t)
+	for _, p := range []string{".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh", "rules/conftest/quint-pairing/pairing.rego"} {
+		file(t, s.Root, p, "input\n")
+	}
 	file(t, s.Root, manifest.Path, `{"schema":1,"models":[]}`)
 	baseline, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, p := range []string{"lib/go.mod", "lib/lib.go", "go.work", "go.work.sum", manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh", "rules/conftest/quint-pairing/pairing.rego"} {
+		if !manifest.RegularFile(filepath.Join(baseline, p)) {
+			t.Errorf("scratch tree missing %s", p)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(baseline, "fork")); !os.IsNotExist(err) {
 		t.Errorf("remote replacement copied: %v", err)
+	}
+	work, _ := os.ReadFile(filepath.Join(baseline, "go.work"))
+	if !strings.Contains(string(work), "go 1.27.3") {
+		t.Errorf("workspace version: %s", work)
 	}
 	// An inherited workspace must not make a fault run against the baseline.
 	s.env["GOWORK"] = filepath.Join(baseline, "go.work")

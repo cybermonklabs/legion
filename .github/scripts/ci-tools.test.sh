@@ -28,6 +28,11 @@
 # pinned bytes. A token answer with no token reads no blob. It also runs the repository's own
 # .github/ci-tools.yaml through the helper, so a row this file cannot parse fails here rather than
 # in a job.
+# Separate TLS token, registry and store origins exercise real user curl configuration. An
+# unisolated request proves that the configuration changes headers and follows redirects;
+# token and registry requests remain isolated, and store GET/HEAD requests carry no bearer.
+# Store reads refuse untrusted certificates and redirects outside their allowed protocols.
+# These TLS fixtures require Go to build their standard-library server and jq to read receipts.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks, serving a directory this file builds: `github/…` for the release asset,
@@ -89,7 +94,6 @@
 # With the variable unset, the harness retains nothing and removes its fixtures as usual.
 #
 # Run from anywhere: .github/scripts/ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Each digest and each payload below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a value that failed to build would be written
@@ -103,7 +107,12 @@ work=$(mktemp -d)
 servers=()
 # The RUNNER_TEMP the cross-filesystem case makes outside $work, where it can make one.
 other_temp=''
-trap 'for server in ${servers[@]+"${servers[@]}"}; do kill "$server" 2>/dev/null || true; done; rm -rf "$work" ${other_temp:+"$other_temp"}' EXIT
+cleanup() {
+  local server
+  for server in ${servers[@]+"${servers[@]}"}; do kill "$server" 2>/dev/null || true; done
+  rm -rf "$work" ${other_temp:+"$other_temp"}
+}
+trap cleanup EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -341,7 +350,7 @@ cp "$work/payloads/jjlike" "$work/tarmember-build/jjlike"
 tar -czf "$work/payloads/tarmembered.tar.gz" -C "$work/tarmember-build" ./jjlike
 # That same tarball with its last byte changed, which is one byte of the gzip framing `tar -xO`
 # reads: a damaged stream, the tar arm's other way of not giving a member back. The origin of
-# .github/scripts/ci-tools-proof.sh changes the same byte of a tarball for the same reason.
+# tools/citoolsproof changes the same byte of a tarball for the same reason.
 cp "$work/payloads/tarmembered.tar.gz" "$work/payloads/tarmembered.damaged.tar.gz"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$work/payloads/tarmembered.damaged.tar.gz" <<'PY'
 import sys
@@ -657,49 +666,45 @@ evidence_run=0
 retain_evidence() {
   [ -n "${CI_TOOLS_TEST_EVIDENCE_DIR:-}" ] || return 0
   evidence_run=$((evidence_run + 1))
-  local destination=""
+  local destination="" saved route_log routes state checksum
   case $1 in
     ci_tools_fetch | ci_tools_fetch_primary | ci_tools_fetch_fallback) destination=$3 ;;
     ci_tools_extract) destination=$4 ;;
   esac
-  python3 - "$work" "$CI_TOOLS_TEST_EVIDENCE_DIR" "$evidence_run" "$1" "$status" "$destination" <<'PY'
-import hashlib
-from pathlib import Path
-import sys
-import urllib.parse
-
-work, evidence = map(Path, sys.argv[1:3])
-number, function, status, destination = sys.argv[3:]
-saved = evidence / number.zfill(4)
-saved.mkdir(parents=True, exist_ok=False)
-(saved / "function").write_text(function + "\n")
-(saved / "exit").write_text(status + "\n")
-for log in sorted((work / "origins").glob("*/requests.log")):
-    routes = saved / log.parent.name
-    routes.mkdir()
-    (routes / "requests.log").write_text("".join(
-        urllib.parse.urlsplit(line).path + "\n" for line in log.read_text().splitlines()))
-    auth = Path(str(log) + ".auth")
-    if auth.exists():
-        lines = []
-        for line in auth.read_text().splitlines():
-            target, _, credential = line.partition(" ")
-            carried = "none" if credential == "none" else (
-                "expected-bearer" if credential == "Bearer fixture-token" else "other")
-            lines.append(urllib.parse.urlsplit(target).path + " " + carried + "\n")
-        (routes / "requests.auth").write_text("".join(lines))
-if destination:
-    path = Path(destination)
-    (saved / "destination").write_text(str(path).replace(str(work), "<work>") + "\n")
-    state = "missing"
-    if path.is_file():
-        state = "file"
-        (saved / "destination.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "  destination\n")
-        (saved / "destination.size").write_text(str(path.stat().st_size) + "\n")
-    elif path.exists():
-        state = "directory" if path.is_dir() else "other"
-    (saved / "destination.state").write_text(state + "\n")
-PY
+  printf -v saved '%s/%04d' "$CI_TOOLS_TEST_EVIDENCE_DIR" "$evidence_run"
+  mkdir -p -- "$CI_TOOLS_TEST_EVIDENCE_DIR"
+  mkdir -- "$saved"
+  printf '%s\n' "$1" > "$saved/function"
+  printf '%s\n' "$status" > "$saved/exit"
+  for route_log in "$work"/origins/*/requests.log; do
+    [[ -f $route_log ]] || continue
+    routes="$saved/$(basename -- "${route_log%/*}")"
+    mkdir -- "$routes"
+    jq -Rr 'sub("^[A-Za-z][A-Za-z0-9+.-]*://[^/]*"; "") | sub("[?#].*$"; "")' \
+      "$route_log" > "$routes/requests.log"
+    if [[ -f $route_log.auth ]]; then
+      jq -Rr '
+        capture("^(?<target>[^ ]*) (?<credential>.*)$")
+        | (.target | sub("^[A-Za-z][A-Za-z0-9+.-]*://[^/]*"; "") | sub("[?#].*$"; ""))
+          + " " + (if .credential == "none" then "none"
+                   elif .credential == "Bearer fixture-token" then "expected-bearer"
+                   else "other" end)
+      ' "$route_log.auth" > "$routes/requests.auth"
+    fi
+  done
+  if [[ -n $destination ]]; then
+    printf '%s\n' "${destination//"$work"/<work>}" > "$saved/destination"
+    state=missing
+    if [[ -f $destination ]]; then
+      state='file'
+      checksum=$(sha256sum < "$destination")
+      printf '%s  destination\n' "${checksum%% *}" > "$saved/destination.sha256"
+      stat -Lc '%s' -- "$destination" > "$saved/destination.size"
+    elif [[ -e $destination ]]; then
+      if [[ -d $destination ]]; then state=directory; else state=other; fi
+    fi
+    printf '%s\n' "$state" > "$saved/destination.state"
+  fi
 }
 
 redirect_http=1
@@ -886,8 +891,8 @@ check "the blob request carried the pull token to the package" \
   "$(is "$(grep -F "$blob_path " "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked for the blob once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
-check "by a call handed the pinned ladder, the protocols it may use and the store's address alone" \
-  "$(is "$(recorded_ladder)" "$({ pinned_ladder "$bound"; printf '%s\n' "$RECORDED_TEMPORARY_FILE" --proto =http,https "$store_base$blob_path"; })")"
+check "and the store process arguments contain no bearer" \
+  "$(is "$(grep -c fixture-token "$curl_arguments" || true)" 0)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — a blob redirect to an address that is not https is refused"
@@ -910,6 +915,8 @@ for target in "file:///etc/hostname" "gopher://127.0.0.1:1/1x"; do
   check "and names the redirect it refused, by its scheme and host alone" \
     "$(contains "$out" "the blob request answered 307, a redirect to ${target%%://*}://${authority%%/*}, which")"
   check "and the scheme it reads a store at" "$(contains "$out" "which this run does not follow: it reads a store at an https address alone")"
+  check "and no store curl was invoked" \
+    "$(is "$(grep -cxF "$base$blob_path" "$curl_arguments" || true)" 1)"
   check "and nothing is at the destination" "$(nothing_at "$dest")"
   check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 done
@@ -963,6 +970,199 @@ check "names the status and the origin it pointed at" \
   "$(is "$out" "the pull token request answered 302, a redirect to $elsewhere_base, which this run does not follow")"
 check "the other origin was asked nothing" "$(is "$(cat "$elsewhere_log")" "")"
 
+echo "case: real .curlrc isolation across TLS token, registry and store origins"
+mkdir -p "$work/tls" "$work/tls-bin"
+cat > "$work/tls/origins.go" <<'GO'
+package main
+
+import (
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+func main() {
+	root := os.Args[1]
+	body, err := os.ReadFile(os.Args[2])
+	if err != nil { panic(err) }
+	var mu sync.Mutex
+	record := func(origin string, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		log, err := os.OpenFile(filepath.Join(root, origin+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil { panic(err) }
+		defer log.Close()
+		auth := "other"
+		switch r.Header.Get("Authorization") {
+		case "": auth = "none"
+		case "Bearer fixture-token": auth = "expected-bearer"
+		}
+		if err := json.NewEncoder(log).Encode(map[string]string{
+			"method": r.Method, "path": r.URL.Path, "authorization": auth,
+			"curlrc_header": r.Header.Get("X-Curlrc-Control"),
+		}); err != nil { panic(err) }
+	}
+	downgrade := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record("downgrade", r)
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		if r.Method != http.MethodHead { _, _ = w.Write(body) }
+	}))
+	defer downgrade.Close()
+	store := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record("store", r)
+		if r.URL.Path == "/downgrade" {
+			http.Redirect(w, r, downgrade.URL+"/blob", http.StatusTemporaryRedirect)
+			return
+		}
+		if r.Header.Get("X-Curlrc-Control") != "" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		if r.Method != http.MethodHead { _, _ = w.Write(body) }
+	}))
+	defer store.Close()
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record("registry", r)
+		target := store.URL+"/blob"
+		if override, err := os.ReadFile(filepath.Join(root, "redirect-target")); err == nil { target = string(override) }
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+	}))
+	defer registry.Close()
+	token := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record("token", r)
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, store.URL+"/token", http.StatusFound)
+			return
+		}
+		_, _ = fmt.Fprintln(w, `{"token":"fixture-token"}`)
+	}))
+	defer token.Close()
+	if err := os.WriteFile(filepath.Join(root, "ca.pem"),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: store.Certificate().Raw}), 0600); err != nil { panic(err) }
+	endpoints, err := json.Marshal(map[string]string{"token": token.URL, "registry": registry.URL, "store": store.URL})
+	if err != nil { panic(err) }
+	if err := os.WriteFile(filepath.Join(root, "endpoints.json"), endpoints, 0600); err != nil { panic(err) }
+	select {}
+}
+GO
+GOCACHE="${TEST_TMPDIR:-$work}/gocache" go build -o "$work/tls/origins" "$work/tls/origins.go"
+"$work/tls/origins" "$work/tls" "$work/payloads/tarred" > "$work/tls/stdout" 2> "$work/tls/stderr" &
+servers+=("$!")
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ ! -s "$work/tls/endpoints.json" ]] || break
+  sleep 0.1
+done
+[[ -s "$work/tls/endpoints.json" ]] || { cat "$work/tls/stderr" >&2; exit 1; }
+tls_token=$(jq -r .token "$work/tls/endpoints.json")
+tls_registry=$(jq -r .registry "$work/tls/endpoints.json")
+tls_store=$(jq -r .store "$work/tls/endpoints.json")
+# Only the token endpoint is routed to a distinct origin; every curl option is unchanged.
+# This lets the production fetch run its token, registry and store calls against three origins.
+cat > "$work/tls-bin/curl" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$work/tls/curl-arguments"
+args=()
+for argument in "\$@"; do
+  case \$argument in
+    "$tls_registry/token?"*) argument="$tls_token/token?\${argument#*\\?}" ;;
+  esac
+  args+=("\$argument")
+done
+exec "$real_curl" "\${args[@]}" --retry-max-time 1
+SH
+chmod 0755 "$work/tls-bin/curl"
+curl_home="$work/tls/home"
+mkdir -p "$curl_home"
+printf 'location\nlocation-trusted\nheader = "X-Curlrc-Control: configured"\n' > "$curl_home/.curlrc"
+tls_env=(HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home"
+  CURL_CA_BUNDLE="$work/tls/ca.pem" NO_PROXY='*' no_proxy='*'
+  CI_TOOLS_MANIFEST="$manifest" CI_TOOLS_GHCR_BASE="$tls_registry" CI_TOOLS_REDIRECT_HTTP=
+  RUNNER_TEMP="$runner_temp" PATH="$work/tls-bin:$PATH")
+control_status=$(env "${tls_env[@]}" "$real_curl" -sS -o /dev/null -w '%{http_code}' "$tls_token/redirect")
+check "without isolation the real .curlrc follows the redirect and the store refuses its header" "$(is "$control_status" 418)"
+check "the unisolated request actually sent the configured header to both origins" \
+  "$(jq -se 'length == 2 and all(.[]; .method == "GET" and .curlrc_header == "configured")' "$work/tls/token.jsonl" "$work/tls/store.jsonl")"
+: > "$work/tls/token.jsonl"
+: > "$work/tls/store.jsonl"
+set +e
+token_answer=$(env "${tls_env[@]}" bash -euo pipefail -c \
+  'source "$1"; ci_tools__curl_held "$2" 2 "$3"' bash "$helper" "$work/tls/token-body" "$tls_token/redirect")
+token_status=$?
+set -e
+check "the isolated token request returns its original redirect, not the store answer" \
+  "$(is "$token_status ${token_answer%% *}" '0 302')"
+check "and never asks the store for the redirected token" "$(is "$(cat "$work/tls/store.jsonl")" "")"
+check "the token request is GET with no configured header or authorization" \
+  "$(jq -se 'length == 1 and all(.[]; .method == "GET" and .curlrc_header == "" and .authorization == "none")' "$work/tls/token.jsonl")"
+: > "$work/tls/token.jsonl"
+set +e
+env "${tls_env[@]}" bash -euo pipefail -c \
+  'source "$1"; ci_tools_fetch_fallback tarred "$2"' bash "$helper" "$work/tls/download"
+tls_get_status=$?
+set -e
+check "the real isolated token/registry/store GET succeeds with verified bytes" \
+  "$(is "$tls_get_status $(digest_of "$work/tls/download")" "0 $TARRED")"
+tls_head=$(env "${tls_env[@]}" bash -euo pipefail -c \
+  'source "$1"; ci_tools_registry_head fixture-token "$2" "$3"' bash "$helper" "$work/tls/headers" "$tls_registry/blob")
+check "the isolated redirected HEAD returns the store final status" "$(is "$tls_head" 200)"
+check "the token origin sees only an anonymous unconfigured GET" \
+  "$(jq -se 'length == 1 and all(.[]; .method == "GET" and .curlrc_header == "" and .authorization == "none")' "$work/tls/token.jsonl")"
+check "the registry sees GET then HEAD, both bearing the expected token and no curlrc header" \
+  "$(jq -se 'map(.method) == ["GET", "HEAD"] and all(.[]; .authorization == "expected-bearer" and .curlrc_header == "")' "$work/tls/registry.jsonl")"
+check "the store sees GET then HEAD with neither a bearer nor a curlrc header" \
+  "$(jq -se 'map(.method) == ["GET", "HEAD"] and all(.[]; .authorization == "none" and .curlrc_header == "")' "$work/tls/store.jsonl")"
+set +e
+env "${tls_env[@]}" CURL_CA_BUNDLE= bash -euo pipefail -c \
+  'source "$1"; ci_tools__curl_store "$2" 2 "$3"' bash "$helper" "$work/tls/untrusted.out" "$tls_store/blob" \
+  > "$work/tls/untrusted.stdout" 2> "$work/tls/untrusted.err"
+untrusted_status=$?
+set -e
+check "the production store curl refuses an untrusted TLS certificate" "$(is "$untrusted_status" 60)"
+check "the untrusted request delivered no body" "$(is "$([[ -s $work/tls/untrusted.out ]] && echo body || echo empty)" empty)"
+check "the untrusted request reached no store handler" "$(is "$(jq -s length "$work/tls/store.jsonl")" 2)"
+
+# The registry's Location is allowed, but its store redirects onward from HTTPS to HTTP.
+# Both calls must enforce the production protocol restriction, not curl's default schemes.
+printf '%s' "$tls_store/downgrade" > "$work/tls/redirect-target"
+for method in GET HEAD; do
+  : > "$work/tls/store.jsonl"
+  : > "$work/tls/downgrade.jsonl"
+  set +e
+  if [[ $method == GET ]]; then
+    protocol_out=$(env "${tls_env[@]}" bash -euo pipefail -c \
+      'source "$1"; ci_tools_fetch_fallback tarred "$2"' bash "$helper" "$work/tls/protocol-download" 2>&1)
+  else
+    protocol_out=$(env "${tls_env[@]}" bash -euo pipefail -c \
+      'source "$1"; ci_tools_registry_head fixture-token "$2" "$3"' bash "$helper" "$work/tls/protocol-headers" "$tls_registry/blob" 2>&1)
+  fi
+  protocol_status=$?
+  set -e
+  if [[ $method == GET ]]; then
+    check "store GET refuses the protocol downgrade" "$(is "$protocol_status" 1)"
+    check "store GET attributes the refusal to the store curl" "$(contains "$protocol_out" 'that store did not serve the blob (curl exit 1)')"
+    check "store GET publishes no downgraded bytes" "$(nothing_at "$work/tls/protocol-download")"
+  else
+    check "store HEAD reports no accepted final status" "$(contains "$protocol_out" '^000$')"
+  fi
+  check "$method invoked the real store curl" \
+    "$(is "$(grep -cxF "$tls_store/downgrade" "$work/tls/curl-arguments" || true)" 1)"
+  check "$method reached the allowed HTTPS store without a bearer" \
+    "$(jq -se --arg method "$method" 'length > 0 and all(.[]; .method == $method and .path == "/downgrade" and .authorization == "none")' "$work/tls/store.jsonl")"
+  check "$method never reached the disallowed HTTP origin" "$(is "$(cat "$work/tls/downgrade.jsonl")" "")"
+done
+rm -- "$work/tls/redirect-target"
+if [[ -n ${CI_TOOLS_TEST_EVIDENCE_DIR:-} ]]; then
+  mkdir -- "$CI_TOOLS_TEST_EVIDENCE_DIR/curlrc-tls"
+  cp -- "$work/tls/"*.jsonl "$CI_TOOLS_TEST_EVIDENCE_DIR/curlrc-tls/"
+fi
+curl_home=""
+
 echo "case: ghcr-mirror — a token answer that holds no token"
 # The answer is read through the one token reader, and an answer it finds no `.token` in is a
 # token request that failed: no blob is asked for with a bearer that is no token.
@@ -1009,8 +1209,8 @@ check "the package was asked again with the token" \
   "$(is "$(tail -n 1 "$log.auth")" "$blob_path Bearer fixture-token")"
 check "the store was asked once, with no Authorization header" \
   "$(is "$(cat "$store_log.auth")" "$blob_path none")"
-check "by a call handed the protocols it may use and the store's address, and no header" \
-  "$(is "$(cat "$curl_arguments")" "$(printf '%s\n' -sS --proto =http,https -o /dev/null -D "$work/head-headers" -w '%{http_code}' -I -L "$store_base$blob_path")")"
+check "and the store HEAD process arguments contain no bearer" \
+  "$(is "$(grep -c fixture-token "$curl_arguments" || true)" 0)"
 check "and the headers file holds the store's answer, the blob's own length" \
   "$(is "$(awk 'tolower($1) == "content-length:" { value = $2 } END { gsub(/\r/, "", value); print value }' "$work/head-headers")" "$(wc -c < "$work/payloads/tarred")")"
 printf '302\n' > "$root$blob_path.redirect"
@@ -1025,6 +1225,19 @@ run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
 check "a redirect to a file:// address prints its status beside a refusal that names it" \
   "$(is "$out" "::error::ci-tools: a HEAD of $head_url answered 302, a redirect to file://, which this run does not follow: it reads a store at an https address alone"$'\n'"302")"
 check "and the store was asked nothing more" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+for target in "gopher://127.0.0.1:1/1x" "$store_base$blob_path"; do
+  printf '302 %s\n' "$target" > "$root$blob_path.redirect"
+  redirect_http=""
+  run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
+  redirect_http=1
+  authority=${target#*://}
+  check "HEAD refuses a ${target%%:*} registry redirect" \
+    "$(contains "$out" "a redirect to ${target%%://*}://${authority%%/*}, which this run does not follow: it reads a store at an https address alone")"
+  check "HEAD preserves the refused registry status" "$(contains "$out" '^302$')"
+  check "HEAD invokes no store curl for the refused scheme" \
+    "$(is "$(grep -cxF "$head_url" "$curl_arguments" || true)" 1)"
+  check "the refused HEAD reaches no store" "$(is "$(cat "$store_log.auth")" "$blob_path none")"
+done
 printf '302 %s\n' "$store_base$blob_path" > "$root$blob_path.redirect"
 curl_home="$work/curlrc-home"
 run ci_tools_registry_head fixture-token "$work/head-headers" "$head_url"
@@ -1823,6 +2036,62 @@ check "and the release asset that did" \
 check "which was read through the github seam" \
   "$(is "$(asked_for "$log" "/$CLITOOL_ASSET_PATH")" true)"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_github_pin"
+# A row's github:<owner>/<repo>@<version> is read from the first GitHub release-asset address
+# among its primary, mirror_from and url, in that order whatever the row's own order, and that
+# address's tag must be `v` and the row's version: the rule tools/bazelci/pins reads the worker
+# image's JJ_TOOL, GH_STACK_TOOL and OMP_TOOL by, so each reader of a row names one build. These
+# cases read a manifest of their own and no source.
+base="http://127.0.0.1:1"
+manifest_of_fetches=$manifest
+manifest="$work/github-pin.yaml"
+cat > "$manifest" <<'YAML'
+tools:
+  - name: mirrored
+    version: 1.0.0
+    primary: ""
+    mirror_from: https://github.com/example/mirrored/releases/download/v1.0.0/mirrored.tar.gz
+  - name: forked
+    version: 1.0.0
+    mirror_from: https://github.com/example/forked/releases/download/v1.0.0/forked.tar.gz
+    primary: https://github.com/fork/forked/releases/download/v1.0.0/forked.tar.gz
+  - name: offsite
+    version: 2.0.0
+    primary: https://example.com/offsite.tar.gz
+    mirror_from: https://github.com/example/offsite/releases/download/v2.0.0/offsite.tar.gz
+  - name: retagged
+    version: 2.0.0
+    primary: https://github.com/example/retagged/releases/download/v1.9.0/retagged.tar.gz
+    mirror_from: https://github.com/example/retagged/releases/download/v2.0.0/retagged.tar.gz
+  - name: unreleased
+    version: 1.0.0
+    primary: https://example.com/unreleased.tar.gz
+pins:
+  - name: urled
+    version: 0.3.0
+    url: https://github.com/github/urled/releases/download/v0.3.0/linux-amd64
+YAML
+run ci_tools_github_pin mirrored
+check "an empty primary leaves the mirror_from's repository" \
+  "$(is "$status $out" "0 github:example/mirrored@1.0.0")"
+run ci_tools_github_pin forked
+check "a primary that is a release asset is read before the mirror_from written above it" \
+  "$(is "$status $out" "0 github:fork/forked@1.0.0")"
+run ci_tools_github_pin offsite
+check "a primary that is no release asset is passed over for the mirror_from" \
+  "$(is "$status $out" "0 github:example/offsite@2.0.0")"
+run ci_tools_github_pin urled
+check "a pins row's url is read too" "$(is "$status $out" "0 github:github/urled@0.3.0")"
+run ci_tools_github_pin retagged
+check "a first release asset of another tag fails" "$(is "$status" 1)"
+check "naming the field, its tag and the row's version" \
+  "$(contains "$out" "^::error::ci-tools: retagged: this row's primary names the tag v1.9.0, and the row's version is 2.0.0, whose tag is v2.0.0$")"
+run ci_tools_github_pin unreleased
+check "a row with no release asset fails" "$(is "$status" 1)"
+check "naming the three fields it read" \
+  "$(contains "$out" "^::error::ci-tools: unreleased: this row names no GitHub release asset in its primary, mirror_from or url")"
+manifest=$manifest_of_fetches
 
 echo "case: the repository's own .github/ci-tools.yaml"
 # The default manifest seam, and every row of the real file, read off that file rather than

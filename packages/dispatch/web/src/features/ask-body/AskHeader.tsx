@@ -59,9 +59,6 @@ export interface AskHeaderProps {
   /** The indexed ask row. A decision block drawn from a past version, or copied from another
    *  document, has none and shows only the fields its own attributes hold. */
   ask?: Ask;
-  /** Optional badge drawn on a line of its own under the card's first line and above its
-   *  question words (`RewriteBadge`), excluded from Quote reply selections. */
-  badge?: ReactNode;
   /** What the hosting decision block's own attributes say, where the header is a block's. */
   block?: AskHeaderBlock;
   /** The decision block's footer draws a card of its own, and that card's header carries the
@@ -72,7 +69,8 @@ export interface AskHeaderProps {
    *  copy control) across the row's whole width; on a record, everything between its anchor and
    *  its line. A block's header has none - the editor holds the question. */
   children?: ReactNode;
-  /** A control the host keeps around the asker's name (`AskAsker`'s popover). */
+  /** A control the host keeps around the asker's name, drawn for a session asker alone:
+   *  `AskCard`'s session-handles disclosure. */
   control?: (name: ReactNode) => ReactNode;
   /** The header is drawn inside its own decision block, which already draws the frame, the
    *  urgency mark, the question and the kind. */
@@ -594,7 +592,6 @@ function CardAskHeader({
   agentNames = "live",
   ask,
   asker,
-  badge,
   children,
   control,
   facts,
@@ -658,15 +655,11 @@ function CardAskHeader({
   // they take, side by side. That root is the copy control's height, and centres the control,
   // the state mark and the live link on it.
   const sessionName = (name: ReactNode) =>
-    tooltips ? (
-      <span className={`flex min-h-(--copy-box) items-center ${askerPart}`}>{name}</span>
-    ) : (
-      name
-    );
+    tooltips ? <span className={`flex items-center ${askerPart}`}>{name}</span> : name;
   const named =
     author === undefined
       ? null
-      : asker === undefined || control === undefined
+      : session === undefined || control === undefined
         ? askerName(
             asker === undefined ? (
               ownWords(marks, ASK_LINE_WORDS.asked)
@@ -675,7 +668,7 @@ function CardAskHeader({
             ),
             askerPart
           )
-        : session !== undefined && agentNames === "live"
+        : agentNames === "live"
           ? sessionName(
               <AgentName
                 actor={session}
@@ -684,17 +677,7 @@ function CardAskHeader({
                 kind="control"
               />
             )
-          : sessionName(
-              control(
-                askerName(
-                  session !== undefined ? (
-                    authored(marks, agentText.label(session))
-                  ) : (
-                    <AskAgent actor={author} agentNames={agentNames} marks={marks} />
-                  )
-                )
-              )
-            );
+          : sessionName(control(askerName(authored(marks, agentText.label(session)))));
   const label = facts.stateLabel;
   const labelled = label !== null || facts.provenance;
   // The copy control, which an ask with no route of its own does not draw (`itemRoute`): the
@@ -758,7 +741,6 @@ function CardAskHeader({
       <div
         className={`min-w-0 text-xs leading-(--copy-box) ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
-        data-quote-skip=""
       >
         <span className={`${CLIPPED_START} ${layout("left")}`}>
           {leads && labelled ? (
@@ -837,14 +819,6 @@ function CardAskHeader({
           </span>
         )}
       </div>
-      {badge == null ? null : (
-        <div
-          className="flex basis-full justify-end @max-[32rem]/ask-body:justify-start empty:hidden"
-          data-quote-skip=""
-        >
-          {badge}
-        </div>
-      )}
       {failureLine}
       {children}
     </div>

@@ -1,13 +1,10 @@
 import { type RefObject, useEffect } from "react";
 
-import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
 import type { MentionFieldHandle } from "./MentionField";
 
 interface ReplyPrefillInput {
-  /** The composer's send by name, which a Quote reply names (`quoteWaiting`). */
-  readonly composerName: string | undefined;
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly holdsSend: boolean;
   readonly mountedHeldRef: RefObject<boolean>;
@@ -22,7 +19,6 @@ interface ReplyPrefillInput {
 }
 
 export function useReplyPrefill({
-  composerName,
   field,
   holdsSend,
   mountedHeldRef,
@@ -53,13 +49,7 @@ export function useReplyPrefill({
     const takeFocus = () => {
       if (!standing) field.current?.textarea()?.focus();
     };
-    // A Quote reply that names this reply over what the reader has written keeps that too: its
-    // quote goes at the end of it (`useQuoteIntake`, after this hook).
-    if (
-      tookHeldDraft ||
-      holdsSend ||
-      (quoteWaiting(composerName) && previousBody.current.trim() !== "")
-    ) {
+    if (tookHeldDraft || holdsSend) {
       takeFocus();
       return;
     }
@@ -83,7 +73,6 @@ export function useReplyPrefill({
     replaceDraft(prefill);
     takeFocus();
   }, [
-    composerName,
     field,
     holdsSend,
     mountedHeldRef,

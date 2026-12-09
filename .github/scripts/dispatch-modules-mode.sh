@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# dispatch-modules-mode prints the check that mise.toml's check:golangci-boundaries task runs
-# first: `check --exact` or `check`, the arguments of `go run ./cmd/dispatch-modules` in
-# packages/envoy. The lint job prepares it before the task runs with fetching off
+# dispatch-modules-mode prints the check that lint's boundary target "Dispatch reaches Envoy through
+# public packages" (//.github/scripts:dispatch_envoy_boundary) runs first: `check --exact` or
+# `check`, the arguments of `go run ./cmd/dispatch-modules` in packages/envoy
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
@@ -25,14 +25,16 @@
 # edited-migrations-base.sh does. When it cannot fetch or read the first parent, it prints an
 # ::error and exits 2, a choice that could not be made: it never falls back to check, which would
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
-# that command's status, so the step fails closed.
+# that command's status, so the target fails closed.
 #
-# Its input: GITHUB_EVENT_NAME, the event, as Actions sets it. Stdout holds `check --exact` or
-# `check` and nothing else. Every message goes to stderr: the line that names the choice and why,
-# a refusal as an ::error line, and git's own output.
+# Its input: GITHUB_EVENT_NAME, the event, as Actions sets it, which the target inherits from the
+# Bazel command's environment. Stdout holds `check --exact` or `check` and nothing else. Every
+# message goes to stderr: the line that names the choice and why, a refusal as an ::error line, and
+# git's own output.
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
-# Its tests are in dispatch-modules-mode.test.sh, which ci.yaml's test job runs.
+# Its tests are in dispatch-modules-mode.test.sh, whose target
+# //.github/scripts:dispatch_modules_mode_test the arm64 configuration's test/test set holds.
 set -euo pipefail
 shopt -s inherit_errexit
 

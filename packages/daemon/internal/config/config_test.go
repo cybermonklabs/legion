@@ -214,7 +214,7 @@ func TestAbsoluteStateDirIsTakenAsItIs(t *testing.T) {
 // defaultsFor is the Config minimalFile resolves to on port: every key it leaves out at its default,
 // on the loopback bind and the tmux runtime, with the API on port, the worker stream on `port + 1`
 // and a loopback daemon URL — except omp_invocation, which has none: the OMP fork pin's one home
-// is the repository's .omp-pin.
+// is the omp row of the repository's .github/ci-tools.yaml.
 func defaultsFor(port int) Config {
 	return Config{
 		Project:                                 "DEMO",
@@ -2686,7 +2686,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "daemon_url", line: "daemon_url: http://127.0.0.1:13370", class: modelled},
 		{key: "instructions", line: "instructions: /etc/legion/instructions.md", class: modelled},
-		{key: "plan_guidance", line: "plan_guidance: /etc/legion/plan-guidance.md", class: modelled},
 		{key: "omp_invocation", line: "omp_invocation: mise x github:acme/omp@1 -- omp", class: modelled},
 		{key: "omp_launch_prefix", line: "omp_launch_prefix: [env, OMP_PROFILE=legion]", class: modelled},
 		{key: "worker_stream_port", line: "worker_stream_port: 13371", class: modelled},

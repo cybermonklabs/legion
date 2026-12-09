@@ -21,7 +21,8 @@ import {
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
-import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
+import type { AgentArtifactRef, LocalPicture } from "../dispatch-picture-tools";
+import type { ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 

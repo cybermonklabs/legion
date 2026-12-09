@@ -3,31 +3,24 @@
 
 It serves plain HTTP (an absolute-URI request line) and HTTPS (CONNECT), because a fetch of a
 tool reaches a proxy as either one: curl of a release asset over https, `bun install` of a
-registry, `go mod download` of a module proxy, apt over http. Three modes:
+registry, `go mod download` of a module proxy, apt over http. With --mode fail, it answers HTTP
+504 to every request for a named host, for the whole run.
 
-  fail     answer HTTP 504 to every request for a named host, for the whole run
-  recover  answer HTTP 504 for --recover-after seconds, then pass the request on
-  stall    accept the connection and send nothing at all, so each attempt of the client ends at
-           its own time bound rather than at an answer
-
-A host the --hosts list does not name is passed on in every mode, so a step can fault the host
+A host the --hosts list does not name is passed on, so a step can fault the host
 under test and still reach the rest of the network — the Actions service among it, which a job
 that cannot report is no proof of anything. An empty --hosts faults every host.
 
-    .github/scripts/ci-fault-proxy.py --mode recover --recover-after 60 \\
+    .github/scripts/ci-fault-proxy.py --mode fail \\
         --hosts registry.npmjs.org --port 0 --port-file "$RUNNER_TEMP/proxy.port"
 
 --port 0 takes a free port from the kernel and --port-file writes it, so a workflow step starts
 the proxy, reads the port and sets http_proxy and https_proxy for the step under test. The file
-is written whole, by rename, so a reader never sees half a port; the recovery window starts the
-moment it appears, which is the first moment a caller can use the proxy.
+is written whole, by rename, so a reader never sees half a port.
 
 --bind is the address it listens on, 127.0.0.1 by default. A `RUN` of a docker build runs in a
 network namespace of its own, where 127.0.0.1 is the build container and not the runner, so a
 build reaches this proxy only on an address the container can route to: the docker bridge
-gateway, which .github/workflows/ci.yaml's download-retry-images job binds to and passes into
-the build as http_proxy. Nothing else changes: a caller that names no --bind listens where it
-always did.
+gateway. Nothing else changes: a caller that names no --bind listens where it always did.
 
 It makes no fetch of its own: every byte it sends upstream is one a client sent it. It is Python
 3 from the runner image, with nothing to install.
@@ -41,7 +34,6 @@ import select
 import socket
 import socketserver
 import sys
-import time
 
 READ_SIZE = 65536
 HEADER_LIMIT = 65536
@@ -53,20 +45,15 @@ def log(message: str) -> None:
 
 
 class Fault:
-    """Which hosts fail, how they fail, and until when."""
+    """Which hosts fail."""
 
-    def __init__(self, mode: str, hosts: list[str], recover_after: float) -> None:
-        self.mode = mode
+    def __init__(self, hosts: list[str]) -> None:
         self.hosts = [h.lower() for h in hosts]
-        self.recover_after = recover_after
-        self.started = time.monotonic()
 
     def faults(self, host: str) -> bool:
         host = host.lower()
         if self.hosts and not any(host == h or host.endswith("." + h) for h in self.hosts):
             return False
-        if self.mode == "recover":
-            return (time.monotonic() - self.started) < self.recover_after
         return True
 
 
@@ -78,7 +65,6 @@ class Handler(socketserver.StreamRequestHandler):
     rbufsize = 0
     timeout = 300
     fault: Fault
-    stall_seconds: float
 
     def handle(self) -> None:
         try:
@@ -132,15 +118,6 @@ class Handler(socketserver.StreamRequestHandler):
         except OSError:
             pass
 
-    def stall(self, host: str, what: str) -> None:
-        """Hold the connection open and send nothing, until the client gives up or the run ends."""
-        log(f"stall {what} {host}")
-        deadline = time.monotonic() + self.stall_seconds
-        while time.monotonic() < deadline:
-            ready, _, _ = select.select([self.connection], [], [], 1.0)
-            if ready and not self.connection.recv(READ_SIZE):
-                return
-
     @staticmethod
     def split_authority(authority: str, default_port: int) -> tuple[str, int]:
         if authority.startswith("["):
@@ -150,13 +127,10 @@ class Handler(socketserver.StreamRequestHandler):
         host, _, port = authority.partition(":")
         return host, int(port) if port else default_port
 
-    def injected(self, host: str, label: str, what: str) -> bool:
-        """Whether the fault answered this request itself: a stall that held it, or a 504."""
+    def injected(self, host: str, what: str) -> bool:
+        """Whether the fault answered this request itself with a 504."""
         if not self.fault.faults(host):
             return False
-        if self.fault.mode == "stall":
-            self.stall(host, label)
-            return True
         log(f"504 {what}")
         self.answer(504, b"ci-fault-proxy: injected fault\n")
         return True
@@ -175,7 +149,7 @@ class Handler(socketserver.StreamRequestHandler):
     def do_connect(self, authority: str) -> None:
         host, port = self.split_authority(authority, 443)
         what = f"CONNECT {host}:{port}"
-        if self.injected(host, "CONNECT", what):
+        if self.injected(host, what):
             return
         upstream = self.connect_upstream(host, port, what)
         if upstream is None:
@@ -196,7 +170,7 @@ class Handler(socketserver.StreamRequestHandler):
         path = "/" + path if slash else "/"
         host, port = self.split_authority(authority, 80)
         what = f"{method} http://{authority}{path}"
-        if self.injected(host, method, what):
+        if self.injected(host, what):
             return
         # The hop-by-hop headers go, and the connection is a single exchange: this proxy keeps no
         # pool, so an origin left holding the connection open would only make pipe() wait for its
@@ -254,12 +228,8 @@ def write_port_file(path: str, port: int) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mode", choices=("fail", "recover", "stall"), required=True)
+    parser.add_argument("--mode", choices=("fail",), required=True)
     parser.add_argument("--hosts", default="", help="comma-separated hosts to fault; empty faults every host")
-    parser.add_argument("--recover-after", type=float, default=60.0,
-                        help="seconds of 504s before --mode recover passes requests on, counted from the port file")
-    parser.add_argument("--stall-seconds", type=float, default=600.0,
-                        help="how long --mode stall holds one connection open before dropping it")
     parser.add_argument("--bind", default="127.0.0.1",
                         help="the address to listen on; a docker build reaches it on the bridge gateway, not on 127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 takes a free port from the kernel")
@@ -267,15 +237,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
-    Handler.stall_seconds = args.stall_seconds
     server = Proxy((args.bind, args.port), Handler)
     port = server.server_address[1]
     if args.port_file:
         write_port_file(args.port_file, port)
-    # The clock of --mode recover starts here, after the port is announced and before a single
-    # request is served: between bind and serve_forever a connection waits in the backlog, so no
-    # request can be answered out of the window it belongs to.
-    Handler.fault = Fault(args.mode, hosts, args.recover_after)
+    Handler.fault = Fault(hosts)
     log(f"mode={args.mode} bind={args.bind} port={port} hosts={','.join(hosts) or 'every host'} pid={os.getpid()}")
     try:
         server.serve_forever()

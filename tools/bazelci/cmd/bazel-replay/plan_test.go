@@ -18,12 +18,13 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 	f := planFile{
 		Head: "head", CIBaseSHA: "base", RegistryMode: "head", QuerySeconds: 2.5,
 		TwoBuildsPrevious: &planPrevious{Named: "previous", Commit: "commit", SHA256: "digest"},
+		DispatchAdmission: json.RawMessage(`{"schema_version":1,"inputs":["source.go"],"configurations":[{"configuration":"pair","architecture":"x86-64","startup_flags":[],"flags":["--config=twobuild"],"labels":["//:pass_test"]}]}`),
 		Shard: []planEntry{
-			{"x86-64-1", "x86-64", "ubuntu-24.04", []planGroup{g("x86-test", "test", "labels/test.txt", 2), g("x86-build", "build", "labels/build.txt", 1)}},
-			{"arm64-1", "arm64", "ubuntu-24.04-arm", []planGroup{g("arm-test", "test", "labels/arm.txt", 1)}},
+			{"x86-64-1", "x86-64", "ubuntu-24.04", []string{"airlock-fuzz"}, []planGroup{g("x86-test", "test", "labels/test.txt", 2), g("x86-build", "build", "labels/build.txt", 1)}},
+			{"arm64-1", "arm64", "ubuntu-24.04-arm", nil, []planGroup{g("arm-test", "test", "labels/arm.txt", 1)}},
 		},
-		Browser: []planEntry{{"alone", "x86-64", "ubuntu-24.04", []planGroup{g("browser-alone", "test", "labels/browser.txt", 1)}}},
-		Lint:    []planEntry{{"lint", "arm64", "ubuntu-24.04-arm", []planGroup{g("lint", "test", "labels/lint.txt", 1), g("lint-base", "test", "labels/lint-base.txt", 1)}}},
+		Browser: []planEntry{{"alone", "x86-64", "ubuntu-24.04", nil, []planGroup{g("browser-alone", "test", "labels/browser.txt", 1)}}},
+		Lint:    []planEntry{{"lint", "arm64", "ubuntu-24.04-arm", nil, []planGroup{g("lint", "test", "labels/lint.txt", 1), g("lint-base", "test", "labels/lint-base.txt", 1)}}},
 	}
 	raw, err := json.Marshal(f)
 	if err != nil {

@@ -3,6 +3,7 @@
 # Bootstrap the architecture's pinned Conftest through ci_tools_fetch, without mise or an OCI
 # client. Only a verified archive is cached; every invocation rechecks its bytes and derives
 # the executable anew. Stdout is exactly one absolute executable path; diagnostics use stderr.
+# The cache root must be owned and private, not a symlink, even with a trailing / or /. component.
 set -euo pipefail
 umask 077
 if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; then
@@ -23,11 +24,22 @@ source "$script_dir/../../scripts/ci-tools.sh"
 # Read in this shell so all subsequent field/fetch calls inherit the same row cache.
 ci_tools_digest "$row" > /dev/null
 digest=$(ci_tools_digest "$row")
-mkdir -p -- "$1"
-[[ -d $1 && ! -L $1 && -O $1 ]] || fail 'the prerequisite cache must be a directory you own, not a symlink'
-mode=$(stat -c '%a' -- "$1")
+cache=$1
+# Strip only trailing separators and dot components. Resolving .. lexically would change
+# filesystem semantics when an earlier component is a symlink.
+while :; do
+  case $cache in
+    /) break ;;
+    */) cache=${cache%/} ;;
+    */.) cache=${cache%/.}; [[ -n $cache ]] || cache=/ ;;
+    *) break ;;
+  esac
+done
+mkdir -p -- "$cache"
+[[ -d $cache && ! -L $cache && -O $cache ]] || fail 'the prerequisite cache must be a directory you own, not a symlink'
+mode=$(stat -c '%a' -- "$cache")
 (( (8#$mode & 0022) == 0 )) || fail 'the prerequisite cache must not be writable by group or others'
-cache=$(cd -- "$1" && pwd -P)
+cache=$(cd -P -- "$cache" && pwd -P)
 stage=$(mktemp -d "$cache/.prepare.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 archive="$cache/$row-$digest.tar.gz"

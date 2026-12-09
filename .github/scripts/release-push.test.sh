@@ -11,15 +11,16 @@
 # a plugin's released version or its newest tag's and refuses a released
 # version that is not X.Y.Z; for
 # `release-push.sh release`, which makes a GitHub release carry the run's
-# assets; for `release-push.sh add-asset`, which puts one new asset on a
-# published release and never over an asset it holds; for
-# `release-push.sh release-section`, which writes one section into
+# assets; for `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
 # nothing when the body already holds it; for `release-push.sh restart`, which
 # leaves a lost version's commit to a later unfinished run or starts a run for
 # it, bounded, against a stub gh;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
-# key;
+# key; for `release-push.sh push-pin`, which pushes the branch that moves the
+# two-build tests' previous build to a release (the pin's one commit, nothing
+# again on a re-run) with the deploy key, and refuses any other change, commit
+# or tag, and a message its leak guard refuses;
 # for `release-push.sh check-built`, which refuses a build no release may
 # publish, without a checkout or a credential; for
 # `release-push.sh extract-built`, which replaces a checkout's two built
@@ -27,11 +28,13 @@
 # `release-push.sh handed`, which checks the version and the files a build job
 # hands a publish job and prints the release tag; for `release-push.sh
 # legion-targets`, with release.yaml's legion archive check and
-# go-release-notices.sh run over what it prints and refuses; for `release-push.sh
-# no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
-# release.yaml's worker_image_release step, which needs the checkout this
-# change gives its job.
+# go-release-notices.sh run over what it prints and refuses; for
+# go-release-notices.sh's one-argument run of all 28 build/notices operations in order and
+# the declared license checker's refusals; for
+# `release-push.sh no-credential`, the build job's tripwire; for
+# `release-push.sh fold-notes`, `fold-check` and `fold-orphans`, the changelog
+# fragments; and for
+# release.yaml's worker_image_release step, which reads the checked-out worker image inputs.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -59,11 +62,6 @@
 # The `release` cases run against a stub `gh` first on PATH, which answers the
 # GraphQL release lookup for a release that does not exist, is a draft or is
 # published, can fail an upload, an edit or a create, and logs every call it gets. The
-# `add-asset` cases drive that stub too: a draft and a missing release (the
-# REST tag route's 404) are refused after that read alone, a read that fails
-# otherwise is a failed lookup, and an asset name the release holds, refused
-# by gh's own read or by GitHub's already_exists, exits 3, with --clobber
-# passed to gh by none of them. The
 # `release-section` cases drive that stub too: it answers `gh release view
 # --json body` with the body each case leaves it and keeps what an edit's
 # --notes-file held, so each case reads the body release-section would write,
@@ -75,11 +73,11 @@
 # of the script whose pinned key GitHub does not hold. Those, and a comparison
 # of the pinned keys with `gh api meta`, print a SKIP line and count nothing
 # when the network or a gh sign-in is missing.
-# The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
+# The `release`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the seven guarded writes twice, with a stand-in that finds the
+# drives each of the six guarded writes twice, with a stand-in that finds the
 # invented MagicDNS host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
@@ -130,7 +128,6 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -924,11 +921,8 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # line, each argument in brackets, so an argument the script splits or joins
 # shows up as a different log line. The REST tag route (`gh api
 # repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
-# release ($GH_TEST_DRAFT, else false, what its --jq prints) and a 404
-# otherwise, as GitHub serves a published release alone there; with --jq
-# '.assets[].name' it prints the names in $GH_TEST_ASSETS, the assets the
-# published release holds, one a line; where $GH_TEST_FAIL is read it fails as
-# a 502. The GraphQL release lookup (`gh api graphql
+# release (false, what its --jq prints) and a 404 otherwise, as GitHub serves a
+# published release alone there. The GraphQL release lookup (`gh api graphql
 # ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
 # none (GitHub answers a release that does not exist with null), draft or
 # published (true or false), or odd (a value the lookup never prints), and is
@@ -937,11 +931,7 @@ echo "Case 11: release creates a missing release, publishes a draft, and reuses 
 # release's body as the case left it, for the release-section cases below, and
 # `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
 # the lane reads back before it publishes it. An upload, edit or create fails
-# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
-# asset name taken since gh read the release (422, already_exists) where it is
-# upload-taken. An upload without --clobber of a file named as one of
-# $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
-# read of the release before it uploads anything. The file an
+# when $GH_TEST_FAIL names it, and the file an
 # edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
 # edit would write. Any other call fails as unexpected, so a call the command
 # should not make shows up as an error. gh-read.sh's own read of the rate_limit
@@ -964,16 +954,11 @@ fi
 { printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
 case "$1 $2" in
   "api repos/example/repo/releases/tags/"*)
-    if [ "${GH_TEST_FAIL:-}" = read ]; then
-      echo "gh: Server Error (HTTP 502)" >&2
-      exit 1
-    elif [ "$GH_TEST_RELEASE" != published ]; then
+    if [ "$GH_TEST_RELEASE" = published ]; then
+      echo false
+    else
       echo "gh: Not Found (HTTP 404)" >&2
       exit 1
-    elif [[ " $* " == *" .assets[].name "* ]]; then
-      [ -z "${GH_TEST_ASSETS:-}" ] || printf '%s\n' "$GH_TEST_ASSETS"
-    else
-      echo "${GH_TEST_DRAFT:-false}"
     fi ;;
   "api graphql")
     if [[ " $* " != *" -f tag="* ]]; then
@@ -1005,20 +990,6 @@ case "$1 $2" in
     if [ "$GH_TEST_FAIL" = "$2" ]; then
       echo "HTTP 502: the test failed this $2" >&2
       exit 1
-    fi
-    if [ "$GH_TEST_FAIL" = "$2-taken" ]; then
-      echo "HTTP 422: Validation Failed (https://uploads.github.com/repos/example/repo/releases/1/assets)" >&2
-      echo "ReleaseAsset.name already exists" >&2
-      exit 1
-    fi
-    if [ "$2" = upload ] && [[ " $* " != *" --clobber "* ]]; then
-      for arg in "${@:4}"; do
-        [ "$arg" != --repo ] || break
-        if grep -qxF -- "${arg##*/}" <<< "${GH_TEST_ASSETS:-}"; then
-          echo "asset under the same name already exists: [${arg##*/}]" >&2
-          exit 1
-        fi
-      done
     fi
     while [ $# -gt 1 ]; do
       [ "$1" != --notes-file ] || cp "$2" "$GH_TEST_DIR/edited.md"
@@ -1106,75 +1077,6 @@ release_run none "" pkg-v1.0.1 "Pkg v1.0.1"
 check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 release_run none "" --draft pkg-v1.0.1 "Pkg v1.0.1" a.tgz
 check "an unknown option: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-
-echo
-echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
-# The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
-# with the published release holding the assets $held_assets names and answering $draft_field for
-# draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
-# carry --clobber in.
-add_asset_calls=''
-add_asset_run() {
-  local state=$1 fail=$2
-  shift 2
-  : > "$work/calls"
-  : > "$work/rate-calls"
-  set +e
-  out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
-    GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
-    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
-  rc=$?
-  set -e
-  calls=$(<"$work/calls")
-  add_asset_calls+=$calls$'\n'
-}
-printf '{"publish": {"allow": [], "deny": []}}\n' > "$work/grant.json"
-names_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq '.assets[].name')
-grant_upload=$(argv release upload pkg-v1.0.1 grant.json --repo example/repo)
-held_assets=$'SHA256SUMS\nlegion-envoy-amd64.tar.gz'
-add_asset_run published "" pkg-v1.0.1 grant.json
-check "published, lacking the name: exits 0" "$(is "$rc" 0)"
-check "published, lacking the name: reads the release through the tag route, then uploads without --clobber, and nothing else" \
-  "$(is "$calls" "$rest_view"$'\n'"$grant_upload")"
-check "published, lacking the name: says it put the asset there" "$(contains "$out" '^Put grant\.json on the published release pkg-v1\.0\.1$')"
-add_asset_run draft "" pkg-v1.0.1 grant.json
-check "a draft (the tag route's 404): exits 1, after the read alone, uploading and publishing nothing" "$(is "$rc|$calls" "1|$rest_view")"
-check "a draft: the error says it is no published release" \
-  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
-add_asset_run none "" pkg-v1.0.1 grant.json
-check "no release (the tag route's 404): exits 1, after the read alone, creating nothing" "$(is "$rc|$calls" "1|$rest_view")"
-check "no release: the error says it is no published release" \
-  "$(contains "$out" '^::error::release-push\.sh add-asset: pkg-v1\.0\.1 is no published release, so nothing was put on it$')"
-add_asset_run published read pkg-v1.0.1 grant.json
-check "a read that fails as a 502: exits 1, after the read alone" "$(is "$rc|$calls" "1|$rest_view")"
-check "a read that fails as a 502: gh's words, then a failed lookup, not a missing release" \
-  "$(is "$(contains "$out" '^gh: Server Error (HTTP 502)$')|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 failed, as gh says above, so nothing was put on it$")|$(contains "$out" 'is no published release')" 'true|true|false')"
-draft_field=true
-add_asset_run published "" pkg-v1.0.1 grant.json
-draft_field=''
-check "a tag route that answers draft true: exits 1, after the read alone, naming the answer" \
-  "$(is "$rc|$calls|$(contains "$out" "^::error::release-push\.sh add-asset: GitHub's release lookup for pkg-v1\.0\.1 answered true for draft, not false, so nothing was put on it$")" "1|$rest_view|true")"
-held_assets=$'SHA256SUMS\ngrant.json'
-add_asset_run published "" pkg-v1.0.1 grant.json
-check "an asset of that name, which gh's own read finds: exits 3, the upload refused and the release read again" \
-  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
-check "an asset of that name: says it was not replaced, for the caller to compare" \
-  "$(contains "$out" '^release-push\.sh add-asset: pkg-v1\.0\.1 holds an asset named grant\.json already, and it was not replaced; compare it with grant\.json$')"
-add_asset_run published upload-taken pkg-v1.0.1 grant.json
-check "an asset that took the name after gh's read, refused by GitHub (already_exists): exits 3, the release read again" \
-  "$(is "$rc|$calls" "3|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view")"
-held_assets=SHA256SUMS
-add_asset_run published upload pkg-v1.0.1 grant.json
-check "an upload that fails otherwise (502), the name still free: exits 1, naming the failed upload" \
-  "$(is "$rc|$calls|$(contains "$out" '^::error::release-push\.sh add-asset: uploading grant\.json to the published release pkg-v1\.0\.1 failed, as gh says above$')" "1|$rest_view"$'\n'"$grant_upload"$'\n'"$names_view|true")"
-check "an upload that fails otherwise: gh's own error is shown" "$(contains "$out" '^HTTP 502: the test failed this upload$')"
-held_assets=''
-add_asset_run published "" pkg-v1.0.1
-check "no asset: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-add_asset_run published "" pkg-v1.0.1 grant.json other.json
-check "two assets: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-check "no add-asset case above passed --clobber to gh, and they did upload" \
-  "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
 
 echo
 echo "Case 11a: release-section writes one section into the release's body, replacing the one it holds"
@@ -1507,8 +1409,109 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
-# Each of the seven writes runs this repository's own private-name rules over what it is about to
+echo "Case: push-pin pushes the pin branch, nothing on a re-run, and refuses any other change"
+# A checkout as release_publish's pin step leaves it: the released commit, tagged, and on it the
+# one commit that writes the pin file alone. The branch goes to git@github.com:<repo>.git, which
+# GIT_CONFIG_* rewrites to a local bare origin, as for push-tag. The commit carries one date, so a
+# second clone makes the same commit, as a re-run does.
+pp="$work/pp"
+git init -q --bare "$pp/origin.git"
+record_hook "$pp/origin.git"
+git init -q -b main "$pp/a"
+identity "$pp/a"
+pin_path=packages/envoy/scripts/dispatch-previous-build-commit.txt
+mkdir -p "$pp/a/packages/envoy/scripts"
+printf '%s\n%s\n' 0123456789abcdef0123456789abcdef01234567 \
+  0000000000000000000000000000000000000000000000000000000000000000 > "$pp/a/$pin_path"
+printf 'seed\n' > "$pp/a/README.md"
+git -C "$pp/a" add -A
+git -C "$pp/a" commit -q -m seed
+released=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v1.2.3
+pin_digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+pin_branch=refs/heads/release-pin/legion-envoy-v1.2.3
+# pin_commit <clone> [<first line>] [<message>]: the pin step's commit of the pin file alone.
+pin_commit() {
+  printf '%s\n%s\n' "${2:-$released}" "$pin_digest" > "$1/$pin_path"
+  git -C "$1" add "$pin_path"
+  GIT_AUTHOR_DATE=2026-12-01T00:00:00Z GIT_COMMITTER_DATE=2026-12-01T00:00:00Z \
+    git -C "$1" commit -q -m "${3:-build(envoy): the previous Dispatch build is legion-envoy-v1.2.3}"
+}
+# fresh <name>: another clone of the release checkout, at the released commit.
+fresh() {
+  git clone -q "$pp/a" "$pp/$1"
+  identity "$pp/$1"
+  git -C "$pp/$1" checkout -q --detach "$released"
+}
+push_pin() {
+  local clone=$1 tag=$2
+  shift 2
+  deploy_run "$clone" GITHUB_SHA="$released" "$@" -- push-pin "$tag"
+}
+branch_at() { git -C "$pp/origin.git" rev-parse -q --verify "$pin_branch" || echo none; }
+
+pin_commit "$pp/a"
+push_pin "$pp/a" legion-envoy-v1.2.3
+check "the pin's commit: exits 0" "$(is "$rc" 0)"
+check "the pin's commit: origin's release-pin/legion-envoy-v1.2.3 is that commit" \
+  "$(is "$(branch_at)" "$(git -C "$pp/a" rev-parse HEAD)")"
+check "the pin's commit: the key and the pinned host keys were owner-only while the push ran" \
+  "$(is "$seen" "600 key"$'\n'"600 known_hosts")"
+check "the pin's commit: nothing is left in TMPDIR" "$(is "$left" 0)"
+pushed=$(branch_at)
+push_pin "$pp/a" legion-envoy-v1.2.3
+check "the same commit again: exits 0, says so, and the branch stays where it was" \
+  "$(is "$rc|$(contains "$out" 'already holds')|$(branch_at)" "0|true|$pushed")"
+
+fresh rerun
+pin_commit "$pp/rerun"
+check "a re-run's pin commit: the same commit as the first run's" \
+  "$(is "$(git -C "$pp/rerun" rev-parse HEAD)" "$pushed")"
+push_pin "$pp/rerun" legion-envoy-v1.2.3
+check "a re-run's pin commit, which the branch holds: exits 0, says so, and the branch stays where it was" \
+  "$(is "$rc|$(contains "$out" 'already holds')|$(branch_at)" "0|true|$pushed")"
+
+# refused <what> <error>: the last push-pin exited 1 with <error>, pushed nothing, wrote no key
+# and left nothing in TMPDIR.
+refused() {
+  check "$1: exits 1, naming the fault" "$(is "$rc|$(contains "$out" "^::error::release-push.sh push-pin: $2")" "1|true")"
+  check "$1: the branch stays where it was, and no key was written" "$(is "$(branch_at)|$seen|$left" "$pushed||0")"
+}
+fresh other-file
+printf 'more\n' >> "$pp/other-file/README.md"
+git -C "$pp/other-file" add README.md
+pin_commit "$pp/other-file"
+push_pin "$pp/other-file" legion-envoy-v1.2.3
+refused "a pin commit that changes another file" "the pin's commit .* changes .*README.md"
+fresh other-commit
+pin_commit "$pp/other-commit" 0123456789abcdef0123456789abcdef01234567
+push_pin "$pp/other-commit" legion-envoy-v1.2.3
+refused "a pin naming another commit than the released one" ".* is not two lines, $released and a sha256"
+fresh two
+pin_commit "$pp/two"
+GIT_AUTHOR_DATE=2026-12-02T00:00:00Z GIT_COMMITTER_DATE=2026-12-02T00:00:00Z \
+  git -C "$pp/two" commit -q --allow-empty -m "one more"
+push_pin "$pp/two" legion-envoy-v1.2.3
+refused "two commits past the released one, the second empty" "HEAD is 2 commits past $released"
+fresh other-sha
+pin_commit "$pp/other-sha"
+push_pin "$pp/other-sha" legion-envoy-v1.2.3 GITHUB_SHA=0123456789abcdef0123456789abcdef01234567
+refused "a GITHUB_SHA the tag does not name" "tag legion-envoy-v1.2.3 names $released, not 0123456789abcdef0123456789abcdef01234567"
+push_pin "$pp/other-sha" pkg-v1.0.0
+refused "a tag that is no legion-envoy-v release" "the tag pkg-v1.0.0 is not legion-envoy-vX.Y.Z"
+fresh leaky
+pin_commit "$pp/leaky" "" "build(envoy): pin for $leak_host"
+push_pin "$pp/leaky" legion-envoy-v1.2.3 LEAK_REFUSE="$leak_host"
+refused "a commit message the private-name rules refuse" "this repository's private-name rules refused the pin branch push"
+check "a refused message: the refusal does not repeat it" "$(is "$(contains "$out" "$leak_host")" false)"
+fresh no-key
+pin_commit "$pp/no-key"
+push_pin "$pp/no-key" legion-envoy-v1.2.3 DEPLOY_KEY=
+refused "no DEPLOY_KEY" "DEPLOY_KEY"
+
+echo
+echo "Case: the leak guard refuses each of the six writes to GitHub, and lets a clean one through"
+# Each of the six writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
 # MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
@@ -1566,14 +1569,6 @@ leak_refuse=''
 release_run published "" --upload-to-published pkg-v1.0.1 "Pkg v1.0.1" "$leak_host.tgz"
 check "the upload to the published release, a passing engine: uploaded" \
   "$(is "$rc|$calls" "0|$rest_view"$'\n'"$leaky_name_upload")"
-leak_refuse=$leak_host
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
-  "$(is "$rc|$calls" "1|$rest_view")"
-leak_refuse=''
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, a passing engine: uploaded, without --clobber" \
-  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
 # An asset that is no archive this lane lists is read as the file it is, which is the SHA256SUMS
 # a legion and an envoy-infra release each ship; an asset it cannot list at all is a setup
 # failure, named by its position so the log carries no name of its own.
@@ -1883,8 +1878,8 @@ echo "Case: extract-built replaces the two directories with exactly a checked bu
 # A checkout whose two directories hold the seed build and an untracked file of their own, as a
 # job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
 # commits them. extract-built runs from a subdirectory of the checkout with the tar's path
-# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build and
-# ci.yaml's claude-envoy job run it.
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
@@ -2188,8 +2183,8 @@ echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
 # The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
 # whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; lint's notices step writes them on every pull request
-# the filter selects.)
+# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them
+# on every pull request.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
@@ -2246,6 +2241,10 @@ echo "Case: go-release-notices.sh builds and links legion for each target before
 # and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
 # line's by the loop's export.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
+# notices_build_run <name> [<variable>=<value>...]: runs the script over the fixture with
+# the variables, into the directory <name>; it leaves the exit status in rc, the standard output
+# in out, the stub calls in calls, the standard error in $nf/<name>.err, and the resolved
+# directory in nd.
 notices_build_run() {
   local name=$1
   shift
@@ -2254,7 +2253,7 @@ notices_build_run() {
   : > "$nf/$name.calls"
   set +e
   out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
-    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name")
+    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name" 2>"$nf/$name.err")
   rc=$?
   set -e
   calls=$(<"$nf/$name.calls")
@@ -2274,6 +2273,92 @@ check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
   "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
 check "linux/amd64's notices are written, darwin/arm64's are not" \
   "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
+
+echo "Case: go-release-notices.sh runs all 28 operations with only an output directory"
+# Over the repository's own target lists, with the stub go and notices script above: all
+# 28 commands run in release order, and the line counts name every notice exactly once.
+# A command is its stub call, with the notices directory left out of a notices call's file.
+cp "$script_dir/../go-release-targets.json" "$script_dir/../agent-secrets-client-targets.json" \
+  "$script_dir/../envoy-infra-targets.json" "$nf/.github/"
+mkdir -p "$nf/packages/envoy/infra"
+cipher_build='-C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher'
+infra_build='-C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...'
+all_rows="go 0 linux amd64 $legion_build
+notices 0 linux amd64 legion-linux-amd64
+go 0 linux arm64 $legion_build
+notices 0 linux arm64 legion-linux-arm64
+go 0 darwin amd64 $legion_build
+notices 0 darwin amd64 legion-darwin-amd64
+go 0 darwin arm64 $legion_build
+notices 0 darwin arm64 legion-darwin-arm64
+notices 1 linux amd64 legion-envoy-amd64
+notices 0 linux amd64 agent-secrets-amd64
+notices 1 linux arm64 legion-envoy-arm64
+notices 0 linux arm64 agent-secrets-arm64
+go 0 darwin amd64 $cipher_build
+notices 0 darwin amd64 agent-secrets-darwin-amd64
+go 0 darwin arm64 $cipher_build
+notices 0 darwin arm64 agent-secrets-darwin-arm64
+go 0 linux amd64 $infra_build
+notices 0 linux amd64 pulumi-resource-envoy-infra-linux-amd64
+notices 0 linux amd64 envoy-infra-linux-amd64
+go 0 linux arm64 $infra_build
+notices 0 linux arm64 pulumi-resource-envoy-infra-linux-arm64
+notices 0 linux arm64 envoy-infra-linux-arm64
+go 0 darwin amd64 $infra_build
+notices 0 darwin amd64 pulumi-resource-envoy-infra-darwin-amd64
+notices 0 darwin amd64 envoy-infra-darwin-amd64
+go 0 darwin arm64 $infra_build
+notices 0 darwin arm64 pulumi-resource-envoy-infra-darwin-arm64
+notices 0 darwin arm64 envoy-infra-darwin-arm64"
+notices_build_run notices-all
+all_got=${calls//"$nd/"/}
+check "all: exits 0 (got $rc)" "$(is "$rc" 0)"
+check "all: today's 28 commands, in today's order (calls: ${all_got//$'\n'/; })" "$(is "$all_got" "$all_rows")"
+check "the line counts name every notice and no other (got ${out//$'\n'/; })" \
+  "$(is "$(awk '$2 != "total" { sub(".*/", "", $2); print $2 }' <<<"$out" | sort)" \
+    "$(sed -n 's/^notices [^ ]* [^ ]* [^ ]* //p' <<<"$all_got" | sort)")"
+
+echo "Case: a declared Go license checker failure preserves the previous notices without rebuilding"
+checker_root="$nf/checker-host"
+mkdir -p "$checker_root/bin" "$nf/checker-module" "$nf/checker-path"
+printf 'module example.com/checker\nrequire (\n\tgithub.com/google/go-licenses/v2 v2.0.1\n)\n' > "$nf/checker-module/go.mod"
+cat > "$nf/checker-path/go" <<'GO'
+#!/bin/sh
+printf '%s\n' "$CHECKER_ROOT"
+GO
+cat > "$checker_root/bin/go" <<'GO'
+#!/bin/sh
+case "$*" in
+  'env GOVERSION GOHOSTOS GOHOSTARCH') printf 'fixture-go\nlinux\namd64\n' ;;
+  'list -m -f --ignore={{.Path}}') printf '%s\n' --ignore=example.com/release ;;
+  *) printf '%s\n' "$*" >> "$CHECKER_GO_CALLS"; exit 99 ;;
+esac
+GO
+cat > "$nf/declared-checker" <<'CHECKER'
+#!/bin/sh
+echo "$0: fixture license refused" >&2
+exit 42
+CHECKER
+chmod +x "$nf/checker-path/go" "$checker_root/bin/go" "$nf/declared-checker"
+: > "$nf/checker-go.calls"
+printf 'previous notices\n' > "$nf/checked-notices"
+for checker in "$nf/declared-checker" "$nf/missing-checker"; do
+  set +e
+  out=$(env PATH="$nf/checker-path:$PATH" CHECKER_ROOT="$checker_root" \
+    CHECKER_GO_CALLS="$nf/checker-go.calls" GO_LICENSES_MODULE="$nf/checker-module" \
+    GO_LICENSES_BIN="$checker" sh "$script_dir/../../scripts/go-third-party-notices.sh" \
+    "$nf/checked-notices" ./cmd/release 2>&1)
+  rc=$?
+  set -e
+  check "${checker##*/}: refuses the checker failure" \
+    "$(is "$rc|$(contains "$out" 'go-licenses check failed')" '1|true')"
+  check "${checker##*/}: propagates the checker's diagnostic" "$(contains "$out" "$checker")"
+  check "${checker##*/}: preserves the previous notices" \
+    "$(is "$(<"$nf/checked-notices")" 'previous notices')"
+  check "${checker##*/}: builds nothing" \
+    "$(is "$(<"$nf/checker-go.calls")" '')"
+done
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
@@ -2821,8 +2906,8 @@ if command -v changie >/dev/null; then
   echo "Case: fold-notes renders a package with the shipped packages/pi-legion/.changie.yaml"
   # The configurations above are this file's own, minimal ones; this one is the shipped file
   # itself, copied in beside fragments carrying the custom Issue field it requires, so a bad edit
-  # to a real .changie.yaml fails here rather than in a release's build job. ci.yaml's test filter
-  # and .github/scripts/ci_job_reads.py name that file for this copy.
+  # to a real .changie.yaml fails here rather than in a release's build job; the harness's target
+  # names that file in its data for this copy.
   sc="$work/fold-shipped-config"
   mkdir -p "$sc/packages/shipped/$u"
   git init -q -b main "$sc"
@@ -3022,4 +3107,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, push-pin and its leak guard, the leak guard over all six of the other writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read, legion build and all 28 operations, the declared license checker's refusals, and the image read of release-envoy-listener.yaml's Determine latest step"

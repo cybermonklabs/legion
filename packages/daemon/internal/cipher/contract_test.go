@@ -3,8 +3,9 @@
 // byte-compatibility proof for jws.go and the token login, judged by the broker's own
 // record.VerifyRequestObject, its Kubernetes token verifier against the rig's local OIDC issuer, and
 // its proof.Verifier, not by a reimplementation of the wire contract by inspection. It skips without
-// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except on GitHub Actions, where the Tests
-// workflow's test job sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except on GitHub Actions, where the
+// rig fails rather than skips, since the job that runs it sets the variable and a skip would hide
+// that it stopped.
 //
 // This is the only file in this package that imports anything under github.com/sjawhar/envoy/...:
 // those imports are test-only, never leaking into the agent-secrets client's build. It imports
@@ -28,17 +29,6 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 )
-
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: ci.yaml's daemon-go job names its Postgres service
-// there, and a silent skip would let the contract tests stop running unnoticed.
-func newBrokerRig(t *testing.T) *ciphertest.Rig {
-	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: ci.yaml's daemon-go job names its Postgres service")
-	}
-	return ciphertest.NewRig(t)
-}
 
 // daemonTokenFile writes a fresh ServiceAccount token for account, living lifetime, where the
 // kubelet would project it, and returns its path.
@@ -78,7 +68,7 @@ func enrollPod(t *testing.T, rig *ciphertest.Rig, c *Client, podUID string) Enro
 // account's one credential, which the restart's key now signs for: it ends the pod the first boot
 // enrolled, and the first boot's key is refused.
 func TestContractARestartedDaemonLogsInWithItsTokenAndAsksNoOne(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	first := &Client{URL: rig.URL, TokenFile: daemonTokenFile(t, rig, ciphertest.DaemonAccount, time.Hour)}
@@ -117,7 +107,7 @@ func TestContractARestartedDaemonLogsInWithItsTokenAndAsksNoOne(t *testing.T) {
 // NO_MACHINE_CREDENTIAL and the login loop logs in again with the token, after which a pod enrolls,
 // with no restart and no person.
 func TestContractARefusedCredentialLogsInAgain(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := &Client{URL: rig.URL, TokenFile: daemonTokenFile(t, rig, ciphertest.DaemonAccount, time.Hour)}
@@ -144,7 +134,7 @@ func TestContractARefusedCredentialLogsInAgain(t *testing.T) {
 // renewal is still the daemon's to end after it, a proof signed before the renewal still
 // authenticates, and the broker holds one credential throughout.
 func TestContractARenewalKeepsTheCredentialAndItsPods(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 	c := &Client{URL: rig.URL, TokenFile: daemonTokenFile(t, rig, ciphertest.DaemonAccount, time.Hour)}
 	first, err := c.Login(ctx)
@@ -178,7 +168,7 @@ func TestContractARenewalKeepsTheCredentialAndItsPods(t *testing.T) {
 // credential; once BROKER_SERVICE_LOGINS drops the daemon's own account, its live credential stops
 // authenticating and its next login is refused.
 func TestContractOnlyTheListedAccountWithALiveTokenLogsIn(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 	for _, c := range []struct {
 		name, account string
@@ -218,7 +208,7 @@ func TestContractOnlyTheListedAccountWithALiveTokenLogsIn(t *testing.T) {
 // requests this one makes. A field the broker did not declare would be refused, retried without
 // it, and leave the row with no owner.
 func TestContractAPodEnrollmentStatesItsClaim(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 	c := &Client{URL: rig.URL, TokenFile: daemonTokenFile(t, rig, ciphertest.DaemonAccount, time.Hour)}
 	if _, err := c.Login(ctx); err != nil {
@@ -257,7 +247,7 @@ func deref(s *string) string {
 // the token of an account BROKER_SERVICE_LOGINS does not list, which the route's authentication
 // refuses before the body is read.
 func TestContractARegistrationIsAuthenticatedByTheDaemonsOwnToken(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 	podToken := rig.MintPodToken(t, "pod-uid-registered")
 	for _, c := range []struct {
@@ -295,7 +285,7 @@ func (rolesSubject) Describe() string { return "the issue pod's exchange token" 
 // role A's key — invalid_grant, naming the session — and admitted for B's session with B's key
 // and for A's with A's.
 func TestContractASiblingRoleIsRefusedAnotherRolesSession(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 	const (
 		pod      = "pod-uid-siblings"
@@ -361,7 +351,7 @@ func tradeAs(t *testing.T, rig *ciphertest.Rig, exchangeToken string, key *ecdsa
 // daemon's client refuses as superseded; a trade proved with the new key is admitted, and one
 // proved with the old key is refused, naming the session.
 func TestContractALateOldIncarnationWriteKeepsTheNewKey(t *testing.T) {
-	rig := newBrokerRig(t)
+	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 	const (
 		pod     = "pod-uid-relaunched"

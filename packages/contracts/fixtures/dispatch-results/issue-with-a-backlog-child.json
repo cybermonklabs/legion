@@ -4,7 +4,6 @@
   "approval_gate": [
     {
       "approval": {
-        "carries_version": null,
         "latest_version": 1,
         "state": "draft"
       },
@@ -14,7 +13,6 @@
   "artifacts": [
     {
       "approval": {
-        "carries_version": null,
         "latest_version": 1,
         "state": "draft"
       },
@@ -52,7 +50,6 @@
     },
     {
       "approval": {
-        "carries_version": null,
         "latest_version": 1,
         "state": "draft"
       },

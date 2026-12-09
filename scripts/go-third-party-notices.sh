@@ -7,17 +7,30 @@
 #   scripts/go-third-party-notices.sh <out> <package>...
 #   scripts/go-third-party-notices.sh --install   # only build go-licenses, for an early image layer
 #
-# The modules are read with go-licenses (GO_LICENSES_VERSION below), which takes as a module's
+# The modules are read with go-licenses, the tools module's tool (tools/go.mod's `tool` line, its
+# version and every module it is built from held by tools/go.sum), which takes as a module's
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
 # repository's own modules (every module `go list -m` names from here) are left out: they are this
 # repository's code. The script adds separate notices for the ste-lint rules and the NATS Helm
 # chart when the named packages include them.
 #
+# GO_LICENSES_MODULE names the directory that holds that go.mod and go.sum, for an image build
+# that copies the two files and not the checkout; by default it is the tools directory of the
+# checkout this script is in.
+# GO_LICENSES_BIN, when set, is the declared host checker Bazel supplies through bazel/tools.
+# Normal calls run it without building or looking on PATH; --install builds at that path instead
+# of the default cache path. Without it, release and image calls keep their cached host build.
+#
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
 
-GO_LICENSES_VERSION=v2.0.1
+module_dir="${GO_LICENSES_MODULE:-$(CDPATH='' cd -- "$(dirname -- "$0")/../tools" && pwd)}"
+go_licenses_version=$(sed -n 's/^[[:space:]]*github\.com\/google\/go-licenses\/v2 \(v[^[:space:]]*\).*/\1/p' "$module_dir/go.mod")
+if [ -z "$go_licenses_version" ]; then
+  echo "go-third-party-notices: $module_dir/go.mod requires no github.com/google/go-licenses/v2, the tool this script runs" >&2
+  exit 1
+fi
 
 if [ "${1-}" != --install ] && [ "$#" -lt 2 ]; then
   echo "usage: scripts/go-third-party-notices.sh <out> <package>... | --install" >&2
@@ -44,19 +57,23 @@ EOF
 }
 
 # go-licenses runs on this machine whatever GOOS the packages target, so it is built for the host,
-# outside any module, once per version, toolchain and host. The host is the toolchain's own
-# GOHOSTOS and GOHOSTARCH, which a GOOS or GOARCH in the environment does not change, and it is in
-# the directory's name: a cache entry that another CPU filled can bring its go-licenses here, and
-# that binary is then at another host's path, so this one is built rather than the foreign one run
-# (an x86_64 lint that ran an arm64 one failed with "Exec format error", run 44437023306). The
-# install names those two values as its GOOS and GOARCH, where an empty value would fall back to a
-# `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool links a C library no
-# longer depends on which caller's environment builds it first.
-tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$GO_LICENSES_VERSION-$go_version-$go_hostos-$go_hostarch"
-tool="$tool_dir/go-licenses"
-if [ ! -x "$tool" ]; then
-  (cd / && GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' GOBIN="$tool_dir" \
-    "$go_cmd" install "github.com/google/go-licenses/v2@$GO_LICENSES_VERSION")
+# from the tools module alone (GOWORK=off, -mod=readonly: the versions its go.mod and go.sum hold,
+# whatever workspace the caller is in), once per version, toolchain and host. The host is the
+# toolchain's own GOHOSTOS and GOHOSTARCH, which a GOOS or GOARCH in the environment does not
+# change, and it is in the directory's name: a cache entry that another CPU filled can bring its
+# go-licenses here, and that binary is then at another host's path, so this one is built rather
+# than the foreign one run, which would fail with "Exec format error".
+# The build names those two values as its GOOS and GOARCH, where an empty value
+# would fall back to a `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool
+# links a C library no longer depends on which caller's environment builds it first. It takes the
+# caller's GOFLAGS, with -mod=readonly after them: go takes the last -mod a GOFLAGS names, so no
+# caller's -mod replaces it. .github/scripts/go-release-notices.sh exports -trimpath there, so this
+# build's compiles match those of a build cache filled at other paths (that script says why).
+tool="${GO_LICENSES_BIN:-${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$go_licenses_version-$go_version-$go_hostos-$go_hostarch/go-licenses}"
+if { [ "$1" = --install ] || [ -z "${GO_LICENSES_BIN:-}" ]; } && [ ! -x "$tool" ]; then
+  mkdir -p "$(dirname "$tool")"
+  (cd "$module_dir" && GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 \
+    GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" "$go_cmd" build -o "$tool" github.com/google/go-licenses/v2)
 fi
 if [ "$1" = --install ]; then
   exit 0

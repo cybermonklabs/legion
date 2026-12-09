@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # Tests for `mirror-ci-tools.sh`, run against a real ORAS 1.4.0: a row the package holds is held
-# and nothing is pushed or prepared; a row it holds under no tag is read back from the package by
-# its digest, with the release host down, and ORAS pushes those bytes at its tag; a row it lacks
-# is filled by ORAS with the asset's exact bytes, or the member's, under the layer title and media
-# type the row gives, and the blob is read back; a fill the package did not keep, an ORAS push the
-# registry refuses, an upload location ORAS cannot use and a manifest the registry will not take
-# each fail naming the row, and the next run repairs the blob that last one left under no tag; an
-# asset, a member or a held blob whose bytes are not the row's fails naming both digests and
-# pushes nothing; a blob the package held and no longer holds fails naming the row; an asset
-# that does not answer leaves the row cold and the run green; a run whose rows are all held or
-# cold prepares no ORAS even with ORAS's own primary and copy both down, a run that needs a push
-# and finds no ORAS anywhere refuses that row after the rows before it, and ORAS's own copy is
-# filled with the ORAS its primary serves; a HEAD the package redirects to a store reaches it with
-# no token, and one it redirects to file:// is refused; a registry base behind a path, a run with
-# no push credential, no row or no registry, and a row whose second source this repository reads
-# from no service, each stop the run.
+# and nothing is pushed or prepared, and every read of it carries the anonymous pull token alone;
+# a row it holds under no tag is read back from the package by its digest, with the release host
+# down, and ORAS pushes those bytes at its tag; a row it lacks is filled by ORAS with the asset's
+# exact bytes, or the member's, under the layer title and media type the row gives, with the
+# Docker login of the run's DOCKER_CONFIG and no other credential, and the blob is read back
+# anonymously; a fill the package did not keep, an ORAS push the registry refuses, an upload
+# location ORAS cannot use and a manifest the registry will not take each fail naming the row, and
+# the next run repairs the blob that last one left under no tag; a push with no Docker login, or
+# with a login for another registry alone, fails naming the row after the held and cold rows
+# before it are reported; an asset, a member or a held blob whose bytes are not the row's fails
+# naming both digests and pushes nothing; a blob the package held and no longer holds fails naming
+# the row; an asset that does not answer leaves the row cold and the run green; a run whose rows
+# are all held or cold prepares no ORAS even with ORAS's own primary and copy both down, a run
+# that needs a push and finds no ORAS anywhere refuses that row after the rows before it, and
+# ORAS's own copy is filled with the ORAS its primary serves; a HEAD the package redirects to a
+# store reaches it with no token, and one it redirects to file:// is refused; a state read that
+# carried the Docker login is caught by the canary scan and by the origin's record; a registry
+# base behind a path, a manifest with no row or no registry, and a row whose second source this
+# repository reads from no service, each stop the run.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks. It answers the registry API at its root, as ghcr.io does, the registry's token
@@ -45,20 +49,25 @@
 # ends with `refused`.
 #
 # THE CREDENTIALS ARE CANARIES. The push credential, the pull token and the push token are
-# dummy values no other byte of a case holds. Every curl the run starts and every ORAS call it
-# makes records its arguments, and each case that runs the copier reads those arguments, the
-# run's whole output, the origin's state — its log, every blob and manifest it stored — and the
-# HOME the run had for each of the three values and for the push credential's base64 Basic form,
-# and fails on any.
+# dummy values that no byte of a case holds but where each belongs. The push credential is the
+# one login of the Docker config each fixture makes for its origin's host, in a DOCKER_CONFIG
+# directory of its own, as docker/login-action in ci.yaml's changes job writes the runner's login
+# for ghcr.io; that directory is the one place a case does not scan. A run is handed no
+# GITHUB_TOKEN and no GITHUB_ACTOR, and its HOME holds no login. Every curl the run starts and
+# every ORAS call it makes records its arguments, and each case that runs the copier reads the
+# raw bytes of those arguments, of the run's whole output, of the origin's state — its log, every
+# blob and manifest it stored — and of the run's HOME and RUNNER_TEMP, for each of the three
+# values and for the two other spellings of the push credential a request or a file would carry:
+# the base64 of its Basic form and the base64 of the password alone. Any of them fails the case.
 #
 # THE ORAS THESE CASES RUN is a real ORAS 1.4.0 the harness takes from PATH (`command -v oras`),
-# and the harness fails, rather than skipping, where there is none: CI prepares it before this
-# harness through .github/actions/install-mise. The harness packs a two-line wrapper of it into
-# the tarball the ORAS row of its fixture manifest names — the wrapper records its arguments and
-# runs that ORAS — and the origin serves that tarball as ORAS's release asset, so the copier's own
-# preparation runs: it fetches the row, holds it to the digest the harness wrote into the row,
-# takes the `oras` executable out of it and runs it. The run's PATH then starts with an `oras` that
-# fails and records that it ran, so a copier that reached for an ORAS on PATH fails here.
+# and the harness fails, rather than skipping, where there is none. The harness packs a two-line
+# wrapper of it into the tarball the ORAS row of its fixture manifest names — the wrapper records
+# its arguments and runs that ORAS — and the origin serves that tarball as ORAS's release asset,
+# so the copier's own preparation runs: it fetches the row, holds it to the digest the harness
+# wrote into the row, takes the `oras` executable out of it and runs it. The run's PATH then
+# starts with an `oras` that fails and records that it ran, so a copier that reached for an ORAS
+# on PATH fails here.
 #
 # Each case builds a miniature repository under $work/<case>/repo and symlinks the real script,
 # and the fetch helper it sources, into its .github/scripts/, so the script under test is the
@@ -76,7 +85,9 @@
 # sees neither, so the pinned ladder is what runs there.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.test.sh
-# CI runs it in ci.yaml's test job, after .github/actions/install-mise has put ORAS on PATH.
+# Requires Bash, GNU coreutils and find, tar, curl, jq and ORAS 1.4.0 on PATH. Set
+# CI_TOOLS_MIRROR_ORIGIN to the absolute path of a built mirrororigin binary, as the native test
+# target does; without it, the harness also needs Go (tools/go.mod) to build that binary.
 set -euo pipefail
 # Every fixture and every digest below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a tree that failed to build is used anyway and
@@ -86,11 +97,12 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mirror_script="$script_dir/mirror-ci-tools.sh"
 helper_script="$script_dir/ci-tools.sh"
+root=$(cd "$script_dir/../.." && pwd)
 
 # The real ORAS, which every push of these cases runs. A harness that cannot run one has not
 # tested the copier, so it fails here and does not skip.
 if ! real_oras=$(command -v oras); then
-  echo "FAIL: no oras on PATH; this harness pushes with a real ORAS 1.4.0, which CI prepares through .github/actions/install-mise" >&2
+  echo "FAIL: no oras on PATH; this harness pushes with a real ORAS 1.4.0" >&2
   exit 1
 fi
 if ! grep -q '^Version: *1\.4\.0$' <<<"$("$real_oras" version 2>&1)"; then
@@ -100,7 +112,17 @@ fi
 
 work=$(mktemp -d)
 servers=()
-trap 'for server in ${servers[@]+"${servers[@]}"}; do kill "$server" 2>/dev/null || true; done; rm -rf "$work"' EXIT
+cleanup() {
+  local server
+  for server in ${servers[@]+"${servers[@]}"}; do
+    kill "$server" 2>/dev/null || true
+  done
+  for server in ${servers[@]+"${servers[@]}"}; do
+    wait "$server" 2>/dev/null || true
+  done
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -109,11 +131,15 @@ REGISTRY=ghcr.io/example/fixture/ci
 REGISTRY_PATH=example/fixture/ci
 ACTOR=fixture-actor
 # The canaries, each a fictional value of this harness alone. No other byte of this harness, its
-# fixtures or its stand-ins holds any of them.
+# fixtures or its stand-ins holds any of them, but the login of each fixture's Docker config.
 CANARY_SECRET=canary-push-secret-5fa3c2e1
 CANARY_PULL=canary-pull-bearer-7c41e9d0
 CANARY_PUSH=canary-push-bearer-2b8d06aa
-BASIC=$(printf '%s' "$ACTOR:$CANARY_SECRET" | base64)
+# The push credential as a Docker config's `auth` and a Basic header carry it, and the password
+# alone in base64. The scan reads each with its `=` padding off, so a copy written with or
+# without that padding matches.
+BASIC=$(printf '%s' "$ACTOR:$CANARY_SECRET" | base64 -w0)
+SECRET_BASE64=$(printf '%s' "$CANARY_SECRET" | base64 -w0)
 
 runner_temp="$work/runner-temp"
 mkdir -p "$runner_temp" "$work/payloads" "$work/bin" "$work/oras-build"
@@ -123,6 +149,7 @@ curl_arguments="$work/curl-arguments"
 oras_arguments="$work/oras-arguments"
 path_oras_ran="$work/path-oras-ran"
 forwarding_curl="$work/forwarding-curl"
+credential_reads="$work/credential-reads"
 write_fault="$work/write-fault"
 cat > "$work/bin/curl" <<SH
 #!/usr/bin/env bash
@@ -153,13 +180,29 @@ if [ -e "$forwarding_curl" ]; then
     esac
   done
 fi
+# A reader that reused the run's Docker login: under the credential-reads fault, a request of the
+# registry API or of its token service also carries the login of the run's DOCKER_CONFIG as
+# curl's own --user, and the arguments this curl records carry it too, as a copier that read the
+# login file itself and handed it to curl would.
+login=()
+if [ -e "$credential_reads" ]; then
+  for argument in "\$@"; do
+    case \$argument in
+      */v2/* | */token\?*)
+        login=(--user "\$(jq -r '.auths[].auth' "\$DOCKER_CONFIG/config.json" | base64 -d)")
+        printf '%s\n' "\${login[@]}" >> "$curl_arguments"
+        break
+        ;;
+    esac
+  done
+fi
 if [ "\$fail_write" = true ]; then
   status=0
-  "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"} || status=\$?
+  "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"} \${login[@]+"\${login[@]}"} || status=\$?
   printf '%s\n' "\$status" > "$write_fault"
   exit "\$status"
 fi
-exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"}
+exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"} \${login[@]+"\${login[@]}"}
 SH
 chmod 0755 "$work/bin/curl"
 # The ORAS a copier that read PATH would find: it records that it ran and fails.
@@ -228,216 +271,10 @@ MEMBER_LAYER=application/octet-stream
 # /github, with every request appended to requests.log. Its whole state is the directory it is
 # given, so a case says what the package holds by writing a file, and reads what the run did by
 # reading that log. The three credentials reach it in its environment, not its arguments.
-cat > "$work/origin.py" <<'PY'
-import hashlib
-import http.server
-import json
-import os
-import re
-import sys
-import threading
-import urllib.parse
-
-state, portfile = sys.argv[1], sys.argv[2]
-log = os.path.join(state, "requests.log")
-lock = threading.Lock()
-PULL = os.environ["ORIGIN_PULL_TOKEN"]
-PUSH = os.environ["ORIGIN_PUSH_TOKEN"]
-BASIC = os.environ["ORIGIN_BASIC"]
-
-UPLOADS = re.compile(r"^/v2/(?P<repository>.+)/blobs/uploads/$")
-UPLOAD = re.compile(r"^/v2/(?P<repository>.+)/blobs/uploads/(?P<handle>[^/]+)$")
-BLOB = re.compile(r"^/v2/(?P<repository>.+)/blobs/(?P<digest>sha256:[0-9a-f]{64})$")
-MANIFEST = re.compile(r"^/v2/(?P<repository>.+)/manifests/(?P<ref>[^/]+)$")
-ASSET = re.compile(r"^/github/(?P<rest>.+)$")
-MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
-
-
-def flag(name):
-    return os.path.exists(os.path.join(state, "flags", name))
-
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def record(self, line):
-        with lock, open(log, "a") as handle:
-            handle.write(line + "\n")
-
-    def carried(self):
-        """Which credential the request carried, by name: a line records this and never a value."""
-        auth = self.headers.get("Authorization")
-        if auth is None:
-            return "none"
-        return {
-            "Bearer " + PULL: "pull-token",
-            "Bearer " + PUSH: "push-token",
-            "Basic " + BASIC: "push-credential",
-        }.get(auth, "other")
-
-    def answer(self, status, body=b"", headers=(), head=False):
-        self.send_response(status)
-        for name, value in headers:
-            self.send_header(name, value)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if body and not head:
-            self.wfile.write(body)
-
-    def admitted(self, method, kind, what, repository, write, head=False):
-        """Whether the request carries a token that may do this, as the registry judges it: a read
-        takes either token and a write the push token alone. One that does not is recorded and
-        answered 401 with the challenge ORAS reads its token service from."""
-        carried = self.carried()
-        if carried == "push-token" or (not write and carried == "pull-token"):
-            return True
-        self.record(f"{method} {kind} {what} {carried} refused")
-        actions = "pull,push" if write else "pull"
-        challenge = (f'Bearer realm="http://{self.headers.get("Host")}/token",service="ghcr.io",'
-                     f'scope="repository:{repository}:{actions}"')
-        self.answer(401, b'{"errors":[{"code":"UNAUTHORIZED"}]}',
-                    (("WWW-Authenticate", challenge), ("Content-Type", "application/json")), head)
-        return False
-
-    def read_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        return self.rfile.read(length) if length else b""
-
-    def do_GET(self):
-        self.read(head=False)
-
-    def do_HEAD(self):
-        self.read(head=True)
-
-    def read(self, head):
-        method = "HEAD" if head else "GET"
-        path, _, query = self.path.partition("?")
-        if head and flag("store"):
-            self.record(f"HEAD store {path} {self.carried()}")
-            blob = BLOB.match(path)
-            file = os.path.join(state, "blobs", blob.group("digest")) if blob else ""
-            if not file or not os.path.isfile(file):
-                self.answer(404, head=True)
-                return
-            self.answer(200, b"x" * os.path.getsize(file), head=True)
-            return
-        if path == "/token":
-            scope = urllib.parse.parse_qs(query).get("scope", [""])[0]
-            carried = self.carried()
-            self.record(f"{method} token {scope} {carried}")
-            token = {"none": PULL, "push-credential": PUSH}.get(carried)
-            if token is None:
-                self.answer(401, b"no such credential\n")
-                return
-            self.answer(200, json.dumps({"token": token, "access_token": token}).encode(),
-                        (("Content-Type", "application/json"),))
-            return
-        asset = ASSET.match(path)
-        if asset:
-            self.record(f"{method} asset /{asset.group('rest')} {self.carried()}")
-            file = os.path.join(state, "assets", asset.group("rest"))
-            if not os.path.isfile(file):
-                self.answer(404, b"no such asset\n", (), head)
-                return
-            with open(file, "rb") as handle:
-                self.answer(200, handle.read(), (), head)
-            return
-        for pattern, kind in ((BLOB, "blob"), (MANIFEST, "manifest")):
-            match = pattern.match(path)
-            if not match:
-                continue
-            what = match.group("digest") if kind == "blob" else match.group("ref")
-            if not self.admitted(method, kind, what, match.group("repository"), False, head):
-                return
-            self.record(f"{method} {kind} {what} {self.carried()}")
-            redirect = os.path.join(state, "flags", "blob-head-redirect")
-            if kind == "blob" and head and os.path.isfile(redirect):
-                with open(redirect) as handle:
-                    self.answer(302, b"", (("Location", handle.read().strip()),), head)
-                return
-            file = os.path.join(state, "blobs" if kind == "blob" else "manifests", what)
-            if (kind == "blob" and head and flag("blob-head-404")) or not os.path.isfile(file):
-                self.answer(404, b'{"errors":[{"code":"NOT_FOUND"}]}', (), head)
-                return
-            with open(file, "rb") as handle:
-                body = handle.read()
-            headers = [("Docker-Content-Digest", "sha256:" + hashlib.sha256(body).hexdigest()),
-                       ("Content-Type", MANIFEST_TYPE if kind == "manifest" else "application/octet-stream")]
-            self.answer(200, body, headers, head)
-            return
-        self.record(f"{method} {path} {self.carried()}")
-        self.answer(404, b"no such path\n", (), head)
-
-    def do_POST(self):
-        path, _, _ = self.path.partition("?")
-        self.read_body()
-        uploads = UPLOADS.match(path)
-        if not uploads:
-            self.record(f"POST {path} {self.carried()}")
-            self.answer(404, b"no such path\n")
-            return
-        if not self.admitted("POST", "upload", "-", uploads.group("repository"), True):
-            return
-        self.record(f"POST upload {self.carried()}")
-        if flag("upload-500"):
-            self.answer(500, b"this registry takes no upload\n")
-            return
-        location = f"/v2/{uploads.group('repository')}/blobs/uploads/fixture-upload"
-        if not flag("no-query-location"):
-            location += "?_state=fixture-state"
-        if flag("absolute-location"):
-            location = f"http://{self.headers.get('Host')}{location}"
-        if flag("location-unusable"):
-            location = "http://[::1:not-a-host/v2/"
-        self.answer(202, b"", (("Location", location), ("Range", "0-0")))
-
-    def do_PUT(self):
-        path, _, query = self.path.partition("?")
-        body = self.read_body()
-        upload = UPLOAD.match(path)
-        if upload:
-            if not self.admitted("PUT", "blob", "-", upload.group("repository"), True):
-                return
-            fields = urllib.parse.parse_qs(query)
-            claimed = fields.get("digest", [""])[0]
-            read = "sha256:" + hashlib.sha256(body).hexdigest()
-            upload_state = fields.get("_state", ["none"])[0]
-            if claimed != read:
-                self.record(f"PUT blob {read} {self.carried()} state={upload_state} claimed {claimed}")
-                self.answer(400, b"the digest and the bytes disagree\n")
-                return
-            with lock, open(os.path.join(state, "blobs", read), "wb") as handle:
-                handle.write(body)
-            self.record(f"PUT blob {read} {self.carried()} state={upload_state}")
-            self.answer(201, b"", (("Docker-Content-Digest", read),))
-            return
-        manifest = MANIFEST.match(path)
-        if manifest:
-            ref = manifest.group("ref")
-            if not self.admitted("PUT", "manifest", ref, manifest.group("repository"), True):
-                return
-            self.record(f"PUT manifest {ref} {self.carried()}")
-            if flag("manifest-put-500"):
-                self.answer(500, b"this registry takes no manifest\n")
-                return
-            digest = "sha256:" + hashlib.sha256(body).hexdigest()
-            with lock:
-                for name in {ref, digest}:
-                    with open(os.path.join(state, "manifests", name), "wb") as handle:
-                        handle.write(body)
-            self.answer(201, b"", (("Docker-Content-Digest", digest),))
-            return
-        self.record(f"PUT {path} {self.carried()}")
-        self.answer(404, b"no such path\n")
-
-    def log_message(self, *args):
-        pass
-
-
-http.server.ThreadingHTTPServer.allow_reuse_address = True
-with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-    with open(portfile, "w") as handle:
-        handle.write(str(server.server_address[1]))
-    server.serve_forever()
-PY
+mirror_origin=${CI_TOOLS_MIRROR_ORIGIN:-"$work/mirror-origin"}
+if [ -z "${CI_TOOLS_MIRROR_ORIGIN:-}" ]; then
+  go -C "$root/tools" build -o "$mirror_origin" ./citoolsproof/cmd/mirrororigin
+fi
 
 # row <name>: that row of the fixture manifest. The `whole` row pushes its archive as it stands,
 # the `inner` row pushes the member of its archive, `oras` is this machine's ORAS row, whose
@@ -522,22 +359,23 @@ YAML
 }
 
 # fixture <case> <row…>: this case's miniature repository and its origin, with the release host
-# serving every named row's asset and the package holding nothing. Sets `root`, `state`, `log`,
-# `home` and `base`. Each case names its own fixture: two cases sharing a name would share a tree
-# and an origin, so a repeated name is refused here rather than surfacing as the `ln -s` below
-# failing.
+# serving every named row's asset and the package holding nothing, and the Docker config the run
+# reads its one login from. Sets `root`, `state`, `log`, `home`, `docker_config` and `base`. Each
+# case names its own fixture: two cases sharing a name would share a tree and an origin, so a
+# repeated name is refused here rather than surfacing as the `ln -s` below failing.
 fixture() {
   local name=$1 waited=0 which
   shift
   root="$work/$name/repo"
   state="$work/$name/state"
   home="$work/$name/home"
+  docker_config="$work/$name/docker-config"
   log="$state/requests.log"
   if [ -e "$work/$name" ]; then
     echo "  FAIL: the fixture name '$name' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$state/blobs" "$state/manifests" "$state/flags" "$home" \
+  mkdir -p "$root/.github/scripts" "$state/blobs" "$state/manifests" "$state/flags" "$home" "$docker_config" \
     "$state/assets/$(dirname "$WHOLE_ASSET")" "$state/assets/$(dirname "$INNER_ASSET")" \
     "$state/assets/$(dirname "$ORAS_ASSET")"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-tools.sh"
@@ -553,7 +391,7 @@ fixture() {
     esac
   done
   ORIGIN_PULL_TOKEN=$CANARY_PULL ORIGIN_PUSH_TOKEN=$CANARY_PUSH ORIGIN_BASIC=$BASIC \
-    python3 "$work/origin.py" "$state" "$work/$name/port" &
+    "$mirror_origin" "$state" "$work/$name/port" &
   servers+=("$!")
   while [ ! -s "$work/$name/port" ]; do
     if [ "$waited" -gt 100 ]; then
@@ -564,6 +402,9 @@ fixture() {
     waited=$((waited + 1))
   done
   base="http://127.0.0.1:$(cat "$work/$name/port")"
+  # The login docker/login-action would write for this registry: the push credential, as the
+  # `auth` of the origin's host and port, which is the name ORAS looks a registry's login up by.
+  printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${base#http://}" "$BASIC" > "$docker_config/config.json"
 }
 
 # hold <row>: the package holds that row's blob under its tag, as a run before this one left it.
@@ -575,35 +416,54 @@ hold() {
   esac
 }
 
-# run_mirror [environment assignment…]: the script under test against this case's tree and
-# origin. Sets `out` to the combined output and `status` to the exit code. Not a subshell, so
-# both survive the call. The push credential reaches the run through `export`, a builtin, so no
-# process of this harness holds it in its arguments either. It sets CI_TOOLS_REDIRECT_HTTP=1,
-# which lets the helper follow a redirect to this file's http store and which no workflow sets,
-# as .github/scripts/ci-tools.test.sh explains.
-run_mirror() {
+# run_copier [env argument…]: the script under test against this case's tree and origin. Sets
+# `out` to the combined output and `status` to the exit code. Not a subshell, so both survive the
+# call. The run reads its login from this case's DOCKER_CONFIG, as ORAS does on a runner, and is
+# handed no GITHUB_TOKEN and no GITHUB_ACTOR. It sets CI_TOOLS_REDIRECT_HTTP=1, which lets the
+# helper follow a redirect to this file's http store and which no workflow sets, as
+# .github/scripts/ci-tools.test.sh explains. Its arguments go to `env`, so `-u DOCKER_CONFIG`
+# runs it with no DOCKER_CONFIG at all.
+run_copier() {
   set +e
   : > "$curl_arguments"
   : > "$oras_arguments"
   : > "$path_oras_ran"
   out=$(
-    unset DOCKER_CONFIG
+    unset GITHUB_TOKEN GITHUB_ACTOR
     export CI_TOOLS_GHCR_BASE="$base" CI_TOOLS_GITHUB_BASE="$base/github" CI_TOOLS_REDIRECT_HTTP=1 \
-      GITHUB_ACTOR="$ACTOR" GITHUB_TOKEN="$CANARY_SECRET" HOME="$home" PATH="$work/bin:$PATH" \
-      RUNNER_TEMP="$runner_temp"
+      DOCKER_CONFIG="$docker_config" HOME="$home" PATH="$work/bin:$PATH" RUNNER_TEMP="$runner_temp"
     exec env "$@" "$root/.github/scripts/mirror-ci-tools.sh" 2>&1
   )
   status=$?
   set -e
-  check "no credential is in any argument, output, stored byte or HOME" "$(no_canary)"
+}
+
+# run_mirror [env argument…]: run_copier, and the canary scan of everything that run left.
+run_mirror() {
+  run_copier "$@"
+  check "no credential is in any argument, output, stored byte, HOME or RUNNER_TEMP" "$(no_canary)"
 }
 
 # requests <kind>: the lines of this case's log that start with that word, joined by spaces, so a
 # case states the order of what the run read and wrote as one string.
 requests() { grep "^$1" "$log" | tr '\n' ' ' || true; }
 
+# tokens_beyond_anonymous: token requests other than the anonymous pull every state read uses.
+tokens_beyond_anonymous() {
+  grep '^GET token ' "$log" | grep -v "^GET token repository:$REGISTRY_PATH:pull none$" | tr '\n' ' ' || true
+}
+
 # reads_with <credential>: the reads of the package that carried that credential, in order.
 reads_with() { grep -E "^(HEAD|GET) (blob|manifest) [^ ]+ $1$" "$log" | tr '\n' ' ' || true; }
+
+# anonymous_only: whether no request of this case's log carried a credential other than the
+# anonymous pull token, which is what every request of a run that pushes nothing carries. A log
+# it cannot read answers false.
+anonymous_only() {
+  local scan_status=0
+  grep -qE ' (push-token|push-credential|other)( |$)' "$log" || scan_status=$?
+  [ "$scan_status" -eq 1 ] && echo true || echo false
+}
 
 # writes_by_push_token: whether every write the registry took carried the push token, and at
 # least one did.
@@ -628,25 +488,20 @@ layer_of() {
     echo nothing
     return 0
   }
-  python3 - "$state/manifests/$1" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1]) as handle:
-    layers = json.load(handle)["layers"]
-for layer in layers:
-    title = layer.get("annotations", {}).get("org.opencontainers.image.title", "")
-    print(layer["digest"], layer["size"], layer["mediaType"], title)
-PY
+  jq -r '.layers[] | [.digest, (.size | tostring), .mediaType,
+    (.annotations["org.opencontainers.image.title"] // "")] | join(" ")' \
+    "$state/manifests/$1"
 }
 
-# no_canary: whether no canary, nor the push credential's Basic form, is in any argument a curl
-# or an ORAS of the run was handed, in the run's output, in anything the origin stored or logged,
-# or in the run's HOME.
+# no_canary: whether no canary, nor either base64 spelling of the push credential, is in the raw
+# bytes of any argument a curl or an ORAS of the run was handed, of the run's output, of anything
+# the origin stored or logged, or of the run's HOME and RUNNER_TEMP. A scan input it cannot read
+# answers false.
 no_canary() {
   local scan_status=0
-  local patterns=(-e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "$BASIC")
-  grep -rF "${patterns[@]}" -- "$curl_arguments" "$oras_arguments" "$state" "$home" > /dev/null || scan_status=$?
+  local patterns=(-e "$CANARY_SECRET" -e "$CANARY_PULL" -e "$CANARY_PUSH" -e "${BASIC%%=*}" -e "${SECRET_BASE64%%=*}")
+  grep -rF "${patterns[@]}" -- "$curl_arguments" "$oras_arguments" "$state" "$home" "$runner_temp" > /dev/null ||
+    scan_status=$?
   if [ "$scan_status" -ne 1 ]; then
     echo false
     return 0
@@ -660,7 +515,7 @@ no_oras_from_path() { [ -s "$path_oras_ran" ] && echo false || echo true; }
 
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
-echo "case: a row the package holds"
+echo "case: a row the package holds, read with the anonymous pull token alone"
 fixture holds-the-row whole
 hold whole
 run_mirror
@@ -673,6 +528,7 @@ check "read the blob and the tag with it" \
   "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE pull-token HEAD manifest $WHOLE_TAG pull-token ")"
 check "pushed nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 check "read no release asset" "$(is "$(requests 'GET asset')" "")"
+check "and no request carried a credential but the anonymous pull token" "$(anonymous_only)"
 check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
 check "and ran none from PATH" "$(no_oras_from_path)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
@@ -702,19 +558,16 @@ check "and ran once, from no PATH" "$(is "$(oras_calls) $(no_oras_from_path)" "1
 check "the tag now names the blob the package held, under its title and media type" \
   "$(is "$(layer_of "$WHOLE_TAG")" "sha256:$WHOLE $WHOLE_SIZE $ARCHIVE_LAYER whole.tar.gz")"
 check "and that blob is still the row's bytes" "$(is "$(stored "$WHOLE")" "$WHOLE")"
-check "ORAS minted its push token with the push credential" \
-  "$(is "$(grep -c "^GET token repository:$REGISTRY_PATH:pull,push push-credential$" "$log" || true)" 1)"
+check "ORAS minted its push token with the Docker login of the run's DOCKER_CONFIG" \
+  "$(is "$(tokens_beyond_anonymous)" "GET token repository:$REGISTRY_PATH:pull,push push-credential ")"
 check "and every write the registry took carried that token" "$(writes_by_push_token)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a row the package lacks"
-# A Docker login in the run's HOME, for this very registry and with another credential, which
-# the push must not inherit: the token service answers it as `other`.
+# The run has no GITHUB_TOKEN and no GITHUB_ACTOR: the push authenticates with the Docker login
+# ORAS reads from the run's DOCKER_CONFIG, and every read of the package around it is anonymous.
 fixture fills-the-row whole oras
 hold oras
-mkdir -p "$home/.docker"
-printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${base#http://}" "$(printf 'docker-login:another-secret' | base64)" \
-  > "$home/.docker/config.json"
 run_mirror
 check "exits 0" "$(is "$status" 0)"
 check "fills the row" "$(contains "$out" "^filled whole sha256:$WHOLE ($WHOLE_TAG)$")"
@@ -731,9 +584,9 @@ check "the layer went to the upload location the registry wrote as a path with a
   "$(is "$(requests "PUT blob sha256:$WHOLE")" "PUT blob sha256:$WHOLE push-token state=fixture-state ")"
 check "the run read the blob and the tag, then the blob back after the push, then the ORAS row, all with the pull token" \
   "$(is "$(reads_with pull-token)" "HEAD blob sha256:$WHOLE pull-token HEAD manifest $WHOLE_TAG pull-token HEAD blob sha256:$WHOLE pull-token HEAD blob sha256:$ORAS pull-token HEAD manifest $ORAS_TAG pull-token ")"
-check "ORAS minted its push token with the push credential" \
-  "$(is "$(grep -c "^GET token repository:$REGISTRY_PATH:pull,push push-credential$" "$log" || true)" 1)"
-check "and no request carried the Docker login" "$(is "$(grep -c ' other\( refused\)\?$' "$log" || true)" 0)"
+check "the run's own token request was the anonymous pull, and ORAS's alone carried the Docker login" \
+  "$(is "$(requests 'GET token')" "GET token repository:$REGISTRY_PATH:pull none GET token repository:$REGISTRY_PATH:pull,push push-credential ")"
+check "and no request carried a credential the origin does not know" "$(is "$(grep -c ' other\( refused\)\?$' "$log" || true)" 0)"
 check "every write the registry took carried the push token" "$(writes_by_push_token)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
@@ -846,10 +699,38 @@ mv -- "$curl_arguments" "$curl_arguments.saved"
 check "an actual missing scan input refuses" "$(is "$(no_canary 2> "$work/scan-error")" false)"
 check "a scan read error was observed" "$(is "$([ -s "$work/scan-error" ] && echo yes || echo no)" yes)"
 mv -- "$curl_arguments.saved" "$curl_arguments"
-printf '%s\n' "$CANARY_SECRET" > "$home/leaked"
-check "an actual stored canary refuses" "$(is "$(no_canary)" false)"
-rm -- "$home/leaked"
-check "clean evidence passes after removing the canary" "$(no_canary)"
+for spelling in "$CANARY_SECRET" "$BASIC" "${BASIC%%=*}" "$SECRET_BASE64" "${SECRET_BASE64%%=*}"; do
+  printf '\0%s\n' "$spelling" > "$home/leaked"
+  check "raw stored bytes containing a credential spelling refuse" "$(is "$(no_canary)" false)"
+  rm -- "$home/leaked"
+done
+saved_out=$out
+out="$out"$'\n'"$CANARY_SECRET"
+check "an actual output canary refuses before redaction" "$(is "$(no_canary)" false)"
+out=$saved_out
+printf '%s\n' "$BASIC" > "$oras_arguments"
+check "an actual base64 credential in ORAS argv refuses" "$(is "$(no_canary)" false)"
+: > "$oras_arguments"
+printf '%s\n' "$SECRET_BASE64" >> "$log"
+check "an actual encoded password in the request log refuses" "$(is "$(no_canary)" false)"
+# This case no longer uses the preceding run's request log.
+: > "$log"
+check "clean evidence passes after removing the canaries" "$(no_canary)"
+
+echo "case: a state reader that carries the Docker login"
+fixture credential-bearing-read whole
+hold whole
+: > "$credential_reads"
+run_copier
+rm -- "$credential_reads"
+check "the authenticated state read reached the fixture" "$(is "$status" 0)"
+check "the token service saw the Docker login on the state reader's pull request" \
+  "$(is "$(requests 'GET token')" "GET token repository:$REGISTRY_PATH:pull push-credential ")"
+check "the state reader used that credential's bearer for the blob and the tag" \
+  "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE push-token HEAD manifest $WHOLE_TAG push-token ")"
+check "the raw argv canary scan rejects that credential-bearing read" "$(is "$(no_canary)" false)"
+check "the independent origin record rejects it as an anonymous read" "$(is "$(anonymous_only)" false)"
+check "no ORAS was prepared for this held row" "$(is "$(oras_calls)" 0)"
 
 echo "case: a run whose rows are all held or cold, with ORAS's primary and copy both down"
 # The cold bootstrap: the release host serves nothing, ORAS's own copy is not in the package yet,
@@ -1028,14 +909,34 @@ check "says the row needs no copy" \
 check "counts it" "$(contains "$out" '^0 ghcr-mirror row(s) held, 0 filled, 0 cold, and 1 row(s) that need no copy$')"
 check "and reads nothing for it" "$(is "$(requests HEAD)$(requests 'GET asset')" "")"
 
-echo "case: a run with no GITHUB_TOKEN, and one with no GITHUB_ACTOR"
-fixture no-push-credential whole
-for missing in GITHUB_TOKEN GITHUB_ACTOR; do
-  run_mirror "$missing="
-  check "without $missing it fails" "$(is "$status" 1)"
-  check "and refuses in one sentence, naming what is missing" \
-    "$(is "$out" '::error file=.github/ci-tools.yaml::this run has no GITHUB_ACTOR and GITHUB_TOKEN to push with, and it writes to the package ci.yaml'"'"'s ci-images job logs in to, so it reads nothing and fills nothing.')"
-  check "and reads nothing at all" "$(is "$(cat "$log")" "")"
+echo "case: held and cold rows precede a push with no Docker login for this registry"
+for missing in unset missing-file other-registry; do
+  fixture "no-login-$missing" whole inner oras
+  hold whole
+  rm -- "$state/assets/$INNER_ASSET"
+  case "$missing" in
+    unset) run_mirror -u DOCKER_CONFIG ;;
+    missing-file)
+      rm -- "$docker_config/config.json"
+      run_mirror
+      ;;
+    other-registry)
+      printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$BASIC" > "$docker_config/config.json"
+      run_mirror
+      ;;
+  esac
+  check "$missing: the upload fails" "$(is "$status" 1)"
+  check "$missing: the held row is unaffected" "$(contains "$out" "^held whole sha256:$WHOLE ($WHOLE_TAG)$")"
+  check "$missing: the cold row is unaffected" "$(contains "$out" "^cold inner sha256:$INNER")"
+  check "$missing: the refusal names the upload row and reference" \
+    "$(contains "$out" "::error file=.github/ci-tools.yaml::$ORAS_ROW: oras push of ${base#http://}/$REGISTRY_PATH:$ORAS_TAG exited [1-9]")"
+  check "$missing: ORAS prepared and attempted the push" "$(is "$(oras_calls)" 1)"
+  check "$missing: the registry refused an upload without a push token" \
+    "$(contains "$(requests POST)" 'POST upload - pull-token refused')"
+  check "$missing: no request carried any write credential" "$(anonymous_only)"
+  check "$missing: no row claims a fill or prints a summary" "$(is "$(contains "$out" '^filled \|row(s) held')" false)"
+  check "$missing: the package holds no ORAS blob" "$(is "$(stored "$ORAS")" nothing)"
+  check "$missing: no temporary file remains" "$(is "$(temporary_files)" "")"
 done
 
 echo "case: a manifest with no row, and one with no registry"
@@ -1069,14 +970,11 @@ check "and prints no summary line" "$(is "$(contains "$out" 'row(s) held')" fals
 
 echo "case: an unsupported primary cannot become a pushed row"
 fixture primary-source-unknown whole oras
-python3 - "$root/.github/ci-tools.yaml" <<'PY'
-import sys, yaml
-path = sys.argv[1]
-doc = yaml.safe_load(open(path))
-doc["tools"][0]["primary_source"] = "s3"
-with open(path, "w") as handle:
-    yaml.safe_dump(doc, handle)
-PY
+{
+  printf 'registry: %s\n\ntools:\n' "$REGISTRY"
+  row whole | sed 's/primary_source: github-release/primary_source: s3/'
+  row oras
+} > "$root/.github/ci-tools.yaml"
 run_mirror
 check "an unsupported primary refuses" "$(is "$status" 1)"
 check "the primary source refusal names its side and word" "$(contains "$out" "whole: the manifest's primary_source is 's3'")"

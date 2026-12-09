@@ -77,10 +77,11 @@ import (
 const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
 // serverURL is the DatabaseURLEnv server every database here is made on, skipping t when the
-// variable is unset: a run with no server is skipped rather than failed, which is the contract
-// URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it, waits
-// until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is two
-// minutes in a pool and no bound through pgx.Connect.
+// variable is unset, and failing t then on GitHub Actions, whose jobs name a server
+// (testdb.SkipOutsideCI), which is the contract URL, Open and DatabaseURL all state. Every
+// connect to it, and to each URL made from it, waits until the test binary's deadline
+// (testdb.WithConnectDeadline), not pgx's default, which is two minutes in a pool and no bound
+// through pgx.Connect.
 func serverURL(t testing.TB) string {
 	t.Helper()
 	return testdb.WithConnectDeadline(t, rawServerURL(t))
@@ -90,7 +91,7 @@ func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	}
 	return raw
 }
@@ -391,7 +392,8 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 // migrated template (template), drops it when t ends, and returns a connection string whose
 // connections use its migrated schema (testdb.AdminPool.DatabaseOn). params are extra connection
 // parameters as raw query pairs, key=value (e.g. "pool_max_conns=2"), replacing pairs of that key
-// server's URL holds. It skips t when DatabaseURLEnv is unset. The server's login needs CREATEDB.
+// server's URL holds. It skips t when DatabaseURLEnv is unset, and fails t then on GitHub Actions
+// (testdb.SkipOutsideCI). The server's login needs CREATEDB.
 func URL(t testing.TB, params ...string) string {
 	t.Helper()
 	raw := serverURL(t)

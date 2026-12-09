@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,22 +54,6 @@ func newLiveSocketRig(t *testing.T, options testServerOptions, listen func(net.L
 	t.Cleanup(httpServer.Close)
 	host := strings.TrimPrefix(httpServer.URL, "http://")
 	return &liveSocketRig{handler: handler, database: database, served: served, host: host, url: "ws://" + host + "/ws/live", stop: stop}
-}
-
-// hubOnClock gives the socket rig a hubRig over Register's own hub, on the same fake the server
-// runs on. Call it before the first dial or Subscribe: the hub starts no goroutine before its first
-// Subscribe, so setting its clock and observer here races with no hub work. The registered server's
-// cleanup waits out the hub and relay, so it leaves the returned rig's stop nil.
-func (rig *liveSocketRig) hubOnClock(fake *clocktest.Fake) *hubRig {
-	clock := &fakeHubClock{on: fake, fake: fake}
-	hub := &hubRig{
-		handler: rig.handler, database: rig.database, deps: rig.served.deps,
-		hub: rig.served.deliveryHub, relay: rig.served.eventRelay,
-		hubStore: rig.served.deps.Store, clock: clock,
-	}
-	hub.hub.clock = clock
-	hub.observeHub()
-	return hub
 }
 
 // deliverySubscribe is a page's subscribe frame for a delivery view, as a socket test sends it.
@@ -301,11 +284,10 @@ type socketArrival struct {
 }
 
 // arrival sends the next message but a heartbeat, or the socket's end, on a channel, for a wait
-// the caller bounds itself: by the event log's horizon (eventFeedFrame) or by a deadline on the
-// wall clock (endedAsBy). It takes from frames on a goroutine of its own until it has sent, so the
-// caller takes from frames again only once it has received; the channel is buffered, so the
-// goroutine leaves even when nobody receives, at the latest when the test's cleanup closes the
-// socket.
+// whose bound is not a clock (eventFeedFrame). It takes from frames on a goroutine of its own
+// until it has sent, so the caller takes from frames again only once it has received; the channel
+// is buffered, so the goroutine leaves even when nobody receives, at the latest when the test's
+// cleanup closes the socket.
 func (c *socketClient) arrival() <-chan socketArrival { return c.arrivalOf(false) }
 
 // arrivalOf is arrival, sending a heartbeat on too when heartbeats is set (take).
@@ -742,25 +724,17 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// A delivery subscribe answers the GET route's snapshot, and a merge after it reaches the page as
-// a delta that lands on the GET route's body, even when the initial event feed arrives after the
-// merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
-// feed mark can postpone the recompute past it. The hub shares the server's fake through
-// fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
+// The delivery hub runs on the server's clock (register's hubClockOf), a fake here that stands
+// still until the row moves it, so the merge's recompute, due viewQuiet after the change marks the
+// view, comes when the row moves the clock there once the hub has armed it, not when the wall clock
+// reaches it. The moments the row seeds are read off that fake, the hub's present.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	fake := clocktest.New(now)
-	rig := newLiveSocketRig(t, testServerOptions{clock: fake}, nil)
-	hub := rig.hubOnClock(fake)
+	hubClock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{clock: hubClock}, nil)
 	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, now.Add(-3*time.Hour)))
-	// The held write's id stands above every event committed before it, and a horizon already
-	// proven through those events is not held back (events.Horizon's record), so the hold alone may
-	// not stop the relay's first cursor. An event committed above the held id does: the issue's, so
-	// the hub's initial feed waits for the release.
-	release := holdEventWrite(t, rig.database)
-	createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 
 	client := rig.dial(t, asUser("alice"))
 	client.send(t, deliverySubscribe("t", timelineRange(now.Add(-48*time.Hour), now, "")))
@@ -770,17 +744,14 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("the snapshot's revisions %v hold no revision of acme/widgets#1", snapshot.Revs.Items)
 	}
 
+	// A merge after the snapshot reaches the page as a delta that lands on the GET route's body. The
+	// change marks the view dirty at the clock's present, and the hub's worker arms its recompute
+	// viewQuiet on; whatever else marked the view since the snapshot marked it at that same present,
+	// so the recompute the move runs reads the merge.
 	upsertPR(t, rig.database, hubPR(2, now.Add(-2*time.Hour)))
-	head, err := delivery.ChangesHead(t.Context(), rig.database.Pool)
-	if err != nil {
-		t.Fatalf("read the newest delivery change after the merge: %v", err)
-	}
-	hub.waitChangeCursor(t, head.Seq)
-	if hub.count(0, noteIs("events seeded")) != 0 {
-		t.Fatal("the initial event feed was seeded while the event write was held. The hold did not outlast the merge's change mark")
-	}
-	release()
-	hub.passQuiet(t)
+	recompute := now.Add(viewQuiet)
+	hubClock.AwaitArmedAt(t, "the timeline's recompute after the merge", recompute)
+	hubClock.Set(recompute)
 	delta := client.delta(t, "t")
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the merge's delta upserts %v, want acme/widgets#2", got)

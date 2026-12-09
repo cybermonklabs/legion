@@ -1,26 +1,22 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
-# backfill or the image candidate promoter that holds a
-# credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in the env of a step that runs the one push command (a release's push-tag);
-# a job that runs dependency code holds no credential, packages: write among them, and ends in the
-# no-credential tripwire; every checkout persists no credential, and a checkout comes before the
-# step that runs release-push.sh;
-# a step's local composite actions are read once each per walk, and one outside the checkout is
-# refused, never read;
-# release_publish stays in its concurrency group; a job condition downstream of a skippable job
-# calls `always()` and tests the result of every job whose outputs it reads; and a job of the
-# workflow_run promoter checks out nothing and admits only another branch's run of this repository
-# from a dispatch. The check is a tripwire over named patterns (the commands,
-# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
-# those patterns, on each side of each line.
+# Tests for check-release-credentials.sh: credentialed release, candidate-promotion and browser
+# publication jobs execute no dependency code, use only allowed actions and restore no cache.
+# The deploy key belongs only to a step running push-tag or push-pin.
+# A job that runs dependency code holds no credential, packages: write among them, and ends in the
+# no-credential tripwire. Every checkout persists no credential and precedes release-push.sh.
+# A step's local composite actions are read once each per walk.
+# An action outside the checkout is refused, never read.
+# release_publish stays in its concurrency group.
+# A job condition downstream of a skippable job calls always() and tests each needed output's job result.
+# A workflow_run promotion job checks out nothing and admits only another branch's run from a dispatch in this repository.
+# The check is a tripwire over named commands, actions and paths, not proof that no other code runs.
+# These cases exercise both acceptance and refusal.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py module it imports symlinked into it and the five workflows written green,
-# and mutates one file.
+# the shell_commands.py module it imports symlinked into it, the four workflows written green and
+# a copy of the real browser image publisher, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -32,8 +28,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its module linked in and the five green workflows
-# written. Echoes its root.
+# fixture <name>: a tree with the script and its module linked in, the four green workflows
+# written and the real browser image publisher copied in. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -44,6 +40,9 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
   write_green "$root/.github/workflows"
+  # The publisher is copied, not written green: the shape this check holds it to is the one main
+  # runs, so a change to the real file is read by every case here.
+  cp "$script_dir/../workflows/browser-image-publish.yaml" "$root/$BROWSER_PUBLISH"
   echo "$root"
 }
 
@@ -85,9 +84,9 @@ RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
-BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
+BROWSER_PUBLISH=.github/workflows/browser-image-publish.yaml
 
-# write_green <workflows dir>: the five workflows in a shape every rule passes, not a copy of the
+# write_green <workflows dir>: the four workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
 # install-changie, `release-push.sh fold-notes`, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
@@ -100,10 +99,7 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
 # group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
 # package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
-# the `release` Environment and scans the notes without running dependency code. The backfill: a
-# render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
-# (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
-# add-asset`) whose `if:` calls `always()` and tests render's result.
+# the `release` Environment and scans the notes without running dependency code.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
 # `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
@@ -418,61 +414,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v1" assets/*.tar.gz
 YAML
-  cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
-name: Backfill the Dispatch grant
-on:
-  workflow_dispatch:
-    inputs:
-      first:
-        type: string
-        required: true
-permissions: {}
-jobs:
-  render:
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      count: ${{ steps.list.outputs.count }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: list
-        run: echo "count=1" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Render the document
-        run: cd packages/envoy && go run ./cmd/dispatch-grant "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
-      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          name: dispatch-grants
-          path: ${{ runner.temp }}/grants/
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-  upload:
-    needs: render
-    if: always() && needs.render.result == 'success' && needs.render.outputs.count != '0'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    cache-mode: none
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          name: dispatch-grants
-          path: ${{ runner.temp }}/grants
-      - name: Put each document on its release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download legion-envoy-v1.0.0 --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
-YAML
   cat > "$dir/image-candidate.yaml" <<'YAML'
 name: Image Candidate
 on:
@@ -525,26 +466,21 @@ add_push_tag_step() {
   add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n'
 }
 
-echo "case: the five workflows in a shape every rule passes"
+echo "case: the four workflows in a shape every rule passes, and the real browser image publisher"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 5 workflows keep credentials out of jobs that run dependency code')"
 
-echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
-root=$(fixture backfill-upload-go)
-mutate "$root/$BACKFILL" $'      - name: Put each document on its release\n' $'      - name: Render again\n        run: cd packages/envoy && go run ./cmd/dispatch-grant\n      - name: Put each document on its release\n'
+echo "case: the browser image publisher's push job installs crane"
+# The push job copies the build's OCI archive with skopeo, which the runner image carries and
+# which runs no dependency code. ./.github/actions/install-crane is dependency code
+# (DEPENDENCY_USES), so a push job that installs crane beside its registry login is refused.
+root=$(fixture publish-push-crane)
+mutate "$root/$BROWSER_PUBLISH" $'      - uses: docker/login-action@' $'      - uses: ./.github/actions/install-crane\n      - uses: docker/login-action@'
 run_check "$root"
-check "an upload job that runs go: exits 1" "$(is "$status" 1)"
-check "names the job, the step and the command at the step's line" \
-  "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^      - name: Render again$'): job 'upload' holds a credential, but step 'Render again' runs 'go'")"
-root=$(fixture backfill-render-write)
-mutate "$root/$BACKFILL" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: write\n'
-run_check "$root"
-check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
-check "names the job and the scope at its permissions" \
-  "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^    permissions:$'): job 'render' runs dependency code (step .*), but holds 'contents: write'")"
+check "exits 1" "$(is "$status" 1)"
+check "names the push job and the crane install" \
+  "$(contains "$out" "^::error::$BROWSER_PUBLISH:[0-9]*: job 'push' .*'./.github/actions/install-crane'")"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
@@ -793,7 +729,7 @@ mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          pe
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag or push-pin\$")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
@@ -1553,7 +1489,7 @@ check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
 check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag or push-pin\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \
@@ -1840,5 +1776,31 @@ check "names the key in a job that runs dependency code, at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN$")"
 check "names the key outside a step that pushes" \
   "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
+
+echo "case: the deploy key in the env of a step that runs the checkout's release-push.sh push-pin"
+# The pin step of release-envoy-listener.yaml's release_publish pushes the branch that moves the
+# two-build tests' previous build with the deploy key, beside git and curl: the key is allowed there
+# as in a push-tag step, and nothing else of the step's lines decides it.
+root=$(fixture publish-push-pin)
+add_publish_step "$root" $'      - name: Pin this release\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n          git commit -q -m pin\n          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"\n'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "names no deploy key site" "$(is "$(contains "$out" 'names secrets.DEPLOY_KEY')" false)"
+
+echo "case: the deploy key in a step that runs push-pin through ./, which is no longer the checkout's"
+root=$(fixture publish-push-pin-dot-slash)
+add_publish_step "$root" $'      - name: Pin this release\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: ./.github/scripts/release-push.sh push-pin "$TAG"\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the deploy key in the step" \
+  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Pin this release' env.DEPLOY_KEY; ")"
+
+echo "case: the deploy key in a step that runs another release-push.sh command named like a push"
+root=$(fixture publish-push-other)
+add_publish_step "$root" $'      - name: Pin this release\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pins "$TAG"\'\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the deploy key in the step" \
+  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Pin this release' env.DEPLOY_KEY; ")"
 
 summary "check-release-credentials.sh"

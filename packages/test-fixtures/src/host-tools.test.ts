@@ -206,6 +206,29 @@ test("hostGate fails each gated row for a missing program of never on any host, 
   }
 });
 
+test("hostGate skips each gated row for a missing program of skipFor on any host, unless the CI rule fails it", () => {
+  for (const actions of [undefined, "true"]) {
+    const r = gatedRun({ skipFor: [ABSENT] }, actions);
+    expect({ actions, code: r.code }).toEqual({ actions, code: 0 });
+    expect(r.said).toContain(
+      `Skipped the tests in ${r.caller}. This host does not have: ${ABSENT}. Install what is missing and run the tests again.`
+    );
+    for (const row of ["gated row", "gated block > first", "gated block > second"]) {
+      expect(r.said).toContain(`(skip) ${row}`);
+    }
+    expect(r.ran).toEqual(["ungated row"]);
+  }
+  const both = gatedRun({ skipFor: [ABSENT], reason: "This run names no server." }, "true");
+  expect(both.code).toBe(1);
+  expect(both.said).toContain(
+    `This test cannot run on this host. This host does not have: ${ABSENT}. This run names no server. Under GITHUB_ACTIONS a test this machine cannot run fails, never skips.`
+  );
+  for (const row of ["gated row", "gated block > first", "gated block > second"]) {
+    expect(both.said).toContain(`(fail) ${row}`);
+  }
+  expect(both.said).not.toContain("(skip)");
+});
+
 test("requireHostTools passes where the host has every program and throws naming the missing ones", () => {
   requireHostTools("sh");
   expect(() => requireHostTools(ABSENT, "sh", ABSENT_TOO)).toThrow(

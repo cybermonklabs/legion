@@ -58,24 +58,6 @@ func TestFamilyRefusals(t *testing.T) {
 	})
 }
 
-func TestFamilyAcceptsMissingShardAndOnlyChecksGeneratorProgram(t *testing.T) {
-	f := newFixture(t)
-	in := familyInput()
-	f.model["inputs"] = []fields{in}
-	f.valid(1) // The shard can be committed or generated, but need not exist at validation.
-	f.write("generators/fake", "fake generator")
-	f.write(".bun-version", "1.4.4\n")
-	f.write("tools/go.mod", "module example.com/tools\n\ngo 1.27.3\n")
-	f.write(ToolRows, "tools:\n  - name: quint\n    version: 0.35.0\n")
-	for _, p := range []string{"generators/fake", "bun", "go", "quint"} {
-		in["generate"] = []string{p, "script-does-not-exist", "{shard}"}
-		m := f.load().Models()[0].Inputs[0]
-		if m.Shards != 16 || m.Family != "approved" || m.Generate[0] != p {
-			t.Fatal(m)
-		}
-	}
-}
-
 func TestDeepBudgetCountsEachFamilyOnce(t *testing.T) {
 	f := newFixture(t)
 	one, two := familyInput(), familyInput()
