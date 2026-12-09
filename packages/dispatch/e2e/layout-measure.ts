@@ -284,12 +284,14 @@ export function measureWidths({
   for (const el of document.querySelectorAll(overlaySelector)) {
     const box = boxOf(el);
     if (box === undefined) continue;
+    // The overlay's own role attribute, read in the page by `page.evaluate` after the row settled.
+    const role = el.getAttribute("role");
     // Keep repeated, unnamed boxes separate. Labelled instances match even if the order changes.
     const selector = el.matches(signInCardSelector)
       ? "main > section (sign-in card)"
       : selectorOf(el) +
         (el.hasAttribute("role") && el.hasAttribute("aria-label")
-          ? `[role=${JSON.stringify(el.getAttribute("role"))}]`
+          ? `[role=${JSON.stringify(role)}]`
           : "");
     const count = (occurrences.get(selector) ?? 0) + 1;
     occurrences.set(selector, count);

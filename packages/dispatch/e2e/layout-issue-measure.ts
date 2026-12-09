@@ -98,6 +98,7 @@ export function measureIssueGeometry({
       "role",
     ]
       .flatMap((name) => {
+        // The DOM's own attribute, read in the page in this one synchronous `page.evaluate`.
         const value = el.getAttribute(name);
         return value === null ? [] : [`[${name}=${JSON.stringify(value)}]`];
       })
@@ -150,6 +151,7 @@ export function measureIssueGeometry({
       // Never request the display:contents header's own box.
       if (controlsInScope.length === 0) missing.push(scope);
       for (const control of controlsInScope) {
+        // Read in the same synchronous sample as the filter above, so this is the box it kept.
         const rect = drawn(control);
         if (rect === undefined || rect.width <= 0 || rect.height <= 0) continue;
         let nested = false;
@@ -164,9 +166,12 @@ export function measureIssueGeometry({
     }
     const sidebarSelector = "[data-issue-sidebar-slot]";
     const sidebar = page?.querySelector(sidebarSelector) ?? null;
+    // The sidebar slot's box, read in the same synchronous sample as the controls above.
     const sidebarBox = drawn(sidebar);
     const column = page?.querySelector("[data-page-column]") ?? null;
+    // The column's box, in the same synchronous sample, which the sidebar beside it must follow.
     const columnBox = drawn(column);
+    // B's box, in the same synchronous sample: the phone sidebar stands below it, the fold above.
     const bodyBox = drawn(root);
     const fold = page?.querySelector("[data-sidebar-fold]") ?? null;
     if (sidebar === null) missing.push(sidebarSelector);
@@ -174,6 +179,7 @@ export function measureIssueGeometry({
     if (bodyBox === undefined) missing.push(rootSelector);
     const commentSelector = '[data-testid="desktop-margin-shell"][data-details]';
     const comment = document.querySelector(commentSelector);
+    // The comment drawer's box, in the same synchronous sample, for the overlap checks below.
     const commentBox = drawn(comment);
     const entries = [...placed];
     for (const [i, [el, rect]] of entries.entries()) {
@@ -220,7 +226,9 @@ export function measureIssueGeometry({
     }
     if (window.innerWidth > 760 && window.innerWidth < 1280) {
       const band = page?.querySelector("[data-sidebar-fold-band]") ?? null;
+      // The fold band's box, in the same synchronous sample, held between the view row and B.
       const bandBox = drawn(band);
+      // The view row's box, in the same synchronous sample, which the fold band stands below.
       const viewBox = drawn(page?.querySelector("[data-issue-view-row]") ?? null);
       if (fold === null || bandBox === undefined) missing.push("[data-sidebar-fold-band]");
       if (
@@ -238,10 +246,12 @@ export function measureIssueGeometry({
     if (sidebar?.querySelector('[aria-label="Resize margin"], [role="separator"]') != null)
       problems.push("the property sidebar has a resize handle");
   }
+  // B's box, in the same synchronous sample as every body box placed against it below.
   const rootBox = drawn(root);
   const referencesSelector = "[data-issue-references]";
   const referenceBoxes = page?.querySelectorAll<HTMLElement>(referencesSelector);
   const references = referenceBoxes?.[0];
+  // The one Referenced by box, in the same synchronous sample as the B it is placed against.
   const referencesBox = drawn(references ?? null);
   if (
     referenceBoxes?.length !== 1 ||
@@ -253,6 +263,7 @@ export function measureIssueGeometry({
   const column = page?.querySelector('[data-testid="issue-column"]') ?? null;
   const pane = root?.querySelector('[data-testid="issue-contents"]') ?? null;
   const paneBox = drawn(pane);
+  // P's box, in the same synchronous sample, whose width chooses the inset Referenced by keeps.
   const pageFrame = drawn(document.querySelector("[data-page-frame]"));
   const rail = drawn(document.querySelector('[data-testid="icon-rail"]'))?.width ?? 0;
   if (root === null || rootBox === undefined) {
@@ -278,6 +289,7 @@ export function measureIssueGeometry({
         );
     } else {
       const sidebar = page?.querySelector("[data-issue-sidebar-slot]") ?? null;
+      // The phone sidebar's box, in the same synchronous sample, which Referenced by must follow.
       const sidebarBox = drawn(sidebar);
       if (
         root.contains(references) ||
@@ -319,6 +331,7 @@ export function measureIssueGeometry({
   const referenceElements =
     references === undefined ? [] : [references, ...references.querySelectorAll("*")];
   for (const el of [...bodyElements, ...referenceElements]) {
+    // Each body and Referenced by box, read in this synchronous sample before anything is hidden.
     const rect = drawn(el);
     if (rect !== undefined) rectangles.set(el, rect);
   }
@@ -341,6 +354,7 @@ export function measureIssueGeometry({
       referencesBox.height +
       Number.parseFloat(style.marginTop) +
       Number.parseFloat(style.marginBottom);
+    // The DOM's inline style in this same synchronous task, saved so `finally` restores it.
     const inline = references.getAttribute("style");
     const scrollX = window.scrollX;
     const scrollY = window.scrollY;

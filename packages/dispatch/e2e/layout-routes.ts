@@ -32,6 +32,7 @@ import {
   type ReviewSeed,
   reviewRoutes,
 } from "./review-routes";
+import { settledValue } from "./settled";
 import { answerTo, type LiveClientFrame } from "./stub/live-frames";
 import type { WalkRoutePath } from "./two-builds-routes";
 
@@ -538,9 +539,17 @@ const documentResizeStates = [
       const handle = marginResizeHandle(page);
       await handle.focus(STATE_WAIT);
       const start = await marginShell(page).evaluate((el) => el.getBoundingClientRect().width);
-      const max = Number(await handle.getAttribute("aria-valuemax", STATE_WAIT));
+      // The open drawer's widest follows the root's width, which its ResizeObserver reports a
+      // frame after the drawer opened, so it is read once two reads agree.
+      const max = Number(
+        await settledValue("the comment drawer's widest", () =>
+          handle.getAttribute("aria-valuemax", STATE_WAIT)
+        )
+      );
       for (let presses = 0; presses < 20; presses += 1) {
         await page.keyboard.press("ArrowLeft");
+        // ArrowLeft's handler writes the width to a `useSyncExternalStore` store, which React
+        // commits in the keydown's own task, so this read holds that press's clamped width.
         const now = Number(await handle.getAttribute("aria-valuenow", STATE_WAIT));
         if (now === max) {
           expect(now, "ArrowLeft widened the comment drawer").toBeGreaterThan(start);

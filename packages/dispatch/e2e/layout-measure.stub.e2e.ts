@@ -1611,7 +1611,7 @@ async function checkReferencedByFixture(page: Page): Promise<void> {
       }
       article { height:${long ? 1000 : 80}px; flex-shrink:0 }
       [data-issue-references] { height:36px; margin-top:${phone ? 24 : 12}px; flex-shrink:0 }
-      [data-issue-references] button { height:36px; display:block }
+      [data-issue-references] button { height:36px; width:100%; display:block }
       footer { position:sticky; bottom:0; height:40px; flex-shrink:0; margin-top:auto }
       [data-issue-sidebar-slot] { height:80px }
       [data-frame-inset] {

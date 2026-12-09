@@ -233,14 +233,24 @@ export async function exerciseSidebar(
   read?: (state: string) => Promise<void>
 ): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
+  const middle = width > 760 && width < 1280;
   const groups = page.locator("[data-issue-sidebar]").first();
   const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
   const column = page.locator("[data-page-column]");
+  // The groups are drawn once, into one portal the page moves between its slots: from 761 to
+  // 1279 px the fold's shut slot holds them hidden, and every other width draws them.
+  if (middle) {
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(groups).toHaveCount(1);
+  } else {
+    await expect(fold).toHaveCount(0);
+    await expect(groups).toBeVisible();
+  }
   const before = await column.evaluate((el) => el.getBoundingClientRect().width);
+  // Held once the waits above found the groups in place: the one instance each toggle must keep.
   const mounted = await groups.elementHandle();
   expect(mounted, "the sidebar groups stay mounted even while folded").not.toBeNull();
-  if (width > 760 && width < 1280) {
-    await expect(fold).toHaveAttribute("aria-expanded", "false");
+  if (middle) {
     await fold.click(WAIT);
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(groups).toBeVisible();
@@ -256,7 +266,6 @@ export async function exerciseSidebar(
     await expect(groups).toBeHidden();
     await read?.("sidebar-fold-keyed-closed");
   } else {
-    await expect(fold).toHaveCount(0);
     await page.locator("[data-filter-row] button").first().focus(WAIT);
     await page.keyboard.press("Shift+M");
     await expect(groups).toBeVisible();
