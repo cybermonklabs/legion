@@ -536,25 +536,50 @@ export function rowKind(row: GoingPlanRow): RowKind {
   return row.tool === "dispatch_claim" ? "claim" : "other";
 }
 
-/** Whether a row's change cannot be undone once it runs (R6): a message, which stays sent, and a
- *  delete of a comment or an issue message, which nothing restores. Each says so while it waits
- *  ("Cannot be undone once sent"). */
+/** What a row that cannot be undone (`rowIrreversible`) is, as a line names it, one of it and
+ *  more. */
+interface IrreversibleNouns {
+  readonly one: string;
+  readonly many: string;
+}
+
+/** The tools whose change Dispatch records in the person's name and Undo cannot take back (R6,
+ *  going_undo.go `goingNotUndoneWords`), each named as the line over the pinned Approve names
+ *  it: a Rewrite request, which Undo neither cancels nor reverses, and a private definition,
+ *  which Undo does not remove. */
+const IRREVERSIBLE_RECORDS: Readonly<Partial<Record<string, IrreversibleNouns>>> = {
+  dispatch_define_words: { many: "definitions", one: "a definition" },
+  dispatch_rewrite_ask: { many: "Rewrite requests", one: "a Rewrite request" },
+};
+
+/** Whether a row's change cannot be undone once it runs (R6): a message, which stays sent; a
+ *  delete of a comment or an issue message, which nothing restores; and a Rewrite request or a
+ *  definition (`IRREVERSIBLE_RECORDS`), which stays recorded. While it waits a message says so
+ *  ("Cannot be undone once sent"), as a delete does ("Cannot be undone once deleted"); the line
+ *  over the pinned Approve names each of them (`irreversibleWords`). */
 export function rowIrreversible(row: GoingPlanRow): boolean {
-  return rowKind(row) === "message" || postToolOf(row.tool)?.deletes === true;
+  return (
+    rowKind(row) === "message" ||
+    postToolOf(row.tool)?.deletes === true ||
+    IRREVERSIBLE_RECORDS[row.tool] !== undefined
+  );
 }
 
 /** What a row that cannot be undone (`rowIrreversible`) is, as the line over the pinned Approve
- *  names it, one of it and more: a message, sent; or a post's deletion. */
-function irreversibleNouns(row: GoingPlanRow): { readonly one: string; readonly many: string } {
+ *  names it, one of it and more: a message, sent; a post's deletion; a Rewrite request; or a
+ *  definition. */
+function irreversibleNouns(row: GoingPlanRow): IrreversibleNouns {
   const post = postToolOf(row.tool);
-  return post?.deletes === true
-    ? { many: `${post.kind}s' deletions`, one: `a ${post.kind}'s deletion` }
-    : { many: "messages", one: "a message" };
+  if (post?.deletes === true) {
+    return { many: `${post.kind}s' deletions`, one: `a ${post.kind}'s deletion` };
+  }
+  return IRREVERSIBLE_RECORDS[row.tool] ?? { many: "messages", one: "a message" };
 }
 
 /** The rows of `rows` that cannot be undone (`rowIrreversible`), each kind named and counted, in
  *  the order the rows first name it: "a message", "a message and a comment's
- *  deletion", "2 messages and a comment's deletion"; "" where none of them is one. */
+ *  deletion", "2 messages and a comment's deletion", "a Rewrite request and 2 definitions"; ""
+ *  where none of them is one. */
 export function irreversibleWords(rows: readonly GoingPlanRow[]): string {
   const kinds = new Map<string, { readonly many: string; count: number }>();
   for (const row of rows.filter(rowIrreversible)) {
@@ -1169,26 +1194,31 @@ export interface RowOutcome {
  *  answered (R6): nothing restores a deleted post (going_undo.go `goingDeletedNotUndone`). */
 const DELETED_NOT_UNDONE = "Deleted, not undone";
 
-/** What a record of a deploy says once it ran, and once its run's Undo answered (R6): no route
- *  removes a deploy's record (going_undo.go `goingRecordedNotUndone`). */
+/** What a record of a deploy, a Rewrite request and a definition say once they ran, and once
+ *  their run's Undo answered (R6): no route removes a deploy's record, Undo neither cancels nor
+ *  reverses a Rewrite, and it does not remove a definition (going_undo.go
+ *  `goingRecordedNotUndone`). */
 const RECORDED_NOT_UNDONE = "Recorded, not undone";
 
 /** What a change of `tool` that Dispatch does not undo says once it ran and once its run's Undo
  *  answered, where that is not a message's "Sent, not undone" (going_undo.go
- *  `goingNotUndoneWords`): a delete of a post, and a record of a deploy; undefined for any other
- *  tool. */
+ *  `goingNotUndoneWords`): a delete of a post, and a record of a deploy, a Rewrite request or a
+ *  definition (`IRREVERSIBLE_RECORDS`); undefined for any other tool. */
 function keptWords(tool: string): string | undefined {
   if (postToolOf(tool)?.deletes === true) return DELETED_NOT_UNDONE;
-  return tool === "dispatch_deploy" ? RECORDED_NOT_UNDONE : undefined;
+  return tool === "dispatch_deploy" || IRREVERSIBLE_RECORDS[tool] !== undefined
+    ? RECORDED_NOT_UNDONE
+    : undefined;
 }
 
 /**
  * What a row that no longer waits says (design v2, state 7; R4, R6, R7): a message row its
  * result, "Sent", "Queued: …" or "Refused: ‹the reason›"; a delete of a post that ran, "Deleted,
- * not undone", and a record of a deploy that ran, "Recorded, not undone"; a failed row its reason
- * in words; a row skipped because a change it needs did not run, "Not run: it needs the change
- * above"; an unticked row, "Not run: you left it unticked". Any other row that waits its turn,
- * runs or ran says nothing past its mark. Undefined where it says nothing.
+ * not undone", and a record of a deploy, a Rewrite request or a definition that ran, "Recorded,
+ * not undone"; a failed row its reason in words; a row skipped because a change it needs did not
+ * run, "Not run: it needs the change above"; an unticked row, "Not run: you left it unticked".
+ * Any other row that waits its turn, runs or ran says nothing past its mark. Undefined where it
+ * says nothing.
  */
 export function rowOutcome(row: GoingPlanRow): RowOutcome | undefined {
   const delivery = rowKind(row) === "message" ? deliveryResult(row) : undefined;
@@ -1227,7 +1257,7 @@ export function keptValue(
 /** What became of a row's change once its run was undone (design v2, state 7; R6), where no field
  *  of it was kept as another writer left it: "Reverted", "Sent, not undone" for a message,
  *  "Deleted, not undone" for a delete of a post, "Recorded, not undone" for a record of a deploy,
- *  or why it could not be reverted. */
+ *  a Rewrite request or a definition, or why it could not be reverted. */
 export function undoWords(line: GoingUndoLine): string {
   if (line.undo === "not_undone") return keptWords(line.tool) ?? "Sent, not undone";
   return line.outcome.ok ? "Reverted" : `Not reverted: ${line.outcome.message}`;

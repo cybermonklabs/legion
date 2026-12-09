@@ -19,6 +19,7 @@ import {
   removalWords,
   reviewWords,
   rowChanges,
+  rowIrreversible,
   rowKind,
   rowLabel,
   rowOutcome,
@@ -1187,6 +1188,59 @@ test("a record of a deploy shows what it records, and reads Recorded, not undone
   expect(undoWords(undoLine({ tool: "dispatch_message", undo: "not_undone" }))).toBe(
     "Sent, not undone"
   );
+});
+
+/** A Rewrite request of an ask, or a definition of words of it, as the plan reads it: a write of
+ *  the class of a message that delivers nothing (going_tools.go). */
+function recorded(
+  number: number,
+  tool: "dispatch_define_words" | "dispatch_rewrite_ask"
+): GoingPlanRow {
+  const ask = "0190c7d2-1111-7222-8333-444444444444";
+  return row(number, {
+    arguments: tool === "dispatch_define_words" ? { ask_id: ask, words: ["node"] } : { ask },
+    class: "message",
+    tool,
+  });
+}
+
+// dispatch_rewrite_ask and dispatch_define_words: Dispatch keeps a Rewrite request and a
+// definition, and Undo takes neither back, so each reads "Recorded, not undone" once it ran and in
+// its Undo line, as a record of a deploy does, never a message's "Sent, not undone"; and the line
+// over the pinned Approve names each among the rows that cannot be undone.
+test("a Rewrite request and a definition read Recorded, not undone once they ran and in their Undo lines, and are named as rows that cannot be undone", () => {
+  const rewrite = recorded(0, "dispatch_rewrite_ask");
+  const define = recorded(1, "dispatch_define_words");
+  const kept = { code: "", message: "recorded, not undone", ok: true, status: 200 };
+  for (const each of [rewrite, define]) {
+    expect(rowIrreversible(each)).toBe(true);
+    expect(rowOutcome({ ...each, state: "done" })).toEqual({
+      failed: false,
+      text: "Recorded, not undone",
+    });
+    expect(rowOutcome({ ...each, state: "running" })).toBeUndefined();
+    expect(undoWords(undoLine({ outcome: kept, tool: each.tool, undo: "not_undone" }))).toBe(
+      "Recorded, not undone"
+    );
+  }
+  // A record of a deploy reads so too.
+  expect(rowOutcome({ ...deploy(2), state: "done" })).toEqual({
+    failed: false,
+    text: "Recorded, not undone",
+  });
+  expect(undoWords(undoLine({ outcome: kept, tool: "dispatch_deploy", undo: "not_undone" }))).toBe(
+    "Recorded, not undone"
+  );
+  // Each is named by its kind, one of it and more, beside a message.
+  expect(irreversibleWords([rewrite])).toBe("a Rewrite request");
+  expect(irreversibleWords([define])).toBe("a definition");
+  expect(irreversibleWords([rewrite, recorded(2, "dispatch_rewrite_ask")])).toBe(
+    "2 Rewrite requests"
+  );
+  expect(irreversibleWords([define, recorded(3, "dispatch_define_words")])).toBe("2 definitions");
+  expect(
+    irreversibleWords([message(4), rewrite, define, recorded(5, "dispatch_define_words")])
+  ).toBe("a message, a Rewrite request and 2 definitions");
 });
 
 /** A change of CORE's proven-sessions setting to `setting`, as the plan reads it beside the setting
