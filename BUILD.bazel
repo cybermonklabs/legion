@@ -941,6 +941,7 @@ filegroup(
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
+        "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
