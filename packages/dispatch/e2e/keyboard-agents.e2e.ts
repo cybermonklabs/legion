@@ -1049,10 +1049,12 @@ test.describe("agents page", () => {
   // composer, pulling the reader into the box they had sent from. `@webkit` for Safari's press,
   // which the `webkit` project lists, as the row below: the landing gives the focus that press
   // walks to back to the field, and this row shows, in WebKit too, that it gives back none a live
-  // update left on the body.
+  // update left on the body. `@phone` for the phone's layout: there the page stands at its lowest
+  // scroll as the send lands, and the conversation the landing draws above the composer can move
+  // the window, which no wider layout does.
   // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
   // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
-  test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit @phone", async ({
     browser,
   }) => {
     await seedAgents();
@@ -1107,10 +1109,10 @@ test.describe("agents page", () => {
   // ends, its row goes and the focus falls to the body, where the send landing leaves it,
   // scrolling nothing. A send whose watch begins only once the page draws it out misses the move,
   // and its landing puts the focus back in the composer. `@webkit` as the row above: both engines
-  // run the composer's send.
+  // run the composer's send. `@phone` as the row above.
   // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
   // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
-  test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body @webkit", async ({
+  test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body @webkit @phone", async ({
     browser,
   }) => {
     await seedAgents();
