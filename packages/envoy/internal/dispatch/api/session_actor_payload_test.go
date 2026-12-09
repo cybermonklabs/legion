@@ -1,5 +1,8 @@
 package api
 
+//ci:reads packages/contracts/fixtures/dispatch-event-actors.json actorPayloadSites reads the event actor sites for TestEveryEventPayloadActorSiteFollowsItsReadersSight and TestEverySessionActorAnswerIsCovered's payload census
+//ci:reads packages/contracts/schemas/dispatch-frame.schema.json requireActorFrameCoverage reads the frame schema for TestEverySessionActorAnswerIsCovered's frame census
+
 import (
 	"encoding/json"
 	"maps"
