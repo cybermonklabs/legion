@@ -151,7 +151,9 @@ var mergeBotShadowAnswers = []routeAnswer{
 // 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
 // GITHUB_UNREADABLE naming the read.
 func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if s.deps.MergeBot == nil {
@@ -165,11 +167,6 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	repo = strings.ToLower(repo)
 	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
-		return
-	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	pool, err := s.readyPool()
