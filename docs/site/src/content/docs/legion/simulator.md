@@ -602,6 +602,7 @@ The collector checks it field by field and embeds none of its values:
 
 - `savedRawSHA256` is the sha256 of the directory's `raw.json`, which must be there: the migration carries on a finished collection alone.
   A migration writes `raw.json` again, so a second one under the same manifest is refused before it writes or adds anything.
+  The directory must also hold every file that `raw.json` names: the migration keeps each saved answer as it stands, so a finished directory that lacks one is refused.
 
 - `project`, `from`, `to`, `before` and `after` are the window's.
 
@@ -626,6 +627,7 @@ Every check runs before the collection's first write and before any request.
 A refusal names what differs and leaves `log.jsonl`, `collect.json`, `raw.json`, the carried files, each part file, `collect-issues.jsonl` and `collect-walk.jsonl` as they were.
 The files given are read once, and the refresh writes what that read held.
 Every answer of Dispatch and GitHub and every git verdict the directory holds stays as it was.
+So do the merge queue's settings, which an ordinary resume or refresh reads again: the migration sends no settings request and keeps each `rulesets/<owner>__<repo>/<branch>.json` the directory holds byte for byte.
 The restored lines and the recomputed carry can move stretch ends, so run `collect git-wants --raw raw/w1` after the migration and resume for any new wants, as after a refresh.
 An ordinary `--resume`, given the files the migration was given, carries the migrated directory on.
 

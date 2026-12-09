@@ -306,12 +306,13 @@ type nativeMigration struct {
 //
 // It holds the manifest's mode to the directory (a finished one, with first-read records or, in
 // the legacy mode, with neither those nor a part of them), its savedRawSHA256 to the raw.json read
-// (readFinished), its window to the collection's, and each inventory to the files given, first by
-// path and then, from the one pass that reads them, by sha256. Then it holds the lines given to
-// the log as a refresh does (refreshedLog), the native lines within the reach it restores and
-// the admissions before the reach to the manifest's, and the issues those lines newly name to
-// their saved discovery closure (proveClosure). The refresh that follows writes what this read
-// (refreshLogs) and reads no gathered file of the daemon's or the launcher's lines again.
+// (readFinished), its window to the collection's, the directory to every file that raw.json names
+// (lackedFiles), and each inventory to the files given, first by path and then, from the one pass
+// that reads them, by sha256. Then it holds the lines given to the log as a refresh does
+// (refreshedLog), the native lines within the reach it restores and the admissions before the
+// reach to the manifest's, and the issues those lines newly name to their saved discovery closure
+// (proveClosure). The refresh that follows writes what this read (refreshLogs) and reads no
+// gathered file of the daemon's or the launcher's lines again.
 func (c *collection) prepareNativeMigration(journal bool) error {
 	m, err := readNativeManifest(c.cfg.NativeEvidenceManifest)
 	if err != nil {
@@ -347,6 +348,16 @@ func (c *collection) prepareNativeMigration(journal bool) error {
 			"over [%s, %s) reaching %s before and %s after", m.Project, stamp(m.From), stamp(m.To),
 			time.Duration(*m.Before), time.Duration(*m.After), c.cfg.Project, stamp(c.cfg.From), stamp(c.cfg.To),
 			c.cfg.Before, c.cfg.After)
+	}
+	if lacked := c.lackedFiles(); len(lacked) > 0 {
+		// The first few name the case; the count says how far it reaches.
+		const shown = 5
+		listed := strings.Join(lacked[:min(len(lacked), shown)], ", ")
+		if len(lacked) > shown {
+			listed += fmt.Sprintf(", and %d more", len(lacked)-shown)
+		}
+		return c.nativeRefused("the directory does not hold %d of the files its %s names, each an answer the collection "+
+			"saved, which the migration keeps as it stands and reads no more: %s", len(lacked), raw.RawManifestFile, listed)
 	}
 
 	manifests := &sourceAudit{}
@@ -463,6 +474,19 @@ func (c *collection) nativeRefused(format string, args ...any) error {
 	return fmt.Errorf("collect: the native-evidence manifest %s does not bind the collection in %s: %s. The migration "+
 		"wrote nothing and sent no request, so the directory stands as it was", c.cfg.NativeEvidenceManifest, c.in(),
 		fmt.Sprintf(format, args...))
+}
+
+// lackedFiles is each file the finished directory's raw.json names that the directory does not
+// hold, sorted. A migration keeps every answer the collection saved as it stands, so it would
+// otherwise either read such an answer again or leave the window without it.
+func (c *collection) lackedFiles() []string {
+	var lacked []string
+	for _, name := range sortedKeys(c.finished.Files) {
+		if !c.takes(name) {
+			lacked = append(lacked, name)
+		}
+	}
+	return lacked
 }
 
 // inventoryDiffers is the first difference of an inventory the manifest gives from the files the

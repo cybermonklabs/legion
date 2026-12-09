@@ -297,7 +297,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		"carry on the collection --out holds, finished or not: every file of it that is whole is reused except physical phase carry, and "+
 			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
 			"verdicts with them, and no request is sent and no merge made again for what one of them holds; the "+
-			"merge queue's settings of each base branch are read again. Every resume, including a finished collection, "+
+			"merge queue's settings of each base branch are read again, but --native-evidence-manifest keeps them and "+
+			"reads none. Every resume, including a finished collection, "+
 			"requires the gathered daemon source logs and their manifests to recompute generation-fenced physical phase carry. "+
 			"Changed phase carry can change stretch ends and git wants. What git failed to give, each merge a "+
 			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
@@ -320,7 +321,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"also restore the original lines of the two queued-decision messages, \"admission hand-over\" and "+
 			"\"admission orphan\", which an earlier parser omitted, keeping their bytes and the refresh's reach, order "+
 			"and copy rules; refuse every other line as a refresh does. Admission lines before the reach stay in the "+
-			"carried files, and each change of carried/phases.jsonl is told with what fenced it. Before any write and any "+
+			"carried files, and each change of carried/phases.jsonl is told with what fenced it. The merge queue's "+
+			"settings the directory holds are kept byte for byte, and no settings request is sent. Before any write and any "+
 			"request, the manifest must bind the finished directory's raw.json sha256, its discovery mode, the window, "+
 			"every --log-manifest, --log and --launcher-log file in order with its sha256, each restored line and each "+
 			"admission before the reach with its class counts, and the discovery closure of the issues the restored "+

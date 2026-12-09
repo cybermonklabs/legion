@@ -665,6 +665,89 @@ func TestASecondNativeEvidenceMigrationWithTheSameManifestIsRefusedByItsSavedBas
 	}
 }
 
+// A migration keeps every answer of GitHub the finished directory holds, the merge queue's
+// settings among them, which an ordinary resume reads again. Where GitHub now serves other
+// settings than the saved ones, refusing the ruleset it served the collection and answering at a
+// later moment, the migration sends none of the settings requests and keeps the saved settings
+// file byte for byte, its sha256 in raw.json the saved one. A branch whose settings the directory
+// holds no file of, since GitHub had no rules of it, is read no more than the others: the
+// migration writes no settings file of it and lists the input the collection could not read as
+// raw.json listed it. The rows count one fake GitHub's requests, so they run one after another.
+func TestANativeEvidenceMigrationKeepsTheSavedQueueSettings(t *testing.T) {
+	t.Parallel()
+	h := newNativeHarness(t)
+	settings := rawPath(raw.RawRulesetsDir, raw.RepoDir("acme/repo-1"), "main.json")
+	noRules := window.UnreadableInput{Kind: "branch-rules", Subject: "acme/repo-1:main", Reason: "http-404",
+		Detail: "GitHub has no rules of the branch"}
+	h.fixture.refuseRuleset(true)
+	later := h.migrate.Now().Add(24 * time.Hour)
+	for _, row := range []struct {
+		name  string
+		saved bool
+	}{{"the directory holds the settings", true}, {"the directory holds no settings of the branch", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			c := h.caseOf(t)
+			c.cfg.Now = func() time.Time { return later }
+			if !row.saved {
+				removeRaw(t, c.dir, settings)
+				var saved raw.RawManifest
+				decodeRaw(t, readRaw(t, c.dir, raw.RawManifestFile), &saved)
+				delete(saved.Files, settings)
+				saved.Unread = append(saved.Unread, noRules)
+				rewriteRawManifest(t, c.dir, saved)
+				c.bind(t)
+			}
+			before := rawFiles(t, c.dir)
+			var saved raw.RawManifest
+			decodeRaw(t, before[raw.RawManifestFile], &saved)
+			if _, held := before[settings]; held != row.saved {
+				t.Fatalf("the directory holding %s is %v, want %v: this test means nothing", settings, held, row.saved)
+			}
+			mark := h.fixture.mark()
+			collected, err := c.migrate(t, nil)
+			if err != nil {
+				t.Fatalf("the migration: %v", err)
+			}
+			for _, sent := range h.fixture.github.since(mark.github) {
+				if strings.Contains(sent.path, "/rules/branches/") || strings.Contains(sent.path, "/rulesets/") {
+					t.Errorf("the migration sent GitHub %s %s, a read of the merge queue's settings", sent.method, sent.path)
+				}
+			}
+			after := rawFiles(t, c.dir)
+			var migrated raw.RawManifest
+			decodeRaw(t, after[raw.RawManifestFile], &migrated)
+			isSettings := func(input window.UnreadableInput) bool {
+				return input.Kind == "branch-rules" || input.Kind == "ruleset"
+			}
+			if row.saved {
+				if !bytes.Equal(after[settings], before[settings]) {
+					t.Errorf("the migration wrote %s\n%s\nwhere the directory held\n%s", settings, after[settings],
+						before[settings])
+				}
+				if got, want := migrated.Files[settings], saved.Files[settings]; got != want {
+					t.Errorf("the migrated %s gives %s the sha256 %q, where the saved one gives %q", raw.RawManifestFile,
+						settings, got, want)
+				}
+				if slices.ContainsFunc(migrated.Unread, isSettings) || slices.ContainsFunc(collected.Unread, isSettings) {
+					t.Errorf("the migration lists among the inputs it lacks %+v, a read of the settings among them",
+						migrated.Unread)
+				}
+				return
+			}
+			if content, wrote := after[settings]; wrote {
+				t.Errorf("the migration wrote %s, of which the directory held none:\n%s", settings, content)
+			}
+			if digest, named := migrated.Files[settings]; named {
+				t.Errorf("the migrated %s names %s, of sha256 %s", raw.RawManifestFile, settings, digest)
+			}
+			if !slices.Contains(migrated.Unread, noRules) || !slices.Contains(collected.Unread, noRules) {
+				t.Errorf("the migration lists among the inputs it lacks %+v, and not %+v, which the saved %s lists",
+					migrated.Unread, noRules, raw.RawManifestFile)
+			}
+		})
+	}
+}
+
 // nativeRefusal is a migration its preflight refuses: what the case changes of the directory,
 // the files or the manifest, and what the refusal says.
 type nativeRefusal struct {
@@ -710,12 +793,13 @@ func (h *nativeHarness) refuses(t *testing.T, rows []nativeRefusal) {
 // of each issue those lines newly name. Each other case is refused before any write or request:
 // an added line of other work; a line of the log the files lack or give otherwise; a source file
 // missing, not listed, unlisted, reordered or changed, a manifest of them or a launcher file
-// changed; another saved base, project or span; the legacy mode on a directory with first-read
-// records, or one that did not finish; added lines or admissions before the reach other than
-// those the files give; a newly named issue, a blocker or parent its first-read detail alone
-// links, or a child its events alone name, with no first-read record; events that no longer match
-// raw.json, are cut short or do not parse; a declared closure other than the saved one; and a
-// manifest with a field it does not know or a value after it.
+// changed; another saved base, project or span; a finished directory that lacks a file its
+// raw.json names; the legacy mode on a directory with first-read records, or one that did not
+// finish; added lines or admissions before the reach other than those the files give; a newly
+// named issue, a blocker or parent its first-read detail alone links, or a child its events alone
+// name, with no first-read record; events that no longer match raw.json, are cut short or do not
+// parse; a declared closure other than the saved one; and a manifest with a field it does not
+// know or a value after it.
 func TestANativeEvidenceMigrationRefusesWhatItsManifestDoesNotBind(t *testing.T) {
 	t.Parallel()
 	h := newNativeHarness(t)
@@ -841,6 +925,14 @@ func TestANativeEvidenceMigrationRefusesWhatItsManifestDoesNotBind(t *testing.T)
 			name:   "another span",
 			change: func(t *testing.T, c *nativeCase) { c.manifest.To = c.manifest.To.Add(time.Hour) },
 			says:   []string{"2001-03-05T14:00:00Z"},
+		},
+		{
+			name: "a finished directory that lacks a file its raw.json names",
+			change: func(t *testing.T, c *nativeCase) {
+				removeRaw(t, c.dir, rawPath(raw.RawRulesetsDir, raw.RepoDir("acme/repo-1"), "main.json"))
+			},
+			says: []string{"does not hold 1 of the files its " + raw.RawManifestFile + " names",
+				"rulesets/acme__repo-1/main.json"},
 		},
 		{
 			name:   "the legacy mode on a directory with first-read records",

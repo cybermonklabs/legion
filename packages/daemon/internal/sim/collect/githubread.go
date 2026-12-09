@@ -1030,11 +1030,26 @@ func (c *collection) walkPull(ctx context.Context, r *repoReads, number int) (ra
 // credential a collection holds. The refusal is written whole, as an HTTP client receives it, so
 // the window names the settings it took and why. A command that writes no raw directory
 // (GitWants) reads none of them: no reading of git rests on them.
+//
+// A native-evidence migration (Config.NativeEvidenceManifest) reads none of them either: it keeps
+// every answer of GitHub the finished directory holds, and the settings GitHub serves now are no
+// answer of that collection's. It takes the settings file of each branch the directory holds whole
+// as its own, and reads no branch it holds no such file of: its preflight refuses a directory that
+// lacks a file its raw.json names (prepareNativeMigration), so such a branch is one that
+// collection wrote no settings of. It tries none of those reads again, so an input that
+// collection could not read is listed as it listed it (unreadBefore).
 func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 	if c.out == "" {
 		return nil
 	}
 	for _, branch := range r.branches {
+		name := rawPath(raw.RawRulesetsDir, raw.RepoDir(r.name), branch+".json")
+		if c.cfg.NativeEvidenceManifest != "" {
+			if _, _, err := c.reuse(name); err != nil {
+				return err
+			}
+			continue
+		}
 		rulesSubject := r.name + ":" + branch
 		c.tried("branch-rules", rulesSubject)
 		body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rules", "branches", branch))
@@ -1072,7 +1087,7 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 		if err != nil {
 			return fmt.Errorf("collect: encode the settings of %s %s: %w", r.name, branch, err)
 		}
-		if err := c.put(rawPath(raw.RawRulesetsDir, raw.RepoDir(r.name), branch+".json"), content); err != nil {
+		if err := c.put(name, content); err != nil {
 			return err
 		}
 	}

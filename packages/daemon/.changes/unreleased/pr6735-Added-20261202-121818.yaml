@@ -203,11 +203,12 @@ body: |-
     inventory of every gathered log, launcher file and log manifest, each restored line and each
     admission before the reach with their class counts, and the discovery closure of the issues the
     restored lines newly name, which the saved first-read records and events, or for a finished
-    legacy directory its events alone, must prove. Any mismatch refuses before the first write and
-    sends no request, so a second migration under the same manifest is refused by its changed
-    base. Admissions before the reach stay in the carried files. Each change of
-    `carried/phases.jsonl`, and each phase candidate the carry rejects, is reported with the
-    source line or saved Dispatch event that fenced it.
+    legacy directory its events alone, must prove. Any mismatch, or a file the saved `raw.json`
+    names that the directory lacks, refuses before the first write and sends no request, so a
+    second migration under the same manifest is refused by its changed base. Admissions before
+    the reach stay in the carried files, and the saved merge queue settings stay byte for byte,
+    with no settings request sent. Each change of `carried/phases.jsonl`, and each phase candidate
+    the carry rejects, is reported with the source line or saved Dispatch event that fenced it.
     Architect turns no longer manufacture admitted work, a slot or workflow flight. Native
     queued-decision observations retain their issue/root identities and distinguish positive
     pre-workflow activity from unestablished start or lifecycle history. Existing earlier and

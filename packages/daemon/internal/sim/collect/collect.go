@@ -132,11 +132,12 @@ type Config struct {
 	Out string
 	// Resume carries on the collection the output directory holds: whole remote answers and git
 	// verdicts are reused (resume.go), while physical phase carry is recomputed from gathered
-	// files. The queue settings of each base branch, which no read of git rests on, are read again.
-	// A collection that finished is carried on too, and reads again what git failed to give, each merge a
-	// collection that made none left or a smaller cap than this one's left (Merges), each
-	// repository a clone is given for now and each commit a clone holds now that none held
-	// then; a directory whose marker is another collection's is refused.
+	// files. The queue settings of each base branch, which no read of git rests on, are read again,
+	// except by a native-evidence migration (NativeEvidenceManifest), which keeps the settings the
+	// directory holds and reads none. A collection that finished is carried on too, and reads again
+	// what git failed to give, each merge a collection that made none left or a smaller cap than
+	// this one's left (Merges), each repository a clone is given for now and each commit a clone
+	// holds now that none held then; a directory whose marker is another collection's is refused.
 	Resume bool
 	// RefreshLogs has a resume read the daemon's and the launcher's lines again, from the files
 	// Logs and LauncherLogs name now, each held to the Manifests named now, where any other resume
