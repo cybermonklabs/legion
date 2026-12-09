@@ -28,8 +28,12 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
   await withAnimationFramesHeld(page, async (framesHeld) => {
     await page.keyboard.press(`${mod}+k`);
     await expect(palette, "Control+K opened no search bar").toBeVisible();
-    // The bar takes the focus itself as it opens, and hands it to its field at its frame.
-    await expect(palette, "the search bar did not hold the focus until its frame").toBeFocused();
+    // The bar's field takes the focus in the commit that opens the bar: it is the text field the
+    // bar names (`initialFocusRef`), so the held frames leave the focus where the opening put it.
+    await expect(
+      palette.getByRole("combobox", { name: "Search" }),
+      "the search bar's field did not take the focus as the bar opened"
+    ).toBeFocused();
     await control(controlRow(palette), CONTROL.panelTrigger).focus();
     await page.keyboard.press("Enter");
     await expect(filters, "Enter on Filter opened no panel").toBeVisible();
