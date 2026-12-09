@@ -303,8 +303,9 @@ func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time, place momentPlace
 // the facts only the record holds at at (recordFacts), the repository's cap and the evaluator's
 // rank as the probe found it; at the repository's first judged moment it judges the cap's tail
 // trim too (initialTailTrim). fresh says at is an instant of the repository not judged before,
-// and place where it stands among the repository's steps.
-func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh bool, place momentPlace) {
+// and place where it stands among the repository's steps. It answers the moment as it judged it,
+// which the merge lister reads at an entry step (list).
+func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh bool, place momentPlace) RuleInput {
 	j := r.judged
 	_, judgedBefore := j.last[in.Repo]
 	j.judgements++
@@ -335,6 +336,7 @@ func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers 
 		r.count(judgedAgainOnRecovery(j.gave[in.Repo], input))
 	}
 	j.gave[in.Repo] = GaveWay(input)
+	return input
 }
 
 // initialTailTrim (R26): the cap's one removal of the queue's tail, which the replay applies once,

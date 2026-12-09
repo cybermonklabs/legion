@@ -117,6 +117,7 @@
           "base": "main",
           "created": "2001-03-05T10:00:00Z",
           "merged": "2001-03-05T11:10:00Z",
+          "mergeCommit": "b0000002",
           "heads": [
             {
               "sha": "h0000030",
@@ -132,7 +133,8 @@
               "exited": "2001-03-05T11:10:00Z",
               "exitCause": "merged",
               "exitCauseSource": "github",
-              "merged": true
+              "merged": true,
+              "mergeCommit": "b0000002"
             }
           ]
         },

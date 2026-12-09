@@ -204,7 +204,7 @@ var k1Rows = []k1Row{
 	},
 	{
 		file:  "rule-judge-rank",
-		fact:  "two pull requests of one issue, a third lower on the board of one project and one priority, and a pull request above all three that closes, whose planted holds the rule judge ranks (windowjudge)",
+		fact:  "two pull requests of one issue, a third lower on the board of one project and one priority, and a pull request above all three that closes, whose planted holds the rule judge ranks, and a merge by a recorded squash commit whose pairs the merge lister leaves unjudged (windowjudge)",
 		rules: nil,
 	},
 }

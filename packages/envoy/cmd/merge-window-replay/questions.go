@@ -14,11 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// neededSet matches replay.Needed's serialized JSON shape. Unknown fields such
-// as Pairs are tolerated and ignored.
+// neededSet matches replay.Needed's serialized JSON shape, and the questions file's Listing, the
+// merge lister's second family of conflict questions in the same shape. Unknown fields such as
+// Pairs and Carries are tolerated and ignored. sample and bound read Bases alone and ignore
+// Listing; commits names the commits of both families.
 type neededSet struct {
-	Repo  string       `json:"Repo"`
-	Bases []neededBase `json:"Bases"`
+	Repo    string       `json:"Repo"`
+	Bases   []neededBase `json:"Bases"`
+	Listing []neededBase `json:"Listing,omitempty"`
 }
 
 type neededBase struct {
@@ -40,8 +43,9 @@ func isFullSHA(s string) bool {
 }
 
 // loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
-// validates its repository name and every commit SHA without echoing any SHA in
-// returned errors.
+// validates its repository name and every commit SHA of Bases and Listing without
+// echoing any SHA in returned errors. A file with no Bases is refused, whatever its
+// Listing holds: sample and bound read the last of its Bases.
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
 		if err := conflicts.CheckRepo(repoFlag); err != nil {
@@ -91,19 +95,24 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 		return neededSet{}, 0, errors.New("questions file contains no bases")
 	}
 
-	for i, b := range needed.Bases {
-		if !isFullSHA(b.Base) {
-			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a 40-char lowercase hex commit SHA", i)
-		}
-		for j, q := range b.Questions {
-			if !isFullSHA(q.Head) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", i, j)
+	for _, family := range []struct {
+		name  string
+		bases []neededBase
+	}{{"bases", needed.Bases}, {"listing", needed.Listing}} {
+		for i, b := range family.bases {
+			if !isFullSHA(b.Base) {
+				return neededSet{}, 0, fmt.Errorf("%s[%d].base is not a 40-char lowercase hex commit SHA", family.name, i)
 			}
-			if !isFullSHA(q.Protected) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", i, j)
-			}
-			if q.Below != "" && !isFullSHA(q.Below) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", i, j)
+			for j, q := range b.Questions {
+				if !isFullSHA(q.Head) {
+					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", family.name, i, j)
+				}
+				if !isFullSHA(q.Protected) {
+					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", family.name, i, j)
+				}
+				if q.Below != "" && !isFullSHA(q.Below) {
+					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", family.name, i, j)
+				}
 			}
 		}
 	}

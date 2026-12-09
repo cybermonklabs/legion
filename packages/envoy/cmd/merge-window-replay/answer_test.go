@@ -73,8 +73,8 @@ func buildAnswerFixture(t *testing.T) answerFixture {
 }
 
 // executorAnswers asks a LocalExecutor of its own every question of f directly, each base's
-// conflict questions in one call and each carry question alone, and answers the answers file of
-// those answers, in f's order.
+// conflict and listing questions in one call and each carry question alone, and answers the answers
+// file of those answers, in f's order.
 func executorAnswers(t *testing.T, clone string, f mergewindowreplay.QuestionFile) mergewindowreplay.AnswerFile {
 	t.Helper()
 	e, err := mergewindowreplay.NewLocalExecutor(t.Context(), clone, f.Repo, t.TempDir(), 1)
@@ -94,6 +94,15 @@ func executorAnswers(t *testing.T, clone string, f mergewindowreplay.QuestionFil
 		}
 		for _, a := range r.Answers {
 			want.Conflicts = append(want.Conflicts, mergewindowreplay.BaseAnswer{Base: base.Base, Answer: a})
+		}
+	}
+	for _, base := range f.Listing {
+		r, err := e.Conflicts(t.Context(), base.Base, base.Questions)
+		if err != nil || len(r.Answers) != len(base.Questions) {
+			t.Fatalf("the reference executor gave %d answers to %d listing questions: %v", len(r.Answers), len(base.Questions), err)
+		}
+		for _, a := range r.Answers {
+			want.Listing = append(want.Listing, mergewindowreplay.BaseAnswer{Base: base.Base, Answer: a})
 		}
 	}
 	for _, carry := range f.Carries {
@@ -130,7 +139,7 @@ func answerSummaryOf(t *testing.T, stdout string, paths ...string) answerSummary
 	}
 	wantKeys := []string{
 		"answered", "batches", "carryQuestions", "conflictQuestions", "cpuSecondsPerAnswer",
-		"cpuSystemSeconds", "cpuUserSeconds", "errorAnswers", "maxRssKiB", "outputBytes", "repo",
+		"cpuSystemSeconds", "cpuUserSeconds", "errorAnswers", "listingQuestions", "maxRssKiB", "outputBytes", "repo",
 		"wallSeconds", "wallSecondsPerAnswer",
 	}
 	if got := slices.Sorted(maps.Keys(keys)); !slices.Equal(got, wantKeys) {
@@ -244,6 +253,64 @@ func TestAnswerWritesTheExecutorsAnswersInTheQuestionsOrder(t *testing.T) {
 	// questions take a fifth and x_one's one a sixth.
 	assertAnswerCounts(t, summary, answerSummary{
 		Repo: "o/r", ConflictQuestions: 6, CarryQuestions: 3, Answered: 9, Batches: 6, OutputBytes: int64(len(data)),
+	})
+}
+
+// answer answers the merge lister's family (Listing) beside the entry-base questions, each answer
+// in Listing at its question's place, as the executor answers the same questions: at main, a head
+// that cannot land on the base, which the worker decides before it reads the protected head, and a
+// head that lands on it cleanly.
+func TestAnswerAnswersTheListingFamily(t *testing.T) {
+	t.Parallel()
+	origin := mergewindowtest.NewOrigin(t)
+	clone := origin.Clone(t)
+	mainTip := origin.SHA("main")
+	cannot, can := origin.SHA("p12"), origin.SHA("m_new")
+	questions := mergewindowreplay.QuestionFile{
+		Repo:  "o/r",
+		Bases: []mergewindowreplay.BaseQuestions{{Base: mainTip, Questions: []mergewindowreplay.Question{{Head: can, Protected: origin.SHA("p11")}}}},
+		Listing: []mergewindowreplay.BaseQuestions{{Base: mainTip, Questions: []mergewindowreplay.Question{
+			{Head: cannot, Protected: cannot}, {Head: can, Protected: can},
+		}}},
+	}
+	dir := t.TempDir()
+	questionsPath, outPath := filepath.Join(dir, "questions.json"), filepath.Join(dir, "answers.json")
+	if err := mergewindowreplay.WriteQuestionFile(questionsPath, questions); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runAnswerCommand(t, "--questions", questionsPath, "--git", clone, "--out", outPath, "--parallel", "1")
+	if err != nil {
+		t.Fatalf("answer failed: %v\nstderr=%s", err, stderr)
+	}
+	got, err := mergewindowreplay.ReadAnswerFile(outPath, questions.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Conflicts) != 1 || len(got.Listing) != 2 {
+		t.Fatalf("the answers file holds %d conflict and %d listing answers; want 1 and 2", len(got.Conflicts), len(got.Listing))
+	}
+	for i, q := range questions.Listing[0].Questions {
+		if got.Listing[i].Base != mainTip || got.Listing[i].Answer.Question != q {
+			t.Fatalf("listing answer %d does not answer listing question %d: %+v", i, i, got.Listing)
+		}
+	}
+	if v := got.Listing[0].Answer.Verdict; v != mergewindowreplay.VerdictChangeConflictsBase {
+		t.Errorf("the head that cannot land on main is %s; want change_conflicts_base", v)
+	}
+	if v := got.Listing[1].Answer.Verdict; v == mergewindowreplay.VerdictChangeConflictsBase || v == mergewindowreplay.VerdictError {
+		t.Errorf("the head that lands on main cleanly is %s; want clean or conflict", v)
+	}
+	// The file has no carry question, so only its conflict and listing answers are compared.
+	if want := executorAnswers(t, clone, questions); !reflect.DeepEqual(got.Conflicts, want.Conflicts) || !reflect.DeepEqual(got.Listing, want.Listing) {
+		t.Fatalf("the answers file differs from the executor's answers to the same questions:\n got %+v\nwant %+v", got, want)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := answerSummaryOf(t, stdout, dir, clone)
+	assertAnswerCounts(t, summary, answerSummary{
+		Repo: "o/r", ConflictQuestions: 1, ListingQuestions: 2, Answered: 3, Batches: 2, OutputBytes: int64(len(data)),
 	})
 }
 

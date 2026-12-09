@@ -25,15 +25,18 @@ var answerBatchSize = mergewindowreplay.MaxBatchSize
 const answerProgressEveryBatches = 50
 
 // answerSummary is the one JSON object answer prints: counts, times and sizes, and no commit,
-// path or question. Answered counts every answer the file holds; ErrorAnswers counts those of
-// them with an error: the conflict answers of verdict error (a stack not up to date among them)
-// and the carry answers with an error. The CPU times are what this process and its waited-for
-// children (the worker's git) spent during the run. MaxRSSKiB is this process's peak resident set
-// as getrusage(2) gives it, which is KiB on Linux; it leaves out the git children.
+// path or question. ListingQuestions counts the merge lister's questions (Listing), apart from
+// the entry-base ConflictQuestions. Answered counts every answer the file holds; ErrorAnswers
+// counts those of them with an error: the conflict and listing answers of verdict error (a stack
+// not up to date among them) and the carry answers with an error. The CPU times are what this
+// process and its waited-for children (the worker's git) spent during the run. MaxRSSKiB is this
+// process's peak resident set as getrusage(2) gives it, which is KiB on Linux; it leaves out the
+// git children.
 type answerSummary struct {
 	Repo                 string  `json:"repo"`
 	ConflictQuestions    int     `json:"conflictQuestions"`
 	CarryQuestions       int     `json:"carryQuestions"`
+	ListingQuestions     int     `json:"listingQuestions"`
 	Answered             int     `json:"answered"`
 	ErrorAnswers         int     `json:"errorAnswers"`
 	Batches              int     `json:"batches"`
@@ -50,11 +53,12 @@ type answerSummary struct {
 // canonical local executor over --git, a full clone of the file's repository, and writes the
 // answers file (mergewindowreplay.AnswerFile) that legion-sim run --answers reads in place of a
 // clone. It asks the conflict questions of each base, in the file's order, in calls of at most
-// MaxBatchSize, then the carry questions grouped by base in calls of at most MaxBatchSize, and
-// puts each answer at its question's place in the file. An error answer to one question is the
-// worker's answer: the file keeps it and the summary counts it. A call the worker refuses whole,
-// and a cancelled run, fail the command and write no file. The executor's scratch is a fresh
-// directory under the system temporary directory, removed on success and on error.
+// MaxBatchSize, then the merge lister's questions (Listing) likewise, then the carry questions
+// grouped by base in calls of at most MaxBatchSize, and puts each answer at its question's place
+// in the file: a conflict answer in Conflicts, a listing answer in Listing. An error answer to one
+// question is the worker's answer: the file keeps it and the summary counts it. A call the worker
+// refuses whole, and a cancelled run, fail the command and write no file. The executor's scratch is
+// a fresh directory under the system temporary directory, removed on success and on error.
 //
 // The answers stay in memory until WriteAnswerFile writes them all, beside the questions: at most
 // mergewindowreplay.MaxFileEntries (5,000,000) questions and as many answers, which is the most
@@ -106,9 +110,12 @@ func runAnswer(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	if err != nil {
 		return fmt.Errorf("answer: read the questions file: %w", err)
 	}
-	conflictQuestions, carryQuestions := 0, len(questions.Carries)
+	conflictQuestions, carryQuestions, listingQuestions := 0, len(questions.Carries), 0
 	for _, base := range questions.Bases {
 		conflictQuestions += len(base.Questions)
+	}
+	for _, base := range questions.Listing {
+		listingQuestions += len(base.Questions)
 	}
 	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
 		return fmt.Errorf("answer: create the output directory: %w", err)
@@ -130,6 +137,7 @@ func runAnswer(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	log.Info("answer started",
 		"bases", len(questions.Bases),
 		"conflict_questions", conflictQuestions,
+		"listing_questions", listingQuestions,
 		"carry_questions", carryQuestions,
 		"parallel", *parallel,
 	)
@@ -140,6 +148,9 @@ func runAnswer(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		Conflicts: make([]mergewindowreplay.BaseAnswer, 0, conflictQuestions),
 		Carries:   make([]mergewindowreplay.BaseCarryAnswer, carryQuestions),
 	}
+	if listingQuestions > 0 {
+		answers.Listing = make([]mergewindowreplay.BaseAnswer, 0, listingQuestions)
+	}
 	var batches, answered, errorAnswers int
 	counted := func(n, errs int) {
 		batches++
@@ -149,30 +160,41 @@ func runAnswer(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 			log.Info("answer progress",
 				"batches", batches,
 				"answered", answered,
-				"questions", conflictQuestions+carryQuestions,
+				"questions", conflictQuestions+listingQuestions+carryQuestions,
 				"error_answers", errorAnswers,
 			)
 		}
 	}
 
-	for _, base := range questions.Bases {
-		for batch := range slices.Chunk(base.Questions, answerBatchSize) {
-			response, err := executor.Conflicts(ctx, base.Base, batch)
-			if err != nil {
-				return fmt.Errorf("answer: ask a batch of %d conflict questions: %w", len(batch), err)
-			}
-			if len(response.Answers) != len(batch) {
-				return fmt.Errorf("answer: the worker gave %d answers to a batch of %d conflict questions", len(response.Answers), len(batch))
-			}
-			errs := 0
-			for _, a := range response.Answers {
-				if a.Verdict == mergewindowreplay.VerdictError {
-					errs++
+	// askBases asks each family's questions at each of its bases in the file's order, and
+	// appends each answer, in its question's order, to the family's answers.
+	askBases := func(family string, bases []mergewindowreplay.BaseQuestions, into *[]mergewindowreplay.BaseAnswer) error {
+		for _, base := range bases {
+			for batch := range slices.Chunk(base.Questions, answerBatchSize) {
+				response, err := executor.Conflicts(ctx, base.Base, batch)
+				if err != nil {
+					return fmt.Errorf("answer: ask a batch of %d %s questions: %w", len(batch), family, err)
 				}
-				answers.Conflicts = append(answers.Conflicts, mergewindowreplay.BaseAnswer{Base: base.Base, Answer: a})
+				if len(response.Answers) != len(batch) {
+					return fmt.Errorf("answer: the worker gave %d answers to a batch of %d %s questions", len(response.Answers), len(batch), family)
+				}
+				errs := 0
+				for _, a := range response.Answers {
+					if a.Verdict == mergewindowreplay.VerdictError {
+						errs++
+					}
+					*into = append(*into, mergewindowreplay.BaseAnswer{Base: base.Base, Answer: a})
+				}
+				counted(len(batch), errs)
 			}
-			counted(len(batch), errs)
 		}
+		return nil
+	}
+	if err := askBases("conflict", questions.Bases, &answers.Conflicts); err != nil {
+		return err
+	}
+	if err := askBases("listing", questions.Listing, &answers.Listing); err != nil {
+		return err
 	}
 
 	// The carry questions go to the worker by base, the bases in the order the file first names
@@ -239,6 +261,7 @@ func runAnswer(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		Repo:              questions.Repo,
 		ConflictQuestions: conflictQuestions,
 		CarryQuestions:    carryQuestions,
+		ListingQuestions:  listingQuestions,
 		Answered:          answered,
 		ErrorAnswers:      errorAnswers,
 		Batches:           batches,
@@ -256,6 +279,7 @@ func runAnswer(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	log.Info("answer complete",
 		"repo", summary.Repo,
 		"conflict_questions", summary.ConflictQuestions,
+		"listing_questions", summary.ListingQuestions,
 		"carry_questions", summary.CarryQuestions,
 		"answered", summary.Answered,
 		"error_answers", summary.ErrorAnswers,

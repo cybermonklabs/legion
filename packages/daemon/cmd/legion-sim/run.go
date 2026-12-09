@@ -25,9 +25,10 @@ import (
 // measure of the spec's R4 with its mean, its 95% interval and its standard error over those
 // seeds. A merge rule that judges the verdicts it observes (sim.RuleJudge) and finds a rule
 // break fails the run with exit status 1 once the whole report is printed
-// (sim.RuleJudgement.Failure). A merge rule whose observation fails once the run has begun, at a
-// bound on its rows or its rule breaks among others (sim.ObservationError), fails the run with
-// exit status 1 and prints no report.
+// (sim.RuleJudgement.Failure); a merge its merge list holds (sim.ListingReport) is a finding,
+// not a break, and fails nothing. A merge rule whose observation fails once the run has begun,
+// at a bound on its rows, its rule breaks or its listed merges among others
+// (sim.ObservationError), fails the run with exit status 1 and prints no report.
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	var windowPath, sha256, admission, merge, priority, scenario, seeds, modelsPath string
 	var gitDirs, answers, questionsOut []string
@@ -205,9 +206,10 @@ func seedsNamed(text string, seed uint64) ([]uint64, error) {
 // conflict decision with the model the questions git could not answer were drawn from and the
 // reads the window's reader built, the removals the reader's classifier named, one line for
 // each issue, the merge rule's own verdict of each entering pull request with the count of each
-// kind of the verdicts it prints no row of and one line of each repository's Git questions
-// (questionsLine), the merge rule's judgement of the verdicts it observed (printRuleJudgement),
-// and each measure with its mean, its 95% interval and its standard error over the seeds.
+// kind of the verdicts it prints no row of, one line of each repository's Git questions
+// (questionsLine) and its merge list (listingLines), the merge rule's judgement of the verdicts it
+// observed (printRuleJudgement), and each measure with its mean, its 95% interval and its standard
+// error over the seeds.
 func printRun(stdout io.Writer, report sim.Report) {
 	picked := map[sim.Kind]sim.RuleUsed{}
 	for _, rule := range report.Picked {
@@ -273,6 +275,9 @@ func printRun(stdout io.Writer, report sim.Report) {
 		}
 		for _, questions := range report.Questions {
 			fmt.Fprintf(stdout, "  %s\n", questionsLine(questions))
+			for _, line := range listingLines(questions) {
+				fmt.Fprintf(stdout, "  %s\n", line)
+			}
 		}
 		for _, v := range report.EntryVerdicts {
 			fmt.Fprintf(stdout, "  %s at %s entry #%d: #%d %s %s (queue cap %d, %s mode)\n",
@@ -289,6 +294,9 @@ func printRun(stdout io.Writer, report sim.Report) {
 	if len(report.EntryVerdicts) == 0 {
 		for _, questions := range report.Questions {
 			fmt.Fprintln(stdout, questionsLine(questions))
+			for _, line := range listingLines(questions) {
+				fmt.Fprintln(stdout, line)
+			}
 		}
 	}
 	printRuleJudgement(stdout, report.RuleJudgement)
@@ -309,6 +317,70 @@ func questionsLine(q sim.QuestionReport) string {
 		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%s), most in one judgement %d",
 		q.Repo, q.Steps, q.Between, q.Unplanned, q.Asked, distinctText(q.Distinct, q.DistinctCapped), q.BetweenAsked,
 		q.Covered, q.Unanswered, q.CarryAsked, distinctText(q.CarryDistinct, q.CarryDistinctCapped), q.MaxPerStep)
+}
+
+// listingLines is one repository's merge list as the text output prints it, whole: its counts and
+// whether it is complete, its own family of Git questions apart from the entry-base family's, each
+// reason it left pairs unjudged with their count, and each listed merge with the window's verdict
+// of the merge at its queue entry.
+func listingLines(q sim.QuestionReport) []string {
+	l := q.Listing
+	unjudged := 0
+	for _, gap := range l.Unjudged {
+		unjudged += gap.Count
+	}
+	complete := "no"
+	if l.Complete {
+		complete = "yes"
+	}
+	lines := []string{
+		fmt.Sprintf("listing %s: %d pairs considered, %d excluded, %d qualified, %d unjudged, %d answered, %d clean before the merge, %d listed (bound %d), complete: %s",
+			q.Repo, l.Considered, l.Excluded, l.Qualified, unjudged, l.Answered, l.Clean, l.Listed, l.Bound, complete),
+		fmt.Sprintf("  listing questions %s: %d listed (%s), %d of them also entry-base questions",
+			q.Repo, l.Asked, distinctText(l.Distinct, l.DistinctCapped), l.Overlap),
+	}
+	for _, gap := range l.Unjudged {
+		lines = append(lines, fmt.Sprintf("  listing unjudged: %d, %s", gap.Count, gap.Reason))
+	}
+	for _, m := range l.Merges {
+		holders := "none"
+		if len(m.Holders) > 0 {
+			numbers := make([]string, len(m.Holders))
+			for i, holder := range m.Holders {
+				numbers[i] = fmt.Sprintf("#%d", holder)
+			}
+			holders = strings.Join(numbers, ", ")
+		}
+		names := "no"
+		if m.NamesHead {
+			names = "yes"
+		}
+		lines = append(lines,
+			fmt.Sprintf("  listed merge %s #%d (%s): entered the queue %s (recorded %s), merged %s, squash %s on parent %s; #%d at %s landed on the parent and not on the squash",
+				m.Repo, m.Merge, m.MergeIssue, m.Entered, m.RecordedEntered, m.Merged, m.Squash, m.Parent, m.Head, m.HeadSHA),
+			fmt.Sprintf("    ranks: #%d %s; #%d %s", m.Merge, ranksText(m.MergeRanks), m.Head, ranksText(m.HeadRanks)),
+			fmt.Sprintf("    verdict of #%d at its entry: %s, holders %s, names #%d as a holder: %s: %s",
+				m.Merge, m.Verdict, holders, m.Head, names, m.Line))
+	}
+	return lines
+}
+
+// ranksText is the ranks a pull request counts at by its issue, as listingLines prints them: each
+// issue with its project, priority and board rank, and "no issue" for a pull request of none.
+func ranksText(ranks []sim.ListedRank) string {
+	words := make([]string, len(ranks))
+	for i, rank := range ranks {
+		if rank.Issue == "" {
+			words[i] = "no issue"
+			continue
+		}
+		priority := rank.Priority
+		if priority == "" {
+			priority = "no priority"
+		}
+		words[i] = fmt.Sprintf("%s (%s, %s, board %s)", rank.Issue, rank.Project, priority, rank.Board)
+	}
+	return strings.Join(words, ", ")
 }
 
 // printRuleJudgement writes the merge rule's judgement of the first seed's run, where it made

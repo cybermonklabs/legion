@@ -154,7 +154,7 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 			return err
 		}
 		r.feeds[repo], r.gaps[repo] = feed, classifyGaps(repo, view.Unreadable)
-		r.books[repo] = &questionBook{conflicts: make(map[[16]byte]struct{}), carries: make(map[[16]byte]struct{})}
+		r.books[repo] = newQuestionBook()
 		pulls := w.Repositories[repo].PullRequests
 		created := make(map[int]time.Time, len(pulls))
 		for i := range pulls {
@@ -217,10 +217,12 @@ func (r *Rule) ConfigureAnswers(paths map[string]string) error {
 	return nil
 }
 
-// LoadAnswers makes f repo's source of Git answers: its conflict answers, by their base and
-// question, and its carry answers, by their base and pair, fill the memos of a reader with no
-// executor, so a question f lacks stays unanswered. Recorded Git gaps still withhold the answers
-// they cover. It refuses a repository that has a captured clone or another answers file.
+// LoadAnswers makes f repo's source of Git answers: its conflict and listing answers, by their base
+// and question, and its carry answers, by their base and pair, fill the memos of a reader with no
+// executor, so a question f lacks stays unanswered. The entry-base questions and the merge
+// lister's are looked up in the one memo (gitReader.ask), so a question both families list reads
+// one answer. Recorded Git gaps still withhold the answers they cover. It refuses a repository
+// that has a captured clone or another answers file.
 func (r *Rule) LoadAnswers(repo string, f bridge.AnswerFile) error {
 	if f.Repo != repo {
 		return fmt.Errorf("the answers file of %s holds another repository's answers", repo)
@@ -230,10 +232,12 @@ func (r *Rule) LoadAnswers(repo string, f bridge.AnswerFile) error {
 	}
 	reader := &gitReader{
 		carry:     make(map[bridge.CarryQuestion]bridge.ForwardMergeAnswer, len(f.Carries)),
-		conflicts: make(bridge.Answers, len(f.Conflicts)),
+		conflicts: make(bridge.Answers, len(f.Conflicts)+len(f.Listing)),
 	}
-	for _, conflict := range f.Conflicts {
-		reader.conflicts[bridge.ConflictKeyOf(conflict.Base, conflict.Answer.Question)] = conflict.Answer
+	for _, family := range [][]bridge.BaseAnswer{f.Conflicts, f.Listing} {
+		for _, conflict := range family {
+			reader.conflicts[bridge.ConflictKeyOf(conflict.Base, conflict.Answer.Question)] = conflict.Answer
+		}
 	}
 	for _, carry := range f.Carries {
 		reader.carry[bridge.CarryQuestion{Base: carry.Base, Pair: carry.Answer.Pair}] = carry.Answer
@@ -277,7 +281,7 @@ func (r *Rule) OtherVerdictCounts() map[string]int { return r.others }
 func (r *Rule) ObservationErr() error { return r.err }
 
 // QuestionReports returns each observed repository's account of its Git questions, in the
-// order of their names.
+// order of their names, with its merge list (listingBook.report), the second family apart.
 func (r *Rule) QuestionReports() []sim.QuestionReport {
 	reports := make([]sim.QuestionReport, 0, len(r.books))
 	for _, repo := range slices.Sorted(maps.Keys(r.books)) {
@@ -287,6 +291,7 @@ func (r *Rule) QuestionReports() []sim.QuestionReport {
 			Distinct: len(b.conflicts), DistinctCapped: b.conflictsCapped, Covered: b.covered,
 			Unanswered: b.unanswered, MaxPerStep: b.maxPerStep, CarryAsked: b.carryAsked,
 			CarryDistinct: len(b.carries), CarryDistinctCapped: b.carriesCapped,
+			Listing: b.listing.report(),
 		})
 	}
 	return reports
@@ -342,9 +347,10 @@ func (r *Rule) RebuiltGroups(repo string) []time.Time { return r.github.RebuiltG
 // extra passes: first each recorded merge boundary and read transition that fell since the
 // repository's last judged moment (catchUp), and then the step's own moment, once for each
 // instant and again for each further step at it that asks to enter the queue, whose entering
-// pull requests' own verdicts it keeps (record). A step at an instant judged already with no
-// pull request waiting to enter is not judged again. Each pull request's work clock as a step
-// that read the pull requests left it is kept for the moments after that step (pullsAt).
+// pull requests' own verdicts it keeps (record) and whose recorded merges the merge lister reads
+// (list). A step at an instant judged already with no pull request waiting to enter is not
+// judged again. Each pull request's work clock as a step that read the pull requests left it is
+// kept for the moments after that step (pullsAt).
 func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	if r.feeds == nil || !r.observes(q.Repo) {
 		return r.github.Step(q, at)
@@ -372,7 +378,10 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 				r.record(q, pulls, evaluation, missing, at)
 			}
 			if r.err == nil {
-				r.judgeRules(in, evaluation, answers, at, fresh, atStep)
+				input := r.judgeRules(in, evaluation, answers, at, fresh, atStep)
+				if r.err == nil && len(q.Waiting) > 0 {
+					r.list(input, q.Record, q.Waiting, at)
+				}
 			}
 		}
 		if r.err != nil {
@@ -519,32 +528,12 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time, between bool) (bridg
 	}
 	var answers bridge.Answers
 	if reader != nil && planned {
+		if err := reader.ask(in.BaseSHA, questions, unknown); err != nil {
+			r.err = fmt.Errorf("conflicts of %s at %s: %w", in.Repo, in.BaseSHA, err)
+			return bridge.Evaluation{}, nil
+		}
 		answers = reader.conflicts
-		var pending []bridge.Question
-		withheld := false
-		for _, q := range questions {
-			key := bridge.ConflictKeyOf(in.BaseSHA, q)
-			if unknown.conflict(q) {
-				if _, held := answers[key]; held {
-					withheld = true
-				}
-				continue
-			}
-			if _, held := answers[key]; !held && reader.executor != nil {
-				pending = append(pending, q)
-			}
-		}
-		for batch := range slices.Chunk(pending, bridge.MaxBatchSize) {
-			response, err := reader.executor.Conflicts(context.Background(), in.BaseSHA, batch)
-			if err != nil {
-				r.err = fmt.Errorf("conflicts of %s at %s: %w", in.Repo, in.BaseSHA, err)
-				return bridge.Evaluation{}, nil
-			}
-			for _, answer := range response.Answers {
-				answers[bridge.ConflictKeyOf(in.BaseSHA, answer.Question)] = answer
-			}
-		}
-		if withheld || unknown.any() {
+		if unknown.any() {
 			// The memo may hold a covered question another snapshot asked under other pull
 			// requests' heads, or an answers file may hold it; the evaluation and the rule judge
 			// read only this snapshot's answered, uncovered questions.
@@ -560,6 +549,34 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time, between bool) (bridg
 	}
 	book.settle(in.BaseSHA, questions, unknown, answers)
 	return preparedWindow.Judge(answers), answers
+}
+
+// ask asks the executor of reader, a captured clone's, each of questions at base that no recorded
+// Git gap covers (unknown) and the memo lacks, and keeps each answer in the memo, by its question
+// and base. Both families of conflict questions, the entry-base questions (judge) and the merge
+// lister's (list), are looked up through it, so a question of either is asked once. A reader of
+// an answers file has no executor and is asked nothing: a question its file lacks stays
+// unanswered.
+func (reader *gitReader) ask(base string, questions []bridge.Question, unknown unknownAnswers) error {
+	if reader.executor == nil {
+		return nil
+	}
+	var pending []bridge.Question
+	for _, q := range questions {
+		if _, held := reader.conflicts[bridge.ConflictKeyOf(base, q)]; !held && !unknown.conflict(q) {
+			pending = append(pending, q)
+		}
+	}
+	for batch := range slices.Chunk(pending, bridge.MaxBatchSize) {
+		response, err := reader.executor.Conflicts(context.Background(), base, batch)
+		if err != nil {
+			return err
+		}
+		for _, answer := range response.Answers {
+			reader.conflicts[bridge.ConflictKeyOf(base, answer.Question)] = answer
+		}
+	}
+	return nil
 }
 
 // distinctQuestionBound is the most distinct keys a book holds of either kind of question: past
@@ -580,6 +597,8 @@ var (
 
 // questionBook is one observed repository's account of the Git questions its judgements listed
 // (sim.QuestionReport), and, for a repository RecordQuestions names, those questions themselves.
+// listing is the merge lister's account (sim.ListingReport): its second family of questions,
+// counted apart from the entry-base questions the other fields count.
 type questionBook struct {
 	steps      int
 	unplanned  int
@@ -591,8 +610,8 @@ type questionBook struct {
 	// between and betweenAsked count the judgements at a recorded moment rather than at a step,
 	// and the conflict questions listed at them, among steps and asked.
 	between, betweenAsked int
-	// conflicts and carries hold a key of each distinct question listed (add), and their Capped
-	// fields say the set reached distinctBound and stopped growing.
+	// conflicts and carries hold a key of each distinct question listed (keyOf, insert), and
+	// their Capped fields say the set reached distinctBound and stopped growing.
 	conflicts, carries             map[[16]byte]struct{}
 	conflictsCapped, carriesCapped bool
 	// key is the buffer each question's key is hashed from.
@@ -604,6 +623,12 @@ type questionBook struct {
 	bases                      map[string]int
 	keptConflicts, keptCarries int
 	path                       string
+	listing                    listingBook
+}
+
+// newQuestionBook is an empty book of one observed repository's questions.
+func newQuestionBook() *questionBook {
+	return &questionBook{conflicts: make(map[[16]byte]struct{}), carries: make(map[[16]byte]struct{})}
 }
 
 // count adds one judgement to the book: the conflict questions listed at base, none where the
@@ -627,14 +652,21 @@ func (b *questionBook) count(base string, planned bool, questions []bridge.Quest
 	b.maxPerStep = max(b.maxPerStep, len(questions))
 	b.carryAsked += len(carries)
 	for _, q := range questions {
-		if b.add(b.conflicts, &b.conflictsCapped, base, q.Below, q.Head, q.Protected) && b.file != nil {
+		key := b.keyOf(base, q.Below, q.Head, q.Protected)
+		if !insert(b.conflicts, &b.conflictsCapped, key) {
+			continue
+		}
+		if _, listed := b.listing.questions[key]; listed {
+			b.listing.overlap++
+		}
+		if b.file != nil {
 			if err := b.keepConflict(base, q); err != nil {
 				return err
 			}
 		}
 	}
 	for _, carry := range carries {
-		if b.add(b.carries, &b.carriesCapped, carry.Base, carry.Pair.From, carry.Pair.To) && b.file != nil {
+		if insert(b.carries, &b.carriesCapped, b.keyOf(carry.Base, carry.Pair.From, carry.Pair.To)) && b.file != nil {
 			if err := b.keepCarry(carry); err != nil {
 				return err
 			}
@@ -647,10 +679,9 @@ func (b *questionBook) count(base string, planned bool, questions []bridge.Quest
 	return nil
 }
 
-// add puts the key of parts in set, and reports whether set lacked it. A key is the first 16
-// bytes of the SHA-256 of the parts joined by NUL bytes. A set of distinctBound keys takes no
-// more, and capped then says its count is a lower bound.
-func (b *questionBook) add(set map[[16]byte]struct{}, capped *bool, parts ...string) bool {
+// keyOf is the key of a question of parts: the first 16 bytes of the SHA-256 of the parts joined
+// by NUL bytes.
+func (b *questionBook) keyOf(parts ...string) [16]byte {
 	b.key = b.key[:0]
 	for i, part := range parts {
 		if i > 0 {
@@ -659,7 +690,12 @@ func (b *questionBook) add(set map[[16]byte]struct{}, capped *bool, parts ...str
 		b.key = append(b.key, part...)
 	}
 	sum := sha256.Sum256(b.key)
-	key := [16]byte(sum[:16])
+	return [16]byte(sum[:16])
+}
+
+// insert puts key in set, and reports whether set lacked it. A set of distinctBound keys takes no
+// more, and capped then says its count is a lower bound.
+func insert(set map[[16]byte]struct{}, capped *bool, key [16]byte) bool {
 	if _, held := set[key]; held {
 		return false
 	}

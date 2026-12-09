@@ -1,0 +1,36 @@
+{
+  "Repo": "acme/repo-1",
+  "Method": 1,
+  "Conflicts": [],
+  "Carries": [],
+  "Listing": [
+    {
+      "Base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "Answer": {
+        "question": {
+          "below": "",
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "protected": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "verdict": "clean",
+        "files": [],
+        "file_count": 0,
+        "method": 1
+      }
+    },
+    {
+      "Base": "cccccccccccccccccccccccccccccccccccccccc",
+      "Answer": {
+        "question": {
+          "below": "",
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "protected": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "verdict": "change_conflicts_base",
+        "files": ["a.go"],
+        "file_count": 1,
+        "method": 1
+      }
+    }
+  ]
+}

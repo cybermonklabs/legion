@@ -22,6 +22,11 @@ body: |-
   clone and writes the answers file, keeping each per-question error answer; a
   batch the worker refuses or a cancelled run writes no file, and its one JSON
   summary of counts, times, CPU and peak memory names no commit or path.
+  A questions or answers file may also hold a second family, `Listing`, the
+  directional questions of the historical merge list (whether a head lands on the
+  base just before a merge and just after it); `commits` lists the commits of both
+  families, `answer` answers both, an older file without `Listing` still reads, and
+  `sample` and `bound` read the entry-base family alone.
 time: 2026-12-08T21:39:59Z
 custom:
     Issue: pr7359

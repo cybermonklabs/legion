@@ -46,6 +46,31 @@ func answerFile() AnswerFile {
 	}
 }
 
+// listedQuestions is questionFile with the merge lister's two questions of one pull request's head,
+// at the base just before a merge and at the merge itself, the first asked at a base and with a
+// head that the conflict questions name too.
+func listedQuestions() QuestionFile {
+	f := questionFile()
+	q := Question{Head: fullCommit('1'), Protected: fullCommit('1')}
+	f.Listing = []BaseQuestions{
+		{Base: fullCommit('a'), Questions: []Question{q}},
+		{Base: fullCommit('d'), Questions: []Question{q}},
+	}
+	return f
+}
+
+// listedAnswers is answerFile with the answers to listedQuestions' Listing: clean before the merge,
+// and change_conflicts_base at it.
+func listedAnswers() AnswerFile {
+	f := answerFile()
+	q := Question{Head: fullCommit('1'), Protected: fullCommit('1')}
+	f.Listing = []BaseAnswer{
+		{Base: fullCommit('a'), Answer: Answer{Question: q, Verdict: VerdictClean, Files: []string{}, Method: MethodVersion}},
+		{Base: fullCommit('d'), Answer: Answer{Question: q, Verdict: VerdictChangeConflictsBase, Files: []string{"a.go"}, FileCount: 1, Method: MethodVersion}},
+	}
+	return f
+}
+
 // writeRaw writes v as JSON to a new file of dir, bypassing the writers' own checks.
 func writeRaw(t *testing.T, dir string, v any) string {
 	t.Helper()
@@ -298,6 +323,177 @@ func TestFilesRefuseMoreEntriesThanTheBound(t *testing.T) {
 	for _, err := range []error{read, written} {
 		if err == nil || !strings.Contains(err.Error(), "holds 3 answers, more than the 2 one file holds") {
 			t.Fatalf("an answers file past the bound was not refused: %v", err)
+		}
+	}
+}
+
+// A questions file and an answers file carry the lister's family under Listing, written and read
+// back whole, plain or gzipped, and a file without it is written without the key: a file of a
+// reader that predates the field, which reads as one with no Listing.
+func TestListingRoundTripsAndAFileWithoutItReads(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"files.json", "files.json.gz"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			questions, answers := filepath.Join(dir, "questions-"+name), filepath.Join(dir, "answers-"+name)
+			if err := WriteQuestionFile(questions, listedQuestions()); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteAnswerFile(answers, listedAnswers()); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ReadQuestionFile(questions); err != nil || !reflect.DeepEqual(got, listedQuestions()) {
+				t.Fatalf("questions read back %+v, %v", got, err)
+			}
+			if got, err := ReadAnswerFile(answers, "acme/repo"); err != nil || !reflect.DeepEqual(got, listedAnswers()) {
+				t.Fatalf("answers read back %+v, %v", got, err)
+			}
+		})
+	}
+	dir := t.TempDir()
+	questions, answers := filepath.Join(dir, "questions.json"), filepath.Join(dir, "answers.json")
+	if err := WriteQuestionFile(questions, questionFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAnswerFile(answers, answerFile()); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{questions, answers} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "Listing") {
+			t.Errorf("%s holds a Listing key with no listing questions: %s", path, data)
+		}
+	}
+	// The JSON a writer of no Listing wrote, read through the reader that knows the field.
+	old := map[string]any{"Repo": "acme/repo", "Bases": questionFile().Bases, "Carries": questionFile().Carries}
+	if got, err := ReadQuestionFile(writeRaw(t, t.TempDir(), old)); err != nil || got.Listing != nil || !reflect.DeepEqual(got, questionFile()) {
+		t.Fatalf("a questions file without Listing read back %+v, %v", got, err)
+	}
+	oldAnswers := map[string]any{"Repo": "acme/repo", "Method": MethodVersion, "Conflicts": answerFile().Conflicts, "Carries": answerFile().Carries}
+	if got, err := ReadAnswerFile(writeRaw(t, t.TempDir(), oldAnswers), "acme/repo"); err != nil || got.Listing != nil || !reflect.DeepEqual(got, answerFile()) {
+		t.Fatalf("an answers file without Listing read back %+v, %v", got, err)
+	}
+}
+
+// A questions file's Listing holds the keys and values Bases holds: commits only.
+func TestListingHoldsOnlyCommits(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "questions.json")
+	if err := WriteQuestionFile(path, listedQuestions()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Listing []map[string]any `json:"Listing"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Listing) != 2 {
+		t.Fatalf("the written Listing holds %d bases; want 2: %s", len(parsed.Listing), data)
+	}
+	for _, base := range parsed.Listing {
+		if len(base) != 2 || !fullSHA(base["Base"].(string)) {
+			t.Errorf("a Listing entry holds %v; want its Base and Questions alone", base)
+		}
+		for _, q := range base["Questions"].([]any) {
+			question := q.(map[string]any)
+			if len(question) != 3 || question["below"] != "" || !fullSHA(question["head"].(string)) || question["head"] != question["protected"] {
+				t.Errorf("a Listing question holds %v; want an empty below and one head, protected by itself", question)
+			}
+		}
+	}
+}
+
+// The readers and writers refuse a Listing outside the format as they refuse Bases and Conflicts,
+// naming no commit, and keep each family's repeats apart: a question in both families is no repeat.
+func TestListingOutsideTheFormatIsRefused(t *testing.T) {
+	t.Parallel()
+	questions := []struct {
+		name, says string
+		change     func(*QuestionFile)
+	}{
+		{"short base", "Listing[1].Base is no full commit SHA", func(f *QuestionFile) { f.Listing[1].Base = "abc" }},
+		{"head", "Listing[0].Questions[0].head is no full commit SHA", func(f *QuestionFile) { f.Listing[0].Questions[0].Head = "h1" }},
+		{"repeated", "Listing[1].Questions[0] repeats a question at its base", func(f *QuestionFile) { f.Listing[1].Base = f.Listing[0].Base }},
+	}
+	for _, row := range questions {
+		t.Run("questions/"+row.name, func(t *testing.T) {
+			t.Parallel()
+			f := listedQuestions()
+			row.change(&f)
+			dir := t.TempDir()
+			_, read := ReadQuestionFile(writeRaw(t, dir, f))
+			written := WriteQuestionFile(filepath.Join(dir, "written.json"), f)
+			for _, err := range []error{read, written} {
+				if err == nil || !strings.Contains(err.Error(), row.says) || commitText.MatchString(err.Error()) {
+					t.Fatalf("refusal %v; want one saying %q that names no commit", err, row.says)
+				}
+			}
+		})
+	}
+	answers := []struct {
+		name, says string
+		change     func(*AnswerFile)
+	}{
+		{"base", "Listing[0].Base is no full commit SHA", func(f *AnswerFile) { f.Listing[0].Base = "b" }},
+		{"protected", "Listing[1].Answer.question.protected is no full commit SHA", func(f *AnswerFile) { f.Listing[1].Answer.Question.Protected = "p" }},
+		{"method", "Listing[1].Answer is of method 0", func(f *AnswerFile) { f.Listing[1].Answer.Method = 0 }},
+		{"repeated", "Listing[1] repeats a question at its base", func(f *AnswerFile) { f.Listing[1].Base = f.Listing[0].Base }},
+	}
+	for _, row := range answers {
+		t.Run("answers/"+row.name, func(t *testing.T) {
+			t.Parallel()
+			f := listedAnswers()
+			row.change(&f)
+			dir := t.TempDir()
+			_, read := ReadAnswerFile(writeRaw(t, dir, f), "acme/repo")
+			written := WriteAnswerFile(filepath.Join(dir, "written.json"), f)
+			for _, err := range []error{read, written} {
+				if err == nil || !strings.Contains(err.Error(), row.says) || commitText.MatchString(err.Error()) {
+					t.Fatalf("refusal %v; want one saying %q that names no commit", err, row.says)
+				}
+			}
+		})
+	}
+	t.Run("one question in both families", func(t *testing.T) {
+		t.Parallel()
+		f := listedQuestions()
+		f.Listing[0].Questions[0] = f.Bases[0].Questions[0]
+		if _, err := ReadQuestionFile(writeRaw(t, t.TempDir(), f)); err != nil {
+			t.Fatalf("a question listed in Bases and Listing at one base was refused: %v", err)
+		}
+	})
+}
+
+// Not parallel: it lowers the bound every other test of the package reads. The bound counts the
+// Listing family beside the others.
+func TestFilesCountTheListingAgainstTheBound(t *testing.T) {
+	defer func(bound int) { fileEntryBound = bound }(fileEntryBound)
+	fileEntryBound = 4
+	dir := t.TempDir()
+	if _, err := ReadQuestionFile(writeRaw(t, dir, questionFile())); err != nil {
+		t.Fatalf("a questions file of 4 entries, at the bound, was refused: %v", err)
+	}
+	_, read := ReadQuestionFile(writeRaw(t, t.TempDir(), listedQuestions()))
+	written := WriteQuestionFile(filepath.Join(dir, "questions.json"), listedQuestions())
+	for _, err := range []error{read, written} {
+		if err == nil || !strings.Contains(err.Error(), "holds 6 questions, more than the 4 one file holds") {
+			t.Fatalf("a questions file past the bound by its Listing was not refused: %v", err)
+		}
+	}
+	_, read = ReadAnswerFile(writeRaw(t, t.TempDir(), listedAnswers()), "acme/repo")
+	written = WriteAnswerFile(filepath.Join(dir, "answers.json"), listedAnswers())
+	for _, err := range []error{read, written} {
+		if err == nil || !strings.Contains(err.Error(), "holds 5 answers, more than the 4 one file holds") {
+			t.Fatalf("an answers file past the bound by its Listing was not refused: %v", err)
 		}
 	}
 }

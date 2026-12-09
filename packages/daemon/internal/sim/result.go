@@ -40,8 +40,8 @@ type Result struct {
 	OtherVerdictCounts map[string]int `json:"otherVerdictCounts,omitempty"`
 	EntryVerdictBound  int            `json:"entryVerdictBound,omitempty"`
 	// Questions is the optional merge rule's account of the Git questions it planned at the
-	// moments it judged, one for each repository it observes, in the order of their names.
-	// Report keeps the first seed's.
+	// moments it judged, and of its merge list (QuestionReport.Listing), one for each repository
+	// it observes, in the order of their names. Report keeps the first seed's.
 	Questions []QuestionReport `json:"questions,omitempty"`
 	// RuleJudgement is the optional merge rule's judgement of the verdicts it observed against
 	// assertions of the merge window's rules over the recorded facts (RuleJudge), nil for a
@@ -61,22 +61,104 @@ type Result struct {
 // and Unanswered the others that had no answer, or an error answer, once the run had asked its
 // source of Git answers. CarryAsked and CarryDistinct count the forward-merge carry questions
 // likewise. A distinct count past the observer's bound stops growing, and its Capped field says
-// the count is then a lower bound.
+// the count is then a lower bound. Every count but Listing's is of the entry-base family of
+// questions; Listing is the merge lister's account, its second family counted apart.
 type QuestionReport struct {
-	Repo                string `json:"repo"`
-	Steps               int    `json:"steps"`
-	Between             int    `json:"between"`
-	Unplanned           int    `json:"unplanned"`
-	Asked               int    `json:"asked"`
-	BetweenAsked        int    `json:"betweenAsked"`
-	Distinct            int    `json:"distinct"`
-	DistinctCapped      bool   `json:"distinctCapped"`
-	Covered             int    `json:"covered"`
-	Unanswered          int    `json:"unanswered"`
-	MaxPerStep          int    `json:"maxPerStep"`
-	CarryAsked          int    `json:"carryAsked"`
-	CarryDistinct       int    `json:"carryDistinct"`
-	CarryDistinctCapped bool   `json:"carryDistinctCapped"`
+	Repo                string        `json:"repo"`
+	Steps               int           `json:"steps"`
+	Between             int           `json:"between"`
+	Unplanned           int           `json:"unplanned"`
+	Asked               int           `json:"asked"`
+	BetweenAsked        int           `json:"betweenAsked"`
+	Distinct            int           `json:"distinct"`
+	DistinctCapped      bool          `json:"distinctCapped"`
+	Covered             int           `json:"covered"`
+	Unanswered          int           `json:"unanswered"`
+	MaxPerStep          int           `json:"maxPerStep"`
+	CarryAsked          int           `json:"carryAsked"`
+	CarryDistinct       int           `json:"carryDistinct"`
+	CarryDistinctCapped bool          `json:"carryDistinctCapped"`
+	Listing             ListingReport `json:"listing"`
+}
+
+// MaxListedMerges is the most merges a run lists (ListingReport.Merges, over every repository),
+// each printed whole. An observer that would list one more fails the run through its
+// ObservationErr (ObservationError), naming the bound and the repository and moment where it was
+// reached: the run is refused and gives no result, so no listed merge is dropped unseen.
+const MaxListedMerges = 10000
+
+// ListingReport is one repository's historical merge list: at the queue entry of each pull request
+// M whose recorded stay ended in a merge, each other pull request H of that moment's snapshot is a
+// pair (Considered). A pair qualifies where the rule judge reads H ready and M strictly below H by
+// the spec's effective delivery rank (Qualified), and is excluded where it reads H not ready or M
+// not below H (Excluded), which asks Git nothing. A pair whose readiness or rank the facts leave
+// open, or whose two Git answers are not both read, is unjudged under its reason (Unjudged), never
+// excluded and never listed. Each qualified pair asks Git two questions, whether H's head lands on
+// the base just before M's merge (the parent of M's squash commit) and on the squash commit itself:
+// Answered counts the pairs whose two answers were read, Clean those of them whose head landed
+// before the merge, and Listed those of them whose head no longer lands after it, each kept whole in
+// Merges. Complete is true only where no pair is unjudged. Asked counts the listing questions
+// listed, a question listed at several pairs counted at each, Distinct the different ones, capped
+// as the entry-base count is (DistinctCapped), and Overlap the distinct listing questions the
+// entry-base family lists too. Bound is MaxListedMerges.
+type ListingReport struct {
+	Considered     int           `json:"considered"`
+	Excluded       int           `json:"excluded"`
+	Qualified      int           `json:"qualified"`
+	Unjudged       []ListingGap  `json:"unjudged"`
+	Answered       int           `json:"answered"`
+	Clean          int           `json:"clean"`
+	Listed         int           `json:"listed"`
+	Complete       bool          `json:"complete"`
+	Asked          int           `json:"asked"`
+	Distinct       int           `json:"distinct"`
+	DistinctCapped bool          `json:"distinctCapped"`
+	Overlap        int           `json:"overlap"`
+	Merges         []ListedMerge `json:"merges"`
+	Bound          int           `json:"bound"`
+}
+
+// ListingGap counts the pairs of a merge list one kind of missing fact, Reason, left unjudged.
+type ListingGap struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+// ListedMerge is one merge a merge list holds: the pull request Merge (M) of the issue MergeIssue,
+// which entered the run's queue at Entered (the record's stay entered at RecordedEntered) and
+// merged at Merged as the record shows it, by the squash commit Squash on the base branch, whose
+// parent there is Parent; and the pull request Head (H) at HeadSHA, ready at M's entry and above M
+// by the spec's effective delivery rank, which landed cleanly on Parent and no longer lands on
+// Squash. MergeRanks and HeadRanks are the ranks each counts at by its issue, as the rule judge
+// read them. Verdict, Line and Holders are the window's verdict of M at its queue entry, and
+// NamesHead whether that verdict names H as a holder. Moments are RFC3339Nano.
+type ListedMerge struct {
+	Repo            string       `json:"repo"`
+	Merge           int          `json:"merge"`
+	MergeIssue      string       `json:"mergeIssue"`
+	Entered         string       `json:"entered"`
+	RecordedEntered string       `json:"recordedEntered"`
+	Merged          string       `json:"merged"`
+	Squash          string       `json:"squash"`
+	Parent          string       `json:"parent"`
+	Head            int          `json:"head"`
+	HeadSHA         string       `json:"headSha"`
+	MergeRanks      []ListedRank `json:"mergeRanks"`
+	HeadRanks       []ListedRank `json:"headRanks"`
+	Verdict         string       `json:"verdict"`
+	Line            string       `json:"line"`
+	Holders         []int        `json:"holders"`
+	NamesHead       bool         `json:"namesHead"`
+}
+
+// ListedRank is one rank a pull request counts at by its issue (R1, R19): the issue, its project,
+// its resolved priority ("" for none) and its board rank. A pull request of no issue counts at one
+// rank with no issue, which ranks lowest.
+type ListedRank struct {
+	Issue    string `json:"issue"`
+	Project  string `json:"project"`
+	Priority string `json:"priority"`
+	Board    string `json:"board"`
 }
 
 // MaxEntryVerdicts is the most entry verdict rows a run keeps (Result.EntryVerdicts). An observer

@@ -16,21 +16,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// MaxFileEntries is the most questions or answers one questions or answers file holds, conflict
-// and carry entries together. A reader refuses a file of more, and a writer never writes one.
+// MaxFileEntries is the most questions or answers one questions or answers file holds, conflict,
+// listing and carry entries together. A reader refuses a file of more, and a writer never writes
+// one.
 const MaxFileEntries = 5_000_000
 
 // fileEntryBound is MaxFileEntries, which a test of this package lowers.
 var fileEntryBound = MaxFileEntries
 
 // QuestionFile is the distinct Git questions a recorded run planned for one repository: the
-// directional conflict questions at each base, and the forward-merge carry questions. It holds
-// the repository's name and commit SHAs only: no pull request, issue, title, branch, time or
-// path. Repo and Bases have the shape merge-window-replay's questions reader reads.
+// directional conflict questions at each base, the forward-merge carry questions, and the merge
+// lister's questions (Listing), a second family of directional questions asked at the base just
+// before and just after a recorded merge. It holds the repository's name and commit SHAs only: no
+// pull request, issue, title, branch, time or path. Repo and Bases have the shape
+// merge-window-replay's questions reader reads. A file with no Listing omits the key, so a file
+// written before the field existed reads as one with none.
 type QuestionFile struct {
 	Repo    string          `json:"Repo"`
 	Bases   []BaseQuestions `json:"Bases"`
 	Carries []BaseCarry     `json:"Carries"`
+	Listing []BaseQuestions `json:"Listing,omitempty"`
 }
 
 // BaseQuestions is the conflict questions asked at one base commit.
@@ -47,13 +52,14 @@ type BaseCarry struct {
 }
 
 // AnswerFile is the canonical worker's answers to a QuestionFile's questions, which a run reads
-// in place of a captured clone. Method is the worker's MethodVersion; every conflict answer
-// carries it too.
+// in place of a captured clone: Conflicts answers its Bases, Carries its Carries and Listing its
+// Listing. Method is the worker's MethodVersion; every conflict and listing answer carries it too.
 type AnswerFile struct {
 	Repo      string            `json:"Repo"`
 	Method    int               `json:"Method"`
 	Conflicts []BaseAnswer      `json:"Conflicts"`
 	Carries   []BaseCarryAnswer `json:"Carries"`
+	Listing   []BaseAnswer      `json:"Listing,omitempty"`
 }
 
 // BaseAnswer is the answer to one conflict question asked at Base.
@@ -82,14 +88,18 @@ func WriteQuestionFile(path string, f QuestionFile) error {
 		writeList(w, f.Bases)
 		w.raw(`,"Carries":`)
 		writeList(w, f.Carries)
+		if len(f.Listing) > 0 {
+			w.raw(`,"Listing":`)
+			writeList(w, f.Listing)
+		}
 		w.raw("}\n")
 	})
 }
 
 // ReadQuestionFile reads a questions file, plain or gzipped, and refuses one whose Repo is no
 // owner/name, whose commits are not all 40 lowercase hex digits (an empty below excepted),
-// that repeats a question at its base, or that holds more than MaxFileEntries questions. No
-// refusal names a commit.
+// that repeats a question at its base within one family, or that holds more than MaxFileEntries
+// questions of every family together. No refusal names a commit.
 func ReadQuestionFile(path string) (QuestionFile, error) {
 	var f QuestionFile
 	if err := readJSON(path, &f); err != nil {
@@ -116,13 +126,17 @@ func WriteAnswerFile(path string, f AnswerFile) error {
 		writeList(w, f.Conflicts)
 		w.raw(`,"Carries":`)
 		writeList(w, f.Carries)
+		if len(f.Listing) > 0 {
+			w.raw(`,"Listing":`)
+			writeList(w, f.Listing)
+		}
 		w.raw("}\n")
 	})
 }
 
 // ReadAnswerFile reads the answers file of repo, plain or gzipped. Beside what ReadQuestionFile
-// refuses, it refuses a file of another repository, and one whose Method, or a conflict answer's
-// method, is not MethodVersion: an answer of another method is not this worker's answer.
+// refuses, it refuses a file of another repository, and one whose Method, or a conflict or listing
+// answer's method, is not MethodVersion: an answer of another method is not this worker's answer.
 func ReadAnswerFile(path, repo string) (AnswerFile, error) {
 	var f AnswerFile
 	if err := readJSON(path, &f); err != nil {
@@ -140,25 +154,19 @@ func (f QuestionFile) check() error {
 		return fmt.Errorf("the questions file's Repo %w", err)
 	}
 	entries := len(f.Carries)
-	for _, base := range f.Bases {
-		entries += len(base.Questions)
+	for _, family := range [][]BaseQuestions{f.Bases, f.Listing} {
+		for _, base := range family {
+			entries += len(base.Questions)
+		}
 	}
 	if entries > fileEntryBound {
 		return fmt.Errorf("the questions file holds %d questions, more than the %d one file holds", entries, fileEntryBound)
 	}
-	asked := make(map[[16]byte]struct{}, entries-len(f.Carries))
-	for i, base := range f.Bases {
-		if !fullSHA(base.Base) {
-			return fmt.Errorf("the questions file's Bases[%d].Base is no full commit SHA", i)
-		}
-		for k, q := range base.Questions {
-			if field := badCommit(q); field != "" {
-				return fmt.Errorf("the questions file's Bases[%d].Questions[%d].%s is no full commit SHA", i, k, field)
-			}
-			if !fresh(asked, base.Base, q.Below, q.Head, q.Protected) {
-				return fmt.Errorf("the questions file's Bases[%d].Questions[%d] repeats a question at its base", i, k)
-			}
-		}
+	if err := checkBases("Bases", f.Bases); err != nil {
+		return err
+	}
+	if err := checkBases("Listing", f.Listing); err != nil {
+		return err
 	}
 	carried := make(map[[16]byte]struct{}, len(f.Carries))
 	for i, carry := range f.Carries {
@@ -176,6 +184,30 @@ func (f QuestionFile) check() error {
 	return nil
 }
 
+// checkBases refuses a family of conflict questions, named field in the questions file, whose
+// base or question commits are no full commit SHAs, or that repeats a question at its base.
+func checkBases(field string, family []BaseQuestions) error {
+	count := 0
+	for _, base := range family {
+		count += len(base.Questions)
+	}
+	asked := make(map[[16]byte]struct{}, count)
+	for i, base := range family {
+		if !fullSHA(base.Base) {
+			return fmt.Errorf("the questions file's %s[%d].Base is no full commit SHA", field, i)
+		}
+		for k, q := range base.Questions {
+			if bad := badCommit(q); bad != "" {
+				return fmt.Errorf("the questions file's %s[%d].Questions[%d].%s is no full commit SHA", field, i, k, bad)
+			}
+			if !fresh(asked, base.Base, q.Below, q.Head, q.Protected) {
+				return fmt.Errorf("the questions file's %s[%d].Questions[%d] repeats a question at its base", field, i, k)
+			}
+		}
+	}
+	return nil
+}
+
 // check refuses what ReadAnswerFile refuses of the answers file of repo.
 func (f AnswerFile) check(repo string) error {
 	if err := conflicts.CheckRepo(f.Repo); err != nil {
@@ -187,23 +219,14 @@ func (f AnswerFile) check(repo string) error {
 	if f.Method != MethodVersion {
 		return fmt.Errorf("the answers file's Method is %d, and this reader reads method %d", f.Method, MethodVersion)
 	}
-	if entries := len(f.Conflicts) + len(f.Carries); entries > fileEntryBound {
+	if entries := len(f.Conflicts) + len(f.Carries) + len(f.Listing); entries > fileEntryBound {
 		return fmt.Errorf("the answers file holds %d answers, more than the %d one file holds", entries, fileEntryBound)
 	}
-	asked := make(map[[16]byte]struct{}, len(f.Conflicts))
-	for i, conflict := range f.Conflicts {
-		q := conflict.Answer.Question
-		switch field := badCommit(q); {
-		case !fullSHA(conflict.Base):
-			return fmt.Errorf("the answers file's Conflicts[%d].Base is no full commit SHA", i)
-		case field != "":
-			return fmt.Errorf("the answers file's Conflicts[%d].Answer.question.%s is no full commit SHA", i, field)
-		case conflict.Answer.Method != MethodVersion:
-			return fmt.Errorf("the answers file's Conflicts[%d].Answer is of method %d, and this reader reads method %d",
-				i, conflict.Answer.Method, MethodVersion)
-		case !fresh(asked, conflict.Base, q.Below, q.Head, q.Protected):
-			return fmt.Errorf("the answers file's Conflicts[%d] repeats a question at its base", i)
-		}
+	if err := checkAnswers("Conflicts", f.Conflicts); err != nil {
+		return err
+	}
+	if err := checkAnswers("Listing", f.Listing); err != nil {
+		return err
 	}
 	carried := make(map[[16]byte]struct{}, len(f.Carries))
 	for i, carry := range f.Carries {
@@ -222,6 +245,28 @@ func (f AnswerFile) check(repo string) error {
 			if !fullSHA(merge) {
 				return fmt.Errorf("the answers file's Carries[%d].Answer.conflict_merges[%d] is no full commit SHA", i, k)
 			}
+		}
+	}
+	return nil
+}
+
+// checkAnswers refuses a family of conflict answers, named field in the answers file, whose base
+// or question commits are no full commit SHAs, whose answer is of another method than
+// MethodVersion, or that repeats a question at its base.
+func checkAnswers(field string, family []BaseAnswer) error {
+	asked := make(map[[16]byte]struct{}, len(family))
+	for i, conflict := range family {
+		q := conflict.Answer.Question
+		switch bad := badCommit(q); {
+		case !fullSHA(conflict.Base):
+			return fmt.Errorf("the answers file's %s[%d].Base is no full commit SHA", field, i)
+		case bad != "":
+			return fmt.Errorf("the answers file's %s[%d].Answer.question.%s is no full commit SHA", field, i, bad)
+		case conflict.Answer.Method != MethodVersion:
+			return fmt.Errorf("the answers file's %s[%d].Answer is of method %d, and this reader reads method %d",
+				field, i, conflict.Answer.Method, MethodVersion)
+		case !fresh(asked, conflict.Base, q.Below, q.Head, q.Protected):
+			return fmt.Errorf("the answers file's %s[%d] repeats a question at its base", field, i)
 		}
 	}
 	return nil

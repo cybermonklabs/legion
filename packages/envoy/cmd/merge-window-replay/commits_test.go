@@ -137,6 +137,63 @@ func TestCommitsModePlain(t *testing.T) {
 	assertNoSensitiveLeaks(t, "commits stderr", stderr.String())
 }
 
+// commits names the commits of the merge lister's family (Listing) beside the entry-base family's,
+// each once: a base and a head only the listing names, and a commit both families name.
+func TestCommitsNamesBothFamilies(t *testing.T) {
+	t.Parallel()
+
+	shaBase := strings.Repeat("b", 40)
+	shaHead := strings.Repeat("2", 40)
+	shaProt := strings.Repeat("3", 40)
+	shaParent := strings.Repeat("4", 40)
+	shaSquash := strings.Repeat("5", 40)
+	shaListed := strings.Repeat("6", 40)
+	listed := conflicts.Question{Head: shaListed, Protected: shaListed}
+	questionsPath := writeQuestionsPlain(t, neededSet{
+		Repo:  "o/r",
+		Bases: []neededBase{{Base: shaBase, Questions: []conflicts.Question{{Head: shaHead, Protected: shaProt}}}},
+		Listing: []neededBase{
+			{Base: shaParent, Questions: []conflicts.Question{listed, {Head: shaHead, Protected: shaHead}}},
+			{Base: shaSquash, Questions: []conflicts.Question{listed}},
+		},
+	})
+	outPath := filepath.Join(t.TempDir(), "mwr-commits")
+
+	var stdout, stderr bytes.Buffer
+	log := slog.New(logging.NewCloudHandler(&stderr))
+	if err := run(t.Context(), []string{"commits", "--questions", questionsPath, "--out", outPath}, log, &stdout); err != nil {
+		t.Fatalf("commits with a listing failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read commits output: %v", err)
+	}
+	want := strings.Join([]string{shaHead, shaProt, shaParent, shaSquash, shaListed, shaBase}, "\n") + "\n"
+	if string(gotBytes) != want {
+		t.Fatalf("commits output = %q, want %q", string(gotBytes), want)
+	}
+	var logEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &logEntry); err != nil {
+		t.Fatalf("unmarshal commits log entry %q: %v", stderr.String(), err)
+	}
+	for key, want := range map[string]float64{"questions": 1, "listing_bases": 2, "listing_questions": 3, "commits": 6} {
+		if got := logEntry[key]; got != want {
+			t.Errorf("log %s = %v, want %v", key, got, want)
+		}
+	}
+	assertNoSensitiveLeaks(t, "commits stderr", stderr.String())
+
+	badPath := writeQuestionsPlain(t, neededSet{
+		Repo:    "o/r",
+		Bases:   []neededBase{{Base: shaBase, Questions: []conflicts.Question{{Head: shaHead, Protected: shaProt}}}},
+		Listing: []neededBase{{Base: "abc", Questions: []conflicts.Question{listed}}},
+	})
+	err = run(t.Context(), []string{"commits", "--questions", badPath, "--out", filepath.Join(t.TempDir(), "out")}, log, &stdout)
+	if err == nil || !strings.Contains(err.Error(), "listing[0].base is not a 40-char lowercase hex commit SHA") {
+		t.Fatalf("a listing with a short base was not refused: %v", err)
+	}
+}
+
 func TestCommitsHelp(t *testing.T) {
 	t.Parallel()
 

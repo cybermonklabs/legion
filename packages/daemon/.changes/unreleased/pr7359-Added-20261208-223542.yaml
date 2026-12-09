@@ -48,6 +48,15 @@ body: |-
   probe's answer and whether the run proves full conformance, the caps as settings, the moments
   judged, checked and unjudged predicates apart (unjudged with their reasons, never as passes),
   violations the evaluator's old rank explains counted by cause, and every rule break whole, at
-  most 10,000. A run with a rule break within that bound prints its whole report and then exits 1. These
+  most 10,000. A run with a rule break within that bound prints its whole report and then exits 1.
+  The same replay lists each repository's historical merges: at each queue entry of a pull request
+  whose recorded stay merged, a pair with each other open pull request qualifies where the rule
+  judge reads that one ready and above the merge by the spec's rank, and asks Git, as a second
+  family of questions counted apart, whether its head lands on the parent of the squash commit and
+  on the squash commit; a head that lands before and not after is listed whole with the merge's
+  verdict at its entry, at most 10,000, and is no rule break. Pairs whose facts or answers are not
+  read stay unjudged with their reasons and leave the list incomplete; on collected windows, whose
+  state and stacks are not recorded, no pair qualifies. Questions and answers files carry that
+  family as an optional `Listing`, which `merge-window-replay commits` and `answer` read too. These
   observations alone do not establish full recorded-history parity.
 time: 2026-12-08T22:35:42Z

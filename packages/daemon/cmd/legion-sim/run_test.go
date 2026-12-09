@@ -193,6 +193,52 @@ func TestLegionSimRunJudgesTheRulesOfARecordedWindow(t *testing.T) {
 	}
 }
 
+// `legion-sim run --merge recorded-window --answers` on rule-judge-rank.json and a committed
+// answers file whose listing answers name commits of no question of this window prints the merge
+// lister's account of acme/repo-1, in text and in JSON: 30's merge at its entry makes three pairs,
+// each unjudged because the record holds no pull request's state at its head, so none qualifies,
+// no listing question is asked and none is listed, and the list is not complete. A merge list is
+// no rule break: the run exits 0.
+func TestLegionSimRunPrintsTheMergeListOfARecordedWindow(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	args := []string{"run", "--window", filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "rule-judge-rank.json"),
+		"--merge", "recorded-window", "--seed", "1", "--answers", "acme/repo-1=" + filepath.Join("testdata", "merge-list-answers.json")}
+	text := runLegionSimStdout(t, binary, args...)
+	for _, want := range []string{
+		"listing acme/repo-1: 3 pairs considered, 0 excluded, 0 qualified, 3 unjudged, 0 answered, 0 clean before the merge, 0 listed (bound 10000), complete: no",
+		"  listing questions acme/repo-1: 0 listed (0 distinct), 0 of them also entry-base questions",
+		"  listing unjudged: 3, a pull request's state at its head is not read",
+		"rule breaks: 0, bound 10000",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text report omitted %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "listed merge ") {
+		t.Errorf("a recorded window listed a merge:\n%s", text)
+	}
+	out := runLegionSimStdout(t, binary, append(args, "--json")...)
+	var result sim.Result
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("legion-sim run --json: %v\n%s", err, out)
+	}
+	if len(result.Questions) != 1 {
+		t.Fatalf("JSON questions %+v; want acme/repo-1's alone", result.Questions)
+	}
+	l := result.Questions[0].Listing
+	if l.Considered != 3 || l.Excluded != 0 || l.Qualified != 0 || l.Answered != 0 || l.Listed != 0 || l.Complete || len(l.Merges) != 0 ||
+		l.Asked != 0 || l.Bound != sim.MaxListedMerges {
+		t.Fatalf("JSON listing %+v; want three pairs, none qualified, asked or listed, not complete, bound %d", l, sim.MaxListedMerges)
+	}
+	if want := []sim.ListingGap{{Reason: "a pull request's state at its head is not read", Count: 3}}; !reflect.DeepEqual(l.Unjudged, want) {
+		t.Errorf("JSON listing unjudged %+v; want %+v", l.Unjudged, want)
+	}
+	if !strings.Contains(out, `"merges": []`) {
+		t.Errorf("the JSON names no empty list of listed merges:\n%s", out)
+	}
+}
+
 // judgingRule is a merge rule that lets no entry into a queue and reports a judgement that holds
 // one rule break, as a rule judge that found one does (sim.RuleJudge).
 type judgingRule struct{}

@@ -12,6 +12,11 @@
 //	commits Write the sorted, unique commit SHAs named by a question set, one per line.
 //	answer  Answer every question of a questions file with the canonical local executor
 //	        over a full clone, and write the answers file legion-sim run --answers reads.
+//
+// A questions file holds two families of conflict questions: the entry-base questions
+// (Bases) and the merge lister's (Listing). commits names the commits of both and answer
+// answers both; sample and bound keep their meaning for the entry-base family, read Bases
+// alone and ignore Listing.
 package main
 
 import (

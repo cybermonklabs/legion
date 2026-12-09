@@ -1823,7 +1823,7 @@ func TestRecordedWindowReadsAnAnswersFileInPlaceOfItsClone(t *testing.T) {
 	}
 	read, readReport := questionReport(t, w, sim.Options{Answers: map[string]string{repository: complete}})
 	if !reflect.DeepEqual(read.EntryVerdicts, cloned.EntryVerdicts) || !reflect.DeepEqual(read.OtherVerdictCounts, cloned.OtherVerdictCounts) ||
-		readReport != clonedReport {
+		!reflect.DeepEqual(readReport, clonedReport) {
 		t.Fatalf("the answers file did not stand in for the clone:\nanswers: %+v\nclone: %+v", read, cloned)
 	}
 	dropped := slices.IndexFunc(answers.Conflicts, func(a bridge.BaseAnswer) bool { return a.Answer.Verdict != bridge.VerdictError })

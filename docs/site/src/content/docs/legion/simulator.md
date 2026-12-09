@@ -931,15 +931,40 @@ No break is dropped silently: the run gives no result at all.
 A run whose judge found a rule break within the bound prints its whole report, as text or JSON, and then exits 1 with `the rule judge found <n> rule breaks` on standard error.
 Unjudged coverage and known failures alone do not fail it.
 
-Listed merges are **NOT PRODUCED**: this run has no merge lister, and that absence is not a measured count of zero.
 These observations do not gate entry, replace the simulator's conflict model or establish full recorded-history parity.
 A run that finds no rule break proves nothing of the predicates its moments leave unjudged: on a collected window, whose pull requests' state, reviews and checks stay unread, most verdicts are Not judged and the predicates that read readiness or rank are gaps.
+
+#### The merge list
+
+The observer lists, for each observed repository, the merges after which a pull request ready before the merge entered the queue, and above it by delivery rank, could no longer land on the base (`internal/windowjudge`'s `list`).
+It runs in the same replay, at each step where a pull request asks to enter the queue.
+For each pull request M asking there whose recorded stay ended in a merge, each other pull request H of that moment's snapshot makes a pair.
+The pair is excluded where the rule judge reads H not ready, or M not strictly below H by the spec's effective delivery rank (R1 and R19); an excluded pair asks Git nothing.
+It is unjudged, with the rule judge's own reason, where the facts leave H's readiness or the rank open, a tie that only a creation time would order among them.
+Otherwise it qualifies and asks Git two directional questions: whether H's head lands on P, the commit before M's squash commit S among the record's base commits of M's base branch, and whether it lands on S itself.
+S is M's recorded merge commit, or that of its last stay that ended in a merge.
+Each question asks the worker to land H's head on the base with nothing below and to protect H's head itself; the worker answers `change_conflicts_base` exactly where the head cannot land on that base, and a clean or conflict answer is a head that lands.
+A qualified pair whose S, P or head is not recorded, or whose answer is missing, an error or covered by a recorded Git gap, stays unjudged: `the squash commit of the merge is not recorded`, `the parent of the squash commit is not recorded`, `the pull request's head is not read`, `no Git answer`, `the Git answer is an error` or `a recorded Git gap covers the question`.
+A pair that lands on P and not on S is listed whole, with the window's verdict of M at its queue entry.
+A listed merge is a finding, not a rule break: it does not fail the run.
+
+The list is complete only where no pair is unjudged, and a run without Git answers reports its qualified pairs unjudged, `no Git answer`, never as an empty list.
+On a collected window the record holds no pull request's state at its head and no stack, so the rule judge reads no pull request outside the merge queue ready, and no pull request's rank strictly above another's, since any of them may be a layer that inherits the rank of an upper layer (R7).
+So on a collected window no pair qualifies: every pair is excluded or unjudged, no merge is listed, and the list is not complete while any pair is unjudged.
+The tests of `internal/windowjudge` list merges on snapshots built by hand, where readiness and rank are read.
+
+The merge list's questions are a second family of Git questions, counted apart from the entry-base questions the snapshots plan, and looked up in the same answers: a question both families ask reads one answer and counts in each family.
+JSON output adds `listing` to each repository's entry of `questions`: `considered`, `excluded`, `qualified`, `unjudged` (each `reason` with its `count`), `answered` (the qualified pairs whose two answers were read), `clean` (those of them whose head landed on P), `listed`, `complete`, `asked`, `distinct`, `distinctCapped` and `overlap` (the distinct listing questions the entry-base family asks too), `merges` and `bound`.
+Each listed merge names `repo`, `merge`, `mergeIssue`, `entered` (the run's moment of its queue entry), `recordedEntered`, `merged`, `squash`, `parent`, `head`, `headSha`, `mergeRanks` and `headRanks` (each rank's `issue`, `project`, `priority` and `board`), and the window's `verdict`, `line` and `holders` of M at its entry, with `namesHead`, whether that verdict names H as a holder.
+The text report prints, after each repository's `questions` line, `listing <repo>: <considered> pairs considered, <excluded> excluded, <qualified> qualified, <unjudged> unjudged, <answered> answered, <clean> clean before the merge, <listed> listed (bound 10000), complete: <yes or no>`, its questions as `listing questions <repo>: <asked> listed (<distinct> distinct), <overlap> of them also entry-base questions`, one `listing unjudged: <count>, <reason>` line for each reason, and each listed merge whole on three lines.
+A run lists at most 10,000 merges; one more refuses the run: it fails with exit status 1 and, on standard error, the bound and the repository and moment where it was reached, and prints no report.
 
 #### Git questions and their files
 
 The observer lists each snapshot's carry questions, and its directional conflict questions where the snapshot has a read moment and a base commit, whatever source of Git answers the repository has.
 It counts them for each observed repository; listing and counting them changes no verdict.
 JSON output adds `questions`, one entry for each observed repository in the order of their names, for the first seed only.
+Its counts are of the entry-base family, the questions the snapshots plan; its `listing` is the merge list's, counted apart (above).
 `steps` is the judgements, and `unplanned` those with no read moment or no base commit, at which no conflict question is listed.
 `between` is the judgements at a recorded moment rather than at a step of the queue, before a step or after the last, and `betweenAsked` the conflict questions listed at those, so the steps' own judgements and questions are `steps` less `between` and `asked` less `betweenAsked`; one set of distinct questions covers both.
 `asked` is the conflict questions listed over the judgements, a question listed at several counted at each, and `maxPerStep` the most listed at one.
@@ -960,11 +985,13 @@ The rule keeps the questions of the named repositories alone, at most 3,000,000 
 A run that plans more, or whose distinct count reaches its bound, fails with the bound and the repository, since a file that lost questions would leave them unanswered unseen.
 
 A questions file holds the repository's name and commit SHAs only: no pull request number, issue key, title, branch, time or path.
-Its JSON is `{"Repo": "<owner>/<name>", "Bases": [{"Base": <sha>, "Questions": [{"below": <sha or "">, "head": <sha>, "protected": <sha>}]}], "Carries": [{"Base": <sha>, "From": <sha>, "To": <sha>}]}`.
-Bases and questions stand in the order the run first listed them.
+Its JSON is `{"Repo": "<owner>/<name>", "Bases": [{"Base": <sha>, "Questions": [{"below": <sha or "">, "head": <sha>, "protected": <sha>}]}], "Carries": [{"Base": <sha>, "From": <sha>, "To": <sha>}], "Listing": [<as Bases>]}`.
+`Listing` holds the merge list's questions in the shape of `Bases`, and a file with none omits the key, so a file written before it existed reads as one with none.
+Bases, listing bases and questions stand in the order the run first listed them, and the rule keeps at most 3,000,000 distinct listing questions too.
 `Repo` and `Bases` have the shape the questions reader of `merge-window-replay` reads, and that reader ignores `Carries`.
+`merge-window-replay commits` names the commits of `Bases` and `Listing` alike, `answer` answers both, and `sample` and `bound` read `Bases` alone and ignore `Listing`.
 
-An answers file holds the canonical worker's answers to a questions file's questions: `{"Repo": "<owner>/<name>", "Method": <method>, "Conflicts": [{"Base": <sha>, "Answer": <answer>}], "Carries": [{"Base": <sha>, "Answer": <answer>}]}`.
+An answers file holds the canonical worker's answers to a questions file's questions: `{"Repo": "<owner>/<name>", "Method": <method>, "Conflicts": [{"Base": <sha>, "Answer": <answer>}], "Carries": [{"Base": <sha>, "Answer": <answer>}], "Listing": [<as Conflicts>]}`, `Listing` answering the questions file's `Listing` and omitted where it holds none.
 A conflict answer is the worker's `question`, `verdict`, `files`, `file_count`, `error` and `method`, and a carry answer its `pair`, `forward_merge_only`, `conflict_merges` and `error`.
 A build Job makes the file by asking the canonical local executor each question of a questions file; the run only reads it.
 The observer loads its answers into the memos of a reader with no executor.
@@ -973,8 +1000,8 @@ A question the file lacks stays unanswered and counts in `unanswered`, and a rec
 `mergewindowreplay.ReadQuestionFile` and `ReadAnswerFile` read plain or gzipped files.
 They refuse, with the reason and without naming any commit, a `Repo` that is no `owner/name` and an answers file of another repository.
 They refuse a commit that is not 40 lowercase hex digits, an empty `below` excepted.
-`ReadAnswerFile` refuses a `Method`, or an answer's `method`, other than the worker's `MethodVersion`.
-Both refuse a question or a carry repeated at its base, more than 5,000,000 entries, and data after the file's JSON value.
+`ReadAnswerFile` refuses a `Method`, or a conflict or listing answer's `method`, other than the worker's `MethodVersion`.
+Both refuse a question repeated at its base within one family, a carry repeated at its base, more than 5,000,000 entries of every family together, and data after the file's JSON value.
 `WriteQuestionFile` and `WriteAnswerFile` refuse a file their readers refuse.
 
 ### The priority rules

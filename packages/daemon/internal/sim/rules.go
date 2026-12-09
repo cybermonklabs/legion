@@ -401,10 +401,11 @@ type AnswersObserver interface {
 }
 
 // QuestionObserver optionally counts the Git questions it plans at the moments it judges, for each
-// repository it observes (QuestionReports). It records the distinct questions of each
-// repository RecordQuestions names, by owner/repo, before any step, and WriteQuestions writes
-// each to the path named there once the run's loop has ended with no observation error. The
-// run copies the reports before closing the rule.
+// repository it observes, with its merge list, a second family of questions counted apart
+// (QuestionReports, QuestionReport.Listing). It records the distinct questions of both families
+// of each repository RecordQuestions names, by owner/repo, before any step, and WriteQuestions
+// writes each to the path named there once the run's loop has ended with no observation error.
+// The run copies the reports before closing the rule.
 type QuestionObserver interface {
 	QuestionReports() []QuestionReport
 	RecordQuestions(map[string]string) error
