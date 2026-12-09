@@ -650,11 +650,12 @@ func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t 
 	rig, _ := newRelayRigOnFakeClock(t)
 	const sessionID = "ses_held"
 	agent := contracts.LegacyAgentSubject(sessionID)
-	var ledgerMu sync.Mutex
+	// heldMu guards held, which show reads on the stand-in's goroutine.
+	var heldMu sync.Mutex
 	held := ""
 	show := func(frame relayedFrame) []string {
-		ledgerMu.Lock()
-		defer ledgerMu.Unlock()
+		heldMu.Lock()
+		defer heldMu.Unlock()
 		if frame.item.EventID == held {
 			return []string{relayReplyReceived, relayReplyProgress}
 		}
@@ -666,9 +667,9 @@ func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t 
 	requireFrames(t, first.receive(t, 1), e0)
 
 	e1 := listenerTestEnvelope(agent, "relay-test-held")
-	ledgerMu.Lock()
+	heldMu.Lock()
 	held = e1.EventID
-	ledgerMu.Unlock()
+	heldMu.Unlock()
 	if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, e1)); err != nil {
 		t.Fatalf("store the held message: %v", err)
 	}
@@ -680,9 +681,9 @@ func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t 
 	awaitAckState(t, rig.consumers, sessionID, 1, e0Seq)
 
 	first.close()
-	ledgerMu.Lock()
+	heldMu.Lock()
 	held = ""
-	ledgerMu.Unlock()
+	heldMu.Unlock()
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	second := startSessionStandIn(t, rig.url, sessionID, show)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))

@@ -374,8 +374,8 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 		t.Fatalf("log line %q; want one WARN line %q naming the bound 1s", line, DrainEndedMessage)
 	}
 
-	timers := make(chan armed, 2)
-	r.srv.setDrainTimer(func(_ time.Duration, end func()) { timers <- armed{end: end} })
+	timers := make(chan func(), 2)
+	r.srv.setDrainTimer(func(_ time.Duration, end func()) { timers <- end })
 	if d := r.call(t, Request{Op: "drain"}); !d.OK || len(d.Sessions) != 0 || !r.srv.Registry.Draining() {
 		t.Fatalf("drain: %+v", d)
 	}
@@ -386,7 +386,7 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	if n := ended(); n != 1 {
 		t.Fatalf("the drain logged that it ended before its timer fired (%d lines %q in all)", n, DrainEndedMessage)
 	}
-	timer.end()
+	timer()
 	if r.srv.Registry.Draining() {
 		t.Fatal("the drain still holds after its bound's timer fired")
 	}
@@ -397,11 +397,6 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	if last := lines[len(lines)-1]; len(lines) != 2 || !strings.Contains(last, "level=WARN") || !strings.Contains(last, "bound=1s") {
 		t.Fatalf("log lines %q; want a second WARN line %q naming the bound 1s in:\n%s", lines, DrainEndedMessage, logs.String())
 	}
-}
-
-// armed is the function that ends a drain, which the row calls when it chooses.
-type armed struct {
-	end func()
 }
 
 // TestDrainWithSessionsSetsNothing: a drain that finds sessions answers them and leaves the

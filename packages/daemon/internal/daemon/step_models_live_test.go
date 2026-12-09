@@ -145,9 +145,9 @@ type stepModelsStandin struct {
 
 	token   claim.Token
 	harness runtime.Backend
-	// served is the model id every answer of this stand-in names, and asked the one a turn of its
-	// pane asks for. They are one model everywhere in the chain.
-	served, asked string
+	// model is the model id every answer of this stand-in names and the one a turn of its pane asks
+	// for.
+	model string
 	// marker is what the prompt that starts a step carries: the pane's own phase in a task of the
 	// daemon's.
 	marker string
@@ -177,12 +177,12 @@ type stepModelsStandin struct {
 // newStepModelsStandin serves one pane's endpoint under name. For an Oh My Pi implementer, name is
 // also the provider half of its model (standinModel). For a Claude Code pane it is a label alone.
 // subagentLine is the stand-in's subagentLine.
-func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked, marker string, token claim.Token, steps []stepModelsStep,
+func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, model, marker string, token claim.Token, steps []stepModelsStep,
 	events chan<- stepModelsEvent, stopped <-chan struct{},
 ) *stepModelsStandin {
 	t.Helper()
 	s := &stepModelsStandin{
-		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, marker: marker,
+		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, model: model, marker: marker,
 		steps: steps, events: events, stopped: stopped,
 	}
 	s.serve(t, s)
@@ -235,7 +235,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		s.mu.Unlock()
 	}()
 	turn := readStepModelsTurn([]byte(body))
-	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
+	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.model, Turn: turn.shape}
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
@@ -244,7 +244,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	// Every turn of a session offers the session's tools. A request that offers none is the
 	// harness's own upkeep, no turn of the session. Oh My Pi asks its "routing hint" calls while a
 	// step's turn runs. One read as a prompt would end that turn in the script.
-	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.model))
 
 	var answer stepModelsAnswer
 	var hold, turnEnded bool
@@ -272,7 +272,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 
 	// A step its agent ends has its handoff record written before the call that completes it. A
 	// worker does the same: it writes its record before it calls the tool.
-	if hold && s.events != nil {
+	if hold {
 		written := make(chan struct{})
 		if !s.tell(req.Context(), stepModelsEvent{token: s.token, step: step, written: written}) {
 			return
@@ -292,7 +292,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	s.mu.Lock()
 	s.list = append(s.list, served)
 	s.mu.Unlock()
-	if turnEnded && s.events != nil {
+	if turnEnded {
 		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step})
 	}
 }
@@ -320,7 +320,7 @@ func (s *stepModelsStandin) text(text string) stepModelsAnswer {
 
 // blocks is one answer of blocks, which stops for stop, under the model the stand-in serves.
 func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepModelsAnswer {
-	return func(w http.ResponseWriter) string { return streamAnthropicBlocks(w, s.served, stop, blocks...) }
+	return func(w http.ResponseWriter) string { return streamAnthropicBlocks(w, s.model, stop, blocks...) }
 }
 
 // answerAt is the answer of the agent's own conversation at place in a step of script, place 0 for
@@ -965,9 +965,9 @@ func (r *stepModelsLive) serveStandins() {
 		script := scripts[issue.name]
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
-		r.panes[issue.implementer] = newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
+		r.panes[issue.implementer] = newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID,
 			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
-		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
+		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel,
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
@@ -1710,30 +1710,6 @@ func (r *stepModelsLive) readsOf(issue *stepModelsIssue, line stepLine) (start, 
 // usedReadMessage. A log with none answers an error: a check that read no line has read
 // nothing.
 func readStepModelsReads(path string) ([]stepModelsRead, error) {
-	lines, err := readStepModelsJSONLines(path)
-	if err != nil {
-		return nil, err
-	}
-	var reads []stepModelsRead
-	for _, raw := range lines {
-		var read stepModelsRead
-		if json.Unmarshal(raw.text, &read) == nil && read.Msg == usedReadMessage {
-			reads = append(reads, read)
-		}
-	}
-	if len(reads) == 0 {
-		return nil, fmt.Errorf("the daemon's log %s holds no line %q among its %d lines", path, usedReadMessage, len(lines))
-	}
-	return reads, nil
-}
-
-// stepModelsJSONLine is one line of a JSON-lines file.
-type stepModelsJSONLine struct {
-	text []byte
-}
-
-// readStepModelsJSONLines is each line of the file at path that is a JSON object.
-func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -1741,12 +1717,24 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	var lines []stepModelsJSONLine
+	var reads []stepModelsRead
+	lines := 0
 	for scanner.Scan() {
 		text := bytes.TrimSpace(scanner.Bytes())
-		if len(text) > 0 && text[0] == '{' && json.Valid(text) {
-			lines = append(lines, stepModelsJSONLine{text: bytes.Clone(text)})
+		if len(text) == 0 || text[0] != '{' || !json.Valid(text) {
+			continue
+		}
+		lines++
+		var read stepModelsRead
+		if json.Unmarshal(text, &read) == nil && read.Msg == usedReadMessage {
+			reads = append(reads, read)
 		}
 	}
-	return lines, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if len(reads) == 0 {
+		return nil, fmt.Errorf("the daemon's log %s holds no line %q among its %d lines", path, usedReadMessage, lines)
+	}
+	return reads, nil
 }

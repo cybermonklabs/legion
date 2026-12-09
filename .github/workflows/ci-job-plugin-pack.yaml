@@ -162,8 +162,9 @@ jobs:
 
   # The chain that drives both real harnesses behind the real shim and the real daemon.
   # TestStepModelsLive runs the pinned Oh My Pi and Claude Code over two issues whose steps the
-  # agents end and whose steps an architect stops. It checks that the steps create their own
-  # records and that each harness reads its issue's plan and stops when told.
+  # agents end and whose steps an architect stops. It checks that each step's attempt record names
+  # its end, the set model and that model answering every response of the agent's own conversation
+  # its stand-in served, and that each Claude Code tester pane registers its own session.
   # TestLateCompletionsThroughTheRealClaudeLegionToolLive runs the late-completion proof
   # (scripts/e2e/docs/late-completion.md) on real Claude Code implementer, tester and reviewer
   # panes, each loading this checkout's claude-envoy build. Everything below the model endpoint is
