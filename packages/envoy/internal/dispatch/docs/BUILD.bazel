@@ -438,20 +438,15 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1]),
     ],  # keep
     data = [
-        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
-        # block_path_visits_test.go builds this package's tests with the host go: include the
-        # whole module's test-only helpers and embeds, which its non-test go_tree does not hold.
-        "//packages/envoy:tree",  # keep
+        "//packages/envoy/cmd:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host go, with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

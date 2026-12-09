@@ -13,7 +13,6 @@ go_library(
         "lock.go",
         "nontransactional.go",
         "parse_tree.go",
-        "question_triggers.go",
         "scan.go",
         "scanl.go",
         "set.go",
