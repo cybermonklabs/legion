@@ -708,6 +708,69 @@ func TestWrittenByFunctionsFollowsTriggerBodies(t *testing.T) {
 	})
 }
 
+func TestStatementLocksFiltersCreateRuleEventTriggerTags(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table source(id int primary key);
+		create table child(id int references source, note text);
+		create table audit(id int);
+		create function record_ddl() returns event_trigger language plpgsql as $$
+			begin insert into audit values(1); end $$;
+		create event trigger record_alter_table on ddl_command_end when tag in ('ALTER TABLE') execute function record_ddl();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		writes    []string
+		rows      []string
+		fired     int
+	}{
+		{"no_ddl", `select 1`, nil, []string{"child"}, 0},
+		{"create_rule", `create rule source_rule as on update to source do also select 1`, nil, []string{"child", "source"}, 0},
+		{"alter_table", `alter table source add column extra int`, []string{"audit"}, []string{"child", "source"}, 1},
+		{"create_event_trigger", `create event trigger pending_rule on ddl_command_end when tag in ('CREATE RULE') execute function record_ddl()`,
+			nil, []string{"child", "source"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			sql := tc.sql + `; update child set note='filled'`
+			statements, err := StatementLocks(ctx, tx, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(statements) != 2 {
+				t.Fatalf("read %d statements, want 2", len(statements))
+			}
+			first, last := statements[0], statements[1]
+			if !slices.Equal(first.Writes, tc.writes) || !slices.Equal(first.RowEffects.Writes, tc.writes) || len(first.Reasons) != 0 {
+				t.Errorf("definition writes = %v, row effects = %+v, reasons = %v; want writes %v without fallback", first.Writes, first.RowEffects, first.Reasons, tc.writes)
+			}
+			rows := slices.Concat(last.RowEffects.Writes, last.RowEffects.RowLocks)
+			slices.Sort(rows)
+			if !slices.Equal(slices.Compact(rows), tc.rows) || len(last.Reasons) != 0 {
+				t.Errorf("following UPDATE row effects = %+v, reasons = %v; want %v without fallback", last.RowEffects, last.Reasons, tc.rows)
+			}
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+			var fired int
+			if err := tx.QueryRow(ctx, `select count(*) from audit`).Scan(&fired); err != nil {
+				t.Fatal(err)
+			}
+			if fired != tc.fired {
+				t.Errorf("catalog event trigger fired %d times, want %d", fired, tc.fired)
+			}
+		})
+	}
+}
+
 func TestRelationsReadResolvesViewsAndCalledFunctions(t *testing.T) {
 	t.Parallel()
 	conn := lockReaderCatalog(t)
@@ -1634,6 +1697,12 @@ func TestStatementLocksSeparatesForeignKeyRowEffects(t *testing.T) {
 			[]string{"audit", "branch", "extra_root", "leaf", "root"}},
 		{"recursive_key_change", recursiveTrigger, `update branch set id=id+1`, all},
 		{"excluded_recursive_key_change", recursiveTrigger, `update branch set note='filled'`, []string{"branch"}},
+		{"prior_nonkey_update", "", `update public.branch set note='first'; update branch set note='second'`, all},
+		{"prior_insert", "", `insert into branch(tenant,id) values(1,1); update public.branch set note='filled'`, all},
+		{"prior_upsert", "", `insert into branch(tenant,id) values(1,1) on conflict(tenant,id) do update set note='first'; update branch set note='second'`, all},
+		{"prior_merge", "", `merge into branch b using (values(1,1)) v(tenant,id) on b.tenant=v.tenant and b.id=v.id when matched then update set note='first'; update branch set note='second'`, all},
+		{"prior_function_write", "", `select fill_branch(); update branch set note='second'`, all},
+		{"prior_trigger_write", recursiveTrigger, `update leaf set id=id+1; update public.branch set note='second'`, all},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := conn.Begin(ctx)
@@ -1655,6 +1724,12 @@ func TestStatementLocksSeparatesForeignKeyRowEffects(t *testing.T) {
 			slices.Sort(rows)
 			if !slices.Equal(slices.Compact(rows), tc.rows) || len(last.Reasons) != 0 {
 				t.Errorf("row effects = %+v, reasons = %v; want %v without fallback", last.RowEffects, last.Reasons, tc.rows)
+			}
+			if tc.name == "prior_nonkey_update" {
+				first := statements[0]
+				if !slices.Equal(first.RowEffects.Writes, []string{"branch"}) || len(first.RowEffects.RowLocks) != 0 || len(first.Reasons) != 0 {
+					t.Errorf("first non-key UPDATE = %+v, reasons = %v; want only branch written without fallback", first.RowEffects, first.Reasons)
+				}
 			}
 			if tc.name == "outbound_composite_member" &&
 				(!slices.Equal(last.RowEffects.Writes, []string{"branch"}) || !slices.Equal(last.RowEffects.RowLocks, []string{"root"})) {

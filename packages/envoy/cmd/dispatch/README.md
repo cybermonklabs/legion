@@ -3702,6 +3702,7 @@ The release's non-test Go and SQL function bodies under `cmd/dispatch` and `inte
 Each operation follows its own inheritance and partition rules; an UPDATE that moves a row includes its DELETE and INSERT trigger effects, and MERGE follows its UPDATE and DELETE foreign-key actions separately.
 Relation selection keeps all potential foreign-key dependencies.
 Static row counting for `one-table` excludes only automatic foreign-key paths ruled out by a plain top-level UPDATE's assigned columns.
+An earlier write of the same resolved table, including an indirect write, keeps later UPDATE foreign-key row evidence because PostgreSQL can recheck an unchanged key written in the same transaction.
 Triggers, rules, generated columns, schema changes and unknown operations keep that counting conservative, even on empty tables.
 The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified multi-array `unnest(...)` items in `FROM` into single-array `pg_catalog.unnest(...)` calls.
 It still follows dependencies inside every argument and resolves other call forms normally.

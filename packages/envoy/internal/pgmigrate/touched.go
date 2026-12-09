@@ -308,20 +308,37 @@ type foreignKey struct {
 }
 
 func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
-	rows, err := q.Query(ctx, `
-		select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text,
+	return readForeignKeyCatalog(ctx, q, false)
+}
+
+// foreignKeysWithColumns retains key-column identity only for the typed relation walk.
+func foreignKeysWithColumns(ctx context.Context, q Querier) ([]foreignKey, error) {
+	return readForeignKeyCatalog(ctx, q, true)
+}
+
+func readForeignKeyCatalog(ctx context.Context, q Querier, withColumns bool) ([]foreignKey, error) {
+	const selectKey = `select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text`
+	const fromKeys = ` from pg_constraint c where contype = 'f' order by 1, 2, conname`
+	query := selectKey + fromKeys
+	if withColumns {
+		query = selectKey + `,
 			array(select coalesce(a.attname::text, '') from unnest(c.conkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord),
 			array(select coalesce(a.attname::text, '') from unnest(c.confkey) with ordinality k(attnum, ord)
-				left join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord)
-		from pg_constraint c where contype = 'f'
-		order by 1, 2, conname`)
+				left join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord)` + fromKeys
+	}
+	rows, err := q.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
 	}
 	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
 		var key foreignKey
-		err := row.Scan(&key.from, &key.to, &key.onDelete, &key.onUpdate, &key.fromColumns, &key.toColumns)
+		var err error
+		if withColumns {
+			err = row.Scan(&key.from, &key.to, &key.onDelete, &key.onUpdate, &key.fromColumns, &key.toColumns)
+		} else {
+			err = row.Scan(&key.from, &key.to, &key.onDelete, &key.onUpdate)
+		}
 		key.from, key.to = strings.TrimPrefix(key.from, "public."), strings.TrimPrefix(key.to, "public.")
 		return key, err
 	})

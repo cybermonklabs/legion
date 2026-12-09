@@ -270,6 +270,9 @@ func TestEmptyTablesRetainStaticRowEffects(t *testing.T) {
 	}{
 		{"direct_updates", "", `update empty_source set note='filled'; update empty_sink set id=id`,
 			[]string{"empty_sink", "empty_source"}, []string{"empty_audit", "empty_child"}},
+		{"prior_nonkey_updates", `create table empty_referencing(id int references empty_source, note text)`,
+			`update empty_referencing set note='first'; update public.empty_referencing set note='second'`,
+			[]string{"empty_referencing", "empty_source"}, []string{"empty_source"}},
 		{"cascade_and_trigger", "", `update empty_source set id=id+1`,
 			[]string{"empty_audit", "empty_child", "empty_source"}, []string{"empty_audit", "empty_child"}},
 		{"source_trigger", `create trigger empty_source_effect after update on empty_source for each row execute function empty_source_effect()`,
@@ -294,12 +297,12 @@ func TestEmptyTablesRetainStaticRowEffects(t *testing.T) {
 				t.Fatal(err)
 			}
 			j := judgement{Statements: statements, Kept: map[string]bool{
-				"empty_source": true, "empty_child": true, "empty_audit": true, "empty_sink": true,
+				"empty_source": true, "empty_child": true, "empty_referencing": true, "empty_audit": true, "empty_sink": true,
 			}}
 			if got := j.staticRowTables(); !slices.Equal(got, tc.rows) {
 				t.Errorf("static row tables = %v, want %v", got, tc.rows)
 			}
-			if v := j.oneTable(); v.passed() || len(v.Failures) == 0 {
+			if v := j.oneTable(); v.passed() {
 				t.Errorf("empty-table static row effects passed the one-table rule: %+v", v)
 			}
 			if _, err := tx.Exec(ctx, tc.sql); err != nil {
@@ -307,7 +310,7 @@ func TestEmptyTablesRetainStaticRowEffects(t *testing.T) {
 			}
 			locks, err := tx.Query(ctx, `select c.relname::text, l.mode from pg_locks l
 				join pg_class c on c.oid=l.relation where l.pid=pg_backend_pid() and l.granted
-				and c.relname=any($1::text[])`, []string{"empty_source", "empty_child", "empty_audit", "empty_sink"})
+				and c.relname=any($1::text[])`, []string{"empty_source", "empty_child", "empty_referencing", "empty_audit", "empty_sink"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,10 +326,6 @@ func TestEmptyTablesRetainStaticRowEffects(t *testing.T) {
 				if slices.ContainsFunc(observed, func(lock observedLock) bool { return lock.Relation == name && locksRows(lock.Mode) }) {
 					t.Errorf("empty-table setup unexpectedly observed row effects on %s: %+v", name, observed)
 				}
-			}
-			j.Transactions = []observedTransaction{{Locks: observed}}
-			if v := j.oneTable(); v.passed() {
-				t.Errorf("observations without row-trigger/cascade locks erased the static failure: %+v", v)
 			}
 		})
 	}

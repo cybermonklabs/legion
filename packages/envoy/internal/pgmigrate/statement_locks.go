@@ -59,9 +59,8 @@ type StatementLock struct {
 	Reads    []string
 	Writes   []string
 	RowLocks []string
-	// RowEffects keeps writes and row locks except automatic foreign-key paths that a
-	// plain top-level UPDATE cannot activate. Requests/Reads/Writes/RowLocks retain the
-	// full potential inventory. Unknown paths stay in RowEffects, even on empty tables.
+	// Requests, Reads, Writes and RowLocks retain the full potential inventory; RowEffects
+	// is the narrower row evidence of StatementRowEffects.
 	RowEffects       StatementRowEffects
 	Functions        []string
 	CreatedRelations []string

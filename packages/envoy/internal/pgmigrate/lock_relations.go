@@ -96,6 +96,7 @@ type relationWalk struct {
 	keysRead        bool
 	fallbacks       map[effectVisit]bool
 	// These affect only RowEffects, never the potential relation inventory.
+	priorWrites         map[string]bool
 	rowEffectsInactive  bool
 	rowPrecisionUnknown bool
 	// Once settings can change name lookup, this catalog connection's unchanged path is
@@ -146,7 +147,7 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		// Defining an event trigger changes later DDL, but fires no event trigger itself.
 		w.rowPrecisionUnknown = true
 	}
-	if tag, ddl := statementDDLTag(s); ddl || s.tree.GetRuleStmt() != nil {
+	if tag, ddl := statementDDLTag(s); ddl {
 		// The walk never executes DDL on its catalog connection. Later column/key/trigger
 		// facts can therefore be stale, including changes made by DDL event triggers.
 		w.rowPrecisionUnknown = true
@@ -308,6 +309,8 @@ func statementDDLTag(s statement) (string, bool) {
 		return "CREATE INDEX", true
 	case "CreateTrigStmt":
 		return "CREATE TRIGGER", true
+	case "RuleStmt":
+		return "CREATE RULE", true
 	case "AlterTableStmt":
 		switch s.tree.GetAlterTableStmt().GetObjtype() {
 		case pg_query.ObjectType_OBJECT_INDEX:
@@ -423,6 +426,11 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 		name, partitionOf = strings.TrimPrefix(name, "public."), strings.TrimPrefix(partitionOf, "public.")
 	}
+	// Resolve UPDATE precision before this write enters the transaction's history.
+	columns, err := w.foreignKeyUpdateColumns(name, request.updatedColumns)
+	if err != nil {
+		return err
+	}
 	entry.Requests = append(entry.Requests, RelationLockRequest{Relation: name, Mode: request.mode, Timeout: *bound, Created: w.created[name], Through: through, Direct: request.direct})
 	if request.read {
 		entry.Reads = append(entry.Reads, name)
@@ -431,6 +439,10 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		entry.Writes = append(entry.Writes, name)
 		if !w.rowEffectsInactive {
 			entry.RowEffects.Writes = append(entry.RowEffects.Writes, name)
+			if w.priorWrites == nil {
+				w.priorWrites = make(map[string]bool)
+			}
+			w.priorWrites[name] = true
 		}
 	}
 	if request.rowLock {
@@ -552,9 +564,9 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if request.write == 0 {
 		return nil
 	}
-	columns, err := w.foreignKeyUpdateColumns(name, request.updatedColumns)
-	if err != nil {
-		return err
+	if w.rowPrecisionUnknown {
+		// A dependency may have reached DDL or a fallback since the precision check.
+		columns = nil
 	}
 	if err := w.foreignKeyEffects(name, request.write, columns, entry, bound); err != nil {
 		return err
@@ -859,7 +871,7 @@ func (w *relationWalk) readForeignKeys() error {
 		w.keysRead = true
 		if w.r.q != nil {
 			// Read both actions with each key so cascading updates and deletes reach the child.
-			keys, err := foreignKeys(w.ctx, w.r.q)
+			keys, err := foreignKeysWithColumns(w.ctx, w.r.q)
 			if err != nil {
 				return err
 			}
@@ -872,9 +884,10 @@ func (w *relationWalk) readForeignKeys() error {
 // foreignKeyUpdateColumns admits column exclusion only while the catalog still describes a
 // plain table's UPDATE. Triggers/rules can rewrite keys, generated columns can depend on an
 // assigned column, and inheritance/partition movement can execute additional operations.
-// A new or renamed assignment column, or any earlier DDL, keeps all FK paths conservative.
+// A prior write can make PostgreSQL recheck an unchanged FK (OLD.xmin is this transaction).
+// A new or renamed assignment column, or any earlier DDL, also keeps all FK paths conservative.
 func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([]string, error) {
-	if len(columns) == 0 || w.rowPrecisionUnknown || w.rowEffectsInactive || w.r.q == nil || w.created[name] {
+	if len(columns) == 0 || w.priorWrites[name] || w.rowPrecisionUnknown || w.rowEffectsInactive || w.r.q == nil || w.created[name] {
 		return nil, nil
 	}
 	if err := w.readForeignKeys(); err != nil {
@@ -886,11 +899,11 @@ func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([
 	var precise bool
 	err := w.r.q.QueryRow(w.ctx, `select c.relkind = 'r' and not c.relhassubclass and not c.relispartition
 		and not exists (select from pg_rewrite r where r.ev_class = c.oid)
-		and not exists (select from pg_trigger t where t.tgrelid = c.oid and not t.tgisinternal and (t.tgtype::int & 16) <> 0)
+		and not exists (select from pg_trigger t where t.tgrelid = c.oid and not t.tgisinternal and (t.tgtype::int & $3::int) <> 0)
 		and not exists (select from pg_attribute a where a.attrelid = c.oid and not a.attisdropped and a.attgenerated <> '')
 		and not exists (select from unnest($2::text[]) u(name) where not exists (
 			select from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attname = u.name))
-		from pg_class c where c.oid = to_regclass($1)`, name, columns).Scan(&precise)
+		from pg_class c where c.oid = to_regclass($1)`, name, columns, triggerMask(updatesRows)).Scan(&precise)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

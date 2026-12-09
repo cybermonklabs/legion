@@ -479,17 +479,12 @@ func retryBlocker(t *target, touched []relationInfo) relationInfo {
 			}
 		}
 	}
-	for _, kinds := range []string{"rpfv", "m", "S"} {
-		for _, relation := range touched {
-			if relation.Name != versionTable && direct[relation.Name] && strings.Contains(kinds, relation.Kind) {
-				return relation
-			}
-		}
-	}
-	for _, kinds := range []string{"rpfv", "m", "S"} {
-		for _, relation := range touched {
-			if relation.Name != versionTable && strings.Contains(kinds, relation.Kind) {
-				return relation
+	for _, directOnly := range []bool{true, false} {
+		for _, kinds := range []string{"rpfv", "m", "S"} {
+			for _, relation := range touched {
+				if relation.Name != versionTable && (!directOnly || direct[relation.Name]) && strings.Contains(kinds, relation.Kind) {
+					return relation
+				}
 			}
 		}
 	}
