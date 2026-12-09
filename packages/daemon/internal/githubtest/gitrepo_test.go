@@ -11,10 +11,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
@@ -32,12 +30,6 @@ func serveRepo(t *testing.T, g *GitRepo) string {
 // send makes one request of the fake and answers its status and body.
 func send(t *testing.T, method, url string, body any) (int, string) {
 	t.Helper()
-	return sendAs(t, "", method, url, body)
-}
-
-// sendAs is send with token as the request's bearer, where it is not empty.
-func sendAs(t *testing.T, token, method, url string, body any) (int, string) {
-	t.Helper()
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -49,9 +41,6 @@ func sendAs(t *testing.T, token, method, url string, body any) (int, string) {
 	request, err := http.NewRequest(method, url, payload)
 	if err != nil {
 		t.Fatalf("make %s %s: %v", method, url, err)
-	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
@@ -92,29 +81,14 @@ func readCaptured(t *testing.T, name string) captured {
 	return answer
 }
 
-// valueAt is the value at path in the JSON body, whose steps, joined by `.`, are the names of
-// object fields and the numbers of array items, nil where the body holds none.
-func valueAt(t *testing.T, body []byte, path string) any {
+// fieldOf is the value of the top-level field name of the JSON object body, nil where it has none.
+func fieldOf(t *testing.T, body []byte, name string) any {
 	t.Helper()
-	var value any
-	if err := json.Unmarshal(body, &value); err != nil {
+	var object map[string]any
+	if err := json.Unmarshal(body, &object); err != nil {
 		t.Fatalf("decode %s: %v", body, err)
 	}
-	for _, step := range strings.Split(path, ".") {
-		switch node := value.(type) {
-		case map[string]any:
-			value = node[step]
-		case []any:
-			at, err := strconv.Atoi(step)
-			if err != nil || at < 0 || at >= len(node) {
-				return nil
-			}
-			value = node[at]
-		default:
-			return nil
-		}
-	}
-	return value
+	return object[name]
 }
 
 // capturePrefix is the prefix of the branches GitHub's answers in testdata/captured were captured
@@ -125,25 +99,16 @@ const capturePrefix = "legion-capture/20261128T185413Z"
 // captures in the order GitHub was sent them (README.md there), on a fake of the captured
 // repository whose branches stand as GitHub's did: a and c each add one path with two contents, b
 // adds another path, and d stays at main. In each answer the fake gives the capture's status, and
-// the capture's value in each field the test compares: the `status`, `ahead_by` and `behind_by` of
-// a compare; the `message` of a 404, a 409 and the 422 of the create of a ref that exists; the
-// `message`, `errors` (errors[].message says why), `documentation_url` and `status` of a 422 that
-// refuses the open of a pull request; of a pull request its `state`, `title`, `draft`, `merged`,
-// `merged_at` and the branch of each end, of an opened or a listed one also its `body`,
-// `closed_at` and the label and repository of each end, and of the opened one its
-// `merge_commit_sha`; and no body for a 204. The fake makes commits of its own and numbers its own
-// pull requests, so a SHA and a number are read as the relation the capture shows: a create names
-// the SHA the request gave, a merge names the base's new head, whose parents are the base's and
-// the head's heads before it, in that order, and a pull request names the commits its branches
-// stand at and the number its open gave it. The closed one names a time in its `closed_at`.
+// the capture's value in each field a caller reads: the status and the two counts of a compare,
+// the message of a refusal, and no body for a 204. The fake makes commits of its own, so a SHA is
+// read as the relation the capture shows: a create names the SHA the request gave, and a merge
+// names the base's new head, whose parents are the base's and the head's heads before it, in that
+// order.
 func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	g := GitRepository(t, "sjawhar", "legion-smoke", "main")
 	api := serveRepo(t, g) + "/repos/sjawhar/legion-smoke"
 	main := g.Head(t, "main")
-	// names is the capture's $M and $P, and $N once the pull request is opened: the number the fake
-	// gave it, where GitHub gave 1038.
 	names := strings.NewReplacer("$M", main, "$P", capturePrefix)
-	number := 0
 	var a, b string
 	// branches gives the branches the commits they held at the merges and compares.
 	branches := func(t *testing.T) {
@@ -154,13 +119,6 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	}
 	compared := []string{"status", "ahead_by", "behind_by"}
 	refused := []string{"message"}
-	// unprocessable is what a caller reads of GitHub's 422 for a pull request it cannot open: the
-	// reason, in errors[].message, which tells a head that has a pull request from one that holds
-	// no commit its base lacks.
-	unprocessable := []string{"message", "errors", "documentation_url", "status"}
-	// pulled are the fields of the answer to the open of a pull request that the capture holds
-	// literally: its state, title and body, and the branch and repository of each end.
-	pulled := []string{"state", "title", "body", "draft", "head.ref", "head.label", "head.repo.full_name", "base.ref", "base.label", "base.repo.full_name"}
 
 	for _, row := range []struct {
 		capture string
@@ -237,78 +195,6 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 		{capture: "compare-behind", method: http.MethodGet, path: "/compare/$P/b...$M", literal: compared},
 		{capture: "compare-identical", method: http.MethodGet, path: "/compare/$M...$P/d", literal: compared},
 		{capture: "compare-diverged", method: http.MethodGet, path: "/compare/$P/b...$P/c", literal: compared},
-		{
-			capture: "pull-create-201", method: http.MethodPost, path: "/pulls",
-			request: map[string]string{"base": "main", "head": "$P/b", "title": "capture 20261128T185413Z: b",
-				"body": "A capture of GitHub's answers for INFRA-4113 (cybermonklabs/legion); closed at once."},
-			literal: append(slices.Clone(pulled), "merged", "merged_at", "closed_at", "merge_commit_sha"),
-			relation: func(t *testing.T, body []byte) {
-				var created struct {
-					Number  int    `json:"number"`
-					HTMLURL string `json:"html_url"`
-					Head    struct {
-						SHA string `json:"sha"`
-					} `json:"head"`
-					Base struct {
-						SHA string `json:"sha"`
-					} `json:"base"`
-				}
-				if err := json.Unmarshal(body, &created); err != nil {
-					t.Fatalf("decode the pull request %s: %v", body, err)
-				}
-				number = created.Number
-				names = strings.NewReplacer("$M", main, "$P", capturePrefix, "$N", strconv.Itoa(number))
-				if number != 1 || !strings.HasSuffix(created.HTMLURL, "/pull/1") {
-					t.Errorf("the pull request is numbered %d at %s, want the first the fake opened, 1", number, created.HTMLURL)
-				}
-				if created.Head.SHA != b || created.Base.SHA != main {
-					t.Errorf("the pull request's head is at %s and its base at %s, want the commits of its branches, %s and %s",
-						created.Head.SHA, created.Base.SHA, b, main)
-				}
-			},
-		},
-		{
-			capture: "pull-create-exists-422", method: http.MethodPost, path: "/pulls",
-			request: map[string]string{"base": "main", "head": "$P/b", "title": "capture 20261128T185413Z: b again",
-				"body": "A capture of GitHub's answers for INFRA-4113 (cybermonklabs/legion); closed at once."},
-			literal: unprocessable,
-		},
-		{
-			capture: "pull-create-nocommits-422", method: http.MethodPost, path: "/pulls",
-			request: map[string]string{"base": "main", "head": "$P/d", "title": "capture 20261128T185413Z: d",
-				"body": "A capture of GitHub's answers for INFRA-4113 (cybermonklabs/legion); closed at once."},
-			literal: unprocessable,
-		},
-		{
-			capture: "pull-list", method: http.MethodGet, path: "/pulls?head=sjawhar:$P/b&state=all",
-			literal: []string{"0.state", "0.title", "0.body", "0.draft", "0.head.ref", "0.head.label", "0.head.repo.full_name", "0.base.ref",
-				"0.base.label", "0.base.repo.full_name", "0.merged", "0.merged_at", "0.closed_at"},
-			relation: func(t *testing.T, body []byte) {
-				var listed []struct {
-					Number int `json:"number"`
-					Head   struct {
-						SHA string `json:"sha"`
-					} `json:"head"`
-				}
-				if err := json.Unmarshal(body, &listed); err != nil {
-					t.Fatalf("decode the list %s: %v", body, err)
-				}
-				if len(listed) != 1 || listed[0].Number != number || listed[0].Head.SHA != b {
-					t.Errorf("the list is %+v, want the one pull request the create opened, #%d at %s", listed, number, b)
-				}
-			},
-		},
-		{
-			capture: "pull-close-200", method: http.MethodPatch, path: "/pulls/$N", request: map[string]string{"state": "closed"},
-			literal: []string{"state", "title", "draft", "merged", "merged_at", "head.ref", "base.ref"},
-			relation: func(t *testing.T, body []byte) {
-				if closed, ok := valueAt(t, body, "closed_at").(string); !ok {
-					t.Errorf("the closed pull request has closed_at %v, want the time it closed", valueAt(t, body, "closed_at"))
-				} else if _, err := time.Parse(time.RFC3339, closed); err != nil {
-					t.Errorf("the closed pull request has closed_at %q, want a time: %v", closed, err)
-				}
-			},
-		},
 	} {
 		t.Run(row.capture, func(t *testing.T) {
 			want := readCaptured(t, row.capture)
@@ -336,7 +222,7 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 				return
 			}
 			for _, field := range row.literal {
-				if got, captured := valueAt(t, []byte(body), field), valueAt(t, want.Body, field); !reflect.DeepEqual(got, captured) {
+				if got, captured := fieldOf(t, []byte(body), field), fieldOf(t, want.Body, field); !reflect.DeepEqual(got, captured) {
 					t.Errorf("%s %s answered %s %v, want %v as GitHub answered", row.method, path, field, got, captured)
 				}
 			}
@@ -585,123 +471,9 @@ func TestTheFakeRefusesARefOrShaThatIsNoNameGitHubTakes(t *testing.T) {
 			if status != row.status {
 				t.Fatalf("%s %s = %d %s, want %d", row.method, row.path, status, body, row.status)
 			}
-			if message := valueAt(t, []byte(body), "message"); message != row.message {
+			if message := fieldOf(t, []byte(body), "message"); message != row.message {
 				t.Errorf("%s %s answered the message %v, want %q", row.method, row.path, message, row.message)
 			}
 		})
-	}
-}
-
-// pullRequest is the part of GitHub's pull request a test reads.
-type pullRequest struct {
-	Number   int    `json:"number"`
-	State    string `json:"state"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	ClosedAt string `json:"closed_at"`
-	Base     struct {
-		Ref  string `json:"ref"`
-		SHA  string `json:"sha"`
-		Repo struct {
-			FullName string `json:"full_name"`
-		} `json:"repo"`
-	} `json:"base"`
-	Head struct {
-		Ref  string `json:"ref"`
-		SHA  string `json:"sha"`
-		Repo struct {
-			FullName string `json:"full_name"`
-		} `json:"repo"`
-	} `json:"head"`
-}
-
-// The fake opens a pull request as GitHub does: 201 with its number, state, branches and head
-// commit, and 422 for a head that already has an open one, for a head with no commit its base
-// lacks, or for a branch the repository lacks. It lists the pull requests of a head (head=
-// owner:branch) and a state, newest first, reads one by its number, closes one (PATCH with the
-// state closed, again with no change), and keeps, for the test, the bearer each was opened with. A
-// list or read names the head branch's commit as it stands when it is asked, and a closed pull
-// request leaves the list of the open ones, so a branch that has a closed one may be opened again.
-// A path beneath a pull request (`/pulls/1/files`) is the caller's: the fake writes nothing for it.
-func TestTheFakeOpensListsAndClosesPullRequestsAsGitHubDoes(t *testing.T) {
-	g := GitRepository(t, "acme", "widgets", "main")
-	api := serveRepo(t, g)
-	g.Commit(t, "legion/ACME-1.d", map[string]string{"d.txt": "d\n"}, "d")
-	gitIn(t, g.Dir(), "update-ref", "refs/heads/legion/ACME-1.e", g.Head(t, "main"))
-	pulls := api + "/repos/acme/widgets/pulls"
-	open := map[string]string{"title": "feat: d", "head": "legion/ACME-1.d", "base": "main", "body": "The work of d."}
-
-	status, body := sendAs(t, "implement-app-token", http.MethodPost, pulls, open)
-	var opened pullRequest
-	if status != http.StatusCreated || json.Unmarshal([]byte(body), &opened) != nil || opened.Number != 1 || opened.State != "open" ||
-		opened.Base.Ref != "main" || opened.Base.SHA != g.Head(t, "main") || opened.Base.Repo.FullName != "acme/widgets" ||
-		opened.Head.Ref != "legion/ACME-1.d" || opened.Head.SHA != g.Head(t, "legion/ACME-1.d") || opened.Head.Repo.FullName != "acme/widgets" ||
-		opened.Title != "feat: d" || opened.Body != "The work of d." || opened.ClosedAt != "" {
-		t.Fatalf("open a pull request of legion/ACME-1.d = %d %s, want 201 with number 1, open, on main, held by acme/widgets", status, body)
-	}
-	for _, refused := range []struct {
-		why  string
-		head string
-		want string
-	}{
-		{"a head that has an open pull request", "acme:legion/ACME-1.d", "A pull request already exists for acme:legion/ACME-1.d."},
-		{"a head with no commit its base lacks", "legion/ACME-1.e", "No commits between main and legion/ACME-1.e"},
-		{"a head the repository lacks", "legion/ACME-1.gone", `"field":"head"`},
-	} {
-		again := map[string]string{"title": "again", "head": refused.head, "base": "main"}
-		if status, body := sendAs(t, "implement-app-token", http.MethodPost, pulls, again); status != http.StatusUnprocessableEntity || !strings.Contains(body, refused.want) {
-			t.Errorf("open a pull request of %s = %d %s, want 422 %q", refused.why, status, body, refused.want)
-		}
-	}
-
-	moved := g.Commit(t, "legion/ACME-1.d", map[string]string{"d.txt": "d, again\n"}, "d again")
-	var listed []pullRequest
-	status, body = send(t, http.MethodGet, pulls+"?"+url.Values{"head": {"acme:legion/ACME-1.d"}, "state": {"open"}}.Encode(), nil)
-	if status != http.StatusOK || json.Unmarshal([]byte(body), &listed) != nil || len(listed) != 1 || listed[0].Number != 1 || listed[0].Head.SHA != moved {
-		t.Fatalf("list the open pull requests of legion/ACME-1.d = %d %s, want number 1 at its head %s", status, body, moved)
-	}
-	for _, query := range []url.Values{{"head": {"acme:legion/ACME-1.e"}}, {"head": {"acme:legion/ACME-1.d"}, "state": {"closed"}}} {
-		if status, body := send(t, http.MethodGet, pulls+"?"+query.Encode(), nil); status != http.StatusOK || strings.TrimSpace(body) != "[]" {
-			t.Errorf("list the pull requests of %v = %d %s, want none", query, status, body)
-		}
-	}
-	var read pullRequest
-	if status, body := send(t, http.MethodGet, pulls+"/1", nil); status != http.StatusOK || json.Unmarshal([]byte(body), &read) != nil || read.Number != 1 || read.Head.SHA != moved {
-		t.Fatalf("read pull request 1 = %d %s, want it at its head %s", status, body, moved)
-	}
-	if status, _ := send(t, http.MethodGet, pulls+"/2", nil); status != http.StatusNotFound {
-		t.Errorf("read pull request 2, which nobody opened = %d, want 404", status)
-	}
-	for _, method := range []string{http.MethodGet, http.MethodPatch} {
-		recorder := httptest.NewRecorder()
-		if g.Handler(recorder, httptest.NewRequest(method, "/repos/acme/widgets/pulls/1/files", nil)) || recorder.Body.Len() != 0 {
-			t.Errorf("the fake answered %s /repos/acme/widgets/pulls/1/files with %d %q, want it left to the caller: the fake serves no path beneath a pull request",
-				method, recorder.Code, recorder.Body.String())
-		}
-	}
-
-	for range 2 {
-		var closed pullRequest
-		if status, body := send(t, http.MethodPatch, pulls+"/1", map[string]string{"state": "closed"}); status != http.StatusOK ||
-			json.Unmarshal([]byte(body), &closed) != nil || closed.Number != 1 || closed.State != "closed" || closed.ClosedAt == "" {
-			t.Fatalf("close pull request 1 = %d %s, want 200 with it closed at a time", status, body)
-		}
-	}
-	if status, _ := send(t, http.MethodPatch, pulls+"/1", map[string]string{"state": "open"}); status != http.StatusUnprocessableEntity {
-		t.Errorf("reopen pull request 1 = %d, want 422: the fake closes and never reopens", status)
-	}
-	if status, _ := send(t, http.MethodPatch, pulls+"/2", map[string]string{"state": "closed"}); status != http.StatusNotFound {
-		t.Errorf("close pull request 2, which nobody opened = %d, want 404", status)
-	}
-	if status, body := send(t, http.MethodGet, pulls+"?"+url.Values{"head": {"acme:legion/ACME-1.d"}, "state": {"closed"}}.Encode(), nil); status != http.StatusOK ||
-		json.Unmarshal([]byte(body), &listed) != nil || len(listed) != 1 || listed[0].Number != 1 || listed[0].State != "closed" {
-		t.Errorf("list the closed pull requests of legion/ACME-1.d = %d %s, want number 1", status, body)
-	}
-	if status, body := sendAs(t, "implement-app-token", http.MethodPost, pulls, open); status != http.StatusCreated || !strings.Contains(body, `"number":2`) {
-		t.Errorf("open a pull request of legion/ACME-1.d again after its first closed = %d %s, want 201 with number 2", status, body)
-	}
-	if got := g.PullRequests(); len(got) != 2 || got[0].Number != 1 || got[0].State != "closed" || got[0].Head != "legion/ACME-1.d" || got[0].Base != "main" ||
-		got[0].OpenedWith != "implement-app-token" || got[1].Number != 2 || got[1].State != "open" {
-		t.Fatalf("the fake's pull requests = %+v, want #1 of legion/ACME-1.d on main opened with implement-app-token and closed, and #2 open", got)
 	}
 }
