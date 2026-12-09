@@ -314,7 +314,6 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 	multiplePorts := loadEndpointFixture(t, "multiple-owned-ports")
 	tcp4And6 := loadEndpointFixture(t, "tcp4-tcp6-same-port")
 
-	// Foreign LISTEN table from foreign-beside-owned paired with a child owning no sockets.
 	foreignOnly := fixtureProc{
 		fdLinks: noListener.fdLinks,
 		tcp:     foreignBeside.tcp,
