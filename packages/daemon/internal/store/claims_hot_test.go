@@ -41,8 +41,9 @@ func requireHOT(t *testing.T, ctx context.Context, tx pgx.Tx, what string, hot b
 
 // A turn's, a step's and a suspension's write of a claim, and the registration of the session it
 // already records, change no column an index of claims reads, so each stays a HOT update on a page
-// with room: n_tup_hot_upd grows by one at each. An index whose predicate reads state, added in
-// the same transaction, makes the state write lose HOT, so the test can fail.
+// with room: n_tup_hot_upd grows by one at each. An index whose key reads state, or one whose
+// predicate reads it, added in the same transaction, makes both state writes lose HOT, so the test
+// can fail.
 func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -52,6 +53,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	}{
 		{name: "after every migration", hot: true},
 		{name: "with an index whose predicate reads state", index: "create index claims_live_by_state on claims (project) where state <> 'retired'"},
+		{name: "with an index whose key reads state", index: "create index claims_project_state on claims (project, state)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
