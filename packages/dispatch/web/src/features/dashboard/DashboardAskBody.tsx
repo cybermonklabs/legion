@@ -3,13 +3,7 @@ import type { ReactNode } from "react";
 import type { AskWithTrees, IssueAskRow } from "../../api/types";
 import { AskBody, type AskBodyProps } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
-import {
-  answerAsk,
-  createReply,
-  declineAsk,
-  getAskThread,
-  rewriteAsk,
-} from "../ask-body/ask-writes";
+import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { authorText } from "../issue-page/page-structure";
 import { CachedNaming } from "../refs/agent-registry";
@@ -36,9 +30,7 @@ export function DashboardAskBody({
   quote?: AskBodyProps["quote"];
 }): ReactNode {
   const form = useAskAnswerForm({
-    answer: answerAsk,
     ask,
-    createReply,
     getAskThread,
     readThread: false,
   });
@@ -57,7 +49,6 @@ export function DashboardAskBody({
         <AskBody
           agentNames="cache"
           ask={ask}
-          decline={declineAsk}
           documentLink
           form={form}
           frame="card"

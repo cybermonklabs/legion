@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { startDispatchStack } from "../../../envoy-client/test/dispatch-stack";
+import { startDispatchStack, testDatabaseServer } from "../../../envoy-client/test/dispatch-stack";
 
 const work = mkdtempSync(join(tmpdir(), "count-filters-"));
 try {
@@ -13,13 +13,24 @@ try {
     binary: process.env.DISPATCH_COUNT_FILTERS_BINARY,
   });
   try {
+    // The driver writes the private project's access rows, which no HTTP route writes, so it
+    // needs the stack's database. The shared stack gives out no DSN: the stack's database is a
+    // database of its own on the test server this runner was given (`ownDatabase` replaces only
+    // the URL's path), so the runner reads the database's name and puts it on that server's URL.
+    const databaseName = await stack.readDatabase(
+      async (database) =>
+        (await database<{ name: string }[]>`select current_database() as name`)[0]?.name
+    );
+    if (databaseName === undefined) throw new Error("the stack's database named no database");
+    const databaseUrl = new URL(testDatabaseServer());
+    databaseUrl.pathname = `/${databaseName}`;
     const driver = Bun.spawn([process.execPath, join(import.meta.dir, "count-filters.ts")], {
       env: {
         ...bunCacheOff,
         PATH: process.env.PATH,
         DISPATCH_URL: stack.url,
         DISPATCH_TOKEN: stack.token,
-        DATABASE_URL: stack.databaseUrl,
+        DATABASE_URL: databaseUrl.toString(),
         DEV_SIGNIN_P: "alice",
         DEV_SIGNIN_Q: "bob",
       },

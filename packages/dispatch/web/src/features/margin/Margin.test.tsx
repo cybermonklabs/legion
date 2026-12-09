@@ -6,13 +6,13 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
+import { RegisterRouteDocument, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -21,7 +21,6 @@ import { issueAsk } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -554,7 +553,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(answeredAsk)]);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -626,7 +625,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
   const getAsk = answerAskThreads(approval);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(approval)]);
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(specFormRefusal());
+  const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -692,7 +691,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const refetched = Promise.withResolvers<IssueAskRow[]>();
   const getAsk = answerAskThreads(anchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
@@ -758,7 +757,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: anchoredAsk,
     answers: [],
@@ -1899,7 +1898,7 @@ test("a newer compose on the document offers the open compose's draft beside it,
 // reader can press Use my draft. Taken, the draft is carried here as the reader's own move carries
 // a stopped send (`HeldSends.carryInto`), so the same words stay with Discard draft until this
 // compose sends it or the reader discards it.
-test("a stopped compose that gives way to a newer one is offered saying it may have been delivered, and says so until discarded", async () => {
+test("a stopped compose that gives way to a newer one is offered saying it may have been posted, and says so until discarded", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
     markId: `${markId}-${kind}`,
@@ -1931,7 +1930,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
     realClock();
   }
   const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
-  const stoppedNote = new SendStoppedError().message;
+  const stoppedNote = STOPPED_NOTES.comment;
   const movedWords = new SendMovedError({ owner, replyTo: null }).message;
 
   try {
@@ -2457,12 +2456,16 @@ function renderDocumentMargin(comments: Comment[]) {
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
-  // Each card's edit reads that comment's blocks; none of these comments is indexed, so a save
-  // carries no block ids.
-  const commentBlocks = spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id, kind: "comment" }),
+  // Each card's edit reads that comment's body with its ETag as it opens: as listed, under ETag
+  // "0"; none of these comments is indexed, so a save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
+    answer: {
+      blocks: [],
+      body: comments.find((comment) => comment.id === id)?.body ?? "",
+      id,
+      indexed: false,
+    },
+    etag: '"0"',
   }));
   const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([]);
   const view = render(
@@ -2482,7 +2485,7 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { commentBlocks, listArtifactAsks, listArtifactComments, view };
+  return { getCommentBody, listArtifactAsks, listArtifactComments, view };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2511,8 +2514,8 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
   const saving = documentComment("saving-comment", "Saving comment");
   const sibling = documentComment("sibling-comment", "Sibling comment");
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, listArtifactAsks, listArtifactComments, view } = renderDocumentMargin([
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, listArtifactAsks, listArtifactComments, view } = renderDocumentMargin([
     saving,
     sibling,
   ]);
@@ -2522,8 +2525,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     await saveMarginEdit(user, savingCard, "Updated saving comment");
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        saving.id,
-        { body: "Updated saving comment" },
+        commentBodyRequest(saving.id, { body: "Updated saving comment" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2549,7 +2551,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });
@@ -2559,8 +2561,8 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   const root = documentComment("root-comment", "Root comment");
   const reply = documentComment("reply-comment", "Reply comment", root.id);
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, listArtifactAsks, listArtifactComments, view } = renderDocumentMargin([
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, listArtifactAsks, listArtifactComments, view } = renderDocumentMargin([
     root,
     reply,
   ]);
@@ -2578,7 +2580,10 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     await user.paste("Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(root.id, { body: "Draft survives" }, keyedAttempt)
+      expect(editComment).toHaveBeenCalledWith(
+        commentBodyRequest(root.id, { body: "Draft survives" }, '"0"'),
+        keyedAttempt
+      )
     );
     expect(within(card).queryAllByRole("button", { name: "Edit" })).toHaveLength(0);
     expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).disabled).toBe(false);
@@ -2599,7 +2604,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });

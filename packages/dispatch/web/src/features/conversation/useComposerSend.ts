@@ -55,6 +55,9 @@ export interface ComposerSend {
   readonly stop: () => void;
   /** Keeps what the reader wrote over a refusal, for the composer that mounts next. */
   readonly keep: (draft: HeldDraft) => void;
+  /** Sends the refused send again as the store holds it, whatever the field shows now
+   *  (`HeldSends.retry`): Check again of an edit an older build kept, which reads the comment. */
+  readonly retry: () => void;
   /** Takes a refusal that lives at `from`, the address the composer showed, to where the reader
    *  moved the composer with its own controls (`HeldSends.carry`). */
   readonly carry: (from: Address, to: CarriedAddress) => void;
@@ -128,6 +131,7 @@ export function useComposerSend(
     preparingFocus,
     readHeld,
     refusal: preparation.error ?? (held?.status === "refused" ? held.refusal : undefined),
+    retry: () => store.retry(key),
     send: (build, visibleDraft, prepare) => {
       if (store.sendingNow(key) || pending.sendingNow()) return;
       // Freeze every field before awaiting capabilities: a host's next render cannot retarget it.

@@ -23,11 +23,14 @@ import (
 // route's data keeps, and it is worth that cost only where it saves the database read as well as
 // the transfer, which a hash cannot do: the answer is read and encoded before it is hashed. So a
 // 304 from this layer saves the bytes on the wire and the browser's parse, not the read. The routes
-// that keep a validator of their own are the five lists that answer their own 304
-// (answerNotModified) and a file version. The comment lists of an issue and of a document and an
-// issue's event feed read theirs from metadata before they read their rows, so their 304 saves the
-// read as well; an issue's references and reference-targets hash their own answer once they have
-// read it, so theirs saves no read. On /api/v2 a file version's bytes and a document's Markdown
+// that keep a validator of their own are the six reads that answer their own 304
+// (answerNotModified) - five lists and a comment's body - and a file version. The comment lists of
+// an issue and of a document and an issue's event feed read theirs from metadata before they read
+// their rows, so their 304 saves the read as well; an issue's references and reference-targets
+// hash their own answer once they have read it, so theirs saves no read; and a comment's body
+// (getCommentBodyV2) tags its whole answer and revision, read as one snapshot (commentBodyV2.etag).
+// The body must be read before comparing the tag, so its 304 saves no read either, and its tag is
+// one for every content coding. On /api/v2 a file version's bytes and a document's Markdown
 // download carry a quoted tag of the stored hash, or of the Markdown, the file name and the type
 // the answer sends, and answer their own 304 (versionETag); on /api/v1 a file version keeps its
 // bare stored hash and answers no 304 (serveFileVersion). The layer passes each of these through
