@@ -763,12 +763,13 @@ func countedFor(t *testing.T, registry *metrics.Registry, counts func(line strin
 }
 
 // stormRequests is how many connections each storm below sends one replica at once. The storms set
-// the bounds to a handful, sixteen waiting beside one or two slots, so almost every request goes
-// past the waiting bound, which is the regime a storm of more than about 1,100 requests is for the
-// deployed bounds (64 slots, 1,024 waiting), and refusalCost puts what those refusals cost one
-// after another past the hub's timeout. The count is kept that small because the clients and the
-// hub run in the test's own process: at 400, under -race on a loaded machine, they fell behind
-// themselves, and clients failed their connects with the service's fix in place.
+// the bounds to a handful, two slots and two waiting, or one slot and sixteen waiting for the flood
+// of requests holding no credential, so almost every request goes past the waiting bound, which is
+// the regime a storm of more than about 1,100 requests is for the deployed bounds (64 slots, 1,024
+// waiting), and refusalCost puts what those refusals cost one after another past the hub's timeout.
+// The count is kept that small because the clients and the hub run in the test's own process: at
+// 400, under -race on a loaded machine, they fell behind themselves, and clients failed their
+// connects with the service's fix in place.
 const stormRequests = 120
 
 // stormRead is what a storm's clients heard, the service's record of it and the hub's count of the
@@ -830,8 +831,11 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // A storm past the replica's waiting bound must be answered within the deployed hub's timeout.
 // The replica refuses excess requests off the goroutine nats.go delivers on; doing the refusal
 // work there would hold later requests back until the hub had already refused their clients.
-// Two decision slots and sixteen waiting put this storm past the bound even at its smaller size.
+// Two decision slots and two waiting put this storm past the bound even at its smaller size.
 // The verdict must show the waiting bound was crossed and the hub gave up on no request.
+//
+// With two waiting, an admitted request waits for at most one decision before its own, leaving
+// the hub's timeout room for delivery under load. Sixteen waiting would queue eight decisions.
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
@@ -840,7 +844,7 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
 	registry := metrics.New()
 	deps.Metrics = NewMetrics(registry)
-	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(16), replicaRefusalWork(refusalCost))
+	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(2), replicaRefusalWork(refusalCost))
 
 	errs, took := connectAll(t, url, sessions)
 	admitted := requireEveryClientHeardInsideTheHubsTimeout(t, server, registry, errs, took)
@@ -858,7 +862,7 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
 	registry := metrics.New()
 	deps.Metrics = NewMetrics(registry)
-	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(16),
+	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(2),
 		replicaRefusalWork(testnats.CalloutAuthTimeout*time.Second+500*time.Millisecond))
 
 	errs, took := connectAll(t, url, sessions)
