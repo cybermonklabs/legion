@@ -3214,7 +3214,7 @@ A failure is logged at ERROR and the process serves on, and a record that is gon
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
 it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
 Folds and base replacements take the counts advisory lock inside their short transactions.
-Window repairs take a separate transaction lock, one fixed primary-key range at a time, so they do not hold up a fold for the full scan.
+Window repairs, and the repairs of the document versions, results and handoffs, take transaction locks of their own, one fixed primary-key range at a time, so they do not hold up a fold for the full scan.
 
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
 It writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log (Search, below).
@@ -5482,6 +5482,14 @@ A `SHARE` lock on `embeddings` waits for writers that ran the old body before th
 The migration reads and rewrites no existing row, and its census answers `0`.
 The new recount repairs every range before reconciling the ledger into the base; the report still reads base plus visible deltas and its answers are unchanged.
 
+Migration `20261209104327_search_coverage_row_parts` adds `search_coverage_row_parts`, an insert-only ledger of the document versions', results' and handoffs' row effects keyed by kind and one of 256 ranges of the table's uuid primary key, and `search_coverage_row_part`, an id's range, its first byte.
+It replaces the counting function of the four not-indexed tables with the same delta statements plus ledger inserts for those three kinds, and the truncate function with the same behavior plus deletion from this ledger.
+No trigger, table, column or existing function signature is removed, so the previous build's writes, folds and absolute recounts still work during a roll:
+its recount of a kind replaces the kind's base and deletes its deltas at one snapshot, which keeps base plus visible deltas exact beside the ledger.
+`SHARE` locks on `artifact_versions`, `check_results` and `handoffs` wait for writers that ran the old body before the replacement commits; a 500 ms lock timeout makes a busy attempt retry.
+The migration reads and rewrites no existing row, and its census answers `0`.
+The new recount repairs every range of the three kinds, as it repairs the window kinds', before reconciling, and keeps the component's count absolute; the report still reads base plus visible deltas and its answers are unchanged.
+
 Migration `20261209040244_events_artifact_created` creates `events_artifact_created` on `events (issue_key, (payload->'artifact'->>'id'))`, partial on `type = 'artifact.created'`.
 The object pass reads whether a document of an issue has an `artifact.created` event of its own (graphcensus's `ownLiveStatement`, through its `noCreateEvent`, and `ownCreateEvent`) by conditions on `issue_key`, `type` and that payload expression written as the index's key and predicate are, so each such read is one probe of the index, where it read every event of the document's issue through `(issue_key, seq)` and tested each one's type and payload.
 The predicate and the expression must stay the reads' own word for word, since Postgres uses a partial index only where the query's conditions imply its predicate (`graphcensus.TestOwnLiveStatementReadsAnIssuesCreateEventsThroughItsIndex`).
@@ -6818,17 +6826,22 @@ A start whose counts were filled already recounts at once instead.
 Then the fold runs every 10 s, plus a jitter of up to 1 s:
 one statement deletes every delta row its snapshot sees and adds their sums to the base, so a delta row of a write that has not committed at that snapshot stays for the next fold.
 The recount counts every class from its rows again, so a write that fired no trigger, one made with its table's triggers disabled or under `session_replication_role = replica`, is in the counts after the next recount, within 11 minutes of the write.
-It first refreshes stale issue state rows and recounts the issue and each not-indexed kind a count keeps, each in its own transaction under the counts advisory lock.
+It first refreshes stale issue state rows and recounts the issue and the component, each in its own transaction under the counts advisory lock.
+The component is counted whole: an import replaces a source's components, one for each of at most 1,000 notes, so `components` does not grow with time.
 Window kinds use `search_coverage_window_parts`, an insert-only ledger of each class's effects in each of 256 fixed id ranges per kind.
 The embeddings triggers write the ledger and the original delta rows in the writer's transaction, taking no row lock on a shared counter.
 Each repair counts one range through `embeddings_pkey` and replaces only that range's visible ledger rows, at one snapshot and under a separate advisory lock.
 An open writer's row changes and ledger inserts are both invisible to that snapshot: its inserts survive the repair and apply when it commits.
 Thus every repaired range follows triggered writes regardless of when they commit, and a pass that repairs every range also follows writes made with triggers disabled.
+The document versions, the results and the handoffs use `search_coverage_row_parts` the same way, an insert-only ledger of each kind's row effects in each of 256 ranges of its table's uuid primary key:
+`artifact_versions`, `check_results` and `handoffs` gain a row with every version, run result or handoff written and keep it, and one count of the whole of `artifact_versions` ran past the 3.5-second budget below at 865,656 versions.
+Their insert and delete triggers write that ledger beside the delta rows, and each repair counts one range through the table's primary key and replaces that range's visible ledger rows at one snapshot, under an advisory lock of its own.
+The ids are random uuids (`gen_random_uuid()`), so a range holds about 1/256 of its table: 2,353 versions on average at production's 602,385, and 3,381 at the 865,656 of `coverage-scale.sh`'s scale 4.
 A failed range is retried once; a second failure ends the pass without reconciliation or a completed-fill marker.
-After all 1,024 range transactions commit, one short reconciliation takes the counts lock, replaces the window base with the ledger sums and deletes the visible window deltas at the same snapshot.
+After all 1,792 range transactions commit, 1,024 of the window kinds and 768 of the three row kinds, one short reconciliation takes the counts lock, replaces the base of those seven kinds with their ledgers' sums and deletes their visible deltas at the same snapshot.
 A fold cannot overlap that base replacement, while writers still insert ledger and delta rows together; base plus visible deltas therefore remains exact.
-The reconciliation first takes `ACCESS SHARE` on `embeddings`, so a truncate cannot clear the ledger between its snapshot and its base writes.
-No repair holds the counts lock across a scan of `embeddings`.
+The reconciliation first takes `ACCESS SHARE` on `artifact_versions`, `embeddings`, `check_results` and `handoffs`, so a truncate cannot clear a ledger between its snapshot and its base writes.
+No repair holds the counts lock across a scan of a counted table.
 Every counts transaction has a 3.5-second whole-work deadline, including lock acquisition and commit, and a separate half-second rollback budget.
 Its local statement timeout ends a running statement, but no server-wide whole-transaction timeout ends a transaction left idle by a stalled client.
 The whole recount has a five-minute deadline (`coverageRecountTimeout`), not a five-minute transaction, and starts six minutes after the preceding start.
@@ -6840,10 +6853,12 @@ The class totals include kind, model, matched and dead, the number of drifting p
 An incomplete pass's summary covers only its committed repairs and sets `complete=false`.
 Per-part, per-class `window coverage ledger repaired` WARNs are kept only for parts that held ledger rows before their repair.
 The first pass after the window-ledger migration fills empty parts and records all their drift in the summary instead of warning for every part.
+The row repairs log no drift of their own.
 
-The primary-key ranges use `search_coverage_part_bounds` and the same collation-aware comparisons as the trigger's `search_coverage_part`.
-The first range has no lower bound and the last no upper bound, so non-UUID ids belong to exactly one range too.
-The repair's custom and generic plans keep the finite id bounds in the primary-key index condition; visibility-map changes and an embedder change do not turn it into a full-window scan.
+The window ranges use `search_coverage_part_bounds` and the same collation-aware comparisons as the trigger's `search_coverage_part`.
+The first window range has no lower bound and the last no upper bound, so non-UUID ids belong to exactly one range too.
+A row range is every uuid whose first byte is its number, the ids the trigger's `search_coverage_row_part` gives that number: from the byte followed by zeros to the byte followed by `f`s.
+Each repair's custom and generic plans keep the finite id bounds in the primary-key index condition; visibility-map changes and an embedder change do not turn it into a full-window or full-table scan.
 The report's oldest-row probes still use `embeddings_window_unembedded_since` and `embeddings_window_embedded_since`, under `planCoverage`'s local settings.
 `packages/envoy/scripts/coverage-scale.sh` times the fill and recount at the requested scales in six states of `embeddings`.
 With `DISPATCH_COVERAGE_LIVE_WRITERS=1`, its Go test runs two multi-part writers and a folding worker beside every recount, reports per-transaction upper bounds and the longest part and fold, and checks exact answers after they stop.

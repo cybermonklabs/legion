@@ -989,32 +989,36 @@ func (d Deps) reportParked(err error, answered <-chan struct{}) {
 }
 
 // notIndexedKinds is every kind of node meaning search and keyword search hold no row of at
-// all, in the order the report lists them, each with the expression that counts how many of it
-// the database holds, read from the table that holds that kind: components from components,
-// sessions from the listener's stored session list (route_roster, Dispatch's one record of
-// which sessions exist, '[]' when the listener has not answered and no row at all before the
-// first answer, so a deployment that resolves none counts 0), a document version from
-// artifact_versions (only a document's latest text is indexed, and then as windows of its
-// blocks, so no version row is an item of any covered kind), a result from check_results and a
-// handoff from handoffs.
+// all, in the order the report lists them, each counted from the table that holds that kind:
+// components from components, sessions from the listener's stored session list (route_roster,
+// Dispatch's one record of which sessions exist, '[]' when the listener has not answered and no
+// row at all before the first answer, so a deployment that resolves none counts 0), a document
+// version from artifact_versions (only a document's latest text is indexed, and then as windows
+// of its blocks, so no version row is an item of any covered kind), a result from check_results
+// and a handoff from handoffs.
 //
 // Naming them is the point: with the report carrying the covered kinds alone, a reader could
 // not tell a kind that is covered with nothing left to embed from one nothing indexes.
 //
 // kept says whether the coverage counts keep the kind's count. Each kind's is kept but the
-// session's: the recount counts a kept kind from its table (items) into its one class
-// (countsGroups) and the report reads that class, while route_roster holds one row whatever the
-// sessions it lists, so the report reads the session count (items) from that row itself
-// (coverageReadStatement).
+// session's: route_roster holds one row whatever the sessions it lists, so the report reads the
+// session count (items) from that row itself (coverageReadStatement). The report reads a kept
+// kind's one class, which the recount counts in one of two ways. A kind whose table stays small,
+// the component, is counted whole by items in one statement (countsGroups): an import replaces a
+// source's components, and a source holds at most notes.MaxFiles (1,000) notes, so the table
+// does not grow with time. A kind whose table gains a row with each write and keeps it - a
+// document's every version, every run's result, every handoff a session writes - names that
+// table, whose uuid primary key the recount counts one of 256 fixed ranges at a time into a
+// ledger (rowPartKinds, rowPartStatement), so no statement reads the whole table.
 var notIndexedKinds = []struct {
-	kind, items string
-	kept        bool
+	kind, items, table string
+	kept               bool
 }{
-	{"component", "(select count(*) from components)", true},
-	{"session", "coalesce((select jsonb_array_length(sessions) from route_roster), 0)", false},
-	{"document_version", "(select count(*) from artifact_versions)", true},
-	{"result", "(select count(*) from check_results)", true},
-	{"handoff", "(select count(*) from handoffs)", true},
+	{kind: "component", items: "(select count(*) from components)", kept: true},
+	{kind: "session", items: "coalesce((select jsonb_array_length(sessions) from route_roster), 0)"},
+	{kind: "document_version", table: "artifact_versions", kept: true},
+	{kind: "result", table: "check_results", kept: true},
+	{kind: "handoff", table: "handoffs", kept: true},
 }
 
 // notIndexedPositions is each notIndexedKinds kind's place in the report's list, so the rows of

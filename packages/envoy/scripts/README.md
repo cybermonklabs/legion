@@ -2174,7 +2174,8 @@ and `embedder-analyzed`, the same table analyzed.
 The test fails the `stale` state unless its statistics record at least 0.3 of the pages all-visible (`laggingVisibleShare`), the share from which an earlier version of `main`'s coverage statement read the windows by index-only scans, which fetched every window row from the heap one at a time in such a state,
 and the `embedder` state unless the identity step dropped a vector; it logs how many it dropped.
 The fill and each recount run under a bound of 3 hours rather than their own, so each is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
-the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
+the refresh of the issues' state rows, then the issue's group, the component's and the reconciliation of the window ledger, and the window kinds' 1,024 part statements summed.
+The 768 part statements of the document versions, results and handoffs are timed only as transactions: every transaction of a fill or a recount must end within 5 s, and every window part's within 2 s.
 After each recount it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
 

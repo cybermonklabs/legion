@@ -444,7 +444,7 @@ func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				mustExec(t, tx, windowPartSettings)
+				mustExec(t, tx, partSettings)
 				plan := explaintest.ExplainBuffered(t, ctx, tx, explaintest.Statement{
 					SQL: statementForWindowPart(part), Args: []any{"document_block", part},
 				}, mode, "json")

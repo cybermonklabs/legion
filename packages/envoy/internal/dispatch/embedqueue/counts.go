@@ -27,9 +27,11 @@ import (
 // a write that fired no trigger is followed; the fill, which is the recount over counts that hold
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
-// Base replacements and folds share countsLock. Window repairs use a different transaction lock
-// and replace one fixed primary-key range's insert-only ledger at a time. Only a complete pass
-// reconciles that ledger into the base, under countsLock; no scan of embeddings holds countsLock.
+// Base replacements and folds share countsLock. The window kinds and the not-indexed kinds whose
+// tables grow without bound (rowPartKinds) are repaired one fixed primary-key range at a time, each
+// range's insert-only ledger replaced under a transaction lock of that ledger's own. Only a
+// complete pass reconciles the two ledgers into the base, under countsLock; no scan of embeddings,
+// artifact_versions, check_results or handoffs holds countsLock.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound
@@ -48,9 +50,10 @@ const (
 const CoverageFirstBackoff = 10 * time.Second
 
 // coverageRecountTimeout bounds a complete pass, not a transaction. The pass repairs all 256
-// ranges of each window kind before reconciling them. Its five-minute budget leaves six minutes
-// between starts (recountSchedule), so a completed pass follows an untriggered write within
-// eleven minutes. Scale measurements must check the pass as well as its individual transactions.
+// ranges of each window kind and of each kind counted by parts (rowPartKinds), 1,792 ranges, before
+// reconciling them. Its five-minute budget leaves six minutes between starts (recountSchedule), so
+// a completed pass follows an untriggered write within eleven minutes. Scale measurements must
+// check the pass as well as its individual transactions.
 const coverageRecountTimeout = 5 * time.Minute
 
 // countsWorkTimeout budgets a transaction's whole work, with countsRollbackMargin for rollback:
@@ -128,20 +131,21 @@ func recountStatement(counted string) string {
 const issueClasses = `select '` + issueKind + `'::text, model, matched, dead, count(*)
 	from search_coverage_issues where has_text group by model, matched, dead`
 
-// countsGroup is one non-window group's kinds and absolute recount statement.
+// countsGroup is one absolute group's kinds and recount statement.
 type countsGroup struct {
 	kinds     []string
 	statement string
 }
 
-// countsGroups counts the issue, after refreshing its state rows, and each not-indexed kind
-// whose count is kept. Window kinds are repaired separately, one key range at a time.
+// countsGroups counts the issue, after refreshing its state rows, and each kept not-indexed kind
+// whose table stays small (notIndexedKinds' items): the component alone. The window kinds and the
+// kinds counted by parts (rowPartKinds) are repaired separately, one key range at a time.
 var countsGroups = func() []countsGroup {
 	groups := []countsGroup{
 		{kinds: []string{issueKind}, statement: recountStatement(issueClasses)},
 	}
 	for _, kind := range notIndexedKinds {
-		if !kind.kept {
+		if !kind.kept || kind.table != "" {
 			continue
 		}
 		groups = append(groups, countsGroup{
@@ -190,7 +194,7 @@ const goneIssueKeys = `
 // else.
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
 
-// markFilled records that a fill ended, in the final window reconciliation's transaction.
+// markFilled records that a fill ended, in the final reconciliation's transaction.
 const markFilled = `insert into search_coverage_filled (done_at) values (now()) on conflict (id) do nothing`
 
 // countsFilled reads whether a fill has ended since the migration that made the counts.
@@ -319,9 +323,9 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 	return nil
 }
 
-// recountGroups first refreshes issues and recounts non-window groups. A window pass commits
-// every part before its final reconciliation; a failed or cancelled pass never reconciles or
-// marks a fill complete. A later pass repairs all parts again.
+// recountGroups first refreshes issues and recounts the absolute groups. A pass then commits every
+// window part and every row part before its final reconciliation; a failed or cancelled pass never
+// reconciles or marks a fill complete. A later pass repairs all parts again.
 func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, fill bool) error {
 	if err := refreshIssueStates(ctx, c, deadline, d.Store); err != nil {
 		return err
@@ -337,11 +341,15 @@ func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline t
 	if err := d.repairWindowParts(ctx, c, deadline); err != nil {
 		return err
 	}
-	// TRUNCATE empties the ledger, deltas and base together. Take its table lock first, so its
-	// commit cannot fall between the reconciliation's snapshot and its base-row writes.
-	return countsTransaction(ctx, c, deadline, d.Store, "lock table embeddings in access share mode; "+countsLock, func(ctx context.Context, tx pgx.Tx) error {
+	if err := d.repairRowParts(ctx, c, deadline); err != nil {
+		return err
+	}
+	return countsTransaction(ctx, c, deadline, d.Store, reconcileLocks+countsLock, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, reconcileWindowParts, windowCoverageKinds); err != nil {
 			return fmt.Errorf("reconcile the window coverage counts: %w", err)
+		}
+		if _, err := tx.Exec(ctx, reconcileRowParts, rowPartKinds); err != nil {
+			return fmt.Errorf("reconcile the %s coverage counts: %w", strings.Join(rowPartKinds, ", "), err)
 		}
 		if fill {
 			if _, err := tx.Exec(ctx, markFilled); err != nil {
@@ -351,6 +359,13 @@ func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline t
 		return nil
 	})
 }
+
+// reconcileLocks precede countsLock in the final reconciliation. A TRUNCATE of a table a ledger
+// counts empties that ledger, its deltas and its base together; taking the table's lock first
+// keeps that commit from falling between a reconciliation's snapshot and its base-row writes.
+// ACCESS SHARE waits only for an ACCESS EXCLUSIVE holder, such as a truncate or a schema change,
+// and the tables are named in the order migration 20261124011834 takes them in.
+const reconcileLocks = `lock table artifact_versions, embeddings, check_results, handoffs in access share mode; `
 
 const windowPartsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-window-parts'))`
 
@@ -474,7 +489,7 @@ func (d CountsDeps) repairWindowParts(ctx context.Context, c clock.Clock, deadli
 				return countsTransaction(ctx, c, deadline, d.Store, windowPartsLock, func(ctx context.Context, tx pgx.Tx) error {
 					// No other index bounds both kind and id. Keep this range scan independent of
 					// statistics or of the share of rows whose vectors are current.
-					if _, err := tx.Exec(ctx, windowPartSettings); err != nil {
+					if _, err := tx.Exec(ctx, partSettings); err != nil {
 						return err
 					}
 					rows, err := tx.Query(ctx, statementForWindowPart(part), kind, part)
@@ -534,7 +549,93 @@ func (d CountsDeps) repairWindowParts(ctx context.Context, c clock.Clock, deadli
 	return nil
 }
 
-const windowPartSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off; set local max_parallel_workers_per_gather = 0; set local jit = off`
+// partSettings keep a part statement of either ledger on its table's primary key: no statistics,
+// share of all-visible pages or share of current vectors turns the read of one range into a read
+// of a whole kind or table.
+const partSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off; set local max_parallel_workers_per_gather = 0; set local jit = off`
+
+// rowPartsLock serializes the repairs of the row ledger, as windowPartsLock serializes the window
+// ledger's: a repair's statement takes its snapshot once the repair before it has committed, so it
+// sees and replaces that repair's ledger row rather than adding a second count beside it.
+const rowPartsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-row-parts'))`
+
+// rowPartKinds are the not-indexed kinds counted by parts, those notIndexedKinds names a table
+// for, in the report's order, and rowPartStatements is each one's part statement
+// (rowPartStatement). Migration 20261209104327_search_coverage_row_parts names the same three
+// kinds in the counting function that writes their ledger.
+var rowPartKinds, rowPartStatements = func() (kinds, statements []string) {
+	for _, kind := range notIndexedKinds {
+		if kind.table != "" {
+			kinds = append(kinds, kind.kind)
+			statements = append(statements, rowPartStatement(kind.table))
+		}
+	}
+	return kinds, statements
+}()
+
+// rowPartStatement replaces, at one snapshot, the ledger of one part ($2) of the kind ($1) whose
+// rows table holds: it counts table's rows whose uuid id lies from $3 to $4 (rowPartBounds),
+// deletes the part's visible ledger rows and inserts the count, so the part's ledger is its exact
+// row count at that snapshot. An open writer's row and its ledger insert are both invisible
+// there, so the insert survives and applies when the writer commits. The count reads table's
+// primary key from $3 to $4, both bounds in its index condition under a custom plan and a generic
+// one, so it examines the rows of its part alone, about 1/256 of a table of random uuids: for
+// artifact_versions 2,353 on average at production's 602,385 versions and 3,381 at scale 4's
+// 865,656.
+func rowPartStatement(table string) string {
+	return `
+	with counted (items) as materialized (
+		select count(*) from ` + table + ` where id >= $3::uuid and id <= $4::uuid),
+	moved as (delete from search_coverage_row_parts where kind = $1::text and part = $2::smallint)
+	insert into search_coverage_row_parts (kind, part, items)
+	select $1::text, $2::smallint, items from counted where items <> 0`
+}
+
+// rowPartBounds is the first and the last uuid of row part part: the ids whose first byte is
+// part, which search_coverage_row_part answers part for, since a uuid sorts by its bytes.
+func rowPartBounds(part int) (first, last string) {
+	return fmt.Sprintf("%02x000000-0000-0000-0000-000000000000", part), fmt.Sprintf("%02xffffff-ffff-ffff-ffff-ffffffffffff", part)
+}
+
+// reconcileRowParts is reconcileWindowParts for the kinds counted by parts ($1, rowPartKinds): it
+// replaces each kind's one class (the empty model, neither matched nor dead) with its ledger's sum
+// and deletes the kind's visible deltas at the same snapshot, reading the ledger and no table it
+// counts.
+var reconcileRowParts = recountStatement(`
+	select kind, ''::text, false, false, sum(items)::bigint
+	from search_coverage_row_parts group by kind`)
+
+// repairRowParts repairs all 256 parts of each kind counted by parts (rowPartStatement), each in
+// a transaction of its own under rowPartsLock, as repairWindowParts repairs the windows': a part
+// that fails is tried once more, and a second failure ends the pass before it reconciles.
+func (d CountsDeps) repairRowParts(ctx context.Context, c clock.Clock, deadline time.Time) error {
+	for i, kind := range rowPartKinds {
+		for part := range 256 {
+			first, last := rowPartBounds(part)
+			repair := func() error {
+				return countsTransaction(ctx, c, deadline, d.Store, rowPartsLock, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, partSettings); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, rowPartStatements[i], kind, part, first, last)
+					return err
+				})
+			}
+			if err := repair(); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				if retryErr := repair(); retryErr != nil {
+					return fmt.Errorf("repair %s coverage part %d: %w", kind, part, retryErr)
+				}
+			}
+			if d.partRepaired != nil {
+				d.partRepaired(kind, part)
+			}
+		}
+	}
+	return nil
+}
 
 // recount counts every class of the coverage counts from its rows again, group by group
 // (recountGroups), beside live writes: a write that commits while it runs keeps its delta row for
@@ -621,8 +722,9 @@ type CountsDeps struct {
 	// goroutine. A test reads through it which armed timer is the loop's own.
 	// Nil in production.
 	waiting func(until time.Time)
-	// partRepaired runs between committed part transactions, on the recount's goroutine.
-	// Tests use it to order writes and folds across repair snapshots. Nil in production.
+	// partRepaired runs between committed part transactions, on the recount's goroutine, with the
+	// window kind or the kind counted by parts (rowPartKinds) and the part just repaired. Tests
+	// use it to order writes and folds across repair snapshots. Nil in production.
 	partRepaired func(kind string, part int)
 }
 

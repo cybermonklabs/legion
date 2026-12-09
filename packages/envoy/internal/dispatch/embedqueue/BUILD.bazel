@@ -60,6 +60,7 @@ go_test(
         "pace_claim_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "row_parts_test.go",
         "window_parts_test.go",
         "window_scale_test.go",
     ],
@@ -76,6 +77,7 @@ go_test(
     embed = [":embedqueue"],
     embedsrcs = [
         "testdata/main_coverage_query.sql",
+        "testdata/main_document_version_recount_statement.sql",
         "testdata/main_fold_statement.sql",
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
