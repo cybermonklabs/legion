@@ -92,10 +92,13 @@ measurements:
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
 - **The race step takes four legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one.
-  In the original four-package measurement (internal/intake, internal/launcher,
-  internal/sessionproxy and internal/shimwire), internal/launcher set that leg's time at 292 s.
-  internal/intake took 134 s with its tests beside each other.
+  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one. When
+  that leg held four packages (internal/intake, internal/launcher, internal/sessionproxy and
+  internal/shimwire), its time was internal/launcher's: 292 s, where internal/intake took 134 s
+  with its tests beside each other. That measurement holds none of the three targets added to the
+  leg later (answer_test, answerloop_test and ghtool_test,
+  [below](#why-the-question-pipelines-packages-run-under-the-race-detector)), so it is not the
+  time of the leg's seven targets.
 
 The rules the legs keep under Bazel:
 
