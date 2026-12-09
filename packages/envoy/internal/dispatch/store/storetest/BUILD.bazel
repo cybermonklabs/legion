@@ -6,6 +6,7 @@ go_library(
         "causes.go",
         "check_rows.go",
         "clones.go",
+        "document_storage.go",
         "holds.go",
         "large_arguments.go",
         "leases.go",
