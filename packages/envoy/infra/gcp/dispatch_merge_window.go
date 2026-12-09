@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,8 +113,8 @@ func dispatchMergeBotModes(modes map[string]string) string {
 	return strings.Join(entries, ",")
 }
 
-// refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and N rules,
-// and requires a size for every repository whose mode is print.
+// refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and
+// positive PostgreSQL integer range, with a size for every repository in print mode.
 func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(sizes)) {
@@ -123,6 +124,8 @@ func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]str
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
 		case sizes[repo] < 1:
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] %d must be at least 1", repo, sizes[repo])
+		case sizes[repo] > math.MaxInt32:
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] must be at most %d", repo, math.MaxInt32)
 		case named[lower]:
 			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes names %s twice", lower)
 		}
