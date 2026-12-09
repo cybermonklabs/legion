@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-modules-mode.sh`: the check that lint's boundary target "Dispatch reaches
-# Envoy through public packages" (//.github/scripts:dispatch_envoy_boundary) runs first,
-# `check --exact` or `check`, for each event and each kind of change.
+# Tests for `dispatch-modules-mode.sh`: the choice of `check --exact` or `check` that lint-inputs
+# collect makes for lint's boundary target "Dispatch reaches Envoy through public packages"
+# (//.github/scripts:dispatch_envoy_boundary), for each event and each kind of change.
 #
 # The fixture origin's main: a root that holds the two outputs (packages/envoy/.golangci-boundaries.yml,
 # with two generated rules between its markers, and packages/envoy/internal/dispatch/tables/lint-packages.txt)

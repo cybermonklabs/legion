@@ -652,88 +652,10 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
-        "go.work",
-        "lint's boundary step runs golangci-lint from packages/envoy, which loads the packages under the root Go workspace",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/.golangci-boundaries.yml",
-        "lint's boundary step runs `golangci-lint run -c .golangci-boundaries.yml` in packages/envoy",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/internal/dispatch/",
-        "lint's boundary target checks every package of ./internal/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/cmd/dispatch/",
-        "lint's boundary target checks every package of ./cmd/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/internal/pgmigrate/identity.go",
-        "golangci-lint type-checks the Dispatch server's packages, so it reads the packages they import outside both directories (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/internal/testpg/testdb/testdb.go",
-        "golangci-lint type-checks the test helpers under internal/dispatch too, so it reads the packages they import, which no release command imports (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        ".dispatch/architecture/",
-        "lint's boundary step runs dispatch-modules' check and prove, which read the module notes, and prove copies the directory whole into its scratch trees",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/internal/dispatch/tables/lint-packages.txt",
-        "dispatch-modules' check holds the list to the module notes, and its patterns print the packages golangci-lint loads from it",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/cmd/dispatch-modules/baseline.txt",
-        "dispatch-modules' check and prove read the baseline, from whose lines write makes the lint's exclusions",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/cmd/dispatch-modules/check.go",
-        "lint's boundary step runs `go run ./cmd/dispatch-modules`, which builds the command from its sources (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/clitest/clitest.go",
-        "dispatch-modules' check walks every package of packages/envoy, and the test-support rule write makes denies each package of test support, whether a module holds it or not (packages/envoy's go_tree)",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/go.mod",
-        "dispatch-modules' check reads the ignore lines of packages/envoy/go.mod, below which go's ... wildcard loads no package",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        ".github/scripts/dispatch-modules-mode.sh",
-        "lint's boundary step runs it first, from packages/envoy, to choose check or check --exact",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        ".github/scripts/fetch-depth-if-shallow.sh",
-        "dispatch-modules-mode.sh fetches the first parent of the run's commit through it",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "tools/moves/registry/registry_test.go",
-        "dispatch-modules-mode.sh reads whether the head holds it, and a move's manifest beside it, to tell a move from another change",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
-        "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
+        "the native boundary target runs the dispatch-modules binary that Bazel builds from its sources; every "
+        "other file it reads, the module notes, Go files and lint list among them, comes from the committed tree "
+        "that @lint_inputs//:tree imports, not from the checkout",
     ),
     (
         "//docs/site:build",
