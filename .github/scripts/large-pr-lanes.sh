@@ -35,18 +35,22 @@
 #          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
 #          suites, with a warning that says what a second run then does (the third case below).
 #          If the run list is incomplete, capped or cannot be sorted, `lead` fails without
-#          writing a decision; a skipped caller's `hold` fails with that reason, not a verdict
-#          about an omitted run, and does not retry a permanently incomplete list.
+#          writing a decision, and `hold` fails naming that failed lead and its URL: it neither
+#          follows nor borrows a verdict. A genuine follower (a skipped caller after a
+#          successful `lead`) whose list is then incomplete, capped or unsortable fails with
+#          that completeness or sort refusal, not a verdict about an omitted run, and does not
+#          retry it; one whose read GitHub refuses waits and reads the list again.
 #
 #   hold   large-pr-lanes.yaml's job named ci-ok. It has no needs, so GitHub creates its check run,
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
 #          of the queue: a required check that exists and is pending makes GitHub refuse the
-#          enqueue. Then:
+#          enqueue.
 #          A failed lead of this attempt fails the hold before any caller or follower decision.
 #          While lead is pending, older caller work and skips cannot decide this attempt.
 #          A successful lead admits caller work or a skip at its attempt or later; an older
 #          successful lead therefore preserves a hold-only rerun's decision. With no lead,
 #          only current-attempt called work proves the dependency's successful run decision.
+#          Then:
 #          * when this run's CALLER runs (a job `<CALLER> / …` is listed), it waits for
 #            `<CALLER> / ci-ok`, ci.yaml's own verdict, which GitHub creates only once every job
 #            it needs has ended, and concludes as it did: success exits 0, anything else exits 1.
@@ -58,7 +62,9 @@
 #            for that run's ci-ok and concludes as it did. When no run is open or passed any more,
 #            it fails;
 #          * when neither is listed LARGE_PR_HOLD_START_SECONDS after `lead` ended (or after this
-#            job began, with no `lead` listed), it fails, naming why: the caller was cancelled, or
+#            job began, with no `lead` listed), it fails, naming why: with no `lead` listed, the
+#            missing lead decision; with only an older `lead` that did not succeed, that lead's
+#            attempt, conclusion and URL; after a successful `lead`, the caller was cancelled, or
 #            it waits behind another approval-time run of this merge commit, which starts it once
 #            it ends.
 #          Every failure, and `lead`'s warning when it cannot read the runs, prints one remedy

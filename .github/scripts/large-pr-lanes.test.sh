@@ -17,6 +17,8 @@
 #          when nothing else re-ran, and fails a run that ends with no verdict; when `approval` is
 #          skipped it concludes as the ci-ok of the run it follows, or fails when no run is left
 #          to follow; and it fails when the caller never starts.
+#          It judges lead before any caller or follower row: a failed lead of this attempt fails
+#          it, naming lead, and a pending or missing lead lets no older row decide.
 #
 # Each case runs the script with a stand-in `gh` first on PATH.
 # The run-list read passes no --jq. The stand-in returns raw pages under --paginate and page one without it.
@@ -792,7 +794,7 @@ for caller in older-work skipped current-work; do
     check "current work names its verdict" "$(contains "$out" '^approval / ci-ok concluded success: https://github.com/o/r/actions/runs/41/job/2$')"
   else
     check "$caller fails at the existing start bound" "$(is "$status" 1)"
-    check "$caller names the missing lead decision" "$(contains "$out" 'missing.*lead\|lead.*missing\|no .*lead\|lead.*not.*listed')"
+    check "$caller names the missing lead decision" "$(contains "$out" '::error::lead is not listed')"
     check "$caller cannot follow without a decision" "$(is "$(contains "$out" '^following run ')" false)"
     check "$caller reaches the bound in one read" "$(is "$(reads_made)" 1)"
   fi
@@ -824,7 +826,8 @@ for next in caller follow deadline; do
       reads "$stale"
       START=0 run_hold 2
       check "fails at the existing metadata bound" "$(is "$status" 1)"
-      check "names the missing current lead" "$(contains "$out" '::error::.*lead')"
+      check "names the older failed lead's attempt, failure and URL" \
+        "$(contains "$out" '::error::lead from attempt 1 concluded failure: https://github.com/o/r/actions/runs/41/job/1,')"
       check "follows no stale decision" "$(is "$(contains "$out" '^following run ')" false)"
       check "does not borrow old success" "$(is "$(contains "$out" '^approval / ci-ok concluded success:')" false)"
       check "reaches the bound in one read" "$(is "$(reads_made)" 1)"

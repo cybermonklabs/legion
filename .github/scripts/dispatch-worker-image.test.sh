@@ -43,7 +43,9 @@
 #      jobs listed no build job, and the jobs read until the build job succeeded and not after;
 #   2. a first read of the list, of the run and of its jobs, each refused with a 502, are read
 #      again (each read goes through gh_read); a list whose every read is refused: exit 1 naming
-#      it, and no dispatch; jobs whose every read is refused: exit 1 naming the run;
+#      it, and no dispatch; the same refusals after each read printed a staged list (one with a
+#      successful run of SHA, or an empty one) on stdout: exit 1 with the transport cause, no
+#      reuse and no dispatch; jobs whose every read is refused: exit 1 naming the run;
 #   3. a listed run of SHA in progress: no dispatch, the reuse printed with the run's id, and
 #      its jobs read until the build job succeeded: exit 0;
 #   4. a listed run of SHA that succeeded: no dispatch, exit 0;
@@ -108,6 +110,8 @@ cat > "$work/bin/gh" <<GH
 # many of the first reads of the run it refuses with GitHub's 502 first. <work>/stage/jobs lists
 # the answers to the reads of the run's jobs the same way, and is empty where the case expects no
 # such read; <work>/stage/refuse-jobs is how many of the first such reads it refuses with a 502.
+# Where <work>/stage/partial-list-stdout reads true, each refused read of the list prints that
+# list on stdout before its 502.
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   printf '%s\n' "\$*" >> "$work/rate-calls"
@@ -240,7 +244,9 @@ chmod +x "$work/bin/gh"
 # RUNS_LIST names a run-list fixture or an absolute path. It defaults to runs-list-none.json.
 # JOBS lists job fixtures in read order, separated by spaces. It defaults to no answers.
 # REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS count the first reads of each route that GitHub refuses.
-# These counts default to 0. Sets out and status.
+# These counts default to 0.
+# With PARTIAL_LIST_STDOUT=true, each refused list read prints the staged list on stdout before its transport error.
+# Sets out and status.
 drive() {
   local ref=$1 sha=$2 list=${RUNS_LIST:-runs-list-none.json}
   local -a jobs

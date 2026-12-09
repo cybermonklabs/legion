@@ -173,13 +173,28 @@ func TestReplayCLIExitsIncompleteForUnmappedRuns(t *testing.T) {
 	unrelated := git(t, f.work, "rev-parse", "HEAD")
 	git(t, f.work, "checkout", "-q", "main")
 	git(t, f.work, "--git-dir="+f.bare, "fetch", "-q", "origin", "refs/heads/unrelated:refs/heads/unrelated")
+	// The measured control runs before the gap cases, so each case can run alone.
+	controlPath := filepath.Join(t.TempDir(), "estimate.json")
+	var controlOut, controlErr bytes.Buffer
+	if status := execute(t.Context(), f.args(f.mappingRuns(t, ""), artifacts, controlPath), &controlOut, &controlErr); status != 0 {
+		t.Fatalf("control exit %d, want 0\nstdout:\n%s\nstderr:\n%s", status, &controlOut, &controlErr)
+	}
+	data, err := os.ReadFile(controlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var complete Estimate
+	if err := json.Unmarshal(data, &complete); err != nil {
+		t.Fatal(err)
+	}
+	if !complete.Complete || len(complete.Missing) != 0 || complete.Merged != 1 || len(complete.Paths) != 3 {
+		t.Fatalf("measured mapping control is incomplete: %+v", complete)
+	}
 	for _, tc := range []struct {
 		name, head string
 		status     int
 		unfetched  int
 	}{
-		{name: "complete control"},
 		{name: "missing head", head: strings.Repeat("e", 40), status: 3, unfetched: 1},
 		{name: "missing merge base", head: unrelated, status: 3},
 	} {
@@ -197,13 +212,6 @@ func TestReplayCLIExitsIncompleteForUnmappedRuns(t *testing.T) {
 			var estimate Estimate
 			if err := json.Unmarshal(data, &estimate); err != nil {
 				t.Fatal(err)
-			}
-			if tc.head == "" {
-				if !estimate.Complete || len(estimate.Missing) != 0 || estimate.Merged != 1 || len(estimate.Paths) != 3 {
-					t.Fatalf("measured mapping control is incomplete: %+v", estimate)
-				}
-				complete = estimate
-				return
 			}
 			if estimate.Complete || len(estimate.Missing) != 1 || !strings.Contains(estimate.Missing[0], "99") || !strings.Contains(estimate.Missing[0], tc.head) {
 				t.Errorf("unknown run 99 at %s certified as %+v", tc.head, estimate)

@@ -1,9 +1,8 @@
 # When each shell harness ran its cases
 
-The independent checks of the lint and envoy-go-build jobs run beside each other through `.github/scripts/harness-pool.sh`, each into a log of its own, and the job's step "Wait for the script harnesses and judge them" prints every log when the last of them has ended.
+The independent checks of the lint and envoy-go-build jobs, and the test job's native shell harnesses, run beside each other through `.github/scripts/harness-pool.sh`, each into a log of its own, and the job's step "Wait for the script harnesses and judge them" prints every log when the last of them has ended.
 The pool calls each command it runs a harness, and so does this page.
-The test job runs its shell harnesses natively through the same pool, so their case times are in `harness-times-<job id>` too.
-The harnesses also have Bazel targets; for jobs that run those targets, [which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says where their logs are kept.
+The test job's harnesses also have Bazel targets; for jobs that run those targets, [which tests a CI job ran](which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran) says where their logs are kept.
 GitHub stamps a job's log by the line, so each line of a pooled harness carries the time the wait printed it, and the time the harness wrote it, which is the only one that says how long a case took, is in no log GitHub keeps.
 
 So the pool stamps the lines itself.
@@ -20,7 +19,7 @@ The job uploads those files, with each entry's `.name`, `.started`, `.ended` (th
 A job with a second pool keeps that pool's directory under `$RUNNER_TEMP/harness-pool/` (lint's quality report uses `harness-pool/quality`), and the upload keeps its record in the same artifact under that directory's name, while `.github/scripts/harness_case_times.py` reads the top-level pool.
 The harnesses' own logs are not uploaded: `.lines` carries every line's text beside its time, and the wait step still prints each log into the job's log.
 The artifact is kept for 90 days, this repository's default: the two artifacts of run 46030298068, made on 2026-11-27, carry `expires_at` 2027-02-25.
-They are small: in that run, before the test job's and envoy-go-checks' harnesses became Bazel targets, 193,212 bytes for the test job's 55 harnesses and 77,657 for envoy-go-checks' 26, as GitHub stored them.
+They are small: in that run, 193,212 bytes for the test job's 55 harnesses and 77,657 for envoy-go-checks' 26, as GitHub stored them.
 
 To read one run's cases, each with the time it started and ended:
 
