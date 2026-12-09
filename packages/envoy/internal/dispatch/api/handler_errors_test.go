@@ -134,8 +134,8 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		t.Fatalf("request lines %q, want one with status=%d", lines, accesslog.StatusClientClosed)
 	}
 	shape, _ := horizontest.Field(lines[0], "search_shape")
-	if _, keyed := horizontest.Field(lines[0], "search_key"); !keyed || shape != "meaning-every" {
-		t.Errorf("the closed search's line names no search_key or no search_shape=meaning-every: %s", lines[0])
+	if _, keyed := horizontest.Field(lines[0], "search_key"); !keyed || shape != "meaning-every+binary" {
+		t.Errorf("the closed search's line names no search_key or no search_shape=meaning-every+binary: %s", lines[0])
 	}
 	if faults := errorLines(logged); len(faults) != 0 {
 		t.Errorf("a search its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))

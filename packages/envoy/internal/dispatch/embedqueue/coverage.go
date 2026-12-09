@@ -1052,7 +1052,7 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // cancel cannot arrive: pgx v5.13 answers a context that ends mid-statement by sending Postgres a
 // CancelRequest before it closes the connection (pgconn's asyncClose), but a CancelRequest needs
 // a connection of its own, which a saturated server may refuse (the reason api/search.go's
-// searchStatementBound bounds search's statements, as searchMeaningScan's comment tells). The
+// searchStatementBound bounds search's statements, as searchMeaningScanFloat's comment tells). The
 // boot pass reads the report through here too (coverPass), so it is bounded the same way.
 // planCoverage then sets, under the bound, the settings the statement runs under, and the
 // statement runs. The rollback runs on a context the caller's cancellation does not end, so a

@@ -3480,16 +3480,18 @@ If the catalog read fails, Dispatch logs a warning and continues to start.
 
 **The search indexes are built after the migrations, not by one.**
 The eleven indexes a search of the present reads on `search_items` (Search, below), the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`internal/dispatch/store/search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+The same build then builds the two binary meaning graphs of `embeddings`, `embeddings_hamming_comment_block` and `embeddings_hamming_document_block` (`internal/dispatch/store/meaning_indexes.go`, `meaningIndexes`), each under 2 GB of `maintenance_work_mem` where every other build takes the runner's 1 GB: at 1 GB the document windows' graph of 1,024-bit keys outgrew the memory after 1.27 million of 2.68 million rows, and its build took 39 minutes.
+No search waits for the graphs: `store.SearchIndexesReady` reads the eleven alone, and `store.MeaningIndexesReady` reads the two (Search, below, says what reads it).
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
 `pg_cancel_backend` and `pg_terminate_backend` do not stop it, and a pod killed in mid-build leaves its backend building and holding its locks until the scan is over, when the backend aborts and leaves the index `INVALID`.
 
-After the migrations, a boot that finds every index valid builds nothing.
-Otherwise it reads `pg_total_relation_size('search_items')`.
-At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), which every test, development and browser-harness database is, it builds them before it serves, logging `dispatch: built the search indexes before serving`:
+After the migrations, a boot that finds every index and both graphs valid builds nothing.
+Otherwise it reads `pg_total_relation_size` of each table whose indexes are still to build, `search_items` and `embeddings`.
+Where each is at most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), which every test, development and browser-harness database is, it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
-Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
+Past it, it logs `dispatch: a table to index is too large to build its search indexes before serving; building them in the background while this process serves` with both sizes (-1 for a table whose indexes are built), serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
@@ -3501,7 +3503,7 @@ The lock is held on the builds' own connection, so it outlives a process killed 
 the killed process's backend goes on building and holding the lock, and every other process's try finds it held until that backend ends.
 The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
 Once the backend has ended, the next try drops the `INVALID` index it left and builds it again.
-The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
+The task stops with the server, or once every index and both graphs are valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them, and its meaning arms walk the binary graphs`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
@@ -6771,6 +6773,16 @@ then, and whenever the query's embedding fails, a search answers by keyword alon
 A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
+
+The comment and document arms of a meaning statement of the present take their candidates from the binary meaning graphs once both are built (Database migrations, above): one HNSW index of each kind's vectors over `binary_quantize(embedding)::bit(1536)` with `bit_hamming_ops`.
+Each walk takes the 2,000 windows nearest by Hamming distance (`store.MeaningGraphPool`), rescores every one of them by exact cosine, and keeps the 1,000 nearest (`searchWindowCandidates`), the depth the arm folds to its items;
+a walk that filters or equal keys cut short takes an exact cosine sort of the same eligible windows instead.
+Measured with Cohere embed v3 vectors as 1,024-bit keys, recall@100 against the exact order was 0.942 to 0.963 with a pool of 1,000 on 1.1 and 2.7 million vectors and 0.973 to 0.983 with 2,000, at about 74 ms a walk warm.
+The issue, ask and message arms walk the float index of their own kind's vectors (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`) either way, and a search at a past time walks the float indexes in every arm.
+Until both graphs are valid each process runs the comment and document arms as the release before did, through `embeddings_cosine`, under its settings;
+it reads the catalog at most every 30 s while they are not (`meaningGraphsRecheck`), and every meaning statement it starts 30 s or more after both became valid walks them, with no restart.
+A search's `search_shape` says which ran: `meaning-every+binary` and the rest for the binary graphs, the name alone for the float one (Access log, below).
+The related-item check runs its meaning statements the same way.
 An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
 Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
@@ -7523,6 +7535,7 @@ Each item below names a field of the line, then what it holds.
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
   `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords because the process's four meaning slots stayed held through the search's 2 s wait for one, which calls no embedder: its hits are marked `degraded: "embedder_unavailable"`, as `keyword-degraded`'s are, so this shape is what tells the two apart, and where it found none the search answers `503 SEARCH_BUSY`), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done);
   `none` for a query of stop words alone, which runs no statement.
+  Each of the three meaning shapes is followed by `+binary` (`meaning-every+binary` and the rest) where its comment and document arms walked the binary meaning graphs, and names the release before's statement, through `embeddings_cosine`, where it is not (Search, below).
   A line an older build wrote can name a shape followed by `+broadened`, for a query that matched nothing and ran a second time over its rarest words, or `busy`, for a meaning search it answered `503 SEARCH_BUSY` at once because every meaning slot was held, which ran no statement.
   A search at a past time (`as_of`) names `keyword`, `keyword-degraded` or `keyword-busy` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done).
 

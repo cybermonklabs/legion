@@ -123,39 +123,55 @@ func holdKeywordStatements(t *testing.T, database *store.Store) (release func())
 // the pool is full, since pgx cancels out of band and a CancelRequest needs a connection of its
 // own, so the statement has to end itself. The connection check is read beside it, the other half
 // of that: a backend whose client closed its connection ends its statement within a second. The
-// two index settings are read with them: all four reach a query the same way, and a list that
-// lost one of them fails here.
+// index settings of the walk the transaction is opened for are read with them, for each walk: all
+// of them reach a query the same way, and a list that lost one of them fails here. Over the binary
+// graphs that is ef_search 400, relaxed_order, max_scan_tuples 200000 and scan_mem_multiplier 8
+// (searchMeaningScan); over the float graph the first two alone, the other two unset or pgvector's
+// defaults, 20000 and 1 (searchMeaningScanFloat). pgvector registers those two only once its
+// library is loaded in the session, so each is read with missing_ok, and a `set local` of either
+// would have made a placeholder holding its value.
 //
 // The settings are local to the transaction, so the connection goes back to the pool without them.
 func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
-	if err != nil {
-		t.Fatalf("begin the meaning scan: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var timeout, check, efSearch, iterativeScan string
-	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('client_connection_check_interval'),
-		current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&timeout, &check, &efSearch, &iterativeScan); err != nil {
-		t.Fatalf("read the settings the meaning transaction applies: %v", err)
-	}
-	if timeout != "15s" {
-		t.Fatalf("statement_timeout = %q in a meaning query's transaction, want 15s: the server's own bound is what "+
-			"ends a search whose caller has gone, since pgx cannot deliver a cancellation when the pool is full", timeout)
-	}
-	if check != "1s" {
-		t.Fatalf("client_connection_check_interval = %q in a meaning query's transaction, want 1s: the check is what "+
-			"ends a statement whose client closed its connection before the bound does", check)
-	}
-	if efSearch != "400" || iterativeScan != "relaxed_order" {
-		t.Fatalf("hnsw.ef_search = %q and hnsw.iterative_scan = %q, want 400 and relaxed_order", efSearch, iterativeScan)
-	}
-
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll the meaning transaction back: %v", err)
+	for _, row := range []struct {
+		walk                meaningWalk
+		maxScan, scanMemory []string
+	}{
+		{meaningWalkBinary, []string{"200000"}, []string{"8"}},
+		// A session that set either of the two before pgvector's library loaded holds a
+		// placeholder of it, which reads empty once the transaction that set it has ended.
+		{meaningWalkFloat, []string{"unset", "", "20000"}, []string{"unset", "", "1"}},
+	} {
+		tx, err := directServer(deps).beginMeaningScan(ctx, row.walk)
+		if err != nil {
+			t.Fatalf("begin the meaning scan over walk %d: %v", row.walk, err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		var timeout, check, efSearch, iterativeScan, maxScan, scanMemory string
+		if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('client_connection_check_interval'),
+			current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan'),
+			coalesce(current_setting('hnsw.max_scan_tuples', true), 'unset'), coalesce(current_setting('hnsw.scan_mem_multiplier', true), 'unset')`).
+			Scan(&timeout, &check, &efSearch, &iterativeScan, &maxScan, &scanMemory); err != nil {
+			t.Fatalf("read the settings the meaning transaction applies: %v", err)
+		}
+		if timeout != "15s" {
+			t.Fatalf("statement_timeout = %q in a meaning query's transaction, want 15s: the server's own bound is what "+
+				"ends a search whose caller has gone, since pgx cannot deliver a cancellation when the pool is full", timeout)
+		}
+		if check != "1s" {
+			t.Fatalf("client_connection_check_interval = %q in a meaning query's transaction, want 1s: the check is what "+
+				"ends a statement whose client closed its connection before the bound does", check)
+		}
+		if efSearch != "400" || iterativeScan != "relaxed_order" || !slices.Contains(row.maxScan, maxScan) || !slices.Contains(row.scanMemory, scanMemory) {
+			t.Fatalf("over walk %d the meaning index settings are %q, %q, %q, %q; want 400, relaxed_order, one of %q and one of %q",
+				row.walk, efSearch, iterativeScan, maxScan, scanMemory, row.maxScan, row.scanMemory)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll the meaning transaction back: %v", err)
+		}
 	}
 	var pooled, pooledCheck string
 	if err := database.Pool.QueryRow(ctx, `select current_setting('statement_timeout'),
@@ -237,7 +253,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	t.Cleanup(func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(ctx, meaningWalkBinary)
 	if err == nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("begin the meaning scan over a setting the server refuses = no error, want the failure reported")
@@ -936,8 +952,12 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 // the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
 // there: a scan whose settings went in one Exec would fail to begin here. Each scan is begun on a
 // context that carries a cut, and the bound and the check are read with `show` inside it, the
-// meaning scan's two index settings with them, and the server's own defaults on the pool after
-// it: every setting is local to the transaction.
+// meaning scan's index settings with them, and the server's own defaults on the pool after it:
+// every setting is local to the transaction. A statement at a cut walks the float graphs
+// (runMeaningSearch), under searchMeaningScanFloat: ef_search 400 and relaxed_order, and
+// pgvector's own max_scan_tuples and scan_mem_multiplier, 20,000 and 1, none of the binary walks'
+// settings. pgvector registers those two only once its library is loaded in the session, so each
+// is read with missing_ok, and unset or pgvector's default both say the scan set neither.
 func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -957,7 +977,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
 			return served.beginKeywordScan(ctx, searchStatementBound)
 		}, "15s", false},
-		{"meaning", served.beginMeaningScan, "9s", true},
+		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningScan(ctx, meaningWalkFloat)
+		}, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			tx, err := scan.begin(atCut)
@@ -970,13 +992,14 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 					"transaction at a cut, want %s and 1s", timeout, check, scan.name, scan.bound)
 			}
 			if scan.meaning {
-				var efSearch, iterativeScan string
-				if err := tx.QueryRow(context.Background(), `select current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).
-					Scan(&efSearch, &iterativeScan); err != nil {
+				var efSearch, iterativeScan, maxScan, scanMemory string
+				if err := tx.QueryRow(context.Background(), `select current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan'),
+					coalesce(current_setting('hnsw.max_scan_tuples', true), 'unset'), coalesce(current_setting('hnsw.scan_mem_multiplier', true), 'unset')`).
+					Scan(&efSearch, &iterativeScan, &maxScan, &scanMemory); err != nil {
 					t.Fatalf("read the index settings of the meaning scan at a cut: %v", err)
 				}
-				if efSearch != "400" || iterativeScan != "relaxed_order" {
-					t.Fatalf("hnsw.ef_search = %q and hnsw.iterative_scan = %q at a cut, want 400 and relaxed_order", efSearch, iterativeScan)
+				if efSearch != "400" || iterativeScan != "relaxed_order" || (maxScan != "unset" && maxScan != "20000") || (scanMemory != "unset" && scanMemory != "1") {
+					t.Fatalf("meaning index settings at a cut = %q, %q, %q, %q, want 400, relaxed_order, and max_scan_tuples and scan_mem_multiplier unset or pgvector's 20000 and 1", efSearch, iterativeScan, maxScan, scanMemory)
 				}
 			}
 			if err := tx.Rollback(context.Background()); err != nil {
@@ -1716,8 +1739,9 @@ func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
 	if len(lines) != 1 {
 		t.Fatalf("the search wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	if shape, _ := horizontest.Field(lines[0], "search_shape"); shape != searchShapeMeaningEvery {
-		t.Errorf("the request line names search_shape=%q, want %q, the meaning statement's: %s", shape, searchShapeMeaningEvery, lines[0])
+	shape, _ := horizontest.Field(lines[0], "search_shape")
+	if want := meaningWalkBinary.shape(searchShapeMeaningEvery); shape != want {
+		t.Errorf("the request line names search_shape=%q, want %q, the meaning statement's: %s", shape, want, lines[0])
 	}
 	fallback, _ := horizontest.Field(lines[0], "search_fallback")
 	return fallback

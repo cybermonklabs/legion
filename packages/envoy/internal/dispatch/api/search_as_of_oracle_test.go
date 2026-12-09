@@ -962,7 +962,7 @@ func cutReading(t *testing.T, statement explaintest.Statement, final string) exp
 func cutReadStrings(t *testing.T, database *store.Store, statement explaintest.Statement) []string {
 	t.Helper()
 	read := []string{}
-	runSearchStatement(t, t.Context(), database, statement.SQL, statement.Args, searchScanSettings(searchMeaningScan, time.Minute),
+	runSearchStatement(t, t.Context(), database, statement.SQL, statement.Args, searchScanSettings(searchMeaningScanFloat, time.Minute),
 		func(row pgx.CollectableRow) error {
 			value, err := pgx.RowTo[string](row)
 			if err != nil {
@@ -1163,7 +1163,7 @@ func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range searchScanSettings(searchMeaningScan, time.Minute) {
+	for _, setting := range searchScanSettings(searchMeaningScanFloat, time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}

@@ -563,11 +563,21 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 }
 
 // asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
-// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
-// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
-// graph one at a time, and asOfSyntheticFinish builds each again.
-var asOfSyntheticVectorIndexes = []string{
+// every kind's vectors, the index of each kind's vectors alone that search's issue, ask and
+// message arms read, and the binary graphs of the comment and document windows, which the boot's
+// build builds (store.MeaningIndexes). The load drops each, so no row is inserted into a graph one
+// at a time, and asOfSyntheticFinish builds each again.
+var asOfSyntheticVectorIndexes = append([]string{
 	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+}, meaningIndexNames()...)
+
+// meaningIndexNames is the name of each binary graph, in the order the boot's build builds them.
+func meaningIndexNames() []string {
+	var names []string
+	for _, index := range store.MeaningIndexes() {
+		names = append(names, index.Name)
+	}
+	return names
 }
 
 // dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
@@ -582,8 +592,9 @@ func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 }
 
 // asOfSyntheticFinish builds each of asOfSyntheticVectorIndexes that is missing, as its newest
-// migration writes it (asOfMigrationIndex), under maintenance_work_mem memory and
-// max_parallel_maintenance_workers workers, and vacuums embeddings. It answers the time of each.
+// migration writes it (asOfMigrationIndex) or, for a binary graph, as the boot's build does
+// (store.MeaningIndexes), under maintenance_work_mem memory and max_parallel_maintenance_workers
+// workers, and vacuums embeddings. It answers the time of each.
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -605,7 +616,15 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		if present {
 			continue
 		}
-		statement := asOfMigrationIndex(t, index)
+		statement := ""
+		for _, graph := range store.MeaningIndexes() {
+			if graph.Name == index {
+				statement = graph.Statement
+			}
+		}
+		if statement == "" {
+			statement = asOfMigrationIndex(t, index)
+		}
 		started := time.Now()
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("build %s: %v", index, err)

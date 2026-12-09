@@ -1032,8 +1032,12 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 // then yields that one document, and every other document the query matches by meaning is
 // lost. A comment, whose arm is its own, stands beside them as the rest of the page.
 //
-// This test drops embeddings_cosine in its own database so the document and comment arms read an
-// exact order: only their candidate depth decides which items survive. With HNSW, an approximate
+// The document and comment arms read an exact order here, so only their candidate depth decides
+// which items survive. The server walks the binary graphs, which the test database holds, and the
+// fixture's 103 document windows are fewer than the walk's limit of searchWindowCandidates, so
+// each walk stops short and the arm takes the exact cosine sort of its windows
+// (searchMeaningBinaryCandidates). This test drops embeddings_cosine in its own database too, so
+// over the float graph the two arms would read the same exact order. With HNSW, an approximate
 // walk can miss the short document or comment among the long document's nearer windows even at
 // the correct candidate depth. The index walk's reach is searchMeaningScan's concern, not this
 // test's subject.

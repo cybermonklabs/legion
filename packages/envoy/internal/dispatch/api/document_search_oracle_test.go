@@ -643,7 +643,11 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 		}
 		return append(arguments, documentSearchSeen()...)
 	}
-	present := searchKinds(0).statements()
+	// The float statements, whose document arm is the one whose candidates carry each row's date
+	// beside its window (searchMeaningDocumentArm): over the binary graphs the arm of these scopes
+	// takes its windows from embeddings alone and reads the date above its limit, which
+	// TestSearchAnswersMainsRowsOrderTotalAndReachable holds against main's answer.
+	present := searchKinds(0).statements().meaning(meaningWalkFloat)
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
 		name, live, main, mainArm string
@@ -675,18 +679,19 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 			}
 		}
 	}
+	float := relatedMeaningStatements[meaningWalkFloat]
 	for _, check := range []meaningDocumentArmStatement{
-		{name: "relatedMeaningQuery", live: relatedMeaningQuery, main: mainAt4975RelatedMeaningQuery,
+		{name: "relatedMeaningQuery", live: float.every.plain, main: mainAt4975RelatedMeaningQuery,
 			arguments: related("", false)},
-		{name: "relatedMeaningScopedQuery", live: relatedMeaningScopedQuery, main: mainAt4975RelatedMeaningScopedQuery,
+		{name: "relatedMeaningScopedQuery", live: float.scoped.plain, main: mainAt4975RelatedMeaningScopedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningJoinedQuery", live: relatedMeaningJoinedQuery, main: mainAt4975RelatedMeaningJoinedQuery,
+		{name: "relatedMeaningJoinedQuery", live: float.joined.plain, main: mainAt4975RelatedMeaningJoinedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningExcludingQuery", live: relatedMeaningExcludingQuery,
+		{name: "relatedMeaningExcludingQuery", live: float.every.excluding,
 			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
-		{name: "relatedMeaningScopedExcludingQuery", live: relatedMeaningScopedExcludingQuery,
+		{name: "relatedMeaningScopedExcludingQuery", live: float.scoped.excluding,
 			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-		{name: "relatedMeaningJoinedExcludingQuery", live: relatedMeaningJoinedExcludingQuery,
+		{name: "relatedMeaningJoinedExcludingQuery", live: float.joined.excluding,
 			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
 	} {
 		check.mainArguments = check.arguments
@@ -714,11 +719,19 @@ const (
 
 // meaningDocumentArmOf cuts statement into what opens it, everything before its first candidate
 // CTE, and its meaning_document_candidates CTE from its name to its closing parenthesis, which
-// is how search_oracle_test.go names main's arm apart.
+// is how search_oracle_test.go names main's arm apart. Where the issue arm, or the document arm,
+// opens with a materialized walk (searchMeaningCandidates, searchMeaningBinaryCandidates), the cut
+// is at that walk, so the document arm carries its walk, its count and its rescore with it.
 func meaningDocumentArmOf(t *testing.T, statement string) (opener, arm string) {
 	t.Helper()
 	arms := strings.Index(statement, meaningArmsStart)
 	start := strings.Index(statement, meaningDocumentArmStart)
+	if walk := strings.Index(statement, "meaning_issue_walk as materialized ("); walk >= 0 && walk < arms {
+		arms = walk
+	}
+	if walk := strings.Index(statement, "meaning_document_walk as materialized ("); walk >= 0 && walk < start {
+		start = walk
+	}
 	if arms < 0 || start < arms {
 		t.Fatalf("the statement holds no %q after its opener:\n%s", meaningDocumentArmStart, statement)
 	}

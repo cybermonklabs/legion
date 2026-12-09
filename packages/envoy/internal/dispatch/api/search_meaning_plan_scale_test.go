@@ -1,0 +1,165 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// scaleWindows is how many comment windows and how many document windows
+// TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics writes, and
+// scaleDocuments how many documents the document windows belong to. A walk's pool
+// (store.MeaningGraphPool) is a small share of a kind's windows in production, 2,000 of 1.06
+// million comment windows; at 8,000 windows a kind, a pool of 2,000 was 42% of the larger
+// project's 4,800, and the planner sorted that project's comment windows rather than walk the
+// graph, so the corpus holds enough that the pool is under a fifth of it.
+const (
+	scaleWindows   = 24000
+	scaleDocuments = 40
+)
+
+// On a database whose embeddings statistics are production's shape, the planner itself, under
+// the settings a statement over the binary graphs runs with (searchMeaningScan) and with no
+// setting that prices a plan out, walks the comment windows' binary graph and the document
+// windows' binary graph for the two arms of the meaning statement of the present over every
+// project and over one project. The shape is what production's statistics say of those kinds:
+// every row of them embedded, under one model, and ANALYZEd, and thousands of them, each kind's
+// windows split 60/40 between two projects, the larger being the project searched, and the
+// document windows of real documents (their artifacts and document_search rows), as the document
+// arm's joins inside its walk read them. A corpus whose rows mostly hold no vector gives the
+// planner another shape, under which it sorts the kind's few vectors exactly.
+//
+// The control is the same two statements explained with both binary graphs dropped: each walk
+// then sorts its kind's rows by the binary key (a Sort under the walk's Limit), so the assertion
+// reads the index the planner chose and not a shape a statement could only take one way.
+func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	ctx := context.Background()
+	// The float graph of every kind's vectors is no part of either walk, and an insertion into it
+	// is what writing the corpus would cost most; this database is the test's own.
+	if _, err := database.Pool.Exec(ctx, "drop index embeddings_cosine"); err != nil {
+		t.Fatal(err)
+	}
+	big := createInteractionIssue(t, handler, "PLANBIG", "The larger project's issue", "Body text.")
+	small := createInteractionIssue(t, handler, "PLANSML", "The smaller project's issue", "Body text.")
+	for n := range scaleDocuments {
+		owner := big.Key
+		if n%5 >= 3 {
+			owner = small.Key
+		}
+		uploadSearchDocument(t, handler, owner, fmt.Sprintf("doc-%02d.md", n), fmt.Sprintf("Document %d of the plan corpus.\n", n))
+	}
+	// Each row's vector is random, drawn per row by a lateral select that reads the row (so it is
+	// not computed once); 60% of each kind's windows are PLANBIG's.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		select 'comment_block', 'comment/' || gen_random_uuid()::text || '#b1', 'a comment window', md5(n::text), md5(n::text),
+		       $1, v.vector, now(), array['b1'], case when n % 5 < 3 then 'PLANBIG' else 'PLANSML' end
+		  from generate_series(1, $2) n
+		 cross join lateral (select array_agg(random() - 0.5 + 0 * g + 0 * n)::vector(1536) as vector from generate_series(1, 1536) g) v
+	`, embedder.Identity(), scaleWindows); err != nil {
+		t.Fatalf("write the comment windows: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		select 'document_block', d.id::text || '#w' || n, 'a document window', md5(d.id::text || n), md5(d.id::text || n),
+		       $1, v.vector, now(), array['b1'], p.key
+		  from artifacts d join projects p on p.key = d.project_key, generate_series(1, $2) n
+		 cross join lateral (select array_agg(random() - 0.5 + 0 * g + 0 * n)::vector(1536) as vector from generate_series(1, 1536) g) v
+		 where d.kind = 'doc' and p.key in ('PLANBIG', 'PLANSML') and exists (select from document_search ds where ds.artifact_id = d.id)
+	`, embedder.Identity(), scaleWindows/scaleDocuments); err != nil {
+		t.Fatalf("write the document windows: %v", err)
+	}
+	var embedded, nulls, models int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where embedding is not null), count(*) filter (where embedding is null),
+		count(distinct model) from embeddings where kind in ('comment_block', 'document_block')`).Scan(&embedded, &nulls, &models); err != nil {
+		t.Fatal(err)
+	}
+	if embedded < 2*scaleWindows || nulls != 0 || models != 1 {
+		t.Fatalf("the corpus holds %d embedded and %d null comment and document windows under %d models; want %d or more, none and one",
+			embedded, nulls, models, 2*scaleWindows)
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze embeddings, artifacts, document_search, projects, issues, comments"); err != nil {
+		t.Fatal(err)
+	}
+	recordEmbeddingProjectKeyFill(t, database, true)
+
+	statements := searchKinds(0).statements()
+	rows := []struct{ name, statement, project string }{
+		{"every project", statements.meaningEvery, ""},
+		{"one project", statements.meaningScoped, "PLANBIG"},
+	}
+	// The statement's own plan alone, bound as runMeaningSearch binds it (presentMeaningArguments):
+	// meaningPlanOf also holds the reads of search_items to their indexes, which a planner left to
+	// its costs does not take on the few rows this corpus writes there.
+	explain := func(t *testing.T, statement, project string) (planNode, []byte) {
+		t.Helper()
+		parameters := searchParameters{text: "index test", project: project, limit: searchDefaultLimit}
+		return planTreeOf(t, database, statement,
+			presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity()), searchMeaningScan...)
+	}
+	walkOf := func(t *testing.T, root planNode, planJSON []byte, kind string) (*planNode, string) {
+		t.Helper()
+		walk := root.find(func(node planNode) bool { return node.SubplanName == "CTE meaning_"+kind+"_walk" })
+		if walk == nil {
+			t.Fatalf("the plan has no CTE meaning_%s_walk:\n%s", kind, planString(t, planJSON))
+		}
+		described, err := json.MarshalIndent(walk, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return walk, string(described)
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			root, planJSON := explain(t, row.statement, row.project)
+			for _, kind := range []string{"comment", "document"} {
+				walk, described := walkOf(t, root, planJSON, kind)
+				index := searchMeaningArmIndexes[kind]
+				path := walk.pathTo(func(node planNode) bool { return node.IndexName == index })
+				if path == nil || path[len(path)-1].NodeType != "Index Scan" {
+					t.Fatalf("the %s walk reads no Index Scan of %s, so the planner did not choose the binary graph:\n%s", kind, index, described)
+				}
+				for _, node := range path {
+					if node.NodeType == "Sort" || node.NodeType == "Incremental Sort" {
+						t.Fatalf("a %s stands between the %s walk's scan of %s and its limit:\n%s", node.NodeType, kind, index, described)
+					}
+				}
+				t.Logf("%s, the %s walk: %s", row.name, kind, strings.Join(nodeTypes(path), " > "))
+			}
+		})
+	}
+	for _, index := range store.MeaningIndexes() {
+		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range rows {
+		t.Run(row.name+", the control with no binary graph", func(t *testing.T) {
+			root, planJSON := explain(t, row.statement, row.project)
+			for _, kind := range []string{"comment", "document"} {
+				walk, described := walkOf(t, root, planJSON, kind)
+				sort := walk.find(func(node planNode) bool { return node.NodeType == "Sort" })
+				if sort == nil || !strings.Contains(string(planJSON), "binary_quantize") {
+					t.Fatalf("the control's %s walk holds no Sort by the binary key, so the assertion above could not fail:\n%s", kind, described)
+				}
+				t.Logf("%s, the control's %s walk sorts: %s", row.name, kind, sort.NodeType)
+			}
+		})
+	}
+}
+
+// nodeTypes is each node's type, in order.
+func nodeTypes(nodes []planNode) []string {
+	types := make([]string, len(nodes))
+	for at, node := range nodes {
+		types[at] = node.NodeType
+	}
+	return types
+}

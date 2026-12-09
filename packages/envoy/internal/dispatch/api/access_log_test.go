@@ -1513,11 +1513,11 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		{"keywords because no embedder answered", "/api/v1/search",
 			url.Values{"q": {degradedQuery}}, "keyword-degraded"},
 		{"meaning over every project", "/api/v1/search",
-			url.Values{"q": {"lighthouse"}}, "meaning-every"},
+			url.Values{"q": {"lighthouse"}}, "meaning-every+binary"},
 		{"meaning over one project once the fill is done", "/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped"},
+			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped+binary"},
 		{"meaning joined for a filtered search", "/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined+binary"},
 		{"stop words alone", "/api/v1/search",
 			url.Values{"q": {"the of"}}, "none"},
 	} {
@@ -1541,13 +1541,13 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
 		line, key := sendSearch(t, handler, logged, "/api/v1/search", query, false)
-		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every+binary" {
 			t.Errorf("the request line lost the original meaning statement's shape: %s", line)
 		}
 		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
 			t.Errorf("the request line did not record the keyword fallback: %s", line)
 		}
-		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every")
+		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every+binary")
 		requireNoQueryOnTheLine(t, line, query)
 	})
 
@@ -1573,7 +1573,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if !found || key == "" {
 			t.Fatalf("fallback request line has no search key: %s", lines[0])
 		}
-		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every+binary")
 	})
 
 	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
@@ -1602,7 +1602,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if !found || key == "" {
 			t.Fatalf("hedged search request line has no search key: %s", lines[0])
 		}
-		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every+binary")
 	})
 }
 

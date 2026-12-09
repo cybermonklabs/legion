@@ -3143,7 +3143,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // that reads them whole, answers the rows, the order, the total and the reachable main's at
 // 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a filter row names, over the
 // same arguments, at the same cut and under the settings the route runs them under
-// (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among them,
+// (searchScanSettings over searchKeywordScan or searchMeaningScanFloat), the 15-second bound among them,
 // each sent in an Exec of its own as beginSearchScan sends them at a cut. Main had one meaning
 // statement at a cut, so both meaning statements answer as it does; the scoped one runs only for
 // the filter rows that name the project, since with $2 empty its walks keep no window and no
@@ -3256,7 +3256,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 				if statement.meaning {
 					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
-					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					settings = searchScanSettings(searchMeaningScanFloat, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
 				if statement.scoped {

@@ -265,7 +265,7 @@ func cutWalkMissing(want, got map[string]int) []string {
 
 // cutWalkOrderBreaks is each place where rows, rows of a walk (cutWalkWindows), give a distance
 // below the one before it. No rule fails one: the walk runs under hnsw.iterative_scan =
-// relaxed_order (searchMeaningScan), which may give one, and cutWalksHold logs them.
+// relaxed_order (searchMeaningScanFloat), which may give one, and cutWalksHold logs them.
 func cutWalkOrderBreaks(rows []string) []string {
 	var breaks []string
 	previous, previousText := math.Inf(-1), ""

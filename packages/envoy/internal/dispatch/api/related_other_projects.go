@@ -27,7 +27,7 @@ import (
 // so an ask that belongs to no project would drop out of the answer and nothing would say so.
 //
 // Those tests sit inside the candidate CTE, before its LIMIT. The transaction that runs the
-// statement sets hnsw.iterative_scan = relaxed_order (searchMeaningScan), which keeps the index
+// statement sets hnsw.iterative_scan = relaxed_order (searchMeaningScanFloat), which keeps the index
 // scan going until the LIMIT is met or hnsw.max_scan_tuples (20,000) rows are read. An arm with
 // narrow filters rarely meets its LIMIT, so that budget is what bounds the cost. Because the
 // tests sit before the LIMIT, the scan never hands back a row the check must not offer, and such
@@ -90,9 +90,10 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // nothing.
 //
 // It runs in a read transaction of its own (beginMeaningScan, rolled back at the end, since it
-// writes nothing), so it reads the index on the settings every other meaning query reads it on:
-// searchMeaningScan says what each setting is for, and this statement needs
-// hnsw.iterative_scan most of all, because its filters are narrow.
+// writes nothing), so it reads the index on the settings every meaning query over the float graphs
+// reads it on: searchMeaningScanFloat says what each setting is for, and this statement needs
+// hnsw.iterative_scan most of all, because its filters are narrow. It walks the ask windows' float
+// graph alone, whichever walk a search's comment and document arms take (meaningWalk).
 //
 // Each row becomes one model.SearchResult of kind "ask". Owner.Project carries the project of the
 // row for every row, an issue's as well as a project document's, so that a reader of the item
@@ -114,7 +115,7 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	tx, err := s.beginMeaningScan(ctx)
+	tx, err := s.beginMeaningScan(ctx, meaningWalkFloat)
 	if err != nil {
 		return nil, err
 	}

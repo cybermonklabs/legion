@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Meaning search of the present takes its comment and document candidates from a binary HNSW graph
+  of each kind's vectors (embeddings_hamming_comment_block, embeddings_hamming_document_block): each
+  walk takes the 2,000 windows nearest by Hamming distance, rescores all of them by exact cosine and
+  keeps the 1,000 nearest, the depth each arm kept before; the issue, ask and message arms keep the
+  float index of their own kind, and a search at a past time keeps every float statement. No
+  migration builds the two graphs: the boot's search index build builds them after the keyword
+  indexes, in the background on a large database, under 2 GB of maintenance_work_mem, and keyword
+  search waits for neither. Until both are valid each process runs the previous release's comment
+  and document arms on embeddings_cosine, and within 30 s of their build it walks them, with no
+  restart; the request line and the search record name the binary statements by `+binary` after
+  their shape (meaning-every+binary). The related-item check switches the same way.
+time: 2026-12-09T12:10:09Z
+custom:
+    Issue: INFRA-8556

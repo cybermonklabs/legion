@@ -32,30 +32,55 @@ var (
 	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf and $14
 	// the acting credential. It is composed three times, as search's own is: scoped on the
 	// candidate row's own `e.project_key = $2`, scoped on the owner each meaning arm joins, and
-	// unscoped, with no project predicate in any arm (meaningProjectScope).
-	relatedMeaningQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProjectJoined)
+	// unscoped, with no project predicate in any arm (meaningProjectScope). These are over the
+	// binary graphs (meaningWalkBinary); relatedMeaningStatements holds them over each walk.
+	relatedMeaningQuery       = relatedMeaningQueryOver("", 14, meaningEveryProject, meaningWalkBinary)
+	relatedMeaningScopedQuery = relatedMeaningQueryOver("", 14, meaningOneProject, meaningWalkBinary)
+	relatedMeaningJoinedQuery = relatedMeaningQueryOver("", 14, meaningOneProjectJoined, meaningWalkBinary)
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
 	// which moves the acting credential to $15, and its two scoped counterparts.
-	relatedMeaningExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProjectJoined)
+	relatedMeaningExcludingQuery       = relatedMeaningQueryOver(relatedExcludedOwners(14), 15, meaningEveryProject, meaningWalkBinary)
+	relatedMeaningScopedExcludingQuery = relatedMeaningQueryOver(relatedExcludedOwners(14), 15, meaningOneProject, meaningWalkBinary)
+	relatedMeaningJoinedExcludingQuery = relatedMeaningQueryOver(relatedExcludedOwners(14), 15, meaningOneProjectJoined, meaningWalkBinary)
 	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
 	// that names a project runs relatedMeaningScopedStatement in place of the second once the
 	// embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
-	// (relatedMeaningStatementFor).
+	// (relatedMeaningStatementFor), each over the walk the check's process reads.
 	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
 	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
 	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
 	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
+	// relatedMeaningStatements is the check's three meaning statements over each walk: over the
+	// binary graphs the three above, and over the float graph the same, whose comment and document
+	// arms walk embeddings_cosine, as the release before ran them.
+	relatedMeaningStatements = [...]relatedMeaningScopes{
+		meaningWalkFloat:  relatedMeaningScopesOver(meaningWalkFloat),
+		meaningWalkBinary: {relatedMeaningStatement, relatedMeaningScopedStatement, relatedMeaningJoinedStatement},
+	}
 )
+
+// relatedMeaningQueryOver is the check's meaning query with exclude (relatedExcludedOwners, or
+// nothing), the acting credential at seen, under scope, its comment and document arms over walk.
+func relatedMeaningQueryOver(exclude string, seen int, scope meaningProjectScope, walk meaningWalk) string {
+	return relatedQOpener + relatedTermWeights(12) +
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, exclude, seen, scope, walk)
+}
+
+// relatedMeaningScopes is the check's meaning statement in its three project scopes.
+type relatedMeaningScopes struct {
+	every, scoped, joined relatedStatement
+}
+
+// relatedMeaningScopesOver is the check's three meaning statements over walk.
+func relatedMeaningScopesOver(walk meaningWalk) relatedMeaningScopes {
+	over := func(scope meaningProjectScope) relatedStatement {
+		return relatedStatement{
+			plain:     relatedMeaningQueryOver("", 14, scope, walk),
+			excluding: relatedMeaningQueryOver(relatedExcludedOwners(14), 15, scope, walk),
+		}
+	}
+	return relatedMeaningScopes{over(meaningEveryProject), over(meaningOneProject), over(meaningOneProjectJoined)}
+}
 
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
 // and the same statement with the exclusion filter over one further parameter. A check that

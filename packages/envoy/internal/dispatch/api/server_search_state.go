@@ -117,4 +117,7 @@ type serverSearchState struct {
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
+	// meaningGraphs is what this process last read of the binary meaning graphs, on which a
+	// meaning statement of the present chooses its comment and document arms (meaningWalkNow).
+	meaningGraphs meaningGraphsRead
 }

@@ -101,7 +101,8 @@ const (
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
 	// is the one document's hundreds and the rest of the page's items beside them, and the arm
-	// still reads them through embeddings_cosine, nearest first.
+	// still reads them nearest first: through embeddings_cosine, or once the binary graphs are
+	// built through its kind's binary graph, rescored by exact cosine (meaningWalk).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -793,13 +794,29 @@ func (k searchKinds) ranked() []string {
 // search that asks for it - and kept for the life of the process, rather than built again for
 // every request a reader's typing makes. The three meanings are the three project scopes
 // `meaningStatementFor` chooses between, built here so the choice of scope and the choice of
-// kinds compose rather than one overriding the other.
+// kinds compose rather than one overriding the other. Each meaning statement is built over both
+// walks of its comment and document arms (meaningWalk): searchMeaningStatements, embedded, over
+// the binary graphs, and float over embeddings_cosine (meaning).
 type searchStatements struct {
-	once                      sync.Once
-	keyword                   string
-	keywordSeveral            string
-	keywordUntil              string
-	keywordSeveralUntil       string
+	once                sync.Once
+	keyword             string
+	keywordSeveral      string
+	keywordUntil        string
+	keywordSeveralUntil string
+	searchMeaningStatements
+	float searchMeaningStatements
+	// bm25Read and its several and Until forms are the bm25 read each statement of the present
+	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction.
+	bm25Read             string
+	bm25ReadSeveral      string
+	bm25ReadUntil        string
+	bm25ReadSeveralUntil string
+}
+
+// searchMeaningStatements is a set's meaning statements of the present over one walk: the three
+// project scopes, their forms over several projects, and the joined forms that name the date
+// window's end.
+type searchMeaningStatements struct {
 	meaningEvery              string
 	meaningScoped             string
 	meaningJoined             string
@@ -807,12 +824,14 @@ type searchStatements struct {
 	meaningSeveralJoined      string
 	meaningJoinedUntil        string
 	meaningSeveralJoinedUntil string
-	// bm25Read and its several and Until forms are the bm25 read each statement of the present
-	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction.
-	bm25Read             string
-	bm25ReadSeveral      string
-	bm25ReadUntil        string
-	bm25ReadSeveralUntil string
+}
+
+// meaning is the set's meaning statements over walk.
+func (s *searchStatements) meaning(walk meaningWalk) *searchMeaningStatements {
+	if walk == meaningWalkBinary {
+		return &s.searchMeaningStatements
+	}
+	return &s.float
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -838,17 +857,20 @@ func (k searchKinds) statements() *searchStatements {
 		pair.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 		pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 		pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-		meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
-			return searchQOpenerIn(12, window) + searchMeaningArms(seen, scope, window, k) +
+		meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope, walk meaningWalk) string {
+			return searchQOpenerIn(12, window) + searchMeaningArms(seen, scope, window, k, walk) +
 				searchBM25MeaningPage(projects, window, k, exclude, searchBM25ParamsFor(12, seen, window))
 		}
-		pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
-		pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
-		pair.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined)
-		pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects)
-		pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
-		pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
-		pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
+		for _, walk := range meaningWalks {
+			set := pair.meaning(walk)
+			set.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject, walk)
+			set.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject, walk)
+			set.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined, walk)
+			set.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects, walk)
+			set.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined, walk)
+			set.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined, walk)
+			set.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, walk)
+		}
 		pair.bm25Read = searchBM25ReadSQL(searchOneProject, searchSince, k)
 		pair.bm25ReadSeveral = searchBM25ReadSQL(searchSeveralProjects, searchSince, k)
 		pair.bm25ReadUntil = searchBM25ReadSQL(searchOneProject, searchUntil, k)
@@ -904,7 +926,9 @@ legs as (
 // caller's.
 var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 
-// searchMeaningScan is what a meaning query's transaction sets before it runs, every statement
+// searchMeaningScanFloat is what a meaning query's transaction sets before it runs over the float
+// graphs - a search at a cut, the related-item check's question of other projects, and a meaning
+// statement of the present until the binary graphs are built (meaningWalkFloat) - every statement
 // local to that transaction and no other. beginSearchScan sets the first setting below, the
 // server's bound, ahead of the list (searchScanSettings), and the list holds the rest:
 //
@@ -952,14 +976,41 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     reads the index's order.
 //
 // Both meaning queries run in a transaction beginMeaningScan opens, and set them there.
-var searchMeaningScan = []string{
+var searchMeaningScanFloat = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
 }
 
+// searchMeaningScan is what the transaction of a meaning statement of the present over the binary
+// graphs sets (meaningWalkBinary): searchMeaningScanFloat's settings, which the issue, ask and
+// message arms' walks of their float graphs keep, and two the binary walks need beside them.
+// Each applies to every HNSW scan of the statement.
+//
+//   - hnsw.max_scan_tuples: how many index tuples a relaxed_order scan reads before it stops,
+//     pgvector's default 20,000. A binary walk of one project's comment or document windows,
+//     ahead of its rescore, reads past every window of the other projects, which at production's
+//     1.06 million comment windows a project holding under 5% of them puts past 20,000 before the
+//     walk holds its searchWindowCandidates. 200,000 binary keys of 192 bytes are the bytes of
+//     about 6,000 float vectors. A walk that still stops short takes the exact fallback
+//     (searchMeaningBinaryCandidates). The float graphs of the issue, ask and message arms each
+//     held fewer vectors than that in production (2.2% of 3,471,625, about 76,000 message
+//     windows, the most of the three, on 2026-12-06), so for those a filtered walk reads at most
+//     its graph once before its own fallback, where at 20,000 it stopped sooner.
+//   - hnsw.scan_mem_multiplier: how many times work_mem a relaxed_order scan may hold of the
+//     tuples it has read, pgvector's default 1; 8 lets a walk read that far before memory ends
+//     it. These two are the settings the binary walks were measured and their recall set under
+//     (TestMeaningRecallOnFixedRealModelVectors). ef_search stays at the float arms' 400, the
+//     breadth the release before gave them, where the binary walks were measured at 200: a wider
+//     breadth walks more of the graph before the first window but widens no binary walk's pool,
+//     which is its LIMIT.
+var searchMeaningScan = append(slices.Clone(searchMeaningScanFloat),
+	`set local hnsw.max_scan_tuples = 200000`,
+	`set local hnsw.scan_mem_multiplier = 8`,
+)
+
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
-// (beginKeywordScan), after the same bound: the same connection check as searchMeaningScan, for
+// (beginKeywordScan), after the same bound: the same connection check as searchMeaningScanFloat, for
 // the same reasons, and neither index setting, since the keyword statement of the present
 // (searchKinds.statements, searchBM25QueryBody) reads no vector. The keyword statement serves the
 // bar's keystroke request (keywords_only) and every search whose query embedding could not be
@@ -1035,7 +1086,7 @@ func (s *server) searchFallbackAllowance() time.Duration {
 	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
 }
 
-// searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
+// searchClientConnectionCheck is the connection check both scans set (searchMeaningScanFloat says
 // what it is for).
 const searchClientConnectionCheck = `set local client_connection_check_interval = '1s'`
 
@@ -1103,15 +1154,21 @@ func searchFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
-// beginMeaningScan opens the read transaction a meaning query runs in, searchMeaningScan's
-// settings applied to it (beginSearchScan). Search's own query (runMeaningSearch) and the
-// related-item check's (relatedMeaningSearch) both start here, so neither can read the index on
-// other settings than the other, and neither can outlive the bound. At a cut the bound is the
-// meaning statement's share of it (searchBounds), which leaves the keyword fallback its
-// time; only a search runs at a cut, since the related-item check's routes hold no history.
-func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
+// beginMeaningScan opens the read transaction a meaning query runs in, with the settings of the
+// walk its statement takes applied to it (beginSearchScan): searchMeaningScan's over the binary
+// graphs, searchMeaningScanFloat's over the float ones. Search's own query (runMeaningSearch) and
+// the related-item check's (relatedMeaningSearch) both start here, so neither can read the index
+// on other settings than the other, and neither can outlive the bound. At a cut the bound is the
+// meaning statement's share of it (searchBounds), which leaves the keyword fallback its time; only
+// a search runs at a cut, since the related-item check's routes hold no history, and a statement
+// at a cut walks the float graphs.
+func (s *server) beginMeaningScan(ctx context.Context, walk meaningWalk) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+	scan := searchMeaningScanFloat
+	if walk == meaningWalkBinary {
+		scan = searchMeaningScan
+	}
+	return s.beginSearchScan(ctx, scan, bound)
 }
 
 // beginKeywordScan opens a transaction with the bound for this keyword read.
@@ -1187,7 +1244,10 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
 // per leg. The document and comment arms walk embeddings_cosine, which holds every kind's vectors
-// and most of them theirs; the issue, ask and message arms each have the HNSW index of its own
+// and most of them theirs, or, once the binary graphs are built, each its own kind's binary graph,
+// whose windows they rescore by exact cosine (meaningWalk, searchMeaningBinaryCandidates); the
+// statement is composed over each walk, and runMeaningSearch picks between them
+// (meaningWalkNow). The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -1209,10 +1269,11 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // noise, not a weak match, and reaching legs at all would put it on the page as an answer and
 // score it as one.
 //
-// The per-kind arms count their materialized walk once (searchMeaningCandidates). When it
-// reaches its candidate limit, only those rows are read. When it stops short, the candidates
-// come from an exact sort of the same qualifying rows instead, with `distance + 0` preventing
-// another HNSW walk. This also applies to both issue branches and every joined scope.
+// The per-kind arms count their materialized walk once (searchMeaningCandidates, and over the
+// binary graphs searchMeaningBinaryCandidates). When it reaches its candidate limit, only those
+// rows are read. When it stops short, the candidates come from an exact sort of the same
+// qualifying rows instead, with `distance + 0` preventing another HNSW walk. This also applies to
+// both issue branches and every joined scope.
 //
 // Four of the five arms read windows of neighbouring blocks (INFRA-370: kinds document_block,
 // comment_block, message_block and ask_part), where an issue's arm still reads the issue's one
@@ -1351,8 +1412,8 @@ func (scope meaningProjectScope) joined() bool {
 // (searchKeywordLegs),
 // fused (searchFusedSQL or relatedFusedSQL, as searchQueryBody takes it), without or with an
 // exclusion (searchKindsCTE), and scoped to one project - on the row's own column or on the
-// owner each arm joins - or to every one, each arm keeping a date window of its start alone. seen
-// is the parameter the acting credential is bound at.
+// owner each arm joins - or to every one, each arm keeping a date window of its start alone, its
+// comment and document arms over walk. seen is the parameter the acting credential is bound at.
 //
 // Each candidate CTE binds the predicate of its own node kind besides the one searchKindsCTE
 // binds over every arm: a candidate CTE cuts to its own limit by distance before anything
@@ -1364,41 +1425,26 @@ func (scope meaningProjectScope) joined() bool {
 // artifacts once for each embedding row. The probe's `limit 1` keeps Postgres from pulling the
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
-func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
+func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, walk meaningWalk) string {
+	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0, walk)
 }
 
 // buildSearchMeaningBody emits the selected meaning arms and the page over them and keywordLegs.
 // keywordLegs must use the same project scope, date window and kinds so the fused result observes
 // the same filters. The related-item check builds its statements with it (searchQueryMeaningBody);
 // a search of the present follows searchMeaningArms with searchBM25MeaningPage.
-func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
-	return searchMeaningArms(seen, scope, window, kinds) +
+func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, walk meaningWalk) string {
+	return searchMeaningArms(seen, scope, window, kinds, walk) +
 		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, kinds)
 }
 
 // searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks, each
 // meaning_<kind> in the keyword arms' column shape, under scope's project predicate and window's
-// filters, with the acting credential at seen.
-func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+// filters, with the acting credential at seen, the comment and document arms over walk.
+func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, walk meaningWalk) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
-	document := `meaning_document_candidates as (
-  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, ds.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join artifacts a on a.id = ` + windowOwnerUUID + `
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
-		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
-   order by distance
-   ` + searchWindowLimit + `
-),
-` + searchMeaningDocumentProjection
-	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
+	document := searchMeaningDocumentArm(scope, window, seen, walk)
+	comment := searchMeaningCommentArm(scope, window, seen, walk) + ",\n"
 	ask := searchMeaningCandidates("meaning_ask", `
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
@@ -1426,6 +1472,62 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
 }
 
+// searchMeaningDocumentArm is searchQueryMeaningBody's document arm over walk. Over the float graph,
+// and under a joined scope over the binary graph, its candidates join the document's artifact,
+// issue, project and document_search row inside the ordered, limited select, where that scope's
+// project predicate and q's three filters stand: the release before's arm, text for text over the
+// float graph (searchMeaningWindowCandidates).
+//
+// Under the other scopes, over the binary graph, the walk reads embeddings alone, under the kind,
+// model and project filters on the window row itself and the artifact's visibility, and the joins
+// stand above the limit, as the comment arm's do (searchMeaningCommentArm). The join on the
+// window's owner (windowOwnerUUID) is an expression of the window's id with no statistics, so
+// inside the walk the planner priced the ordered walk as reading the whole graph and sorted every
+// document window instead: on a corpus whose statistics are production's shape it hash-joined the
+// windows to artifacts and sorted them (TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics).
+// Above the limit a join is a filter too: a window whose artifact is not a document of a project
+// with a searchable version, or is gone, takes a place in the walk's pool that the join then
+// drops. Visibility stays below the limit, read through the artifact's ref_key
+// (searchMeaningWindowDocumentRef), so a document the acting person may not see takes no place.
+// q's three filters stand above the limit too, which is why a request naming one runs the joined
+// statement (meaningStatementFor).
+func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
+	if walk == meaningWalkBinary && !scope.joined() {
+		return searchMeaningBinaryCandidates("meaning_document", `e.id as window_id, e.covers, `+windowOwnerUUID+` as artifact_id`, `
+    from embeddings e
+   where e.kind = 'document_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("p.key")+`
+     and `+refs.VisibleKind("artifact", searchMeaningWindowDocumentRef, searchParam(seen)),
+			store.MeaningGraphPool, searchWindowCandidates, "$9::vector") + `meaning_document as (
+  select distinct on (a.id) 'document' as kind, 'meaning' as list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
+         meaning_document_candidates.window_id, meaning_document_candidates.covers,
+         i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, ds.created_at),
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_document_candidates
+    join artifacts a on a.id = meaning_document_candidates.artifact_id
+    left join issues i on i.key = a.issue_key
+    join projects p on p.key = a.project_key
+    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
+   where a.kind = 'doc' and ` + searchMeaningSimilarity + ` >= $10` + searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
+   order by a.id, r desc, meaning_document_candidates.window_id
+),
+`
+	}
+	return searchMeaningWindowCandidates(walk, "meaning_document", `a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+         coalesce(i.updated_at, ds.created_at) as updated_at`, `
+    from embeddings e
+    join artifacts a on a.id = `+windowOwnerUUID+`
+    left join issues i on i.key = a.issue_key
+    join projects p on p.key = a.project_key
+    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
+   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11`+scope.candidateProject("p.key")+`
+     and `+refs.VisibleKind("artifact", "a.ref_key", searchParam(seen))+
+		searchRowFilters("i.status", "a.created_by", "ds.created_at", window)) + searchMeaningDocumentProjection
+}
+
+// searchMeaningWindowDocumentRef is the ref_key of the artifact a document window belongs to,
+// the address its visibility is read by (refs.VisibleKind), read from the window row alone.
+var searchMeaningWindowDocumentRef = `(select window_owner.ref_key from artifacts window_owner where window_owner.id = ` + windowOwnerUUID + `)`
+
 // searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
 // reach when near-duplicate vectors or filters exhaust the graph before its limit. Count the
 // materialized walk once. A full walk supplies the candidates; a short walk is replaced by an
@@ -1448,6 +1550,26 @@ func searchMeaningCandidates(name, selection, distance, depth string) string {
      and not (select complete from ` + full + `)
    order by (` + distance + `) + 0
    limit ` + depth + `)
+),
+`
+}
+
+// searchMeaningWindowCandidates is the candidate CTEs, ending in name_candidates, of a comment or
+// document arm over walk: columns and source are a select over embeddings e without its distance,
+// source holding the arm's kind and every filter that must stand below the arm's limit of
+// searchWindowCandidates windows. Over the float graph it is the release before's one CTE, the
+// nearest windows of embeddings_cosine by `e.embedding <=> $9` with no fallback, which that graph
+// holds every kind's vectors in: text for text the statement of that release. Over the binary
+// graphs it is searchMeaningBinaryCandidates' walk, rescore and fallback.
+func searchMeaningWindowCandidates(walk meaningWalk, name, columns, source string) string {
+	if walk == meaningWalkBinary {
+		return searchMeaningBinaryCandidates(name, columns, source, store.MeaningGraphPool, searchWindowCandidates, "$9::vector")
+	}
+	return name + `_candidates as (
+  select ` + columns + `,
+         e.embedding <=> $9::vector as distance` + source + `
+   order by distance
+   ` + searchWindowLimit + `
 ),
 `
 }
@@ -1682,12 +1804,12 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 //
 // The depth asked for is still ten times the items the arm keeps (searchWindowCandidates), for
 // the reason that constant gives: one long thread's windows would otherwise fill the arm. What
-// the index delivers against it is its own: searchMeaningScan sets hnsw.iterative_scan to
+// the index delivers against it is its own: searchMeaningScanFloat sets hnsw.iterative_scan to
 // relaxed_order, which lets an HNSW scan carry on past the first hnsw.ef_search = 400 vectors
 // rather than stopping there, and that is the whole of what it promises. It does not fill the
 // LIMIT - measured on the load-test corpus, this arm forced through embeddings_cosine over
 // 1,104 qualifying rows took 245, unmoved by every scan setting tried (the list beside
-// searchMeaningScan holds the numbers) - so the depth is a request, not a guarantee, and a
+// searchMeaningScanFloat holds the numbers) - so the depth is a request, not a guarantee, and a
 // project the index does not reach is as absent as one a predicate excluded.
 //
 // Everything else is as the other window arms have it, bar where q's filters run. The floor
@@ -1709,21 +1831,22 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 // (windowItemUUID), because the CTE cuts to its limit by distance before the join above it
 // ever sees a row, so a comment the acting person may not see would otherwise take a place in
 // that cut and hide one they may.
-func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int) string {
+//
+// Over the binary graph (meaningWalkBinary) the arm is the same, its walk the comment windows'
+// binary graph rescored by exact cosine (searchMeaningBinaryCandidates) in place of the scan of
+// embeddings_cosine, with the same filters below the walk's limit and the same joins above it. The
+// binary graph holds the comment windows alone, so the arm's walk spends nothing on another kind's
+// vectors, and a walk the filters cut short takes the exact fallback rather than answering fewer
+// windows.
+func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
 	if scope.joined() {
-		return searchMeaningCommentArmJoined(scope, window, seen)
+		return searchMeaningCommentArmJoined(scope, window, seen, walk)
 	}
-	return `meaning_comment_candidates as (
-  select e.id as window_id, e.covers, ` + windowItemUUID + ` as comment_id,
-         e.embedding <=> $9::vector as distance
+	return searchMeaningWindowCandidates(walk, "meaning_comment", `e.id as window_id, e.covers, `+windowItemUUID+` as comment_id`, `
     from embeddings e
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
-		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen)) + `
-   order by distance
-   ` + searchWindowLimit + `
-),
-meaning_comment as (
+   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11`+
+		scope.candidateProject(searchMeaningCommentProject)+`
+     and `+refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen))) + `meaning_comment as (
   select distinct on (c.id) 'comment' as kind, 'meaning' as list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          meaning_comment_candidates.window_id, meaning_comment_candidates.covers,
          i.title, i.status, p.key, a.slug, a.name,
@@ -1750,25 +1873,21 @@ const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 // searchMeaningCommentArmJoined uses the comment's owner to check its project and
 // filters before the candidate limit. This keeps windows whose project label has
 // not been filled, and prevents windows outside the requested project, status,
-// author, date range, or visibility from consuming the candidate budget.
-func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
-	return `meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
+// author, date range, or visibility from consuming the candidate budget. Over the binary graph
+// those joins and filters stand below the walk's limit as they stand below the float scan's.
+func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
+	return searchMeaningWindowCandidates(walk, "meaning_comment", `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+         coalesce(i.updated_at, c.created_at) as updated_at`, `
     from embeddings e
-    join comments c on c.id = ` + windowItemUUID + `
+    join comments c on c.id = `+windowItemUUID+`
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
-		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
-   order by distance
-   ` + searchWindowLimit + `
-),
-` + searchMeaningCommentJoinedProjection
+   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11`+
+		scope.candidateProject(searchMeaningCommentProject)+`
+     and `+refs.VisibleKind("comment", "c.id::text", searchParam(seen))+
+		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)) +
+		searchMeaningCommentJoinedProjection
 }
 
 // searchMeaningCommentJoinedProjection is the comment arm over the candidates of
@@ -1787,7 +1906,9 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // chose, noted before it runs, so a line that ends in 503 or 499 names it too: keyword is
 // the keyword statement of the present (searchKinds.statements, searchBM25QueryBody) for a request
 // that asked for keywords alone, keyword-degraded is that statement because
-// no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
+// no embedder answered, and the three meaning shapes name meaningStatementFor's three statements,
+// each followed by searchShapeBinary where its comment and document arms walked the binary graphs
+// (meaningWalk.shape).
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
 // (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
 // meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
@@ -2645,14 +2766,20 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // each answer of searchParameters.ranksFirstAtACut and held to those same kinds, with the same
 // arguments.
 //
-// The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
-// bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
-// returns a statement cancellation to its caller, which can serve marked keyword results for a
-// statement timeout and otherwise leaves the error unchanged.
+// A search of the present runs the statements of the walk its process reads now (meaningWalkNow):
+// over the binary graphs once both are built, and over the float graph before, a search at a cut
+// over the float graphs always. The meaning statement runs with that walk's settings
+// (beginMeaningScan), under the bound searchBounds gives it, which it carries where Postgres ended
+// it (searchEndedAt). It returns a statement cancellation to its caller, which can serve marked
+// keyword results for a statement timeout and otherwise leaves the error unchanged.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningScan(ctx)
+	walk := meaningWalkFloat
+	if parameters.versions == nil {
+		walk = s.meaningWalkNow(ctx)
+	}
+	tx, err := s.beginMeaningScan(ctx, walk)
 	if err != nil {
 		return model.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2673,16 +2800,16 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statements := parameters.kinds.statements()
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
-		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
+		statement, shape = meaningStatementFor(statements, walk, parameters.project, filled, filtered)
 		if several {
-			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
+			statement, shape = meaningStatementForSeveral(statements, walk, filled, filtered)
 		}
 		if parameters.until != nil {
 			// The end of the date window is one of q's filters, so the statement is a joined one,
 			// read in its form that binds the end (searchWindow).
-			statement, shape = statements.meaningJoinedUntil, searchShapeMeaningJoined
+			statement, shape = statements.meaning(walk).meaningJoinedUntil, walk.shape(searchShapeMeaningJoined)
 			if several {
-				statement = statements.meaningSeveralJoinedUntil
+				statement = statements.meaning(walk).meaningSeveralJoinedUntil
 			}
 		}
 	}
@@ -2740,30 +2867,33 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 //
 // The three it chooses between are the kind set's own (searchStatements), so a request naming a
 // kind runs the scope it would have run anyway with that kind's rows left out: the choice of
-// scope and the kind parameter compose rather than one overriding the other.
-func meaningStatementFor(statements *searchStatements, project string, filled, filtered bool) (statement, shape string) {
+// scope and the kind parameter compose rather than one overriding the other. Each is the one over
+// walk, and its shape says so (meaningWalk.shape).
+func meaningStatementFor(statements *searchStatements, walk meaningWalk, project string, filled, filtered bool) (statement, shape string) {
+	set := statements.meaning(walk)
 	switch {
 	case filtered:
-		return statements.meaningJoined, searchShapeMeaningJoined
+		return set.meaningJoined, walk.shape(searchShapeMeaningJoined)
 	case project == "":
-		return statements.meaningEvery, searchShapeMeaningEvery
+		return set.meaningEvery, walk.shape(searchShapeMeaningEvery)
 	case filled:
-		return statements.meaningScoped, searchShapeMeaningScoped
+		return set.meaningScoped, walk.shape(searchShapeMeaningScoped)
 	default:
-		return statements.meaningJoined, searchShapeMeaningJoined
+		return set.meaningJoined, walk.shape(searchShapeMeaningJoined)
 	}
 }
 
 // meaningStatementForSeveral is meaningStatementFor for a search naming several projects (GET
 // /api/v2/search-results), chosen as a search of one project chooses: the shape reading each
 // candidate row's own column once the fill has labelled the corpus and the request narrows by
-// none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements).
-// Its shapes are the one-project shapes' names (noteShape).
-func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
+// none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements)
+// over walk. Its shapes are the one-project shapes' names (noteShape).
+func meaningStatementForSeveral(statements *searchStatements, walk meaningWalk, filled, filtered bool) (statement, shape string) {
+	set := statements.meaning(walk)
 	if filled && !filtered {
-		return statements.meaningSeveral, searchShapeMeaningScoped
+		return set.meaningSeveral, walk.shape(searchShapeMeaningScoped)
 	}
-	return statements.meaningSeveralJoined, searchShapeMeaningJoined
+	return set.meaningSeveralJoined, walk.shape(searchShapeMeaningJoined)
 }
 
 // meaningStatementAtACut is the meaning statement a search at the cut of parameters.versions runs,
@@ -2851,7 +2981,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
 // before beginMeaningScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment
-// under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
+// under meaning-search load runs out of first (searchMeaningScanFloat's own measurement of 219
 // backends holding it full). This way also keeps the read where both callers already make it,
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.
