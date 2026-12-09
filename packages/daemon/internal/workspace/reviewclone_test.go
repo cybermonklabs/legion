@@ -222,10 +222,9 @@ func (f reviewFixture) padAt(t *testing.T, n int, at int64) {
 }
 
 // archive commits on origin's current branch a file under archive/ for each content f.txt has
-// held in origin's history, merges' included, and answers the commit. A checkout fetches the
-// blobs of its head's tree alone, and jj reads no blob its checkout lacks, so with this commit as
-// the head every checkout holds each blob of f.txt that jj's reads of the review read, and what
-// those reads answer is what the checkout's history makes of them.
+// held in origin's history, merges' included, and answers the commit. With this commit as the head,
+// every checkout holds each blob of f.txt that jj's reads of the review read, and what those reads
+// answer is what the checkout's history makes of them.
 func (f reviewFixture) archive(t *testing.T) string {
 	t.Helper()
 	files := map[string]string{}
@@ -1830,9 +1829,9 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 // head of now, not the one its clone was first made at. The request gives no head, as a daemon
 // that records no pull request head for the issue gives none, so the head is the one the shared
 // clone records. What the reviewer wrote in it before stays in a change of its own, and the
-// working copy holds the new head's tree, whose blob the clone lacked until the refresh fetched it,
-// since jj reads no blob a partial clone lacks; a lock a reviewer's git killed mid-write left in
-// the clone does not stop it, and an origin the reviewer's git pointed elsewhere is set back to the
+// working copy holds the new head's tree, whose blob the clone lacked until the refresh fetched it.
+// A lock a reviewer's git killed mid-write left in the clone does not stop it, and an origin the
+// reviewer's git pointed elsewhere is set back to the
 // shared clone.
 // Once origin no longer holds the issue's branch and the shared clone has pruned it, the clone
 // stands on the default branch instead, never on the branch's stale head; and with neither branch
