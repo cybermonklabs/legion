@@ -14,6 +14,7 @@ import {
   refusalStream,
   runLegionPane,
   type StandinProvider,
+  toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -164,6 +165,19 @@ function refuses(id: string, refusal: Refusal = {}): Response {
   });
 }
 
+/** The gateway's answer to one turn: an Anthropic overload (HTTP 529) that asks for a wait of
+ * `ms` (`retry-after-ms`) and no retry by the client (`x-should-retry: false`), so the provider
+ * hands it to the session at once rather than sending it again itself
+ * (`isProviderRetryableError`, `packages/ai/src/error/retryable.ts` of Oh My Pi). The session's
+ * router serves the turn on the chain's next model and cools this one for `ms`
+ * (`ModelRouter.recordFailure`, which takes `retryAfterMs` as the cooldown). */
+function overloaded(ms: number): Response {
+  return Response.json(
+    { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+    { status: 529, headers: { "retry-after-ms": String(ms), "x-should-retry": "false" } }
+  );
+}
+
 /** The text of every user message in a Messages request, joined: which assignment the turn that
  * carried it was started by. */
 function userText(request: Request): string {
@@ -178,12 +192,20 @@ function userText(request: Request): string {
     .join("\n");
 }
 
-/** One turn the gateway served: the model it was sent to, and its request's messages as JSON. Its
- * place in `served` is the order the turns arrived in, which is all a case reads of when they
- * came. */
+/** One turn the gateway served: the model it was sent to, its request's messages as JSON, and when
+ * it arrived (epoch ms, by this process's clock, which is the host's own). Its place in `served`
+ * is the order the turns arrived in. */
 interface Served {
   readonly model: string;
   readonly messages: string;
+  readonly at: number;
+}
+
+/** One `prompt_result` frame omp printed: its status, and how many turns the gateway had served
+ * when it came. */
+interface PromptResult {
+  readonly status: unknown;
+  readonly afterTurns: number;
 }
 
 /** What a settled fallback pane left behind, beside every pane's own record. */
@@ -199,6 +221,15 @@ interface FallbackPane extends LegionPane {
   /** Each model each `model_change` of the transcript records (`standin/...`), in order: the
    * session's requested model, which no route the router chooses changes. */
   readonly modelTimeline: () => Promise<string[]>;
+  /** The body of every turn-outcome report the pane sent the daemon, in order
+   * (`src/turn-outcome.ts`), each answered as the daemon answers one. */
+  readonly outcomes: readonly Record<string, unknown>[];
+  /** Every `prompt_result` frame omp printed, in order: the result the daemon reads of the
+   * prompt it sent, which ends that prompt's task for it. */
+  readonly promptResults: readonly PromptResult[];
+  /** The end (epoch ms) of each cooldown of `route` the router recorded, in order: its
+   * `COOLDOWN_ENTRY` entries' `untilMs`. */
+  readonly cooldownEnds: (route: string) => Promise<number[]>;
 }
 
 /**
@@ -267,6 +298,8 @@ async function fallbackPane(options: {
 }): Promise<FallbackPane> {
   const { binary, nats } = setup();
   const served: Served[] = [];
+  const outcomes: Record<string, unknown>[] = [];
+  const promptResults: PromptResult[] = [];
   let workspace = "";
   /** How many runs have ended. */
   let runsEnded = 0;
@@ -322,11 +355,23 @@ async function fallbackPane(options: {
       },
       onFrame: (frame) => {
         if ("type" in frame && frame.type === "agent_end") runsEnded += 1;
+        if ("type" in frame && frame.type === "prompt_result") {
+          promptResults.push({
+            status: "status" in frame ? frame.status : undefined,
+            afterTurns: served.length,
+          });
+        }
       },
       ...(whileUp === undefined
         ? {}
         : { whileUp: async (rpc: Rpc) => await whileUp(idleLife(rpc)) }),
       answer: (url, body) => {
+        // The daemon's record of each turn's end, answered as the daemon answers it when the
+        // claim's run of refused turns is none (`LegionTurnOutcomeResponse`).
+        if (url.pathname === "/legion/v1/claims/turn-outcome") {
+          outcomes.push(body);
+          return Response.json({ refusedRun: 0, failed: false });
+        }
         // A turn of the pane: Anthropic Messages, or OpenAI Chat Completions for a provider of
         // the OpenAI API (`StandinProvider.api`).
         const { pathname } = url;
@@ -334,7 +379,7 @@ async function fallbackPane(options: {
           return undefined;
         }
         const model = String(body.model ?? "");
-        served.push({ model, messages: JSON.stringify(body.messages ?? null) });
+        served.push({ model, messages: JSON.stringify(body.messages ?? null), at: Date.now() });
         return options.answer(model, served.length, { path: url.pathname, body });
       },
     },
@@ -343,6 +388,8 @@ async function fallbackPane(options: {
   return {
     ...pane,
     served,
+    outcomes,
+    promptResults,
     models: () => served.map((turn) => turn.model),
     records: () => pane.transcriptEntries(EARLIER_RECORD),
     failures: async () => pluginFailures(await pane.transcript()),
@@ -355,6 +402,17 @@ async function fallbackPane(options: {
         "model" in entry &&
         typeof entry.model === "string"
           ? [entry.model]
+          : []
+      ),
+    cooldownEnds: async (route) =>
+      (await pane.transcriptEntries(COOLDOWN_ENTRY)).flatMap((data) =>
+        typeof data === "object" &&
+        data !== null &&
+        "route" in data &&
+        data.route === route &&
+        "untilMs" in data &&
+        typeof data.untilMs === "number"
+          ? [data.untilMs]
           : []
       ),
   };
@@ -529,6 +587,137 @@ test.skipIf(skip)(
     expect(pane.served[1]?.messages).toContain("Carry on.");
     expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+/** How long the stronger model's overload asks the session to wait: the cooldown the router
+ * records for that model when it serves the turn on the weaker one. */
+const OVERLOAD_COOLDOWN_MS = 3_000;
+
+/** How long each tool call the weaker model makes runs, in seconds: the time between two of its
+ * requests, which is longer than `RETURN_SLACK_MS`, so a turn that the weaker model served after
+ * the cooldown had ended shows as a request that far past the end. */
+const STEP_SECONDS = 2;
+
+/** How long after the cooldown's end the weaker model's last request may arrive: the time between
+ * the host's check of the route at the turn boundary, made while the cooldown still ran, and the
+ * request reaching the stand-in. */
+const RETURN_SLACK_MS = 1_000;
+
+/** How many turns the weaker model calls a tool in before it answers with text: their calls run
+ * four times the cooldown, so a build that never returns serves each of them on the weaker model. */
+const FALLBACK_STEPS = 6;
+
+/** The stand-in gateway's Anthropic Messages route, which every turn of these panes goes to. */
+const MESSAGES = "/anthropic/v1/messages";
+
+/** The daemon's record of the pane's issue, which an architect's plugin reads at each turn it
+ * settles (`readOwnerAccepting` in `extensions/legion.ts`). */
+const ISSUE_RECORD = "/legion/v1/issues/FALL-1/record";
+
+// dispatch://INFRA-1824 (its check c-legion): Oh My Pi's router chooses the route of a run once,
+// so a session that fell back to the chain's next model stayed on it for the rest of that run,
+// which is the rest of a Legion task. The pinned build ends a fallback run at its next turn's
+// request once its router would choose the session's own model again, and goes on with the task
+// in a new run on that model (`#returnToRequestedModel`, `session/agent-session.ts`). The host
+// ends the fallback run as one it goes on from (`willContinue`), so the plugin reads the handoff
+// as a turn that goes on: it records no refusal, settles no turn there, and the prompt's result,
+// which ends the daemon's task, comes once the session's own model has answered.
+test.skipIf(skip)(
+  "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    let overloads = 0;
+    let steps = 0;
+    const pane = await fallbackPane({
+      prompt: ["Start FALL-1."],
+      answer: (model, nth) => {
+        // The session's own model: overloaded once, which moves the task to the weaker model,
+        // and answering once the task comes back to it.
+        if (model === "strong-model") {
+          if (overloads === 0) {
+            overloads += 1;
+            return overloaded(OVERLOAD_COOLDOWN_MS);
+          }
+          return replies([{ type: "text", text: "Done on the strong model." }], `msg_${nth}`);
+        }
+        // The weaker model keeps the task going with a tool call in each turn.
+        steps += 1;
+        return steps <= FALLBACK_STEPS
+          ? replies(
+              [call("bash", { command: `sleep ${STEP_SECONDS} && echo fallback-step-${steps}` })],
+              `msg_${nth}`
+            )
+          : replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
+      },
+    });
+
+    const models = pane.models();
+    // The overloaded request, the weaker model's turns, then the session's own model again, in
+    // the one task the one prompt started. Red on a build that never returns: every turn after
+    // the overload goes to the weaker model.
+    const fallback = models.slice(1, -1);
+    expect(models).toEqual([
+      "strong-model",
+      ...Array<string>(fallback.length).fill("weak-model"),
+      "strong-model",
+    ]);
+    expect(fallback.length).toBeGreaterThanOrEqual(2);
+    // At the first turn after the cooldown ended: the router cooled the stronger model for the
+    // overload's wait, the request that went back to it came after that wait was over, and the
+    // weaker model's last request came before it, within the slack of the host's check. A turn
+    // boundary the return missed would put that request a whole tool call past the end.
+    const [cooledUntil, ...laterCooldowns] = await pane.cooldownEnds(STRONG);
+    expect(cooledUntil).toBeNumber();
+    expect(laterCooldowns).toEqual([]);
+    const returned = pane.served.at(-1) as Served;
+    const lastFallback = pane.served.at(-2) as Served;
+    expect(returned.at).toBeGreaterThanOrEqual(cooledUntil as number);
+    expect(lastFallback.at).toBeLessThan((cooledUntil as number) + RETURN_SLACK_MS);
+    // The same task: the request that went back carries the one prompt once and the result of
+    // each tool call the weaker model made, each once.
+    const back = pane.turns().at(-1) as Request;
+    expect(userText(back).split("Start FALL-1.").length - 1).toBe(1);
+    const results = toolResultsIn(back);
+    expect(results.map((result) => /fallback-step-\d+/.exec(result.text)?.[0])).toEqual(
+      fallback.map((_, index) => `fallback-step-${index + 1}`)
+    );
+    expect(new Set(results.map((result) => result.tool_use_id)).size).toBe(results.length);
+    expect(results.map((result) => result.text.split("fallback-step-").length - 1)).toEqual(
+      results.map(() => 1)
+    );
+    // The return is no change of the session's model, and the plugin recorded nothing of it.
+    expect(await pane.modelTimeline()).toEqual([STRONG]);
+    expect(await pane.failures()).toEqual([]);
+    expect(await pane.records()).toEqual([]);
+    // No turn settled at the handoff: the plugin's settle of a turn's end (`endTurn` in
+    // `extensions/legion.ts`), which settles a phase worker's phase reminder and which in an
+    // architect first reads the daemon's record of its issue (`ISSUE_RECORD`), ran once, after the
+    // session's own model answered, as the host runs no `session_stop` pass for an end it goes on
+    // from.
+    expect(
+      pane.requests.flatMap((request) =>
+        request.path === ISSUE_RECORD ? ["settle"] : request.path === MESSAGES ? ["turn"] : []
+      )
+    ).toEqual([...models.map(() => "turn"), "settle"]);
+    // The daemon's task stays with the session: the prompt's one result comes once the session's
+    // own model has answered, and the pane reported two turn ends, each clean and the prompt's
+    // own: the fallback run's end, which answered and which the host goes on from, and the end of
+    // the run on the session's own model (`src/turn-outcome.ts`). Red where the handoff's end
+    // reads as settled: the run on the session's own model is then no prompt's, and its report
+    // says `unprompted`.
+    expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
+    expect(
+      pane.outcomes.map((report) => ({
+        sequence: report.sequence,
+        outcome: report.outcome,
+        unprompted: report.unprompted,
+      }))
+    ).toEqual([
+      { sequence: 1, outcome: "clean", unprompted: undefined },
+      { sequence: 2, outcome: "clean", unprompted: undefined },
+    ]);
   },
   COLD_PANE_GUARD_MS
 );
