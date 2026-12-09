@@ -15,6 +15,7 @@ import {
   toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -165,6 +166,116 @@ function requireContextKey(
   return { family: parsed.key.family, rank: parsed.key.rank, raw: parsed.key.raw };
 }
 
+/** This file as a timing driver names its rows, from the repository's root. Each pane row hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-one-module-omp.test.ts";
+
+/** What the pane's own process evaluated, read once the pane had answered `get_state` and the
+ * evaluation log held a line of each entry from its process: what the row asserts on, and all it
+ * asserts on. */
+interface PaneEvaluations {
+  /** The pane's answer to `get_state`. */
+  readonly answer: object | undefined;
+  /** The pane's pid. */
+  readonly pid: number;
+  /** Every line of the evaluation log from the pane's process. */
+  readonly own: readonly EvaluationLine[];
+  /** Each entry's lines among them. */
+  readonly entryLines: ReadonlyMap<string, readonly EvaluationLine[]>;
+  /** transport.ts's lines among them. */
+  readonly transports: readonly EvaluationLine[];
+}
+
+/**
+ * The whole action of the row below, past its preconditions on the copy: starts a pane of the
+ * copy's two entries against a stand-in that serves no model, asks it for `get_state`, waits for
+ * the answer and for a line of each entry from its process in the evaluation log, reads that log,
+ * and writes the count report when LEGION_TEST_COUNT_REPORT names a path. It asserts nothing.
+ */
+async function observeTransportEvaluations(
+  binary: string,
+  copy: OneModuleCopy
+): Promise<PaneEvaluations> {
+  const { root, home, workspace, sessions } = await ompRoot(
+    binary,
+    "legion-one-module-omp-",
+    cleanup
+  );
+  // No turn runs; the profile still needs a model, and none may reach a real one.
+  const { base } = serveStandin(cleanup, () => new Response("not served", { status: 404 }));
+  await writeStandinProfile(home, base);
+  const log = path.join(root, "evaluations.jsonl");
+  const frames: object[] = [];
+  let answer: object | undefined;
+  const rpc = spawnRpc(
+    binary,
+    {
+      extensions: ENTRIES.map((entry) => path.join(copy.root, entry)),
+      home,
+      workspace,
+      sessions,
+      env: { [EVAL_LOG]: log },
+      onFrame: (frame) => {
+        if ("type" in frame && frame.type === "response" && "id" in frame) {
+          if (frame.id === STATE_REQUEST) answer = frame;
+        } else {
+          frames.push(frame);
+        }
+      },
+    },
+    cleanup
+  );
+  rpc.send({ id: STATE_REQUEST, type: "get_state" });
+
+  // 1. Collect the pane's own pid and every log line from that pid, for both entries and for
+  //    transport.ts, before decoding any record key.
+  const readLog = async (): Promise<EvaluationLine[]> =>
+    completeLines(await readFile(log, "utf8").catch(() => "")).map((line) =>
+      EvaluationLine.parse(JSON.parse(line))
+    );
+  const evaluations = await Promise.race([
+    until(
+      "the pane's get_state answer, and a line of each entry from the pane's process in the evaluation log",
+      async () => {
+        if (answer === undefined) return undefined;
+        const lines = await readLog();
+        const own = lines.filter((line) => line.pid === rpc.pid);
+        return ENTRIES.every((entry) => own.some((line) => line.file === entry))
+          ? lines
+          : undefined;
+      }
+    ),
+    rpc.closed,
+  ]).catch(async (error: unknown) => {
+    const written = await readFile(log, "utf8").catch(() => "(no log)");
+    const seen = frames.map((frame) => JSON.stringify(frame)).join("\n");
+    throw new Error(
+      `${error}\nthe evaluation log:\n${written}\nthe pane's frames other than responses:\n${seen}`
+    );
+  });
+  const own = evaluations.filter((line) => line.pid === rpc.pid);
+  const entryLines = new Map<string, readonly EvaluationLine[]>(
+    ENTRIES.map((entry) => [entry, own.filter((line) => line.file === entry)])
+  );
+  const transports = own.filter((line) => line.file === TRANSPORT);
+
+  // 2. Write the count report when LEGION_TEST_COUNT_REPORT names a path, before any assertion,
+  //    so a failing run still leaves the report. The variable changes no assertion.
+  const reportPath = process.env[COUNT_REPORT];
+  if (reportPath !== undefined && reportPath.length > 0) {
+    const unobservedLinked = await unobservedLinkedFiles(copy);
+    const report = buildCountReport({
+      copy,
+      pid: rpc.pid,
+      evaluations,
+      unobservedLinked,
+    });
+    await writeCountReport(reportPath, report);
+  }
+  return { answer, pid: rpc.pid, own, entryLines, transports };
+}
+
 test.skipIf(omp === undefined && !onActions)(
   "a pane of the pinned Oh My Pi evaluates transport.ts once per extension load, under that load's tag",
   async () => {
@@ -185,87 +296,18 @@ test.skipIf(omp === undefined && !onActions)(
       `${LEGION_ENTRY}'s static imports reach ${TRANSPORT}; the entries that do:\n${reach.join("\n")}`
     ).toBe(true);
 
-    const { root, home, workspace, sessions } = await ompRoot(
-      omp,
-      "legion-one-module-omp-",
-      cleanup
-    );
-    // No turn runs; the profile still needs a model, and none may reach a real one.
-    const { base } = serveStandin(cleanup, () => new Response("not served", { status: 404 }));
-    await writeStandinProfile(home, base);
-    const log = path.join(root, "evaluations.jsonl");
-    const frames: object[] = [];
-    let answer: object | undefined;
-    const rpc = spawnRpc(
-      omp,
+    const { answer, pid, own, entryLines, transports } = await observeAction(
       {
-        extensions: ENTRIES.map((entry) => path.join(copy.root, entry)),
-        home,
-        workspace,
-        sessions,
-        env: { [EVAL_LOG]: log },
-        onFrame: (frame) => {
-          if ("type" in frame && frame.type === "response" && "id" in frame) {
-            if (frame.id === STATE_REQUEST) answer = frame;
-          } else {
-            frames.push(frame);
-          }
-        },
+        file: THIS_FILE,
+        name: "a pane of the pinned Oh My Pi evaluates transport.ts once per extension load, under that load's tag",
       },
-      cleanup
+      () => observeTransportEvaluations(omp, copy)
     );
-    rpc.send({ id: STATE_REQUEST, type: "get_state" });
-
-    // 1. Collect the pane's own pid and every log line from that pid, for both entries and for
-    //    transport.ts, before decoding any record key.
-    const readLog = async (): Promise<EvaluationLine[]> =>
-      completeLines(await readFile(log, "utf8").catch(() => "")).map((line) =>
-        EvaluationLine.parse(JSON.parse(line))
-      );
-    const evaluations = await Promise.race([
-      until(
-        "the pane's get_state answer, and a line of each entry from the pane's process in the evaluation log",
-        async () => {
-          if (answer === undefined) return undefined;
-          const lines = await readLog();
-          const own = lines.filter((line) => line.pid === rpc.pid);
-          return ENTRIES.every((entry) => own.some((line) => line.file === entry))
-            ? lines
-            : undefined;
-        }
-      ),
-      rpc.closed,
-    ]).catch(async (error: unknown) => {
-      const written = await readFile(log, "utf8").catch(() => "(no log)");
-      const seen = frames.map((frame) => JSON.stringify(frame)).join("\n");
-      throw new Error(
-        `${error}\nthe evaluation log:\n${written}\nthe pane's frames other than responses:\n${seen}`
-      );
-    });
-    const own = evaluations.filter((line) => line.pid === rpc.pid);
-    const entryLines = new Map<string, readonly EvaluationLine[]>(
-      ENTRIES.map((entry) => [entry, own.filter((line) => line.file === entry)])
-    );
-    const transports = own.filter((line) => line.file === TRANSPORT);
-
-    // 2. Write the count report when LEGION_TEST_COUNT_REPORT names a path, before any assertion,
-    //    so a failing run still leaves the report. The variable changes no assertion.
-    const reportPath = process.env[COUNT_REPORT];
-    if (reportPath !== undefined && reportPath.length > 0) {
-      const unobservedLinked = await unobservedLinkedFiles(copy);
-      const report = buildCountReport({
-        copy,
-        pid: rpc.pid,
-        evaluations,
-        unobservedLinked,
-      });
-      await writeCountReport(reportPath, report);
-    }
 
     expect(answer, "the pane's answer to get_state").toMatchObject({ success: true });
 
     const context = [
-      `the pane's pid: ${rpc.pid}`,
+      `the pane's pid: ${pid}`,
       `the entries that reach ${TRANSPORT}:`,
       ...reach,
       `the evaluation log for entries and ${TRANSPORT}:`,
@@ -825,120 +867,183 @@ function reply(blocks: readonly Block[], id: string): Response {
   });
 }
 
+/** What the asset row's pane left, read once its omp had ended: what the row asserts on, and all
+ * it asserts on. */
+interface AssetPane {
+  /** The stand-in's base URL. */
+  readonly base: string;
+  /** The segment the dashboard opens an issue's document under, read from the pages file. */
+  readonly segment: string;
+  /** What turn 2's upload printed, as turn 3's script read it. */
+  readonly uploadPrinted: string | undefined;
+  /** The reference turns 3 and 4 named the brief by, as turn 3's script took it from that. */
+  readonly reference: string | undefined;
+  /** The dashboard URL turn 4 named the brief by. */
+  readonly dashboardUrl: string | undefined;
+  /** Every request the stand-in took, in order, copied once omp had ended. */
+  readonly requests: readonly RecordedRequest[];
+  /** Those requests, one line each, for every failure message. */
+  readonly seen: string;
+  /** The data of the transcript's advisor-gate entries, read right after, or the error that read
+   * threw. */
+  readonly gate: { readonly value: readonly unknown[] } | { readonly error: unknown };
+}
+
+/**
+ * The whole action of the row below: makes the pane's scratch root, its `dispatch` shim, the
+ * brief and its Envoy configuration, serves the stand-in whose scripted turns make the four calls,
+ * starts the pane of the checkout's two entries, sends the prompt, waits for its run to end, ends
+ * omp, and reads the requests and the transcript's advisor-gate entries. It asserts nothing.
+ */
+async function observeAssetPane(binary: string): Promise<AssetPane> {
+  const { root, home, workspace, sessions } = await ompRoot(binary, "legion-asset-pane-", cleanup);
+  const dispatch = await writeDispatchShim(root);
+  const briefFile = path.join(root, BRIEF.name);
+  await writeFile(briefFile, BRIEF_MARKDOWN);
+  await writeFile(path.join(root, "envoy.json"), "{}\n");
+  // The segment the dashboard opens an issue's document under, read from the pages file.
+  const [segment] = dashboardPages.document_segments;
+  if (segment === undefined) throw new Error("dashboard-pages.json names no document segment");
+
+  // The scripted turns, each chosen by how many calls the conversation already holds, so a
+  // request the host sends again gets the same answer. Turns 3 and 4 name the document by the
+  // reference turn 2's upload printed, never by a slug written here.
+  let uploadPrinted: string | undefined;
+  let reference: string | undefined;
+  let dashboardUrl: string | undefined;
+  const { base, requests } = serveAssetPane(cleanup, {
+    workspace,
+    model: (request) => {
+      if (isRuleRequest(request))
+        return reply([{ type: "text", text: '{"matches": [], "reason": ""}' }], "rules");
+      if (isGateRequest(request))
+        return reply([{ type: "text", text: '{"decision":"allow"}' }], "gate");
+      if (isSelfCheck(request)) return reply([{ type: "text", text: "Nothing is open." }], "btw");
+      const done = toolResultsIn(request);
+      const id = `turn_${done.length + 1}`;
+      const bash = (command: string) => reply([call("bash", { command })], id);
+      switch (done.length) {
+        case 0:
+          return bash(`${dispatch} ask --issue ${ISSUE} --question '${SOAK_QUESTION}'`);
+        case 1:
+          return bash(
+            `${dispatch} artifact --issue ${ISSUE} --name ${BRIEF.name} --content-file '${briefFile}' --force`
+          );
+        case 2: {
+          uploadPrinted = done.at(-1)?.text ?? "";
+          reference = UPLOADED_REFERENCE.exec(uploadPrinted)?.[0];
+          if (reference === undefined)
+            return reply([{ type: "text", text: "The upload printed no reference." }], id);
+          return bash(`${dispatch} read --ref ${reference}`);
+        }
+        case 3: {
+          const slug = UPLOADED_REFERENCE.exec(reference ?? "")?.[1];
+          if (slug === undefined)
+            return reply([{ type: "text", text: "There is no document to edit." }], id);
+          dashboardUrl = `${base}/issues/${ISSUE}/${segment}/${slug}`;
+          return bash(
+            `${dispatch} doc-edit --ref ${dashboardUrl} --ops-json '${JSON.stringify(RETYPE)}'`
+          );
+        }
+        default:
+          return reply([{ type: "text", text: "Retyped the brief's block into an ask." }], id);
+      }
+    },
+  });
+  await writeStandinProfile(home, base);
+
+  const runEnded = Promise.withResolvers<void>();
+  const rpc = spawnRpc(
+    binary,
+    {
+      extensions: ENTRIES.map((entry) => path.join(CHECKOUT_ROOT, entry)),
+      home,
+      workspace,
+      sessions,
+      env: {
+        ENVOY_URL: base,
+        DISPATCH_URL: base,
+        DISPATCH_TOKEN: fixtureSecret("dsp"),
+        ENVOY_CONFIG_FILE: path.join(root, "envoy.json"),
+      },
+      onFrame: (frame) => {
+        if (
+          "type" in frame &&
+          frame.type === "agent_end" &&
+          !("isTerminal" in frame && frame.isTerminal === false)
+        )
+          runEnded.resolve();
+      },
+    },
+    cleanup
+  );
+  // Each request in the order the stand-in took it, with what it was, for every failure below.
+  const trace = () =>
+    requests
+      .map((request) => {
+        const role =
+          request.path !== MESSAGES
+            ? ""
+            : isGateRequest(request)
+              ? " charter"
+              : isRuleRequest(request)
+                ? " rules"
+                : isSelfCheck(request)
+                  ? " self-check"
+                  : ` turn ${toolResultsIn(request).length + 1}`;
+        return `${request.seq} ${request.method} ${request.path}${request.query}${role} (${request.userAgent})`;
+      })
+      .join("\n");
+  rpc.send({
+    type: "prompt",
+    message: "Ask about the soak, upload the brief, read it back and make its block an ask.",
+  });
+  await settled("the prompt's run to end", Promise.race([runEnded.promise, rpc.closed])).catch(
+    (error: unknown) => {
+      throw new Error(`${error}\nthe stand-in's requests:\n${trace()}`);
+    }
+  );
+  await rpc.end();
+  const seen = `the stand-in's requests:\n${trace()}`;
+  // The advisor-gate entries of the session's transcript, which omp, having ended, no longer
+  // writes to: a defect a read finds there is named where the row asserts on these entries.
+  const gate = await transcriptEntries(sessions, "advisor-gate", "gone").then(
+    (entries) => ({ value: entries.map((entry) => entry.data) }),
+    (error: unknown) => ({ error })
+  );
+  return {
+    base,
+    segment,
+    uploadPrinted,
+    reference,
+    dashboardUrl,
+    requests: [...requests],
+    seen,
+    gate,
+  };
+}
+
 test.skipIf(omp === undefined && !onActions)(
   "a Legion pane reads its graph-owned text and JSON assets as native data",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-    const { root, home, workspace, sessions } = await ompRoot(omp, "legion-asset-pane-", cleanup);
-    const dispatch = await writeDispatchShim(root);
-    const briefFile = path.join(root, BRIEF.name);
-    await writeFile(briefFile, BRIEF_MARKDOWN);
-    await writeFile(path.join(root, "envoy.json"), "{}\n");
-    // The segment the dashboard opens an issue's document under, read from the pages file.
-    const [segment] = dashboardPages.document_segments;
-    if (segment === undefined) throw new Error("dashboard-pages.json names no document segment");
-
-    // The scripted turns, each chosen by how many calls the conversation already holds, so a
-    // request the host sends again gets the same answer. Turns 3 and 4 name the document by the
-    // reference turn 2's upload printed, never by a slug written here.
-    let uploadPrinted: string | undefined;
-    let reference: string | undefined;
-    let dashboardUrl: string | undefined;
-    const { base, requests } = serveAssetPane(cleanup, {
-      workspace,
-      model: (request) => {
-        if (isRuleRequest(request))
-          return reply([{ type: "text", text: '{"matches": [], "reason": ""}' }], "rules");
-        if (isGateRequest(request))
-          return reply([{ type: "text", text: '{"decision":"allow"}' }], "gate");
-        if (isSelfCheck(request)) return reply([{ type: "text", text: "Nothing is open." }], "btw");
-        const done = toolResultsIn(request);
-        const id = `turn_${done.length + 1}`;
-        const bash = (command: string) => reply([call("bash", { command })], id);
-        switch (done.length) {
-          case 0:
-            return bash(`${dispatch} ask --issue ${ISSUE} --question '${SOAK_QUESTION}'`);
-          case 1:
-            return bash(
-              `${dispatch} artifact --issue ${ISSUE} --name ${BRIEF.name} --content-file '${briefFile}' --force`
-            );
-          case 2: {
-            uploadPrinted = done.at(-1)?.text ?? "";
-            reference = UPLOADED_REFERENCE.exec(uploadPrinted)?.[0];
-            if (reference === undefined)
-              return reply([{ type: "text", text: "The upload printed no reference." }], id);
-            return bash(`${dispatch} read --ref ${reference}`);
-          }
-          case 3: {
-            const slug = UPLOADED_REFERENCE.exec(reference ?? "")?.[1];
-            if (slug === undefined)
-              return reply([{ type: "text", text: "There is no document to edit." }], id);
-            dashboardUrl = `${base}/issues/${ISSUE}/${segment}/${slug}`;
-            return bash(
-              `${dispatch} doc-edit --ref ${dashboardUrl} --ops-json '${JSON.stringify(RETYPE)}'`
-            );
-          }
-          default:
-            return reply([{ type: "text", text: "Retyped the brief's block into an ask." }], id);
-        }
-      },
-    });
-    await writeStandinProfile(home, base);
-
-    const runEnded = Promise.withResolvers<void>();
-    const rpc = spawnRpc(
-      omp,
+    const {
+      base,
+      segment,
+      uploadPrinted,
+      reference,
+      dashboardUrl,
+      requests,
+      seen,
+      gate: gateRead,
+    } = await observeAction(
       {
-        extensions: ENTRIES.map((entry) => path.join(CHECKOUT_ROOT, entry)),
-        home,
-        workspace,
-        sessions,
-        env: {
-          ENVOY_URL: base,
-          DISPATCH_URL: base,
-          DISPATCH_TOKEN: fixtureSecret("dsp"),
-          ENVOY_CONFIG_FILE: path.join(root, "envoy.json"),
-        },
-        onFrame: (frame) => {
-          if (
-            "type" in frame &&
-            frame.type === "agent_end" &&
-            !("isTerminal" in frame && frame.isTerminal === false)
-          )
-            runEnded.resolve();
-        },
+        file: THIS_FILE,
+        name: "a Legion pane reads its graph-owned text and JSON assets as native data",
       },
-      cleanup
+      () => observeAssetPane(omp)
     );
-    // Each request in the order the stand-in took it, with what it was, for every failure below.
-    const trace = () =>
-      requests
-        .map((request) => {
-          const role =
-            request.path !== MESSAGES
-              ? ""
-              : isGateRequest(request)
-                ? " charter"
-                : isRuleRequest(request)
-                  ? " rules"
-                  : isSelfCheck(request)
-                    ? " self-check"
-                    : ` turn ${toolResultsIn(request).length + 1}`;
-          return `${request.seq} ${request.method} ${request.path}${request.query}${role} (${request.userAgent})`;
-        })
-        .join("\n");
-    rpc.send({
-      type: "prompt",
-      message: "Ask about the soak, upload the brief, read it back and make its block an ask.",
-    });
-    await settled("the prompt's run to end", Promise.race([runEnded.promise, rpc.closed])).catch(
-      (error: unknown) => {
-        throw new Error(`${error}\nthe stand-in's requests:\n${trace()}`);
-      }
-    );
-    await rpc.end();
-    const seen = `the stand-in's requests:\n${trace()}`;
     // The reference turns 3 and 4 named the brief by: the one turn 2's upload printed, which is
     // the dispatch:// reference of the document the stand-in's Dispatch stored.
     const storedReference = `dispatch://${ISSUE}/artifact/${BRIEF.slug}`;
@@ -1117,9 +1222,8 @@ test.skipIf(omp === undefined && !onActions)(
 
     // 7. One allowed advisor-gate entry for each gated write, on a verdict of both checks where
     //    the write opens an ask; the retype judged with its block's text.
-    const gate = (await transcriptEntries(sessions, "advisor-gate", "gone")).map(
-      (entry) => entry.data
-    );
+    if ("error" in gateRead) throw gateRead.error;
+    const gate = gateRead.value;
     expect(gate).toMatchObject([
       { tool: "dispatch_ask", outcome: "verdict", decision: "allow", ruleOutcome: "none" },
       { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
