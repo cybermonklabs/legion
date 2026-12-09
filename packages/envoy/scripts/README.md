@@ -1601,6 +1601,7 @@ for label in omitted-notify synchronous-listener polling-500ms; do
     HELD_HEAD_CAPTURE="$OUT/held-head" HELD_CAPTURE="$OUT/held-$label" \
     "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=90m || code=$?
   printf '%s\n' "$code" >"$OUT/held-$label/test-exit-code"
+  test "$code" -eq 1 || exit 1
 done
 ```
 
@@ -1617,7 +1618,10 @@ The run verifies the complete candidate digest, exact mutated effective digest, 
 
 `manifest.json` also lists these literal `must_fail` and `must_pass` IDs.
 The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
-A caught control still has summary verdict `FAIL` and a nonzero test exit; that exit alone proves nothing.
+A caught control still has summary verdict `FAIL` and raw driver exit `1`; that exit alone proves nothing.
+Measured `FAIL` rows fail the native test only when the terminal summary is written, after cleanup.
+Until then, a native test failure identifies an unrelated error, including provider-evidence output or teardown errors.
+Such an error adds a `driver` `UNKNOWN` without replacing any measured `FAIL`, and forces `control=NOT_CAUGHT` even when the exact expected failure set is present.
 Head requires exit zero, all 262 required rows passing, and a passing terminal summary.
 For example, the head row-set check is:
 
@@ -1629,9 +1633,17 @@ jq -e -s 'length == 263
   "$OUT/held-head/evidence.jsonl"
 ```
 
-For a control, require its nonzero recorded exit, all 263 rows, `summary.control == "CAUGHT"` and `summary.unknown == []`.
-Missing inputs, a failed build/start, skip, unfinished row, infrastructure kill, failed cleanup or unrelated error is `UNKNOWN`, never a caught control.
+For a control, require its recorded raw driver exit to be exactly `1`, all 263 rows, `summary.control == "CAUGHT"` and `summary.unknown == []`.
+Treat missing inputs, a failed build/start, skip, unfinished row, infrastructure kill, failed cleanup or unrelated error as `UNKNOWN`, never an accepted control.
 A build-only summary is not a process result.
+A terminal evidence write, sync or close error attempts to invalidate `evidence.jsonl` by renaming it to `evidence.jsonl.incomplete`, or removing it if the rename fails.
+If both operations fail, the driver panics and exits `2`; the file may remain readable with a complete terminal candidate.
+Reject that file regardless of its summary, and retain the raw driver's exit status rather than a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+`TestHeldEvidenceNativeErrorsCannotCatchControls` exercises all three exact failure sets and passing head evidence through the real evidence writer in child test processes.
+It checks native exit status and persisted rows with no added error, a native failure, a provider JSON write failure, an owned-file cleanup failure and missing cleanup.
+`TestHeldEvidenceInvalidatesUnpersistedTerminal` checks file invalidation after a terminal write failure.
+`TestHeldEvidenceRejectsUninvalidatableTerminal` checks native exit `2` after a real close error and refused rename/remove operations, even when a complete head or caught-control candidate remains readable.
 
 The safe capture consists of `evidence.jsonl`, the source/binary identities, retained private mutation inputs and per-scenario `*-provider.json` files from `ReadStand.Events`.
 It contains only synthetic IDs/status fields, timing brackets, statement-count deltas, digests and value-free provider events.

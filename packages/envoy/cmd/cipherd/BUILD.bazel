@@ -109,6 +109,7 @@ go_test(
         "google_api_caller_test.go",
         "groups_test.go",
         "held_process_database_test.go",
+        "held_process_evidence_contract_test.go",
         "held_process_stack_test.go",
         "held_process_test.go",
         "held_process_timers_test.go",

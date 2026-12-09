@@ -113,11 +113,11 @@ func (e *heldEvidence) row(t *testing.T, id, verdict string, observed any) {
 		err = e.file.Sync()
 	}
 	if err != nil {
-		t.Fatal("cannot persist safe held evidence")
+		e.seen[id] = "UNKNOWN"
+		t.Fatal("UNKNOWN: cannot persist safe held evidence")
 	}
-	if verdict != "PASS" {
-		t.Errorf("%s: %s (see safe evidence)", verdict, id)
-	}
+	// Defer measured failures until finish, after cleanup. Until then t.Failed
+	// identifies native errors even when a control has its exact expected FAILs.
 }
 
 func (e *heldEvidence) judge(t *testing.T, id string, ok bool, observed any) {
@@ -132,6 +132,9 @@ func (e *heldEvidence) judge(t *testing.T, id string, ok bool, observed any) {
 // Registered before any stack/database/provider cleanup, so the terminal row describes
 // cleanup too. An unrelated error can never become a caught causal control.
 func (e *heldEvidence) finish(t *testing.T) {
+	if t.Failed() {
+		e.row(t, "driver", "UNKNOWN", "test or cleanup failed outside a required assertion")
+	}
 	for _, id := range e.expected {
 		if _, exists := e.seen[id]; !exists {
 			e.row(t, id, "UNKNOWN", "required observation did not finish")
@@ -146,10 +149,6 @@ func (e *heldEvidence) finish(t *testing.T) {
 			unknown = append(unknown, id)
 		}
 	}
-	if t.Failed() && len(failed) == 0 && len(unknown) == 0 {
-		unknown = append(unknown, "driver")
-		e.row(t, "driver", "UNKNOWN", "failure outside a required assertion")
-	}
 	slices.Sort(failed)
 	slices.Sort(unknown)
 	want := slices.Clone(e.mustFail)
@@ -162,9 +161,12 @@ func (e *heldEvidence) finish(t *testing.T) {
 	}
 	if e.action == "run" && e.label != "head" {
 		control = "NOT_CAUGHT"
-		if e.head != nil && len(unknown) == 0 && len(want) != 0 && slices.Equal(want, failed) {
+		if e.head != nil && len(unknown) == 0 && len(want) != 0 && slices.Equal(want, failed) && e.seen["cleanup"] == "PASS" {
 			control = "CAUGHT"
 		}
+	}
+	if verdict != "PASS" {
+		t.Errorf("%s: held evidence has %d failed and %d unknown rows (see safe evidence)", verdict, len(failed), len(unknown))
 	}
 	line, err := json.Marshal(map[string]any{"label": e.label, "action": e.action, "row": "summary", "verdict": verdict,
 		"required": e.expected, "failed": failed, "unknown": unknown, "control": control, "cleanup_finished": e.seen["cleanup"] == "PASS"})
@@ -174,8 +176,20 @@ func (e *heldEvidence) finish(t *testing.T) {
 	if err == nil {
 		err = e.file.Sync()
 	}
+	e.finishFile(t, err)
+}
+
+func (e *heldEvidence) finishFile(t *testing.T, err error) {
+	t.Helper()
 	if closeErr := e.file.Close(); err != nil || closeErr != nil {
-		t.Error("cannot persist terminal held evidence")
+		// Invalidate the file if possible. A filesystem that refuses both attempts
+		// requires panic's native exit 2, never the accepted caught-control exit 1.
+		if renameErr := os.Rename(e.file.Name(), e.file.Name()+".incomplete"); renameErr != nil {
+			if removeErr := os.Remove(e.file.Name()); removeErr != nil {
+				panic("UNKNOWN: cannot invalidate unpersisted terminal held evidence")
+			}
+		}
+		t.Error("UNKNOWN: cannot persist terminal held evidence")
 	}
 }
 
@@ -257,7 +271,7 @@ func TestCipherdHeldReadProcess(t *testing.T) {
 	// This cleanup runs after all subtests' stack/database cleanups, before finish.
 	t.Cleanup(func() {
 		verdict := "PASS"
-		if e.cleanupFailed {
+		if t.Failed() || e.cleanupFailed {
 			verdict = "UNKNOWN"
 		}
 		e.row(t, "cleanup", verdict, "every owned process, connection and whole database was torn down")
