@@ -380,18 +380,18 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return nil
 		}
 
-		// An accept is one implicit operation, so every run its own update inserts is its own and
-		// no tree diff tells them apart: recordInsertedText reads the blocks it inserted into and
-		// this hands them straight back (editBatch.writes, LEGION-269). It stamps no block ids -
-		// a replacement's blocks are minted by pmdoc.Parse already, and EnsureBlockIDs would also
-		// repair a repeat the live document carries, which is settlement's to repair and a
-		// write's to leave as it found it (TestWritesBesideALiveRepeatedBlockIDAreTaken). Text
-		// left in a block with no id at all - the far half of a split, which no caller can
-		// address either - is simply not tracked, so the check under-reports there rather than
-		// naming a block nobody can name.
+		// An accept or a reject is one implicit operation, so every run its own update inserts is
+		// its own and no tree diff tells them apart: recordInsertedText reads the blocks it
+		// inserted into and this hands them straight back (editBatch.writes, LEGION-269). It
+		// stamps no block ids - a replacement's blocks are minted by pmdoc.Parse already, and
+		// EnsureBlockIDs would also repair a repeat the live document carries, which is
+		// settlement's to repair and a write's to leave as it found it
+		// (TestWritesBesideALiveRepeatedBlockIDAreTaken). Text left in a block with no id at all -
+		// the far half of a split, which no caller can address either - is simply not tracked, so
+		// the check under-reports there rather than naming a block nobody can name.
 		write := func(next *pmdoc.Node) error {
 			written := editBatch{tree: next, operations: 1}
-			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
+			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
 					updateErr = pmdoc.Update(txn, fragment, next)
@@ -399,22 +399,19 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return updateErr
 			})
 		}
-		// A reject is not checked: it removes the text a browser insert added, which gives back
-		// the document the insert started from, and inserts no text of its own. A removal that
-		// joins the blocks an insert split has pmdoc.Update write the joined block's existing
-		// text again under this write's client ID, so the update runs without
-		// recordInsertedText, which would take that text for the reject's own and refuse the
-		// reject's version when a concurrent change removes it.
+		// A reject removes the text a browser insert added, which gives back the document the
+		// insert started from, so none of the refusals below, which judge the replacement an
+		// accept writes in, apply to it. Its update is still checked for the text it writes again
+		// where it joins the blocks an insert split: pmdoc.Update keeps the left block's element
+		// and writes the right block's text into it under this write's client ID, and a concurrent
+		// change that deletes that block takes the text. A reject inside one block inserts
+		// nothing, so it arms no check.
 		if !accept {
 			next, err := rejectedInsert(tree, id)
 			if err != nil {
 				return err
 			}
-			var updateErr error
-			transact(func(txn *crdt.Transaction) {
-				updateErr = pmdoc.Update(txn, fragment, next)
-			})
-			return updateErr
+			return write(next)
 		}
 
 		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is
