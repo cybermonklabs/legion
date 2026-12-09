@@ -700,10 +700,14 @@ Strings compare without regard to case; mismatched primitive types convert to nu
 An expression compares arrays and objects only by identity, rather than comparing their contents.
 The leaf matching follows [`MatrixFilter` in the runner](https://github.com/actions/runner/blob/b5b7986cd65e33d3e15cc8c36ea1a72b0638ef0e/src/Sdk/WorkflowParser/Conversion/MatrixBuilder.cs).
 
+The resolver reads each matrix part as GitHub reads a job's strategy, from the `github`, `needs`, `vars` and `inputs` contexts alone, and refuses a read of any other context.
+A read of one of those four that the resolver does not model, such as `github.event.inputs.<name>`, is runtime-only, and so is a repository variable, which other expressions read as unset.
 A runtime-only matrix dimension remains unknown, not an empty axis.
 An exclusion that depends on it cannot prove that a potential cache user disappears.
+A row such an exclusion may remove is only possible, so an include that matches no row every run has also becomes a separate row.
 Other finite axes and known exclusions still apply, so an unrelated dynamic dimension cannot prevent checking a known cache family's paths.
 An unknown runner, cache input or build configuration that the reader needs is refused by name; a malformed relevant matrix is refused too.
+A part that reads a runtime-only value is still read whole, so a syntax error, an unknown function, a wrong number of arguments or invalid literal JSON in it is refused rather than left unknown.
 A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
 The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 

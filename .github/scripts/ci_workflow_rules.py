@@ -774,9 +774,10 @@ def cache_matrix_include(document: dict, expression: str):
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
     """Resolve each matrix part independently, using the fill producer for its dynamic include.
+    The include is read as resolved_matrix reads every part, as GitHub reads a job's strategy.
     No job's event or changed targets are evaluated here."""
     matrix = (job.get("strategy") or {}).get("matrix", {})
-    evaluator = Evaluator({"inputs": inputs})
+    evaluator = Evaluator({"inputs": inputs}, strategy=True)
     try:
         if isinstance(matrix, dict) and isinstance(matrix.get("include"), str):
             included = matrix["include"]
@@ -895,6 +896,72 @@ def matrix_needed(steps: list, values: dict) -> bool:
                for body in EMBEDDED.findall(resolved(str(value), values)))
 
 
+def cache_setup_steps(steps: list, native, path: str, job_id: str) -> list:
+    """A job's steps, each a mapping, with each setup-bazel step given the job and restore switches
+    of the unit run's next evaluated call, as that run sets Bazel up. With no unit run the steps
+    keep their inputs. A call that is missing or incomplete, or one no step takes, is refused."""
+    setup_calls = iter(native["setup_bazel_calls"]) if native is not None else None
+    shaped = []
+    for step in steps:
+        step = step or {}
+        if str(step.get("uses", "")).removeprefix("./") == ".github/actions/setup-bazel" and setup_calls is not None:
+            call = next(setup_calls, None)
+            if (call is None or "job" not in call
+                    or not all(isinstance(call.get(flag), bool)
+                               for flag in ("restore_cache", "restore_disk_cache"))):
+                raise RepositoryInputError(UNIT_PROGRAM,
+                                           ValueError(f"{path} job {job_id}: incomplete setup_bazel_calls"))
+            step = {**step, "with": {**(step.get("with") or {}), "job": call["job"],
+                                    "restore-cache": input_enabled(call["restore_cache"]),
+                                    "restore-disk-cache": input_enabled(call["restore_disk_cache"])}}
+        shaped.append(step)
+    if setup_calls is not None and next(setup_calls, None) is not None:
+        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
+    return shaped
+
+
+def cache_rows(native, document: dict, job: dict, relevant: list, values: dict) -> list:
+    """The matrix rows a run's cache inputs are read in. A unit run gives its own row, with an
+    Unknown for each axis the unit reader left unresolved and the row does not hold, or one Unknown
+    row when it left the whole matrix unresolved. A job with no unit run reads its strategy only
+    when a relevant step reads a matrix property, and otherwise runs once with no matrix."""
+    if native is not None:
+        runtime = native.get("unresolved_matrix") or {}
+        return [Unknown(str(runtime["matrix"]))] if "matrix" in runtime else [
+            {**native["matrix"], **{key: Unknown(f"matrix.{key} cannot be resolved: {raw}")
+                                    for key, raw in runtime.items()
+                                    if key not in ("include", "exclude") and key not in native["matrix"]}}]
+    return cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
+
+
+def cache_row_steps(steps: list, relevant: list, row, path: str, job_id: str, values: dict) -> list:
+    """The steps as one matrix row runs them: each relevant step's inputs resolved by cache_text,
+    every other step as it is. A refused input, or an unread one of a step that stays cache-relevant
+    without its matrix reads, is refused."""
+    expanded = []
+    for step in steps:
+        if step not in relevant:
+            expanded.append(step)
+            continue
+        try:
+            given, unread = {}, []
+            for name, value in (step.get("with") or {}).items():
+                given[name], unknown = cache_text(value, values, row)
+                unread.extend(unknown)
+        except Refused as failure:
+            raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                                       ValueError(f"{path} job {job_id}: {failure}")) from failure
+        step = {**step, "with": given}
+        if unread and cache_relevant(step, path, values, by_matrix=False):
+            raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                                       ValueError(f"{path} job {job_id} step {step_label(step)!r}: "
+                                                  f"cannot resolve cache inputs: {unread[0]}"))
+        # Only a wholly runtime-selected family remains unread. A known
+        # family, save or cache action must resolve every matrix input.
+        expanded.append(step)
+    return expanded
+
+
 def cache_jobs(documents: dict):
     """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
     expressions keep their text, so a runner's key still pairs with the fill on that runner."""
@@ -907,54 +974,10 @@ def cache_jobs(documents: dict):
                     continue
                 steps = job.get("steps") or []
                 for native in unit_runs.get((path, job_id), [None]):
-                    setup_calls = iter(native["setup_bazel_calls"]) if native is not None else None
-                    shaped = []
-                    for step in steps:
-                        step = step or {}
-                        if str(step.get("uses", "")).removeprefix("./") == ".github/actions/setup-bazel" and setup_calls is not None:
-                            call = next(setup_calls, None)
-                            if (call is None or "job" not in call
-                                    or not all(isinstance(call.get(flag), bool)
-                                               for flag in ("restore_cache", "restore_disk_cache"))):
-                                raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: incomplete setup_bazel_calls"))
-                            step = {**step, "with": {**(step.get("with") or {}), "job": call["job"],
-                                                    "restore-cache": input_enabled(call["restore_cache"]),
-                                                    "restore-disk-cache": input_enabled(call["restore_disk_cache"])}}
-                        shaped.append(step)
-                    if setup_calls is not None and next(setup_calls, None) is not None:
-                        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
-
+                    shaped = cache_setup_steps(steps, native, path, job_id)
                     relevant = [step for step in shaped if cache_relevant(step, path, values)]
-                    if native is not None:
-                        runtime = native.get("unresolved_matrix") or {}
-                        rows = [Unknown(str(runtime["matrix"]))] if "matrix" in runtime else [
-                            {**native["matrix"], **{key: Unknown(f"matrix.{key} cannot be resolved: {raw}")
-                                                    for key, raw in runtime.items()
-                                                    if key not in ("include", "exclude") and key not in native["matrix"]}}]
-                    else:
-                        rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
-                    for row in rows:
-                        expanded = []
-                        for step in shaped:
-                            if step not in relevant:
-                                expanded.append(step)
-                                continue
-                            try:
-                                given, unread = {}, []
-                                for name, value in (step.get("with") or {}).items():
-                                    given[name], unknown = cache_text(value, values, row)
-                                    unread.extend(unknown)
-                            except Refused as failure:
-                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                                                           ValueError(f"{path} job {job_id}: {failure}")) from failure
-                            step = {**step, "with": given}
-                            if unread and cache_relevant(step, path, values, by_matrix=False):
-                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                                                           ValueError(f"{path} job {job_id} step {step_label(step)!r}: "
-                                                                      f"cannot resolve cache inputs: {unread[0]}"))
-                            # Only a wholly runtime-selected family remains unread. A known
-                            # family, save or cache action must resolve every matrix input.
-                            expanded.append(step)
+                    for row in cache_rows(native, document, job, relevant, values):
+                        expanded = cache_row_steps(shaped, relevant, row, path, job_id, values)
                         yield path, job_id, {**job, "steps": expanded}
 
 

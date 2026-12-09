@@ -117,6 +117,7 @@ job hands ci-ok.sh evaluates to, the expression read off the file as it writes i
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -174,6 +175,11 @@ def known(value):
     return value
 
 
+def first_unknown(*values):
+    """The first of values that is a value only the run knows, else None."""
+    return next((value for value in values if isinstance(value, Unknown)), None)
+
+
 # The contexts an expression may read, whole: the event's name, the run's ref, commit, id, attempt
 # and repository, the pull request's number, draft, base commit and head repository full_name, the
 # merge group's base commit, the runner's temporary directory, an input, a repository variable, and
@@ -182,8 +188,8 @@ def known(value):
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
 # context holds. Matrix readers may supply matrix and its properties, and cache-save checks may
 # supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
-# else, `github.event.pull_request` or `github.event`
-# as a whole among them, is refused. The pull request's labels are refused too: an output reads
+# else, `github.event.pull_request` or `github.event` as a whole among them, is refused, save in a
+# job's strategy (STRATEGY_CONTEXTS). The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
 # as-pull-request-labels, off the payload, so no expression decides a second way which labels a
 # run selects with.
@@ -194,6 +200,11 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
+# The contexts GitHub gives a job's strategy, its matrix among it
+# (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability).
+# An Evaluator reading a strategy refuses a read of any other context, and reads one of these that
+# MODELLED does not hold, or a repository variable, as a value only the run knows.
+STRATEGY_CONTEXTS = ("github", "needs", "vars", "inputs")
 # The one read of the labels a run selects with: the event step's output, which
 # bazel/bazel-select.sh event-fields writes. held_back finds the slow suites' outputs by it.
 LABELS_READ = "steps.event.outputs.labels"
@@ -288,8 +299,10 @@ def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None 
     """Product, exclusions, then non-overwriting includes, retaining possible runtime rows.
 
     Unknown axes stand for possible values, not empty arrays. Only a proven exclusion removes
-    a row. Include filters compare original-axis leaves with expression equality; extras from
-    later includes replace earlier extras, never the original values.
+    a row; a row an exclusion may remove is only possible. Include filters compare original-axis
+    leaves with expression equality; extras from later includes replace earlier extras, never
+    the original values. An include is also a row of its own unless it matches a row no
+    exclusion may remove, since where every row it matches is gone, GitHub adds it alone.
     Keys match without regard to case; replacing an extra keeps its first spelling.
     """
     if not axes and includes is None and excludes is None:
@@ -297,23 +310,27 @@ def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None 
     axis_names = {str(key).lower() for key in axes}
     vectors = ([values] if isinstance(values, Unknown) else values for values in axes.values())
     originals = [dict(zip(axes, values)) for values in product(*vectors)] if axes else []
-    rows = [(row, dict(row)) for row in originals
-            if isinstance(excludes, Unknown)
-            or not any(all(str(key).lower() in axis_names for key in excluded) and matrix_match(row, excluded) is True
-                       for excluded in excludes or [])]
+    # Each kept row as (its original values, the row with its extras, whether every run has it).
+    rows = []
+    for original in originals:
+        exclusions = [None] if isinstance(excludes, Unknown) else [
+            matrix_match(original, excluded) for excluded in excludes or []
+            if all(str(key).lower() in axis_names for key in excluded)]
+        if True not in exclusions:
+            rows.append((original, dict(original), None not in exclusions))
     if isinstance(includes, Unknown):
         # It may enrich any product row or add a new row. Its unknown shape must not delete
         # finite axes, nor prove that an include-only matrix has no users.
-        return [row for _, row in rows] + [includes]
+        return [row for _, row, _ in rows] + [includes]
     added = []
     for index, included in enumerate(includes or []):
         matched = False
         filters = {key: value for key, value in included.items() if str(key).lower() in axis_names}
         extras = {key: value for key, value in included.items() if str(key).lower() not in axis_names}
-        for original, row in rows:
+        for original, row, certain in rows:
             match = matrix_match(original, filters)
             if match is True:
-                matched = True
+                matched = matched or certain
             elif match is False:
                 continue
             row_names = {str(key).lower(): key for key in row}
@@ -323,21 +340,26 @@ def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None 
                     else Unknown(f"matrix.include entry {index + 1} depends on runtime matrix values"))
         if not matched:
             added.append(dict(included))
-    return [row for _, row in rows] + added
+    return [row for _, row, _ in rows] + added
 
 
 def resolved_matrix(matrix, evaluator):
     """Resolve each matrix part independently, keeping runtime-only parts unknown.
 
-    A refused runtime lookup is unknown; an evaluated value of the wrong type, invalid JSON or
-    unsupported syntax is malformed and remains a refusal. Callers choose which resulting
-    properties their runner or cache contract needs; this reader selects no event or targets.
+    Each part is read over the evaluator's context as GitHub reads a job's strategy
+    (STRATEGY_CONTEXTS): a read of a context GitHub gives no strategy is refused. A refused
+    runtime lookup, a read of a strategy context this reader does not model or of a repository
+    variable among them, is unknown; an evaluated value of the wrong type, invalid JSON or
+    unsupported syntax is malformed and remains a refusal, in a part that reads a runtime value
+    too. Callers choose which resulting properties their runner or cache contract needs; this
+    reader selects no event or targets.
     """
+    strategy = Evaluator(evaluator.context, strategy=True)
     unresolved = {}
 
     def value(raw, where):
         try:
-            return interpolate(raw, evaluator)
+            return interpolate(raw, strategy)
         except Unresolved as failure:
             unresolved[where] = raw
             return Unknown(f"matrix.{where} cannot be resolved: {failure}" if where != "matrix"
@@ -360,21 +382,55 @@ def resolved_matrix(matrix, evaluator):
     return matrix_rows(parts, included, excluded), unresolved
 
 
+# Each function an expression may call, by its name in lower case, as the fewest and the most
+# arguments it takes (None: no most). Evaluator.call checks a call's name and arguments here before
+# it evaluates the call, so a call read for its form alone is checked as one it evaluates.
+FUNCTIONS = {"always": (0, 0), "success": (0, 0), "failure": (0, 0), "cancelled": (0, 0),
+             "contains": (2, 2), "tojson": (1, 1), "fromjson": (1, 1), "format": (1, None)}
+
+
 class Evaluator:
-    def __init__(self, context):
+    def __init__(self, context, strategy=False):
         self.context = context
+        # Whether the expression is part of a job's strategy, read as STRATEGY_CONTEXTS says.
+        self.strategy = strategy
+        # Whether evaluate is reading a strategy expression again for its form alone. Only then
+        # does a value only the run knows get past primary, and each operation on one is one too.
+        self.shape = False
 
     def evaluate(self, text):
-        self.items, self.at = tokens(text), 0
+        self.items, self.shape = tokens(text), False
+        try:
+            return self.whole(text)
+        except Unresolved:
+            if not self.strategy:
+                raise
+            # A strategy expression that reads a value only the run knows is read again whole, each
+            # such value passing as itself, so a malformation that does not depend on one (its
+            # grammar, a function's name or arguments, literal JSON) is refused, not unknown.
+            self.shape = True
+            self.whole(text)
+            raise
+
+    def whole(self, text):
+        self.at = 0
         value = self.either()
         if self.at != len(self.items):
             raise Refused(f"unread {self.items[self.at][1]!r} in {text!r}")
         return value
 
+    def settled(self, value):
+        """value, refused (Unresolved) where it holds a value only the run knows; read for its form
+        alone, such a value passes as itself."""
+        return value if self.shape else known(value)
+
     def peek(self):
         return self.items[self.at][1] if self.at < len(self.items) else None
 
     def take(self, op=None):
+        if self.at == len(self.items):
+            raise Refused(f"expected {op!r}, read the end of the expression" if op is not None
+                          else "expected a value or a property, read the end of the expression")
         kind, value = self.items[self.at]
         if op is not None and value != op:
             raise Refused(f"expected {op!r}, read {value!r}")
@@ -394,7 +450,7 @@ class Evaluator:
         while self.peek() == "&&":
             self.take()
             right = self.compare()
-            left = right if truthy(left) else left
+            left = first_unknown(left) or (right if truthy(left) else left)
         return left
 
     def compare(self):
@@ -402,13 +458,14 @@ class Evaluator:
         while self.peek() in ("==", "!="):
             op = self.take()[1]
             right = self.unary()
-            left = equal(left, right) if op == "==" else not equal(left, right)
+            left = first_unknown(left, right) or (equal(left, right) if op == "==" else not equal(left, right))
         return left
 
     def unary(self):
         if self.peek() == "!":
             self.take()
-            return not truthy(self.unary())
+            operand = self.unary()
+            return first_unknown(operand) or not truthy(operand)
         return self.primary()
 
     def primary(self):
@@ -427,10 +484,8 @@ class Evaluator:
                 result = None
             elif self.peek() == "(":
                 result = self.call(value)
-            elif not MODELLED.fullmatch(value):
-                raise Refused(f"context {value} is outside the modelled contexts")
             else:
-                result = self.lookup(value)
+                result = self.read(value)
         else:
             raise Refused(f"cannot read {value!r} here")
         while self.peek() in (".", "["):
@@ -441,7 +496,8 @@ class Evaluator:
                     raise Refused(f"expected property after '.', read {attr!r}")
                 for part in attr.split("."):
                     if isinstance(result, Unknown):
-                        known(result)
+                        result = self.settled(result)
+                        break
                     if isinstance(result, dict):
                         key = next((k for k in result if str(k).lower() == part.lower()), None)
                         result = result[key] if key is not None else None
@@ -451,55 +507,84 @@ class Evaluator:
                 self.take("[")
                 idx = self.either()
                 self.take("]")
-                if isinstance(result, Unknown):
-                    known(result)
+                unknown = first_unknown(result, idx)
+                if unknown is not None:
+                    result = self.settled(unknown)
+                    continue
                 if isinstance(result, dict):
                     key = next((k for k in result if str(k).lower() == str(idx).lower()), None)
                     result = result[key] if key is not None else None
-                elif isinstance(result, list) and isinstance(idx, (int, float)):
+                # A NaN or infinite index names no element, so it reads as null as a missing one does.
+                elif isinstance(result, list) and isinstance(idx, (int, float)) and math.isfinite(idx):
                     i = int(idx)
                     result = result[i] if 0 <= i < len(result) else None
                 else:
                     result = None
-        return known(result)
+        return self.settled(result)
+
+    def read(self, path):
+        """A context, read by name. In a job's strategy a context STRATEGY_CONTEXTS does not name is
+        refused, and a read of one it names that MODELLED does not hold is a value only the run
+        knows; read for its form alone, such a value passes as itself."""
+        if self.strategy and path.split(".")[0].lower() not in STRATEGY_CONTEXTS:
+            raise Refused(f"context {path} is not available in a job's strategy")
+        try:
+            if not MODELLED.fullmatch(path):
+                refusal = Unresolved if self.strategy else Refused
+                raise refusal(f"context {path} is outside the modelled contexts")
+            return self.lookup(path)
+        except Unresolved as failure:
+            if not self.shape:
+                raise
+            return Unknown(str(failure))
 
     def call(self, function):
         self.take("(")
-        if self.peek() == ")":
-            self.take(")")
+        args = []
+        if self.peek() != ")":
+            args.append(self.either())
+            while self.peek() == ",":
+                self.take()
+                args.append(self.either())
+        self.take(")")
+        name = function.lower()
+        fewest, most = FUNCTIONS.get(name, (None, None))
+        if fewest is None or len(args) < fewest or most is not None and len(args) > most:
+            raise Refused(f"function {function} with {len(args)} arguments is not modelled" if args
+                          else f"function {function} with no argument is not modelled")
+        unknown = first_unknown(*args)
+        if unknown is not None:
+            # Read for its form alone, a call on a value only the run knows is one too; a format's
+            # template is still read against the values given it.
+            if name == "format" and not isinstance(args[0], Unknown):
+                formatted(args[0], args[1:])
+            return unknown
+        if not args:
             # The status functions, of a run where every step and job before succeeded, which is the
             # run --steps and --jobs read a called workflow for.
-            status = {"always": True, "success": True, "failure": False, "cancelled": False}
-            if function.lower() in status:
-                return status[function.lower()]
-            raise Refused(f"function {function} with no argument is not modelled")
-        args = [self.either()]
-        while self.peek() == ",":
-            self.take()
-            args.append(self.either())
-        self.take(")")
-        function = function.lower()
-        if function == "contains" and len(args) == 2:
+            return {"always": True, "success": True, "failure": False, "cancelled": False}[name]
+        if name == "contains":
             search, item = args
             if isinstance(search, list):
                 return any(equal(element, item) for element in search)
             return str(item).lower() in str(search).lower()
-        if function == "tojson" and len(args) == 1:
+        if name == "tojson":
             return json.dumps(args[0], indent=2)
-        if function == "fromjson" and len(args) == 1:
+        if name == "fromjson":
             try:
                 return json.loads(text_of(args[0]))
             except ValueError as error:
                 raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
-        if function == "format":
-            return formatted(args[0], args[1:])
-        raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        return formatted(args[0], args[1:])
 
     def lookup(self, path):
         parts = path.split(".")
         # A repository variable reads as unset, as on a repository that sets none: GitHub reads an
-        # unset one as empty.
+        # unset one as empty. In a job's strategy one is a value only the run knows instead: read as
+        # empty there, a matrix built from one would be refused or misread.
         if parts[0].lower() == "vars":
+            if self.strategy:
+                raise Unresolved(f"repository variable {path} is known only to the run")
             return ""
         value = self.context
         for at, part in enumerate(parts):
