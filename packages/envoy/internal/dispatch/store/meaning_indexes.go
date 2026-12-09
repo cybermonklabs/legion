@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The binary meaning graphs are two HNSW indexes of embeddings, one for the vectors of the comment
@@ -54,14 +58,61 @@ func MeaningGraphOrder(embedding, vector string) string {
 // 0.983, at about 74 ms a walk warm; ef_search changed neither.
 const MeaningGraphPool = 2000
 
-// meaningIndexMaintenanceWorkMem is the maintenance_work_mem each binary graph builds under, in
-// place of pgmigrate.IndexBuildMaintenanceWorkMem's 1 GB, which every other build keeps. pgvector
-// builds an HNSW graph in memory and goes on inserting row by row on disk once the graph passes
-// maintenance_work_mem: at 1 GB the document windows' graph of 1,024-bit keys filled it after
-// 1.27 million of 2.68 million rows, and the build took 39 minutes. The session's own setting
-// raises the runner's (pgmigrate.Locking.ExecNonTransactional takes the larger of the two), so
-// BuildSearchIndexes sets it on its connection for these builds alone.
-const meaningIndexMaintenanceWorkMem = "2GB"
+// meaningGraphElementBytes is the maintenance_work_mem one row of a binary graph takes while
+// pgvector builds the graph in memory, which it does until the graph passes maintenance_work_mem
+// and then goes on inserting row by row on disk, far slower: at 1 GB the document windows' graph
+// of 1,024-bit keys filled it after 1.27 million of 2.68 million rows, and its build took 39
+// minutes. 907 bytes a row for a bit(1536) key, under pgvector's HNSW defaults and no parallel
+// maintenance worker, measured on pgvector 0.8.7 by building such a graph over 200,000 random
+// unit vectors and reading the NOTICE pgvector raises once the graph outgrows the setting ("hnsw
+// graph no longer fits into maintenance_work_mem after N tuples"): under 32 MB it fit 37,011
+// rows, under 64 MB 74,017 and under 128 MB 148,057, each 906.5 to 906.7 bytes a row, and the
+// setting's growth over the rows' growth is the same, so the graph has no fixed part; under 1 GB
+// the 200,000 rows raised no NOTICE. A build of production's size holds the same rate: under 1 GB
+// a document windows' graph of 2.7 million bit(1536) keys raised the NOTICE after 1.18 million
+// rows, about 910 bytes a row, and took 54 min 49 s, and under 3 GB it fit and took 14 min 9 s;
+// the comment windows' 1.06 million fit in 1 GB, in 5 min 52 s (pgvector 0.8.7, PostgreSQL 18.6).
+// The 1,024-bit keys' 1.27 million rows a GB are 845 bytes a row, the 64 bytes a key less.
+const meaningGraphElementBytes = 907
+
+// meaningGraphMemoryFloor and meaningGraphMemoryCeiling bound the maintenance_work_mem a binary
+// graph builds under (meaningGraphBuildMemory). The floor is pgmigrate.IndexBuildMaintenanceWorkMem,
+// 1 GB, which the runner gives any build that asks for less (pgmigrate.Locking.ExecNonTransactional
+// takes the larger of the two). The ceiling, 8 GB, is what one build may take of the database
+// server's memory: BuildSearchIndexes runs one build at a time under SearchIndexLockKey. It holds
+// 6.3 million rows with meaningGraphBuildMemory's headroom, more than twice production's document
+// windows, and 9.5 million without it; a kind past that builds its last rows on disk.
+const (
+	meaningGraphMemoryFloor   = 1 << 30
+	meaningGraphMemoryCeiling = 8 << 30
+)
+
+// meaningGraphBuildMemory is the maintenance_work_mem a binary graph of rows rows builds under, at
+// elementBytes a row: the rows' bytes and half as much again, for the rows written between the
+// count and the build's scan and for a measurement off by a little, floored at
+// meaningGraphMemoryFloor and capped at meaningGraphMemoryCeiling, in whole megabytes. At
+// meaningGraphElementBytes, production's 1.06 million comment windows build under 1376 MB and its
+// 2.68 million document windows under 3478 MB, where 2 GB holds 2.37 million rows.
+func meaningGraphBuildMemory(rows, elementBytes int64) string {
+	bytes := min(max(rows*elementBytes*3/2, meaningGraphMemoryFloor), meaningGraphMemoryCeiling)
+	return strconv.FormatInt((bytes+1<<20-1)>>20, 10) + "MB"
+}
+
+// meaningGraphBuildMemoryOf is how BuildSearchIndexes sizes the build of each binary graph
+// (meaningIndexGroup), at elementBytes a row: it counts the rows the graph will hold, those of its
+// kind that have a vector, on the build's connection, and sizes the build from them
+// (meaningGraphBuildMemory). The count reads the kind's rows and none of their vectors, which the
+// build then reads every one of.
+func meaningGraphBuildMemoryOf(elementBytes int64) func(context.Context, *pgx.Conn, SearchIndex) (string, int64, error) {
+	return func(ctx context.Context, conn *pgx.Conn, index SearchIndex) (string, int64, error) {
+		var rows int64
+		if err := conn.QueryRow(ctx, `select count(*) from embeddings where kind = $1 and embedding is not null`,
+			strings.TrimPrefix(index.Name, meaningIndexPrefix)).Scan(&rows); err != nil {
+			return "", 0, fmt.Errorf("count the rows of %s: %w", index.Name, err)
+		}
+		return meaningGraphBuildMemory(rows, elementBytes), rows, nil
+	}
+}
 
 // meaningIndexes are the two binary graphs, in the order BuildSearchIndexes builds them after
 // searchIndexes: the comment windows' first, the smaller kind.
@@ -70,13 +121,17 @@ var meaningIndexes = []SearchIndex{
 	meaningIndex("document_block"),
 }
 
+// meaningIndexPrefix is how the name of each binary graph begins, before the kind of the vectors
+// it holds (meaningIndex), which its build's count reads off the name (meaningGraphBuildMemoryOf).
+const meaningIndexPrefix = "embeddings_hamming_"
+
 // meaningIndex is the binary graph of kind's vectors, embeddings_hamming_<kind>, partial on kind
 // and on a vector being there, the predicate each walk of it repeats as literals so a generic plan
 // proves it too. Its definition is its table, its method, its key and operator class, and that
 // predicate. Its build is CREATE INDEX CONCURRENTLY, as every one of searchIndexes is, with
 // pgvector's HNSW defaults (m 16, ef_construction 64).
 func meaningIndex(kind string) SearchIndex {
-	return SearchIndex{Name: "embeddings_hamming_" + kind,
+	return SearchIndex{Name: meaningIndexPrefix + kind,
 		definition: "on embeddings using hnsw ((" + meaningGraphKey("embedding") + ") " + meaningGraphOps + ")\n    where kind = '" + kind + "' and embedding is not null"}
 }
 

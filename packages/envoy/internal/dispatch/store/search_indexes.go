@@ -54,21 +54,23 @@ func (index SearchIndex) InTransaction() string {
 }
 
 // searchIndexGroup is the indexes BuildSearchIndexes builds on one table, which the catalog reads
-// of them name (searchIndexState, indexesReady), and the maintenance_work_mem the session sets
-// before each of their builds, or "" for the runner's own (pgmigrate.IndexBuildMaintenanceWorkMem).
+// of them name (searchIndexState, indexesReady), and buildMemory, which sizes the
+// maintenance_work_mem the session sets before each of their builds from the rows the index will
+// hold, read on the build's connection, and answers that size and those rows; nil for the runner's
+// own (pgmigrate.IndexBuildMaintenanceWorkMem).
 type searchIndexGroup struct {
-	table              string
-	indexes            []SearchIndex
-	maintenanceWorkMem string
+	table       string
+	indexes     []SearchIndex
+	buildMemory func(ctx context.Context, conn *pgx.Conn, index SearchIndex) (memory string, rows int64, err error)
 }
 
 // The two groups, in the order BuildSearchIndexes builds them: the indexes a search of the present
-// reads on search_items, and then the binary meaning graphs of embeddings, under the memory
-// meaningIndexMaintenanceWorkMem gives them. The keyword group is first, so no setting of the
+// reads on search_items, and then the binary meaning graphs of embeddings, each under the memory
+// its rows need (meaningGraphBuildMemoryOf). The keyword group is first, so no setting of the
 // second reaches a build of the first.
 var (
-	keywordIndexGroup = searchIndexGroup{"search_items", searchIndexes, ""}
-	meaningIndexGroup = searchIndexGroup{"embeddings", meaningIndexes, meaningIndexMaintenanceWorkMem}
+	keywordIndexGroup = searchIndexGroup{"search_items", searchIndexes, nil}
+	meaningIndexGroup = searchIndexGroup{"embeddings", meaningIndexes, meaningGraphBuildMemoryOf(meaningGraphElementBytes)}
 	searchIndexGroups = []searchIndexGroup{keywordIndexGroup, meaningIndexGroup}
 )
 
@@ -227,6 +229,11 @@ const searchIndexKeyName = "the search index build's advisory lock"
 // a bm25 build does not stop for that, so its backend goes on holding the key and the table's lock
 // until its scan ends, and only then aborts, leaving the index INVALID for the next call to drop.
 func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err error) {
+	return s.buildSearchIndexGroups(ctx, searchIndexGroups)
+}
+
+// buildSearchIndexGroups is BuildSearchIndexes over the indexes of groups, in their order.
+func (s *Store) buildSearchIndexGroups(ctx context.Context, groups []searchIndexGroup) (built []string, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("take a connection for the search index build: %w", err)
@@ -253,7 +260,7 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 	}
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
-	for _, group := range searchIndexGroups {
+	for _, group := range groups {
 		for _, index := range group.indexes {
 			state, err := searchIndexState(ctx, conn, group.table, index.Name)
 			if err != nil {
@@ -263,14 +270,21 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 				continue
 			}
 			started := time.Now()
-			slog.Info("dispatch: building a search index", "index", index.Name, "table", group.table, "leftover", state == searchIndexLeftover)
-			if group.maintenanceWorkMem != "" {
+			building := []any{"index", index.Name, "table", group.table, "leftover", state == searchIndexLeftover}
+			if group.buildMemory != nil {
+				memory, rows, err := group.buildMemory(ctx, conn, index)
+				if err != nil {
+					return built, fmt.Errorf("size the maintenance_work_mem of the search index %s: %w", index.Name, err)
+				}
 				// Session-level, so the runner's restore after the build leaves it for the group's
-				// next build; the builds' connection is closed once they end (freeKeyThenClose).
-				if _, err := conn.Exec(ctx, "select set_config('maintenance_work_mem', $1, false)", group.maintenanceWorkMem); err != nil {
+				// next build, which sets its own; the builds' connection is closed once they end
+				// (freeKeyThenClose).
+				if _, err := conn.Exec(ctx, "select set_config('maintenance_work_mem', $1, false)", memory); err != nil {
 					return built, fmt.Errorf("set the maintenance_work_mem of the search index %s: %w", index.Name, err)
 				}
+				building = append(building, "rows", rows, "maintenance_work_mem", memory)
 			}
+			slog.Info("dispatch: building a search index", building...)
 			build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement(), NonTransactional: true}
 			if err := locking.ExecNonTransactional(ctx, conn, build, nil); err != nil {
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, err)
