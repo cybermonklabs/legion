@@ -1140,8 +1140,8 @@ describe("launch_request", () => {
     );
     ownerWorld(R);
     const result = bash(
-      `${defs("service_value", "launch_request")}\nR=$1 services_env=$2 P=$3\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
-      [R, services, freshDir("launch-request-label")],
+      `${defs("service_value", "launch_request")}\nR=$1 services_env=$2\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
+      [R, services],
       { PATH: `${bin}:${callerPath}` }
     );
     const argv = existsSync(argvLog) ? readFileSync(argvLog, "utf8") : "";

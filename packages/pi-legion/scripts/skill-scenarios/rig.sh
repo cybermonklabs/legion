@@ -602,8 +602,8 @@ label_dir() {
 # RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is one under
 # the work directory's label-texts/ for each checkout, which every process of the label inherits:
 # label_texts's calls and the daemon stand-in's register_plan. label-texts.sh keys each build by
-# the checkout's tree (its commit and the digest of its changes), so the notice row's two labels
-# of one checkout compile once.
+# the checkout's tree (its commit and the digest of its changes), so the labels of one checkout
+# compile once.
 load_label() {
   P=$(label_dir "$1")
   [ -n "$P" ] && [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
