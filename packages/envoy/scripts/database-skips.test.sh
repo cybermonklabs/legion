@@ -107,7 +107,7 @@ MODULE="$(awk '$1 == "module" { print $2; exit }' "$ENVOY/go.mod")"
 API="$MODULE/internal/dispatch/api"
 # A test of the API package that passes in any run, which its narrowed runs hold beside the
 # skips.
-API_ANCHOR=TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
+API_ANCHOR=TestTheAgentStreamRouteIsGone
 
 # The environment's -exec= entry, the last if it names two, as go reads them; the header says why.
 GOFLAGS_EXEC=""

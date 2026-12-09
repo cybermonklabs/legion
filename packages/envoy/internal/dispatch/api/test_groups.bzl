@@ -88,6 +88,7 @@ GROUPS = [
         "TestAHeldMentionSendIsCountedAndReportedOnce",
         "TestAHolderThatLostItsKeyCommitsNoWrite",
         "TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal",
+        "TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer",
         "TestAJobBrokerTokenIsNamedByWhoami",
         "TestAJobBrokerTokenWritesEveryClass",
         "TestAKeptAnswerHoldsTheObjectsItsOwnIDsName",
