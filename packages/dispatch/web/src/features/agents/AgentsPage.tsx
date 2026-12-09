@@ -1346,7 +1346,8 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const sessionCounts = useSessionAskCounts();
+  const sessionCountsRead = useSessionAskCounts();
+  const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
   // in the person's other browsers at once.
@@ -1357,7 +1358,16 @@ export function AgentsPage(): ReactNode {
   // Needs you beside the asks that wait on them.
   const agentStateRead = useQuery(userAgentStateQuery());
   const agentStates = agentStateRead.data ?? {};
-  // Unanswered counts cannot place sessions in Needs you, so do not present group sizes yet.
+  // These two reads place a session in Needs you, so a row drawn before they answer would be
+  // drawn in one group and moved to another a moment later, under the reader's press. The page
+  // draws no row while either is out on its first read. A read with data, one that failed, one
+  // out again after a failure and one that cannot fetch (disabled, or paused offline) hold
+  // nothing: a failed read never hides the list.
+  const groupingPending = [sessionCountsRead, agentStateRead].some(
+    (read) => read.isLoading && !read.isFetched
+  );
+  // A read with no answer - it failed, or the viewer may not ask it - places nobody in Needs
+  // you, so the headings draw no group sizes then.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
   // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
   // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
@@ -1629,6 +1639,9 @@ export function AgentsPage(): ReactNode {
   if (isError && agents.length === 0 && !refilling) {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
+  // The rows wait for the reads that group them (`groupingPending`), after the rows read's own
+  // failure, so a page with no rows to draw says why at once.
+  if (groupingPending) return <LoadingSkeleton label="Loading agents" />;
 
   return (
     <section

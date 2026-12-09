@@ -35,7 +35,7 @@ import {
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
 } from "../../api/client";
-import { userAgentStateQuery } from "../../api/queries";
+import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
@@ -224,10 +224,10 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
-  /** What the by-session count read answers for each session, or a promise a test resolves
-   *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
-   *  which fails the row. */
-  sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }>;
+  /** What the by-session count read answers for each session, a promise a test resolves itself
+   *  to hold that read out, or the error every attempt of that read fails with. The Inbox is not
+   *  answered: a read of it reaches the network, which fails the row. */
+  sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }> | Error;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
@@ -240,9 +240,10 @@ function renderAgents({
     kind: "user",
     login: "alice",
   });
-  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
-    Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
-  );
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockImplementation(async () => {
+    if (sessions instanceof Error) throw sessions;
+    return Array.isArray(sessions) ? { sessions } : sessions;
+  });
   // Answer states independently so calls to listAgents count only actual full-list reads.
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
@@ -480,9 +481,9 @@ test("Agents lists live session activity and capability-aware actions", async ()
     await screen.findByRole("heading", { name: "Agents" });
     const pageRegion = screen.getByRole("region", { name: "Agents" });
     expect(within(pageRegion).getByText("Planner", { exact: true })).toBeTruthy();
-    // The pill counts the by-session read, which is a read of its own: the heading is on the page
-    // as soon as the session list lands, a render or more before the counts the pill draws.
-    expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
+    // The pill counts the by-session read, which the page waits for before it draws a row, so the
+    // pill is on the row as soon as the row is.
+    expect(within(pageRegion).getByText("Needs you 2", { exact: true })).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
     // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
     // when the listener last heard it.
@@ -6302,24 +6303,141 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
-test("a group heading draws no count until the reads that place a row in its group answer", async () => {
+/** The groups `session`'s row is drawn in, in order, from now until `stop`, each named once in a
+ *  row. The page is read on each change of its DOM, and a group the row left between two reads is
+ *  taken from the change that moved it, so a row drawn in one group and moved to another names
+ *  both. */
+function sectionsDrawn(session: string) {
+  const sections: string[] = [];
+  const note = (section: string | null | undefined) => {
+    if (section != null && sections.at(-1) !== section) sections.push(section);
+  };
+  const read = (records: MutationRecord[]) => {
+    for (const record of records) {
+      if (record.target instanceof HTMLElement && record.target.dataset.agentRow === session) {
+        note(record.oldValue);
+      }
+    }
+    note(document.querySelector<HTMLElement>(`[data-agent-row="${session}"]`)?.dataset.agentSection);
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document.body, {
+    attributeFilter: ["data-agent-section"],
+    attributeOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  return {
+    sections: () => {
+      read(observer.takeRecords());
+      return sections;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+/** Waits until the rows read has answered, and a frame and two tasks more, so the page has drawn
+ *  whatever it draws with its rows in hand. */
+async function afterRowsAnswer(queryClient: QueryClient): Promise<void> {
+  await waitFor(() => expect(queryClient.getQueryData(["agents"])).toBeDefined());
+  await afterFrameAndTasks();
+}
+
+// The by-session counts put a session an ask waits on in Needs you. A row drawn before they answer
+// would be drawn in Active and moved a moment later, under a press the reader aimed at it, so the
+// page shows its loading state until they answer and then draws each row in its group at once.
+test("the Agents page draws no row until the by-session counts answer, and then a session an ask waits on in Needs you from its first draw", async () => {
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const planner = sectionsDrawn("planner-session");
   const page = renderAgents({ sessions: held.promise });
 
   try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    await afterRowsAnswer(page.queryClient);
+    expect(
+      document.querySelector("[data-agent-row]"),
+      "a row drawn before the counts that group it answered"
+    ).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    await act(async () => held.resolve({ sessions: [oneAskFor("planner-session")] }));
     const region = await screen.findByRole("region", { name: "Agents" });
-    await within(region).findByRole("heading", { level: 2, name: "Planner" });
+    expect(card(region, "Planner").dataset.agentSection).toBe("needs-you");
+    expect(planner.sections()).toEqual(["needs-you"]);
+    expect(groupCount(region, "needs-you")).toBe("(1)");
+    expect(groupCount(region, "active")).toBe("(0)");
+  } finally {
+    planner.stop();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The viewer's agent state puts a session with replies they have not read in Needs you, so the
+// page holds its rows for that read as it does for the counts.
+test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Needs you from its first draw", async () => {
+  const reviewer = sectionsDrawn("reviewer-session");
+  const page = renderAgents({
+    agentState: { "reviewer-session": { unread_replies: 2 } },
+    sessions: [],
+  });
+  const answerStates = page.holdAgentStateReads();
+
+  try {
+    await waitFor(() => expect(page.getMyAgentState).toHaveBeenCalled());
+    await afterRowsAnswer(page.queryClient);
+    expect(
+      document.querySelector("[data-agent-row]"),
+      "a row drawn before the agent state that groups it answered"
+    ).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    await answerStates();
+    const region = await screen.findByRole("region", { name: "Agents" });
+    expect(card(region, "Reviewer").dataset.agentSection).toBe("needs-you");
+    expect(reviewer.sections()).toEqual(["needs-you"]);
+    expect(groupCount(region, "needs-you")).toBe("(1)");
+    expect(groupCount(region, "idle")).toBe("(0)");
+  } finally {
+    reviewer.stop();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A count read that fails places nobody in Needs you, and it never hides the list: the rows are
+// drawn under headings with no count, and they stay while a read of it is out again.
+test("a by-session count read that fails leaves the rows drawn, under uncounted headings and none in Needs you, through a read out again", async () => {
+  const page = renderAgents({
+    sessions: new ApiError(500, { code: "INTERNAL", error: "the count read failed" }),
+  });
+  const counts = sessionAskCountsQuery().queryKey;
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await waitFor(() => expect(page.queryClient.getQueryState(counts)?.status).toBe("error"));
+    const planner = card(region, "Planner");
+    expect(planner.dataset.agentSection).toBe("active");
+    expect(card(region, "Reviewer").dataset.agentSection).toBe("idle");
+    expect(region.querySelector('[data-agent-section="needs-you"]')).toBeNull();
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();
       expect(
         screen.queryByTestId(`agents-group-count-${group}`),
-        `${group} counted before its reads answered`
+        `${group} counted with no counts to place its rows`
       ).toBeNull();
     }
 
-    held.resolve({ sessions: [PLANNER_COUNTS] });
-    await waitFor(() => expect(screen.getByTestId("agents-group-count-needs-you")).toBeDefined());
-    expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
+    page.getSessionAskCounts.mockReturnValue(new Promise<never>(() => undefined));
+    act(() => {
+      void page.queryClient.refetchQueries({ exact: true, queryKey: counts });
+    });
+    await waitFor(() =>
+      expect(page.queryClient.getQueryState(counts)?.fetchStatus).toBe("fetching")
+    );
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    expect(card(region, "Planner")).toBe(planner);
   } finally {
     page.view.unmount();
     page.restore();

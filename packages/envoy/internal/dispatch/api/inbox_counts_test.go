@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,7 +176,12 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the access writes: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	// After the commit below, Rollback answers pgx.ErrTxClosed, which is no failure.
+	defer func() {
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the access writes: %v", err)
+		}
+	}()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, countsPrivateProject, "alice", by); err != nil {
 		t.Fatalf("give %s to alice: %v", countsPrivateProject, err)

@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 
 import {
   asksWaitingCountQuery,
@@ -19,12 +19,15 @@ import {
  *  poll of its own. */
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
-/** Each session's counts of the open asks it wrote that the Inbox lists, and their issue keys
- *  (`GET /api/v1/me/asks/by-session`), which the Agents page and a machine page draw: a count
- *  read with no ask row, asked only for a person, whose sign-in holds the scope it needs.
- *  Undefined until it answers, and after a first read that failed. */
-export function useSessionAskCounts(): readonly SessionAskCount[] | undefined {
-  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() }).data;
+/** The read of each session's counts of the open asks it wrote that the Inbox lists, and their
+ *  issue keys (`GET /api/v1/me/asks/by-session`), which the Agents page and a machine page draw:
+ *  a count read with no ask row, asked only for a person, whose sign-in holds the scope it needs,
+ *  and disabled for every other viewer. Its `data` is undefined until it answers, and after a
+ *  first read that failed. It is the whole query result, so a caller can tell a first read that
+ *  is still out from one that failed or is disabled: the Agents page draws no row until this
+ *  read has answered or failed. */
+export function useSessionAskCounts(): UseQueryResult<readonly SessionAskCount[]> {
+  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
 }
 
 /** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the
