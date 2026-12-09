@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -329,5 +330,149 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	}
 	if marker.Sequence != 1 {
 		t.Fatalf("marker stored at %d, want the stream's first message; a publish under the ended ctx was stored", marker.Sequence)
+	}
+}
+
+// NATS counts every encoded header against the server's max payload: the keep headers a keep path
+// writes (Keep.header) as much as the Nats-Msg-Id. On each keep path, the explicit subject's
+// (PublishStoredAckKeptFor) and the envelope's own topic's (PublishAckWithinKeptFor), an envelope
+// that fits with its Nats-Msg-Id alone and not with the keep headers beside it is refused
+// ErrTooLarge, naming the bytes NATS counts, before anything is sent: under a live ctx, and under
+// an ended one, where the send would answer only the ctx's error.
+//
+// The control: the same envelope on the same path with no keep fits. Under a live ctx it is stored
+// with its Nats-Msg-Id and no keep header, and under an ended ctx it answers that ctx's error
+// without a refusal.
+func TestAnEnvelopeTheKeepHeadersTakePastTheMaxPayloadIsRefusedBeforeTheSend(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	limit := client.Connection().MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
+	}
+	observer := testnats.Connect(t, uri)
+	t.Cleanup(observer.Close)
+	received, err := observer.SubscribeSync("notifications.>")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := observer.Flush(); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	const role = "keep-header-payload"
+	keptSubject := KeptRoleForSubject(3*time.Hour, role)
+	const ownTopic = "notifications.team.keep-header-payload"
+	paths := []struct {
+		name, topic, subject string
+		publish              func(ctx context.Context, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error)
+	}{
+		{
+			name: "kept-copy", topic: contracts.RoleTopicPrefix + role, subject: keptSubject,
+			publish: func(ctx context.Context, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+				return client.PublishStoredAckKeptFor(ctx, keptSubject, item, msgID, keep)
+			},
+		},
+		{
+			// publishJetStream derives the envelope's Nats-Msg-Id itself, the one the row computes.
+			name: "own-topic", topic: ownTopic, subject: ownTopic,
+			publish: func(ctx context.Context, item contracts.Envelope, _ string, keep Keep) (StoredAck, error) {
+				return client.PublishAckWithinKeptFor(ctx, item, keep)
+			},
+		},
+	}
+	var stored uint64
+	for _, path := range paths {
+		for _, state := range []string{"live", "cancelled", "expired"} {
+			t.Run(path.name+"/"+state, func(t *testing.T) {
+				key := "keep-header." + path.name + "." + state
+				item := contracts.Envelope{
+					EventID: key, Source: "github", SourceEventID: key,
+					Topic: path.topic, DedupeKey: "github." + key,
+					IssuedAt: 1, PayloadSummary: "keep header payload", TraceID: key,
+				}
+				msgID := ForwardMsgID(item.DedupeKey, path.subject)
+				keep := KeepFor(3*time.Hour, item.DedupeKey)
+				idOnly := (&nats.Msg{Header: nats.Header{nats.MsgIdHdr: {msgID}}}).Size()
+				keptHeader := keep.header()
+				keptHeader.Set(nats.MsgIdHdr, msgID)
+				withKeep := (&nats.Msg{Header: keptHeader}).Size()
+				data := sizeEnvelopeJSON(t, &item, int(limit)-idOnly)
+				if int64(len(data)+withKeep) <= limit {
+					t.Fatalf("control: the keep headers leave the envelope at %d bytes against %d", len(data)+withKeep, limit)
+				}
+				ctx, cancel := context.WithCancel(testwait.Context(t))
+				var ended error
+				switch state {
+				case "cancelled":
+					cancel()
+					ended = context.Canceled
+				case "expired":
+					cancel()
+					ctx, cancel = context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
+					ended = context.DeadlineExceeded
+				}
+				defer cancel()
+
+				ack, err := path.publish(ctx, item, msgID, keep)
+				if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) ||
+					(ended != nil && errors.Is(err, ended)) || ack != (StoredAck{}) {
+					t.Fatalf("publish with the keep headers = %+v, %v; want ErrTooLarge alone", ack, err)
+				}
+				if want := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", len(data)+withKeep, limit); !strings.Contains(err.Error(), want) {
+					t.Fatalf("size refusal = %v, want it to name %q, the data with every header", err, want)
+				}
+
+				ack, err = path.publish(ctx, item, msgID, Keep{})
+				sent := ended == nil
+				switch {
+				case sent && err != nil:
+					t.Fatalf("control: the same envelope with no keep, at the limit with its Nats-Msg-Id: %v", err)
+				case !sent && (!errors.Is(err, ended) || errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) || ack != (StoredAck{})):
+					t.Fatalf("control: the same envelope with no keep under the ended ctx = %+v, %v; want %v without a refusal", ack, err, ended)
+				}
+				if sent {
+					stored++
+					if ack.Sequence != stored || ack.Duplicate || ack.Resent {
+						t.Fatalf("control acknowledgement = %+v, want new sequence %d", ack, stored)
+					}
+				}
+
+				// A later marker on the same connection orders every attempted send before the read.
+				marker := []byte("marker:" + key)
+				markerAck, err := client.JS().Publish(path.subject, marker, nats.Context(testwait.Context(t)))
+				if err != nil {
+					t.Fatalf("store the ordered marker: %v", err)
+				}
+				stored++
+				if markerAck.Sequence != stored {
+					t.Fatalf("marker stored at %d, want %d; a refused publish reached the stream", markerAck.Sequence, stored)
+				}
+				if sent {
+					message, err := received.NextMsgWithContext(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("receive the control publish: %v", err)
+					}
+					if message.Subject != path.subject || !bytes.Equal(message.Data, data) ||
+						message.Header.Get(nats.MsgIdHdr) != msgID || message.Header.Get(KeptKeepForHeader) != "" {
+						t.Fatalf("control publish arrived on %q with %d bytes, message id %q and keep %q; want %q, %d bytes, %q and no keep",
+							message.Subject, len(message.Data), message.Header.Get(nats.MsgIdHdr), message.Header.Get(KeptKeepForHeader),
+							path.subject, len(data), msgID)
+					}
+				}
+				message, err := received.NextMsgWithContext(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("receive the ordered marker: %v", err)
+				}
+				if message.Subject != path.subject || !bytes.Equal(message.Data, marker) {
+					t.Fatalf("received %d bytes on %s before the marker; a refused publish was sent", len(message.Data), message.Subject)
+				}
+			})
+		}
 	}
 }
