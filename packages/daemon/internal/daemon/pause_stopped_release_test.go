@@ -49,21 +49,26 @@ type stoppedReleaseRuntime struct {
 }
 
 // PodWorkspaceWork is the rig's read through the pod's launcher, with every commit the disk holds
-// unbookmarked on the pod the read names counted where the read is of every head and was made.
+// unbookmarked on the pod the read names counted where the read is of every head and was made, but
+// those among the merged heads the read was sent.
 func (r stoppedReleaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.releaseRuntime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	if err != nil || !allHeads {
 		return work, err
 	}
-	return r.disk.counted(work), nil
+	return r.disk.counted(work, mergedHeads), nil
 }
 
 // stoppedReleaseCase is one disk P can hold at the release's check: a commit no bookmark names
 // (unbookmarked), a launcher that does not affirm the read of every head (unaffirmed), or neither.
+// With mergedHead the issue's record names the merge snapshot's head too, and the disk holds that
+// head, a squash-merged pull request's final head that origin lacks, which the read of every head
+// counts unless the read was sent it among its merged heads (podDisk.counted).
 type stoppedReleaseCase struct {
 	name         string
 	unbookmarked bool
 	unaffirmed   bool
+	mergedHead   bool
 }
 
 // keeps is whether the case's read keeps P, and found is what the read's lines say it found
@@ -107,6 +112,10 @@ func stoppedInReleasePod(t *testing.T, rig *idleRig, c stoppedReleaseCase) *sync
 	rig.sup.deps.Runtime = stoppedReleaseRuntime{releaseRuntime: rig.rt, disk: disk}
 	if c.unbookmarked {
 		disk.holdUnbookmarked(stoppedReleasePod, stoppedPodCommit)
+	}
+	if c.mergedHead {
+		recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
+		disk.holdUnbookmarked(stoppedReleasePod, snapshotHead)
 	}
 	if c.unaffirmed {
 		rig.rt.FailWorkspaceWork(rig.issue.Key, errNotAffirmed)

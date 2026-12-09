@@ -85,24 +85,29 @@ func (d *podDisk) madeAt(pod string, at time.Time) {
 }
 
 // counted is work, a read of every head through the issue pod's launcher, with every commit the
-// disk holds unbookmarked on the pod the read names counted.
-func (d *podDisk) counted(work runtime.WorkspaceWork) runtime.WorkspaceWork {
+// disk holds unbookmarked on the pod the read names counted, but each that is among mergedHeads,
+// the merged heads the read was sent, which the launcher's read leaves out (workspace.ReadAllWork).
+func (d *podDisk) counted(work runtime.WorkspaceWork, mergedHeads []string) runtime.WorkspaceWork {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	commits := d.unbookmarked[work.PodUID]
-	work.Commits = append(work.Commits, commits...)
-	work.Count += len(commits)
+	for _, commit := range d.unbookmarked[work.PodUID] {
+		if !slices.Contains(mergedHeads, commit) {
+			work.Commits = append(work.Commits, commit)
+			work.Count++
+		}
+	}
 	return work
 }
 
 // PodWorkspaceWork is the fake runtime's read through the issue pod's launcher, with every commit
-// podDisk holds unbookmarked on the pod the read names counted where the read is of every head.
+// podDisk holds unbookmarked on the pod the read names counted where the read is of every head,
+// but those among the merged heads the read was sent.
 func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	if err != nil || !allHeads || r.disk == nil {
 		return work, err
 	}
-	return r.disk.counted(work), nil
+	return r.disk.counted(work, mergedHeads), nil
 }
 
 // PodCreatedAt is when the API server made pod, as podDisk records it.

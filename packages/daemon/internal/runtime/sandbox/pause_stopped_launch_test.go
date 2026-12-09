@@ -142,7 +142,13 @@ func failWorkspaceInit(g *rig, name string) {
 // withStoppedLaunch hands the runtime stops as its PauseStopCovers, has its log written as JSON to
 // logs, and has every fake launcher read the workspace and answer answer.
 func withStoppedLaunch(stops *pauseStops, logs *lockedLog, answer shimwire.WorkspaceWorkResult) []rigOption {
-	return []rigOption{withWorkspaceRead(answer), withOptions(func(o *Options) {
+	return withStoppedLaunchOf(stops, logs, func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
+}
+
+// withStoppedLaunchOf is withStoppedLaunch with each launcher's answer made from the read it
+// answers (withWorkspaceReadOf).
+func withStoppedLaunchOf(stops *pauseStops, logs *lockedLog, answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) []rigOption {
+	return []rigOption{withWorkspaceReadOf(answer), withOptions(func(o *Options) {
 		o.PauseStopCovers = stops.covers
 		o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})}
