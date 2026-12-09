@@ -149,6 +149,11 @@ so each resolves the same version of every module it shares with another. Its `r
 (`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
 documentation site are Bun workspaces of the root `package.json`.
 
+For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
+the version CI uses: download the binary for your OS and architecture, make it executable on
+Unix, and put it on `PATH` as `bazel` ([official installation instructions](https://github.com/bazelbuild/bazelisk/blob/v1.31.0/README.md#installation)).
+From this checkout, it reads `.bazelversion` and downloads the pinned Bazel before running it.
+
 ```sh
 bun install                                                  # every workspace
 .github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
@@ -228,28 +233,28 @@ runs; the order changes how long the step takes, never what runs. Refresh the fi
 duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<a copy>
 --update-timings` writes each file's duration into the copy.
 
-Envoy's and the daemon's Go tests run their NATS servers in the test process, on the nats-server
-the modules link. A test that needs another release runs that release in the process too: a
-relay that announces its version (`StartAnnouncing`), or a harness target of
-`packages/envoy/scripts` that builds the package against it (`forced-order.sh`). So they need
-neither Docker nor a running nats-server, but for the two health checks of the NATS image itself
-in `packages/envoy/infra/core` and the smoke and host stacks; the tests that need a
-Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's). Under
-Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL
-18.7 with pgvector of `bazel/postgres`, which the target starts through its `services`, unless
-`bazel/go/services-kept.txt` keeps the target on its CI job's server, as
-[docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-says; a plan test can fail on another major. The suites that run the real Oh My Pi or Claude Code skip
-unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and the Bun ones print
-no line saying so; the Oh My Pi suites of `packages/pi-envoy` and `packages/pi-legion` that need
-NATS read a running nats-server with JetStream from `LEGION_TEST_NATS_URL`. In a Legion issue pod,
-which has no nats-server, start one with
-`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -sd "$TMPDIR/nats" &` on a port
-no other role of the pod holds. That server, and any nats-server an Envoy of your own runs
-against, must be 2.12 or later, since an older one answers a retry of a publish its full stream
-refused as a duplicate it does not hold. On GitHub Actions the suites that run Oh My Pi or Claude
-Code fail instead of skipping, and `.github/actions/install-omp` and
-`.github/actions/install-claude-code` install the pins there.
+Envoy's and the daemon's Go tests run their NATS servers in the test process, on the nats-server the modules link.
+A test that needs another release runs that release in the process too.
+It uses a relay that announces its version (`StartAnnouncing`), or a harness target of `packages/envoy/scripts` that builds the package against it (`forced-order.sh`).
+These tests need neither Docker nor a running nats-server.
+The two NATS image health checks in `packages/envoy/infra/core` and the smoke and host stacks are exceptions.
+Tests that need Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's).
+
+Under Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL 18.7 with pgvector of `bazel/postgres`.
+The target starts it through its `services`, unless `bazel/go/services-kept.txt` keeps the target on its CI job's server.
+Retained CI servers use the pgvector-textsearch row of `.github/ci-images.yaml`: PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded.
+[docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names) describes both routes.
+A plan test can fail on another major.
+
+The suites that run the real Oh My Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary.
+The Bun ones print no line saying so.
+The Oh My Pi suites of `packages/pi-envoy` and `packages/pi-legion` that need NATS read a running nats-server with JetStream from `LEGION_TEST_NATS_URL`.
+In a Legion issue pod, which has no nats-server, start one with
+`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -sd "$TMPDIR/nats" &` on a port no other role of the pod holds.
+That server, and any nats-server an Envoy of your own runs against, must be 2.12 or later.
+An older one answers a retry of a publish its full stream refused as a duplicate it does not hold.
+On GitHub Actions the suites that run Oh My Pi or Claude Code fail instead of skipping.
+`.github/actions/install-omp` and `.github/actions/install-claude-code` install the pins there.
 
 A change worth a changelog line adds a fragment to each package it changes that
 `.github/changelog-packages` lists. Open the pull request first, since the fragment carries its

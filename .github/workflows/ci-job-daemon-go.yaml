@@ -92,7 +92,7 @@ jobs:
   # last also runs the steps no leg splits.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
   daemon-go-legs:
-    name: daemon-go (leg ${{ matrix.leg }})
+    name: daemon-go (share ${{ matrix.leg }})
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] != null
     runs-on: ubuntu-24.04
     strategy:
@@ -117,13 +117,13 @@ jobs:
     services:
       postgres:
         # service for: //scripts:stage1_skeleton_test
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -265,7 +265,7 @@ jobs:
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
   # (internal/classify's). The comment on each step of daemon-go-legs' says why it is there.
   daemon-go-race-legs:
-    name: daemon-go-race (daemon ${{ matrix.leg }})
+    name: daemon-go-race (daemon share ${{ matrix.leg }})
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null
     runs-on: ubuntu-24.04
     strategy:
@@ -360,7 +360,7 @@ jobs:
   # Keep the existing 45-minute ceiling, derived from the historical cold setup, race step,
   # contract-history fetch and merge-order gate. Target-owned service startup must fit within it.
   daemon-go-race-rest:
-    name: daemon-go-race (rest and merge-order)
+    name: daemon-go-race (rest and merge-order share)
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45

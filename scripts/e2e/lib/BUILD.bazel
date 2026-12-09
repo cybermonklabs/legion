@@ -9,6 +9,9 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # the job's GOPROXY (env_inherit), so the target runs outside the sandbox. tar-pin-verdict.test.ts
 # parses the worker
 # image's Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+# dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
+# the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -19,6 +22,7 @@ bun_test(
             "worker-tar.test.ts",
         ],
     ),
+    before = GEN_API,
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",

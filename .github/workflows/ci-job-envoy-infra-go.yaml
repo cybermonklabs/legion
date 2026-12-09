@@ -52,6 +52,7 @@ env:
 
 jobs:
   envoy-infra-go:
+    name: envoy-infra-go-share
     if: inputs.job == 'envoy-infra-go'
     runs-on: ubuntu-24.04-arm
     # The limit the job ran under while it also held envoy-infra-build's steps: the worst job
@@ -162,6 +163,7 @@ jobs:
           job-status: ${{ job.status }}
 
   envoy-infra-build:
+    name: envoy-infra-build-share
     if: inputs.job == 'envoy-infra-build'
     runs-on: ubuntu-24.04-arm
     # The limit the two halves ran under as one job, whose derivation envoy-infra-go's comment

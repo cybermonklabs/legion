@@ -20,11 +20,8 @@ go_test(
     srcs = [
         "one_collection_test.go",
         "request_test.go",
-        "storesteps_test.go",
     ],
     data = [
-        "//:.github/workflows/dispatch-browser.yaml",  # keep
-        "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
         "//bazel/seaweedfs:weed",  # keep
     ],
     embed = [":tests3"],
@@ -40,7 +37,6 @@ go_test(
         "starts-process:seaweedfs:TestOneCollectionFailsWhenTheRuleDoesNotHold",
         "starts-process:seaweedfs:TestTwoServersStartedAtOnceTakeDifferentPorts",
     ],  # keep
-    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
 # Files the step targets of //.github/ci/jobs read: the file store's check the browser legs' steps

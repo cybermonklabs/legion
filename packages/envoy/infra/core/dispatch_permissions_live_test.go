@@ -60,6 +60,7 @@ const (
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	dispatch := buildEnvoyCommand(t, "dispatch")
 	t.Run(testnats.ServerVersion(), func(t *testing.T) {
 		t.Parallel()

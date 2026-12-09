@@ -58,6 +58,7 @@ func renderedTimeout(t *testing.T, text string) int {
 // catch, so the row keeps it on (testnats.KeepShortFirstPing). It runs on the linked nats-server
 // 2.15.1 and on the clustered hub's 2.15.3 (//packages/envoy/scripts:forced_order_core_v2_15_3_test).
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
+	// Not parallel: the 1.5 s answer must arrive inside nats-server's 2 s auth timeout on a one-CPU container.
 	rig := newCalloutRig(t, false)
 	text := rig.render(t, true)
 	timeout := renderedTimeout(t, text)

@@ -32,6 +32,7 @@ const privateProjectsTagLines = "# this hub is rendered with privateProjects: na
 // Control: make calloutParts leave the two lines out; the golden row fails at the golden's last
 // two lines.
 func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, natsgrant.PrivateProjectsServerTag, "envoy-private-projects",
 		"the golden spells the tag natsgrant names")
 
@@ -50,6 +51,7 @@ func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 		"a hub with no callout":                           hubShaped(),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			text, err := a.Render(header)
 			require.NoError(t, err)
 			require.NotContains(t, text, "server_tags", "a hub rendered without privateProjects carries the server tag")
@@ -70,6 +72,7 @@ func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 // Control: the same server rendered without privateProjects; its requests carry no tag, and the
 // row fails if it sees one.
 func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		private bool
@@ -78,6 +81,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 		{"rendered without privateProjects", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			tags := authorizationRequestTags(t, row.private)
 			if row.private {
 				require.Equal(t, jwt.TagList{natsgrant.PrivateProjectsServerTag}, tags,
@@ -196,6 +200,7 @@ func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.Authoriz
 // Control: hand the claims over before m.Respond; the row fails with "the stub handed over the
 // claims of a request it did not answer".
 func TestTheStubHandsOverTheClaimsOnlyAfterItsAnswer(t *testing.T) {
+	t.Parallel()
 	curve, curveKey := newKeyPair(t, nkeys.CreateCurveKeys)
 	issuer, issuerKey := newKeyPair(t, nkeys.CreateAccount)
 

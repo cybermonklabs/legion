@@ -120,3 +120,11 @@ The step runs in the lint job, which runs on every change (ci-ok's `always_run` 
 On a change that touches neither file it costs two file reads.
 The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target `//.github/scripts:check_azure_cli_lock_test` runs in the test job's unit.
 It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+
+## The full-tree Gazelle check
+
+Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on both pull requests and merge groups.
+It does not filter packages by the changed paths and does not write into the checkout.
+A difference or a failed Gazelle command fails lint and therefore ci-ok.
+The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
+The step runs after setup-bazel, with the caches ci-caches.yaml fills, alongside the pooled non-Bazel checks and before their waits.

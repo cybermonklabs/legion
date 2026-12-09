@@ -110,7 +110,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	if out, err := exec.Command(testPGProgram, "check").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server with pgvector, the pinned one of its runfiles under bazel test (%s) or one under /usr/lib/postgresql/*/bin (or PGBIN): %s check: %v: %s",
+		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server with pgvector and pg_textsearch, the pinned one of its runfiles under bazel test (%s) or one under /usr/lib/postgresql/*/bin (or PGBIN): %s check: %v: %s",
 			pgDiskPostgresEnv, testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 	superuser, err := exec.Command("id", "-un").Output()

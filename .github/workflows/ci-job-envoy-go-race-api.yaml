@@ -44,7 +44,7 @@ jobs:
   # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
-    name: envoy-go-race-api (leg ${{ matrix.leg }})
+    name: envoy-go-race-api (share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:

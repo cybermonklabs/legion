@@ -154,6 +154,17 @@ none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names
 A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
 
+## dev-broker.sh
+
+`dev-broker.sh` starts the local broker stack.
+See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
+Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
+It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
+
+`dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
+CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
@@ -872,25 +883,36 @@ for its package, as under a plain `go test`. The target's `TEST_SRCDIR`, `TEST_W
 `TEST_TMPDIR` and `TEST_UNDECLARED_OUTPUTS_DIR` (where the servers' timing records go) and its
 services' URLs reach the tests unchanged.
 
-`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks refusals, output and selected-test execution:
-six refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
-`-C`, a module that replaces nats-server, and a workspace that replaces a module with a
-directory), verbose test output with no gotestsum summary, two
-passing packages with interleaved events, a skip-only package whose `ok` event follows another
-package's output chunk with no newline, a failing package whose `--- FAIL` event follows
-another package's output chunk with no newline, and the `-run` mode: a selection that runs and
-prints the server's version, a selection that names no test (failing, naming the package),
-three subtest cases (no match, all selected children skipped, and a selected child passed), and
-a missing module archive (failing, naming the module, with no network reached).
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
-so on the version the workspace links, and with `-server 2.15.3`, each on
-`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
-`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
-version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
-every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
-`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
-`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job counts the 10 minutes of each step in its time budget.
+`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`.
+`forced-order.test.sh` checks refusals, output and selected-test execution.
+Six refusals cover a package whose tests all skip, an unknown `-drop` point, and empty `-server` or `-C` values.
+They also cover a module that replaces nats-server and a workspace that replaces a module with a directory.
+Output checks cover verbose test output with no gotestsum summary and two passing packages with interleaved events.
+They cover a skip-only package whose `ok` event follows another package's output chunk with no newline.
+They also cover a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+The `-run` checks cover a selection that runs and prints the server's version, and a selection that names no test.
+The latter fails, naming the package.
+Three subtest cases cover no match, all selected children skipped, and a selected child passed.
+A missing module archive also fails, naming the module, with no network reached.
+`ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
+The refusal harness, linked-server target and v2.15.3 target can run concurrently.
+The exclusive v2.10.29 target runs alone after them.
+The linked-server target names no `-server`, so it hooks the version the workspace links.
+It runs `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/`.
+The Legion package's two regressions hold `stream.signal` after a publish is acknowledged but before the durable counts the message.
+They check that the intake rig's `quiet` and `judgedOrWaiting` wait for that message.
+They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`.
+The linked target supplies its own Postgres through `services`, unless the pilot keeps its exact label on a job service in `bazel/go/services-kept.txt`.
+The v2.15.3 target runs hooktest and listener.
+Listener's row holds `dedupe.reset`.
+The v2.10.29 target runs hooktest alone, since that version has no `dedupe.reset`.
+The listener row would skip there and leave a package whose every forced-order test skipped.
+Its `daemon-go` job runs the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`.
+The daemon refuses 2.10.29 (`natsversion.Refusal`).
+When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
+Each package keeps its 10-minute deadline.
+The Envoy job also caps each complete target at 900 seconds and the job at 45 minutes.
+`.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes

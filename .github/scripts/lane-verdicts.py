@@ -9,13 +9,11 @@ each output a pull request holds back without a label (ci_router_outputs.held_ba
 line says the suite runs is the output's own expression, evaluated by ci_router_outputs.Evaluator
 over what this step is handed; the reason beside it is a fact the step is handed too: that the run
 selects every job, that the tool reached the suite's targets (and, where the first job runs the
-job whole, why it does), or the label the pull request carries. A line that would contradict the
-output (true where the tool reached none of the suite's targets, or where the pull request carries
-no label that runs it; false where the run selects every job, or where the tool reached the suite
-and the run selects as no pull request or the label is carried) is written as an `::error::`
-naming the output and the fact, as is an output the evaluator cannot read, and ci-ok's classes
-when it cannot read them off ci.yaml. Apart from those and the answer file's error below it writes
-no annotation: ci-ok's notice names the suites a run held back
+job whole, why it does), that the job retains complete native execution, or the label the pull
+request carries. Native admission outputs do not require graph reach. Contradictions between a
+graph-backed output and its tool answer, or between any output and its event/label policy,
+are errors, as are unreadable expressions and ci-ok classes.
+Otherwise it writes no annotation: ci-ok's notice names the suites a run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
 
 Why a job runs whole is read from the answer file bazel-select.sh writes beside its outputs
@@ -45,7 +43,7 @@ import yaml
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import Unreadable, classes  # noqa: E402
+from ci_ok_classes import Unreadable, classes, native_fallbacks  # noqa: E402
 from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
@@ -89,7 +87,7 @@ def line(job, name, runs, event, pull_request, every_job, reached, why, carried)
     if runs:
         if every_job:
             return f"{job}: runs, since this run selects every job", False
-        if not reached:
+        if reached is False:
             return f"::error::{job}: output {name} is true and the tool reached none of its targets", True
         if not pull_request:
             return f"{job}: runs on this {event} run: {why}", False
@@ -98,14 +96,15 @@ def line(job, name, runs, event, pull_request, every_job, reached, why, carried)
         return f"{job}: runs on this head: {why}, and {what} carries {' and '.join(carried)}", False
     if every_job:
         return f"::error::{job}: this run selects every job and output {name} is false", True
-    if not reached:
+    if reached is False:
         return f"{job}: not selected: the tool reached none of its targets", False
     if not pull_request or carried:
         held = f" and {what} carries {' and '.join(carried)}" if carried else ""
         return f"::error::{job}: {why}{held}, and output {name} is false on this {event} run", True
+    queue = ("the merge queue runs this complete native suite" if reached is None else
+             "the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection")
     return (f"{job}: does not run on this head: {why}, and {what} does not carry lane:{name}, so "
-            f"changes holds it back; the merge queue runs the suites bazel-diff reaches from its own "
-            f"base, which may be fewer than this head's selection"), False
+            f"changes holds it back; {queue}"), False
 
 
 def main():
@@ -130,6 +129,7 @@ def main():
     for job, output in read["selected_by"].items():
         jobs_of.setdefault(output, []).append(job)
     outputs = document["jobs"]["changes"]["outputs"]
+    native_outputs = set(native_fallbacks(document, read).values())
     context = {
         "github": {"event_name": event},
         "steps": {"scope": {"outputs": {"every_job": "true" if every_job else ""}},
@@ -153,8 +153,10 @@ def main():
     for name, runs in decided.items():
         jobs = jobs_of.get(name, [name])
         carried = [f"lane:{name}"] if f"lane:{name}" in lowered else []
-        reached = select_outputs.get(name) == "true"
-        text, error = line(", ".join(jobs), name, runs, event, pull_request, every_job, reached, reached_text(jobs, whole), carried)
+        graph_backed = name not in native_outputs
+        reached = select_outputs.get(name) == "true" if graph_backed else None
+        why = reached_text(jobs, whole) if graph_backed else "it runs the complete native suite independently of graph reach"
+        text, error = line(", ".join(jobs), name, runs, event, pull_request, every_job, reached, why, carried)
         print(text)
         errors += error
     return 1 if errors else 0

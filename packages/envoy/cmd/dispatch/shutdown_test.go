@@ -923,7 +923,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1041,7 +1041,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1575,8 +1575,9 @@ func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) 
 // failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
 // on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead
 // and names the server's max_connections and the client backends open on it then
-// (connectionRefusalCause): the connection ceiling check counts only this binary's Dispatch
-// processes, so a server whose slots other clients hold passes it, and the process fails later.
+// (connectionRefusalCause): the start's guard counts only this binary's Dispatch processes
+// (dispatchSlots) and reads only the server's settings, not the slots in use, so a server whose
+// slots other clients hold passes it, and the process fails later.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 	// Not parallel: its verdict reads every client backend of the Postgres server.
 	exited := func(output, databaseURL string) error {
@@ -1714,6 +1715,9 @@ type dispatchProcess struct {
 	// it is healthy reads the server's connection ceiling through it when Postgres refused the
 	// process a connection for too many clients (connectionRefusalCause).
 	databaseURL string
+	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
+	// connectionRefusalCause.
+	budget int
 }
 
 // outputs is the whole output of each of its processes under the label a failure gives it, read
@@ -1803,6 +1807,10 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
 // port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
+// A process whose Env names ENVOY_URL and neither of Dispatch's identity settings presents an
+// identity of its own at that listener, as a deployment does: without one Dispatch refuses every
+// send (envoy.ErrNoListenerIdentity). Its ENVOY_ACCOUNT_TOKEN_FILE holds any token, since the
+// tests' stand-in listeners check no bearer.
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	// A slot of the lane's server first (dispatchSlots.take): a parallel test waits here for another
@@ -1811,7 +1819,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	// The server must allow what this process and every other Dispatch process this test binary
 	// runs may open (connection_ceiling_test.go), since a server that allows fewer fails later and
 	// elsewhere.
-	releaseConnections := requireConnectionCeiling(t, databaseURL)
+	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	// The process's own database, for the events_start wait; a URL it cannot serve against is
 	// the test's own mistake, not a stall to wait out.
 	config, err := pgx.ParseConfig(databaseURL)
@@ -1858,6 +1866,14 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.SettleDelay > 0 {
 		environment["DISPATCH_TEST_SETTLE_DELAY"] = options.SettleDelay.String()
 	}
+	if budget > 0 {
+		environment["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(budget)
+	}
+	_, tokenFile := options.Env["ENVOY_ACCOUNT_TOKEN_FILE"]
+	_, googleAudience := options.Env["ENVOY_ACCOUNT_GOOGLE_AUDIENCE"]
+	if options.Env["ENVOY_URL"] != "" && !tokenFile && !googleAudience {
+		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
+	}
 	maps.Copy(environment, options.Env)
 	for _, name := range options.Without {
 		delete(environment, name)
@@ -1875,12 +1891,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	// The process leaves the count and gives back its slot once it has exited and before Exited
 	// closes, so a test that waits on Exited and starts another process is counted with this one
-	// gone: a row that restarts a process one after another asks the server for one process's
-	// worth, not one per start. A start that fails leaves both at the test's cleanup.
+	// gone: a row that restarts a process one after another holds one slot at a time, not one per
+	// start. A start that fails leaves both at the test's cleanup.
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: held.Port, database: config.Database, databaseURL: databaseURL}
+	}), port: held.Port, database: config.Database, databaseURL: databaseURL, budget: budget}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -2027,7 +2043,7 @@ func (p *dispatchProcess) exitCause() string {
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		if strings.Contains(line, tooManyConnections) {
-			return connectionRefusalCause(line, p.databaseURL)
+			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}
 	last := lines[max(0, len(lines)-exitCauseLines):]

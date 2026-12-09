@@ -580,19 +580,23 @@ harness_test(
         "packages/envoy",
         "./internal/testnats/hooktest/",
         "./cmd/listener/",
+        "./internal/dispatch/legion/",
     ],
     checkout = True,
     data = [
         ":files",
         ":forced_order_go_srcs",
+        ":forced_order_linked_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "@go_proxy_tree//:files",
         "@go_proxy_tree//:tree/MODULE_TREE",
     ],
     env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    services = ["postgres"],
     tags = ["block-network"],
 )
 
@@ -658,7 +662,7 @@ harness_test(
     ],
 )
 
-# The packages the forced-order runs compile, with every package their tests import.
+# The shared Go sources of the forced-order runs, with every package their tests import.
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
@@ -668,6 +672,14 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
+)
+
+# The linked-server run also compiles the Legion forced-order tests.
+# keep
+go_srcs(
+    name = "forced_order_linked_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
 )
 
 # Job daemon-go (legs): TestDaemonPermissionsOnRealServers on the clustered hub's nats-server
@@ -1067,10 +1079,12 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        ":forced_order_linked_go_srcs",
         ":forced_order_test_go_srcs",
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "@go_proxy_tree//:files",

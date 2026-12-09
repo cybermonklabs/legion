@@ -49,7 +49,7 @@ env:
 jobs:
   # The cmd/listener race test groups (2 legs).
   envoy-go-race-legs:
-    name: envoy-go-race (listener ${{ matrix.leg }})
+    name: envoy-go-race (listener share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['listener'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -113,7 +113,7 @@ jobs:
   # limit of 45, the most a new job may hold. Its two legs, cold (no Bazel cache): every other step
   # 41 and 42 s, the race step 646 and 351 s.
   envoy-go-race-packages:
-    name: envoy-go-race (packages ${{ matrix.leg }})
+    name: envoy-go-race (packages share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['packages'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -187,7 +187,7 @@ jobs:
   # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
   # 44 s, the race step 519 and 803 s.
   envoy-go-race-store:
-    name: envoy-go-race (store ${{ matrix.leg }})
+    name: envoy-go-race (store share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -243,16 +243,15 @@ jobs:
           job-status: ${{ job.status }}
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
-  # forced-order.sh's own refusal harness. Needs no Postgres service. Each forced-order run compiles
-  # a hooked nats-server and the packages above it under the detector and runs under
-  # forced-order.sh's -timeout of 10 minutes, and Bazel ends each of the four targets at its
-  # --test_timeout of 900 s, its compile included. Bazel runs three of them side by side on the
-  # runner's four CPUs, and then forced_order_v2_10_29_test alone, which its `exclusive` tag asks
-  # (packages/envoy/scripts/BUILD.bazel says why): the step ends 30 minutes past its own start and
-  # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
-  # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
+  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
+  # stream.signal regressions against its own Postgres. Each target's 900 s includes the host Go
+  # compilation and the package runs, each with GO_TEST_TIMEOUT=10m. The three non-exclusive
+  # targets can overlap; forced_order_v2_10_29_test runs alone after them. Keep the 45-minute job
+  # ceiling for those actions, service startup, setup and Bazel analysis, without extending any
+  # test's deadline.
+  # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
-    name: envoy-go-race (forced-order)
+    name: envoy-go-race (forced-order share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45

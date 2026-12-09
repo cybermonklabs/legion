@@ -26,6 +26,7 @@ on:
 
 jobs:
   pi-envoy:
+    name: pi-envoy-share
     runs-on: ubuntu-24.04
     # At least the job's sum, so that a hook or row that hangs fails by name at the test script's
     # --timeout (package.json) rather than as a job this limit cancels: over the job's 42 green
