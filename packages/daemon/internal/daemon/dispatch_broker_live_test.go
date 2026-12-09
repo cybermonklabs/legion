@@ -1835,8 +1835,6 @@ func daemonPlan() dispatch.PlanWrite {
 // daemonScript is K4's script through the daemon's client: one call of each method of
 // internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the
 // daemon's issue of P.
-// SetStatusMarked uses a fresh UUID, key round 0 and the sequence from a fresh IssueRow read.
-// HandOver uses another fresh IssueRow read after the marked write.
 // The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
@@ -1961,8 +1959,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating and its
-// plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
+// only a Legion daemon's session writes: the daemon's script's step record, its rating, its
+// experiment and its plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
 // other-project-worker is no daemon's session. The table names each request that names no issue,
 // which this control cannot tell apart: the conversation file's upload to the caller's own session
 // among them. Its upload to the role of P's session, another session's conversation, is refused
