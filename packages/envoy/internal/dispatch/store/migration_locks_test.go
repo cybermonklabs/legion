@@ -456,6 +456,10 @@ func migrationBodyChecksum(text string) string {
 	var directives strings.Builder
 	for text != "" {
 		line, rest, newline := strings.Cut(text, "\n")
+		// A CR before the line's final byte can expose SQL after a -- comment.
+		if cr := strings.IndexByte(line, '\r'); cr >= 0 && cr < len(line)-1 {
+			break
+		}
 		trimmed := strings.Trim(line, sqlSpace)
 		if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
 			break
@@ -569,6 +573,22 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 				return strings.Replace(accepting, "_wrong_name.up.sql", "_other_name.up.sql", 1) +
 					"create table wrong_name (id int);\n"
 			},
+		},
+		{
+			// The unchanged old SQL follows the extra SQL, so dropping the CR line hides the rewrite.
+			name: "20260101000013_cr_header_sql.up.sql",
+			old:  "select 1;\n",
+			now: func(accepting string) string {
+				return accepting + "-- header\ralter table projects add column example text;\nselect 1;\n"
+			},
+		},
+		{
+			name: "20260101000014_crlf_header_edit.up.sql",
+			old:  "-- Original header.\r\nselect 1;\n",
+			now: func(accepting string) string {
+				return accepting + "\r\n-- Edited header.\r\nselect 1;\n"
+			},
+			kept: true,
 		},
 	}
 

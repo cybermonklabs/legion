@@ -2,6 +2,7 @@
 # Source commit: 8e961beb11c11a026ebb7451afc514909a70033c.
 # The original raw manifest is unchanged; each source file is verified against it.
 # Only initial blank/ordinary -- comments are removed; pgmigrate: directives stay.
+# A CR before the final byte of an LF-delimited line ends the preamble.
 # Every byte after that preamble is preserved, including internal comments and literals.
 # Normalization matches migrationBodyChecksum in ../migration_locks_test.go.
 # Reproduce from the repository root; this command preserves this header:
@@ -16,6 +17,9 @@
 #     directives = []
 #     while text:
 #         line, newline, rest = text.partition(b"\n")
+#         cr = line.find(b"\r")
+#         if 0 <= cr < len(line) - 1:
+#             break
 #         trimmed = line.strip(space)
 #         if trimmed and not trimmed.startswith(b"--"):
 #             break
