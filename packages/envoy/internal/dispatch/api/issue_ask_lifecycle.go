@@ -437,6 +437,12 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 }
 
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
+	return s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+		return s.sweepClosedIssueAsksPrepared(ctx, issueKey, withdrawn, actor)
+	})
+}
+
+func (s *server) sweepClosedIssueAsksPrepared(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err

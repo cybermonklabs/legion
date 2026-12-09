@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -239,6 +240,23 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 
+	var ask model.Ask
+	var advice *writeAdvice
+	var suggestions *model.Suggestions
+	var written bool
+	err = s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
+		var stale error
+		ask, advice, suggestions, written = s.openAskPrepared(w, r.WithContext(ctx), owner, input, readBack, actor, kind, urgency, multiple, &stale)
+		return stale
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	return ask, advice, suggestions, written
+}
+
+func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, stale *error) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -294,6 +312,10 @@ func (s *server) openAsk(
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
 	if err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			*stale = err
+			return model.Ask{}, nil, nil, false
+		}
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -565,6 +587,21 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		asThePerson = &person
 	}
 
+	var ask model.Ask
+	var written bool
+	err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
+		var stale error
+		ask, written = s.rewordAskPrepared(w, r.WithContext(ctx), input, readBack, actor, asThePerson, writer, requestedUrgency, &stale)
+		return stale
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	return ask, written
+}
+
+func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, asThePerson *model.Actor, writer specWriter, requestedUrgency string, stale *error) (model.Ask, bool) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -646,6 +683,10 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
 	if err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			*stale = err
+			return model.Ask{}, false
+		}
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}

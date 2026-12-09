@@ -471,6 +471,16 @@ func (s *server) askAddress(ctx context.Context, id string) string {
 // too. Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue
 // their writes on the ledger, and Commit sends them as one batch.
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
+	var reason string
+	err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+		var err error
+		reason, err = s.applyAskRewritePrepared(ctx, run, read, rewrite, record)
+		return err
+	})
+	return reason, err
+}
+
+func (s *server) applyAskRewritePrepared(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return "", err

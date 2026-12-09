@@ -879,6 +879,14 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
 // createArtifactCommentV2).
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+	if err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
+		return s.writeCommentPrepared(w, r.WithContext(ctx), owner, input)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) (stale error) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
@@ -1022,6 +1030,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1032,6 +1043,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	projectionKind, err := s.commentProjectionKind(documentCtx, projection)
 	if err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1074,6 +1088,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if comment.Anchor != nil {
 		s.registerCommentAnchor(ledger, comment, actor, false)
 		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
+			if errors.Is(err, docs.ErrPreparationStale) {
+				return err
+			}
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1120,6 +1137,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			rootProjectionKind := ""
 			kind, kindErr := s.commentProjectionKind(documentCtx, root)
 			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
+				if errors.Is(kindErr, docs.ErrPreparationStale) {
+					return kindErr
+				}
 				s.writeHandlerError(w, r, kindErr)
 				return
 			}
@@ -1127,6 +1147,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 				rootProjectionKind = kind
 			}
 			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
+				if errors.Is(err, docs.ErrPreparationStale) {
+					return err
+				}
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -1268,6 +1291,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
+	return nil
 }
 
 // issueComment is a comment that a write in this process leaves on an issue, in the write's own

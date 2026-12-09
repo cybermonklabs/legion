@@ -146,7 +146,7 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 	}
 	unlinked, moved := 0, 0
 	for _, step := range steps {
-		written, err := s.writeIssue(ctx, step.call(ctx))
+		written, err := s.writeIssueAgainOnStale(ctx, step.call(ctx))
 		if err != nil {
 			return fmt.Errorf("the parent status fix's write of %s: %w", step.key, err)
 		}

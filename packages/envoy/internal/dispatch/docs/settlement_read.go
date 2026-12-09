@@ -27,14 +27,10 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
-// readLocked is what the settlement reads once its transaction holds the document's owner lock: the
-// latest version, the document's cursor lock, the catch-up that brings the room's instance to the
-// document's durable head, the tree it reconciles and the rendering of that tree, and whom its
-// version credits.
-//
-// It is given both of the settlement's contexts: ctx carries this settlement's ledger, cursor and
-// transaction, and is what every read here runs under; parent is the lifetime the reload of a room
-// whose stored history was replaced is given, once this transaction has been rolled back.
+// readLocked reads the latest version, fence-protected cursor, document tree and authors under
+// the owner's and document's locks. A lagging room sets needsCatchUp and ends this read-only
+// attempt: settleRoomWithin rolls it back before catchUpOutside runs, then reads everything again
+// in a fresh transaction. parent is the settlement's lifetime, shared with the other stages.
 func (st *settlement) readLocked(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
@@ -75,48 +71,14 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// work is still owed; and reconcileAskBlocks would retract every open ask whose block this
 	// stale tree cannot see.
 	//
-	// So a room behind the head is caught up here, under the document's advisory lock this
-	// transaction holds, reading through that transaction (catchUpRoom): no append can land
-	// meanwhile, so the catch-up always brings the room to that head, and the settlement
-	// proceeds. The rows it applies are another process's content change, which re-arms the
-	// room's settlement when one is armed or running (rearmSettle) - this one is - and that moves
-	// the room's generation, so this one writes no version (the supersession check in applyStamp)
-	// and the one it re-armed versions every update, this process's and the other's. Shutdown's
-	// settlement re-arms nothing and versions the caught-up room itself, since nothing is left for
-	// the next process. A history replaced under the room is the one case catch-up cannot mend:
-	// the transaction rolls back, which keeps doc_settlements_pending and releases the lock the
-	// room's close needs, and the room is closed and reloaded (reloadReplacedRoom).
-	//
-	// The cursor is the one this settlement marked its context with, which its repairs' appends
-	// are gated on (appendingCursor), so the two can never disagree.
+	// Catch-up must not run in this transaction: it can wait behind a large follower apply,
+	// and applying the missing history can itself be slow. This attempt has written nothing.
+	// Its caller rolls back, catches up without any locks, and starts a fresh attempt. The
+	// ordinary supersession check still decides whether this settlement or the re-armed one
+	// versions the caught-up room; Shutdown still versions it itself.
 	if st.cursor != nil && st.cursor.heldThrough() != head {
-		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
-		switch {
-		case err != nil:
-			return settleDone, st.stoppedShort(err)
-		case outcome == catchUpGone:
-			// The room no longer holds the instance this settlement took, or a close holds it. As
-			// in take, the retry this settlement stops short into decides by the room's generation:
-			// after a close that moved it, the document is left to what that close arranged; after
-			// one that did not, the retry arms the settlement again, and that settlement, once this
-			// one's rollback has let the close finish, loads the room at the head.
-			return settleDone, st.stoppedShort(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
-		case outcome == catchUpReplaced:
-			// The rollback releases the document's advisory lock, which the room's close needs: a
-			// close flushes the room's persistence, whose appends take that lock.
-			_ = tx.Rollback(ctx)
-			refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
-				ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
-			if parent.Err() != nil {
-				return settleDone, st.stoppedShort(refusal)
-			}
-			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
-			return settleDone, settleOutcome{next: settleReloaded}
-		}
-		if through := st.cursor.heldThrough(); through != head {
-			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
-				ErrRoomBehindHead, room, through, head))
-		}
+		st.needsCatchUp = true
+		return settleDone, settleOutcome{}
 	}
 	// The settlement reads the document three times, and each read has its own name: read is this
 	// one, before the database work; reconciled is the tree the ask blocks are reconciled on, the
@@ -160,6 +122,31 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
 	if s.afterSettleRead != nil {
 		s.afterSettleRead(room)
+	}
+	return settleOn, settleOutcome{}
+}
+
+// catchUpOutside runs only after the read attempt's rollback. It retains the live room and its
+// generation, not a transaction, owner lock, document lock or preparation-admission grant.
+func (st *settlement) catchUpOutside(parent context.Context) (settleStep, settleOutcome) {
+	s, room := st.service, st.room
+	if parent.Err() != nil {
+		return settleDone, st.stoppedShort(parent.Err())
+	}
+	outcome, err := s.catchUpRoom(parent, s.store.Pool, room, st.doc)
+	switch {
+	case err != nil:
+		return settleDone, st.stoppedShort(err)
+	case outcome == catchUpGone:
+		return settleDone, st.stoppedShort(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
+	case outcome == catchUpReplaced:
+		refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
+			ErrRoomBehindHead, room, st.cursor.heldThrough(), st.readHead)
+		if parent.Err() != nil {
+			return settleDone, st.stoppedShort(refusal)
+		}
+		s.reloadReplacedRoom(parent, room, st.state, st.generation, st.doc, refusal)
+		return settleDone, settleOutcome{next: settleReloaded}
 	}
 	return settleOn, settleOutcome{}
 }

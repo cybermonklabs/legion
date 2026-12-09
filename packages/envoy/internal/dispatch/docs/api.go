@@ -64,6 +64,10 @@ type API interface {
 	ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error
 	Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger)
 	JoinWrite(ctx context.Context, artifactID string) error
+	// WithPrepared runs a route's transaction, attempt, once the documents it reads or writes
+	// first are prepared outside any transaction (Service.WithPrepared), and again, prepared
+	// again, each time attempt returns ErrPreparationStale.
+	WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error

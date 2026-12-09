@@ -94,7 +94,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
-	written, err := s.writeIssue(r.Context(), call)
+	written, err := s.writeIssueAgainOnStale(r.Context(), call)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -233,6 +233,21 @@ type issueWriteResult struct {
 	// moved is what the write of a step of an option changed (issueWriteCallStep.moved): nil for
 	// every other write, and for a write that wrote nothing.
 	moved *statusChangeMove
+}
+
+// writeIssueAgainOnStale is writeIssue, written again while its transaction finds the documents
+// it prepared before it stale (docs.ErrPreparationStale): each write prepares them afresh, outside
+// its transaction, and one that runs again has rolled its transaction back and answered nothing.
+// Only a change of a document between a write's preparation and its transaction's read of it makes
+// another, so ctx's end is the one bound. Every caller of writeIssue writes through this.
+func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	var written issueWriteResult
+	err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+		var err error
+		written, err = s.writeIssue(ctx, call)
+		return err
+	})
+	return written, err
 }
 
 // writeIssue is the PATCH's write core. It parses the call's fields, takes the owner locks of

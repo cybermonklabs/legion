@@ -835,6 +835,39 @@ func (s *server) storeArtifact(
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
+	// The document an upload replaces is prepared before the transaction opens (docs.WithPrepared),
+	// as the edit route prepares its own: found by its name with no lock, as the transaction finds
+	// it again under its owner's lock, and read from the store there where no room holds it. A
+	// document discovered only under the lock is registered for the next outside-TX preparation.
+	var prepare []string
+	if kind == "doc" && s.deps.Store != nil && s.deps.Store.Pool != nil {
+		if existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name); err == nil && existing.Kind == "doc" {
+			prepare = []string{existing.ID}
+		}
+	}
+	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
+		return s.storeArtifactIn(w, r.WithContext(ctx), input, writer, kind, target, answer, sha, personScoped)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// storeArtifactIn is storeArtifact's transaction, once its file's object is written and its
+// document is prepared (docs.WithPrepared): it answers the upload itself, whatever it answers, and
+// returns nil, except where its document's preparation was stale (docs.ErrPreparationStale), which
+// it returns having answered nothing and rolled back, for WithPrepared to run it again.
+func (s *server) storeArtifactIn(
+	w http.ResponseWriter,
+	r *http.Request,
+	input artifactUploadInput,
+	writer specWriter,
+	kind string,
+	target artifactTarget,
+	answer uploadAnswer,
+	sha string,
+	personScoped bool,
+) (stale error) {
+	actor := writer.actor
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1060,6 +1093,9 @@ func (s *server) storeArtifact(
 		// names none by design. A role file converted above has no live document tree to replace,
 		// so its text is seeded, as a new document's is.
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		if err != nil {
 			// The document service knows the tree a token missed and nothing of this route's
 			// own; the refusal the client reads is worded where the two meet. Nothing is
@@ -1254,6 +1290,7 @@ func (s *server) storeArtifact(
 	} else {
 		WriteJSON(w, http.StatusCreated, responsePayload)
 	}
+	return nil
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1862,6 +1899,27 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	// Read before the transaction opens (specWriterOf), for the check below.
 	writer := s.specWriterOf(r, actor)
+	// A cold version capture reads its stored document before the transaction (docs.WithPrepared)
+	// and checks its stamp under the existing document lock. No room is loaded for preparation.
+	// The transaction resolves the artifact again; a newly discovered one is prepared on retry.
+	var prepare []string
+	if s.deps.Store != nil && s.deps.Store.Pool != nil {
+		if found, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r); err == nil && found.Kind == "doc" {
+			prepare = []string{found.ID}
+		}
+	}
+	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
+		return s.nameVersionIn(w, r.WithContext(ctx), actor, summary, writer)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// nameVersionIn is nameVersion's transaction, once the document is prepared
+// (docs.WithPrepared): it answers the version itself, whatever it answers, and returns nil, except
+// where the preparation was stale (docs.ErrPreparationStale), which it returns having answered
+// nothing and rolled back, for WithPrepared to run it again.
+func (s *server) nameVersionIn(w http.ResponseWriter, r *http.Request, actor model.Actor, summary string, writer specWriter) (stale error) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1892,6 +1950,9 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
+	if errors.Is(err, docs.ErrPreparationStale) {
+		return err
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1913,6 +1974,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	s.publish(r.Context(), *event)
 	WriteJSON(w, http.StatusCreated, version)
+	return nil
 }
 
 // editArtifactInput is the body of POST /api/v1/artifacts/{id}/edits and its issue and project
@@ -2087,6 +2149,24 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
+	// The document the batch forks is prepared before the transaction opens (docs.WithPrepared): one
+	// no room of this process holds is read and decoded from the store there, holding no lock, and
+	// the transaction takes up what was prepared under the document's lock rather than loading the
+	// store while it holds the owner's lock. The transaction runs again, prepared again, where what
+	// was prepared no longer stands by then (docs.ErrPreparationStale).
+	if err := s.deps.Docs.WithPrepared(r.Context(), []string{artifact.ID}, func(ctx context.Context) error {
+		return s.applyEditsIn(w, r.WithContext(ctx), input, actor, personScoped, artifact, writer, release)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// applyEditsIn is applyEdits' transaction, once the route has read and checked what it reads
+// before the transaction and has prepared the document (docs.WithPrepared): it answers the batch
+// itself, whatever it answers, and returns nil, except where its document's preparation was stale
+// (docs.ErrPreparationStale), which it returns having answered nothing and rolled back, for
+// WithPrepared to run it again. release ends the conditional edit gate once its commit has run.
+func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor, personScoped bool, artifact model.Artifact, writer specWriter, release func()) (stale error) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2118,6 +2198,9 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
+	if errors.Is(err, docs.ErrPreparationStale) {
+		return err
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2233,6 +2316,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+	return nil
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project

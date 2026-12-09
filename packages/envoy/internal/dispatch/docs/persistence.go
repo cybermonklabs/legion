@@ -50,9 +50,10 @@ type PgVersioned struct {
 	// (TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection).
 	beforeAppendUnlock func(room string, conn *pgxpool.Conn)
 	// storedHistoryHeld runs when the gate admits a browser's append on a stored history that was
-	// replaced under its room and still holds every item the update builds on
-	// (storedHistoryHolds), inside the append's transaction. Nil outside tests; tests count the
-	// appends that take that path.
+	// replaced under its room and still holds every item the update builds on (historyCheck):
+	// inside the appending transaction for an append joined to one (appendUpdatesTx), and between
+	// a room batch's read transaction and its writes' for a room's own batch (appendRoomTx). Nil
+	// outside tests; tests count the appends that take that path.
 	storedHistoryHeld func(room string)
 	// processID is the id of the process this store writes for (Service.ProcessID), which every
 	// announcement of a stored change carries (documentHeadChannel) so that process's own room

@@ -240,7 +240,7 @@ func updateAge(observed time.Time) time.Duration {
 // `through < head`: a room standing past the head holds a history the store no longer has.
 //
 // A browser's run refused for a replaced history above its room's cursor is admitted at the head
-// after all when that history still holds every item the run builds on (storedHistoryHolds): a
+// after all when that history still holds every item the run builds on (historyCheck): a
 // compaction folded the rows the room held into a later one, keeping their items, which is no
 // replacement for deltas that commute. Refused, the updates were dropped with their room, and a
 // browser whose issue closed meanwhile reconnects read-only and cannot send them again. replaced
@@ -248,9 +248,24 @@ func updateAge(observed time.Time) time.Duration {
 // room's cursor once for the run (markReplaced), and once the append is stored the room is closed
 // and reloaded at the head (Service.closeRoomOnReplacedHistory), rather than taking every later
 // update of its browsers down this path, a decode of the whole stored document under the
-// document's lock each. logger is the store's, which a decode of that history writes to when the
-// history does not fold (documentThrough).
+// document's lock each. gateAppend makes that check inside the appending transaction, through q
+// (storedHistoryHolds); logger is the store's, which a decode of that history writes to when the
+// history does not fold (documentThrough). A room's own batch, which holds the document's lock at
+// session level, makes it with no transaction open instead (gateAppendChecking, appendRoomTx).
 func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+	return gateAppendChecking(room, through, kind, updates, read, margin, func(head int64, run []BrowserUpdate) (bool, error) {
+		return storedHistoryHolds(ctx, logger, q, room, head, run, maxPending)
+	})
+}
+
+// historyCheck reports whether the document's stored history through head, which the gate found
+// replaced under the run's room, holds every item run builds on (historyTakes).
+type historyCheck func(head int64, run []BrowserUpdate) (bool, error)
+
+// gateAppendChecking is gateAppend with the replaced history's check handed in as holds, which it
+// calls only on that rare path: a browser's run from a room whose stored history was replaced
+// under it, with the head past the room's cursor.
+func gateAppendChecking(room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, margin time.Duration, holds historyCheck) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -271,11 +286,11 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string
 	switch {
 	case historyReplaced(through, latest, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
+			held, holdsErr := holds(latest, updates)
 			if holdsErr != nil {
 				return 0, 0, false, holdsErr
 			}
-			if holds {
+			if held {
 				return latest, admitted, true, nil
 			}
 		}
@@ -289,32 +304,71 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string
 }
 
 // storedHistoryHolds reports whether room's stored history through head holds every item updates,
-// the run the append would store, builds on: applied in the room's commit order to the document
-// that history decodes into (documentThrough), no update parks anything, neither an item whose
-// origin or predecessor is missing nor a delete of an item the history lacks. The history is
-// decoded once for the whole run, not once per update. A compaction's fold keeps every item it
-// folds, so it holds what a room's update was made on; a rebuild's seed is a document of other
-// items, which a room's update parks on. A history that already parks something answers false, as
-// does a run it cannot apply: the run is admitted whole or not at all. logger is the store's
-// (documentThrough).
+// the run the append would store, builds on (historyTakes), reading that history through q, the
+// appending transaction, one row at a time. A compaction's fold keeps every item it folds, so it
+// holds what a room's update was made on; a rebuild's seed is a document of other items, which a
+// room's update parks on. logger is the store's (documentThrough).
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
 	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
+	return historyTakes(doc, updates), nil
+}
+
+// heldHistoryHolds is storedHistoryHolds for a room's own batch (appendRoomTx), whose connection
+// holds the document's advisory lock at session level and has ended its read transaction: the
+// history is read as a load reads it (foldRead, on the pool that owns loads, in a read-only
+// transaction of its own that commits before the decode, within the process's fold slots and fold
+// buffer), and decoded holding no transaction anywhere. Every writer of the document's stored rows
+// takes that advisory lock, so the rows read are the ones the gate read.
+func (p *PgVersioned) heldHistoryHolds(ctx context.Context, room string, head int64, updates []BrowserUpdate) (bool, error) {
+	rooms, err := p.store.Pool.Rooms()
+	if err != nil {
+		return false, err
+	}
+	var doc *crdt.Doc
+	if err := p.foldRead(ctx, rooms, room, "replaced history check", func(tx pgx.Tx) (foldLog, error) {
+		var log foldLog
+		if err := tx.QueryRow(ctx, `
+			select count(*), coalesce(sum(octet_length(update)), 0)::bigint
+			from doc_updates where artifact_id = $1 and version <= $2
+		`, room, head).Scan(&log.rows, &log.bytes); err != nil {
+			return foldLog{}, fmt.Errorf("read the document's stored updates: %w", err)
+		}
+		if log.rows > 0 {
+			log.through = persistence.Version(head)
+		}
+		return log, nil
+	}, func(snapshot foldLog, history updateSource) error {
+		var err error
+		doc, err = documentThrough(p.logger, room, snapshot.through, history, p.maxPendingItems)
+		return err
+	}); err != nil || doc == nil {
+		return false, err
+	}
+	return historyTakes(doc, updates), nil
+}
+
+// historyTakes reports whether doc, a stored history decoded once for the whole run, takes every
+// update of updates applied in the room's commit order, parking nothing: neither an item whose
+// origin or predecessor is missing nor a delete of an item the history lacks. A history that
+// already parks something answers false, as does a run it cannot apply: the run is admitted whole
+// or not at all.
+func historyTakes(doc *crdt.Doc, updates []BrowserUpdate) bool {
 	if parks(doc) {
-		return false, nil
+		return false
 	}
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
-			return false, nil
+			return false
 		}
 		if parks(doc) {
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 
 // historyReplaced is whether the stored history under a room instance holding every version

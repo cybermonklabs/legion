@@ -56,8 +56,11 @@ type settlement struct {
 	cursor *roomCursor
 	ledger *Ledger
 	tx     pgx.Tx
-	owner  artifactOwner
-	latest latestVersionRow
+	// needsCatchUp ends the read-only attempt before waiting on the room's shared catch-up
+	// mutex or applying any remote history. The next attempt rechecks owner and document state.
+	needsCatchUp bool
+	owner        artifactOwner
+	latest       latestVersionRow
 	// issueClosed is the document's issue row as this settlement's transaction read it under the
 	// issue's owner lock (lockArtifactOwner): true for a closed issue, false for an open one and
 	// for a document of no issue, so its zero value is open. A closed issue's document settles as
@@ -246,7 +249,24 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
+	for {
+		settle.needsCatchUp = false
+		outcome := settle.inTransaction(parent)
+		if !settle.needsCatchUp {
+			return outcome
+		}
+		// inTransaction's deferred rollback has released every database lock and connection.
+		if step, outcome := settle.catchUpOutside(parent); step != settleOn {
+			return outcome
+		}
+	}
+}
+
+func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
+	s, room := settle.service, settle.room
 	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
+	defer func() { settle.tx, settle.ledger = nil, nil }()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := s.store.Pool.Begin(ctx)

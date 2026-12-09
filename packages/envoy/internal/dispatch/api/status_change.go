@@ -616,7 +616,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		claim = &held
 	}
 	for index, step := range steps {
-		written, err := s.writeIssue(ctx, run.call(step, fence, claim))
+		written, err := s.writeIssueAgainOnStale(ctx, run.call(step, fence, claim))
 		if err != nil {
 			return ran, err
 		}

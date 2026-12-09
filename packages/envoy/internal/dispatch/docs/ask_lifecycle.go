@@ -181,6 +181,11 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
+	// Discover the complete owner-locked list before the first operation can return stale.
+	// This only registers IDs; every fold/admission still runs after the caller rolls back.
+	for _, document := range documents {
+		preparedDocumentFor(ctx, document)
+	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
 	var unindexed []BlockRef

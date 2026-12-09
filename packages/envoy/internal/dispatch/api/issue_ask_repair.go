@@ -264,6 +264,16 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
 // it commits through the document ledger before publishing the events it appended.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
+	var repaired IssueAskRepair
+	err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+		var err error
+		repaired, err = s.repairIssueAsksPrepared(ctx, issueKey)
+		return err
+	})
+	return repaired, err
+}
+
+func (s *server) repairIssueAsksPrepared(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	tx, err := s.begin(ctx)
 	if err != nil {

@@ -183,6 +183,33 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	if err != nil {
 		return Anchored{}, err
 	}
+	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
+		if err := s.allowInject(ctx, websocket.InjectInfo{Room: artifactID, Op: websocket.OpApply}); err != nil {
+			return Anchored{}, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
+		}
+		if mark := prepared.verify; mark != nil && mark.kind == kind && mark.id == id && mark.done && mark.err != nil {
+			return Anchored{}, mark.err
+		}
+		var tree *pmdoc.Node
+		if fromStore {
+			tx, _ := txFromContext(ctx)
+			tree, err = s.preparedStoredTree(ctx, tx, prepared)
+		} else {
+			tree, err = s.docTree(ctx, artifactID)
+		}
+		if err != nil {
+			return Anchored{}, err
+		}
+		anchored, err := readAnchored(tree, kind, id)
+		if errors.Is(err, ErrAnchorMissing) {
+			if mark := prepared.verify; mark != nil && mark.kind == kind && mark.id == id && mark.done {
+				return Anchored{}, err
+			}
+			prepared.verify = &preparedMark{kind: kind, id: id}
+			return Anchored{}, prepared.stale("the browser's marker has not arrived")
+		}
+		return anchored, err
+	}
 	updates := make(chan struct{}, 1)
 	var unsubscribe func()
 	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
