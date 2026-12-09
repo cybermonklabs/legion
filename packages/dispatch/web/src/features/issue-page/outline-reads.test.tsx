@@ -1,18 +1,29 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueResultsQuery,
+} from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
-import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
+import { issueDecisionsQuery } from "../doc/spec-marks";
+import { artifact, decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
+import { presetPath } from "./issue-address";
 import { TWO_THREADS, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
+import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { AppProviders } from "./slots/stage-fixtures";
 import { nodesInOrder } from "./tree-keys";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The outline's reads (`useOutlineReads`) called from two places of one page: the body, and a
@@ -184,6 +195,199 @@ test("the outline's reads are settled once each read and each document's blocks 
       view.unmount();
     } finally {
       for (const spy of spies) spy.mockRestore();
+    }
+  }
+});
+
+/** Answers every source read; a case changes only the read whose visible failure it exercises. */
+function stubSourceReads() {
+  return {
+    asks: spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
+    blocks: spyOn(api, "getArtifactBlocks").mockResolvedValue([] as never),
+    comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
+    coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
+    names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
+  };
+}
+
+/** The real Conversation outline and a caller beside it, as with Contents or the view row. */
+function renderBodyAndReads(issue: IssueDetails, client: QueryClient, held: Held) {
+  const route = { key: issue.key, kind: "conversation" } as const;
+  return render(
+    <MemoryRouter initialEntries={[presetPath(issue.key, "conversation")]}>
+      <AppProviders client={client}>
+        <ProvidersSlot issue={issue} route={route}>
+          <BodySlot issue={issue} route={route} />
+        </ProvidersSlot>
+        <SecondCaller held={held} issue={issue} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+}
+
+/** Each thread head is visible over its folded reply. An unfocused folded head draws a first
+ *  line, not `data-node-words`; the same short sentence is visible in either focus state. */
+function expectCommentWords(container: HTMLElement): void {
+  for (const comment of TWO_THREADS.filter(({ reply_to }) => reply_to === null)) {
+    const row = container.querySelector<HTMLElement>(
+      `[data-node-row][data-node-id="${comment.id}"]`
+    );
+    if (row === null) throw new Error(`the Conversation outline lost the row of ${comment.id}`);
+    expect(within(row).getByText(comment.body, { exact: true })).toBeVisible();
+  }
+}
+
+/** Each source's own words and refresh key, including each role a document can play. */
+function sourceCases() {
+  const issue = issueDetails();
+  const key = issue.key;
+  return [
+    {
+      issue,
+      line: "coverage",
+      message: STATE_LINES.coverage_unreadable,
+      query: issueCoverageQuery(key).queryKey,
+      source: "coverage",
+    },
+    {
+      issue,
+      line: "issue-decisions",
+      message: STATE_LINES.issue_decisions_unreadable,
+      query: issueDecisionsQuery(key, true).queryKey,
+      source: "decisions",
+    },
+    {
+      issue,
+      line: "results",
+      message: STATE_LINES.results_unreadable,
+      query: issueResultsQuery(key).queryKey,
+      source: "results",
+    },
+    {
+      issue,
+      line: "asks",
+      message: STATE_LINES.asks_unreadable,
+      query: issueAsksQuery(key).queryKey,
+      source: "asks",
+    },
+    {
+      issue,
+      line: "comments",
+      message: STATE_LINES.comments_unreadable,
+      query: issueCommentsQuery(key).queryKey,
+      source: "comments",
+    },
+    {
+      issue,
+      line: "messages",
+      message: STATE_LINES.messages_unreadable,
+      query: issueMessagesQuery(key).queryKey,
+      source: "messages",
+    },
+    ...(["spec", "plan", "verification"] as const).map((role) => {
+      const id = `artifact-${role}`;
+      return {
+        issue: {
+          ...issue,
+          artifacts: [artifact(id, role === "spec" ? "spec" : `${role}-md`, role === "spec")],
+          plan_artifact_id: role === "plan" ? id : "",
+          primary_artifact_id: role === "spec" ? id : "",
+          verification_artifact_id: role === "verification" ? id : "",
+        },
+        line: `blocks:${id}`,
+        message: STATE_LINES[`${role}_unreadable`],
+        query: artifactBlocksQuery(id).queryKey,
+        source: "blocks" as const,
+      };
+    }),
+  ] as const;
+}
+
+test("each missing source draws its own failure and Retry, keeps its alert while retrying, and announces only a new failure", async () => {
+  for (const entry of sourceCases()) {
+    const sources = stubSourceReads();
+    const source = sources[entry.source];
+    source.mockRejectedValueOnce(new Error("the first read failed"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const held: Held = {};
+    const view = renderBodyAndReads(entry.issue, client, held);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(held.second?.readsSettled).toBe(true));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(held.second?.readsHeld, entry.line).toBe(false);
+      const alert = view.getByRole("alert");
+      expect(alert).toHaveTextContent(entry.message);
+      const line = alert.closest<HTMLElement>("[data-failed-read]");
+      if (line === null) throw new Error(`${entry.line} drew no failure line`);
+      const retry = within(line).getByRole("button", { name: CONTROL_LABELS.retry });
+      const other = entry.source === "results" ? "coverage" : "results";
+      const otherKey =
+        other === "results"
+          ? issueResultsQuery(entry.issue.key).queryKey
+          : issueCoverageQuery(entry.issue.key).queryKey;
+      sources[other].mockRejectedValueOnce(new Error("a held source's refresh failed"));
+      await act(async () => {
+        await client.refetchQueries({ exact: true, queryKey: otherKey });
+      });
+      expect(view.getByRole("alert")).toBe(alert);
+      const sent = Object.fromEntries(
+        Object.entries(sources).map(([name, read]) => [name, read.mock.calls.length])
+      );
+      const again = Promise.withResolvers<never>();
+      source.mockReturnValueOnce(again.promise);
+      await user.click(retry);
+      await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+      expect(retry).not.toBeDisabled();
+      expect(view.getByRole("alert")).toBe(alert);
+      expect(held.second?.readsSettled).toBe(false);
+      await act(async () => again.reject(new Error("the second read failed")));
+      await waitFor(() => expect(view.getByRole("alert")).not.toBe(alert));
+      expect(within(line).getByRole("button", { name: CONTROL_LABELS.retry })).toBe(retry);
+      expect(held.second?.readsSettled).toBe(true);
+      for (const [name, read] of Object.entries(sources)) {
+        if (name !== entry.source && name !== "names") {
+          expect(read.mock.calls.length, `${entry.line} retried ${name} too`).toBe(sent[name]);
+        }
+      }
+      await user.click(retry);
+      await waitFor(() => expect(held.second?.readsHeld).toBe(true));
+      await waitFor(() => expect(view.queryByRole("alert")).toBeNull());
+      await waitFor(() => expectCommentWords(view.container));
+    } finally {
+      view.unmount();
+      for (const read of Object.values(sources)) read.mockRestore();
+    }
+  }
+});
+
+test("a failed refresh of every held source keeps displayed content without a failure line", async () => {
+  for (const entry of sourceCases()) {
+    const sources = stubSourceReads();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const held: Held = {};
+    const view = renderBodyAndReads(entry.issue, client, held);
+    try {
+      await waitFor(() => expect(held.second?.readsHeld && held.second.namesHeld).toBe(true));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await waitFor(() => expectCommentWords(view.container));
+      expect(view.queryByRole("alert")).toBeNull();
+      sources[entry.source].mockRejectedValueOnce(new Error("the refresh failed"));
+      await act(async () => {
+        await client.refetchQueries({ exact: true, queryKey: entry.query });
+      });
+      await waitFor(() => expect(client.getQueryState(entry.query)?.status).toBe("error"));
+      expect(held.second?.readsHeld, entry.line).toBe(true);
+      expect(held.second?.readsSettled, entry.line).toBe(true);
+      expect(view.queryByRole("alert"), entry.line).toBeNull();
+      expectCommentWords(view.container);
+    } finally {
+      view.unmount();
+      for (const read of Object.values(sources)) read.mockRestore();
     }
   }
 });
