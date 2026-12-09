@@ -20,6 +20,7 @@ The full name remains available to assistive technology and as a pointer tooltip
 The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
 Avatar initials and their kind badge stay separate inside the row's lead.
 An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
+Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
 
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.

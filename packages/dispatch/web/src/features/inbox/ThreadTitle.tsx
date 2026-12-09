@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { unreadDotBg } from "../../theme/classes";
+import { textMutedOnSurfaceMuted, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
@@ -13,9 +13,10 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 
 /** What an unread thread's words look like, and a read thread's, wherever a row draws them:
  *  the one place unread looks like anything, for the title beside the column and the phone
- *  row's text alike. */
+ *  row's text alike. A read thread's words are the stronger muted shade, which holds 4.5:1 on
+ *  the selected row's muted surface (`InboxRowShell`) as on the list's canvas and a card. */
 export function threadWordsTone(unread: boolean): string {
-  return unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas;
+  return unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnSurfaceMuted;
 }
 
 /**
@@ -139,7 +140,7 @@ export function ThreadTitle({
       )}
       <EditedMark
         at={thread.edited_at}
-        className={`shrink-0 text-xs ${textMutedOnCanvas}`}
+        className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
         deleted={deleted}
       />
       {unreadMark && thread.unread ? <UnreadMark /> : null}

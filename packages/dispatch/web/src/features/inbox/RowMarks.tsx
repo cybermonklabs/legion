@@ -24,7 +24,7 @@ import {
 } from "../../theme/classes";
 import {
   pageMutedText,
-  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
@@ -169,12 +169,15 @@ function approvalWords(line: ApprovalGateLine): {
 
 /** Each state's colour (the panels design, 18.2): an approval in the green Part 5's rule 7 gives
  *  it, a state that waits on a person in the text colour, and "Not requested" quiet. The words
- *  state each state, so the colour alone states nothing. */
+ *  state each state, so the colour alone states nothing. The quiet words, these and the mark's
+ *  step and "changed since", take the stronger muted shade whether or not the row is selected:
+ *  the selected row's background is the muted surface (`InboxRowShell`), on which the plain
+ *  muted shade falls under 4.5:1. */
 const APPROVAL_TONES: Record<string, string> = {
   approved: dsStatusDoneText,
   awaiting: textPrimaryOnSurface,
   changes_requested: textPrimaryOnSurface,
-  not_requested: textMutedOnSurface,
+  not_requested: textMutedOnSurfaceMuted,
   stale: dsStatusDoneText,
 };
 
@@ -202,7 +205,7 @@ export function RowApprovalMark({
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
   return (
     <span className="shrink-0 text-xs font-medium whitespace-nowrap" data-inbox-approval={state}>
-      {step === undefined ? null : <span className={textMutedOnSurface}>{`${step} · `}</span>}
+      {step === undefined ? null : <span className={textMutedOnSurfaceMuted}>{`${step} · `}</span>}
       <span
         className={
           Object.hasOwn(APPROVAL_TONES, state) ? APPROVAL_TONES[state] : textPrimaryOnSurface
@@ -210,7 +213,7 @@ export function RowApprovalMark({
       >
         {words}
       </span>
-      {changed ? <span className={textMutedOnSurface}> · changed since</span> : null}
+      {changed ? <span className={textMutedOnSurfaceMuted}> · changed since</span> : null}
     </span>
   );
 }

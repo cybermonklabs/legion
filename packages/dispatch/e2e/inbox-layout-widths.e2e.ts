@@ -9,6 +9,7 @@
  */
 import type { InboxRow } from "@legion/contracts";
 import { statusLabel } from "../web/src/features/project/board-model";
+import { contrastRatio, type Oklch } from "../web/src/theme/contrast";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
@@ -2715,6 +2716,132 @@ test("a row's kind badge shares no room with its avatar's initials, with one let
     expect([...read].sort(), "the rows read a one-letter avatar and a two-letter one").toEqual(
       AVATAR_WRITERS.map((writer) => writer.initials).sort()
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+/** WCAG 2's AA contrast for text under 18 px (success criterion 1.4.3), which a row's 14 px key
+ *  and its 12 px urgency word are. */
+const TEXT_CONTRAST = 4.5;
+
+/** Two asks on issues with a status and a priority, one Medium and one Low: the urgencies whose
+ *  word a row draws in its muted grey. Each row's id and its issue's key, by its urgency. */
+async function seedQuietUrgencyRows(): Promise<ReadonlyMap<string, { id: string; key: string }>> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const asks = [
+    {
+      priority: 2,
+      status: "backlog",
+      subject: "clock drift",
+      title: "Clock drift alarms fire twice an hour on hosts running the older kernel build",
+      urgency: "med",
+    },
+    {
+      priority: 3,
+      status: "triage",
+      subject: "retry budget",
+      title: "Retry budget ownership after the platform reorganisation finishes in spring",
+      urgency: "low",
+    },
+  ] as const;
+  const rows = new Map<string, { id: string; key: string }>();
+  for (const ask of asks) {
+    const key = await issueAt("CORE", ask.title, ask.status, ask.priority);
+    const { id } = await createAsk(
+      key,
+      { question: longText(`Can the ${ask.subject} move now`), urgency: ask.urgency },
+      asSession()
+    );
+    rows.set(ask.urgency, { id, key });
+  }
+  return rows;
+}
+
+/** One text of a row as drawn: its words, its computed colour, and the computed background of
+ *  the first box from the text outwards that paints one, with whether that box is the row. */
+interface DrawnInk {
+  readonly background: string;
+  readonly colour: string;
+  readonly onRow: boolean;
+  readonly words: string;
+}
+
+/** The key (`[data-inbox-key]`) and the urgency word (`[data-inbox-urgency]`) of the row `id`
+ *  as drawn, once two reads agree: a link eases its colour for 150 ms after the scheme changes
+ *  (styles.css). */
+function drawnInk(page: Page, id: string): Promise<{ key: DrawnInk; urgency: DrawnInk }> {
+  return settledValue(`the key and the urgency word of ${id}`, () =>
+    inboxRow(page, id).evaluate((row) => {
+      const ink = (selector: string): DrawnInk => {
+        const text = row.querySelector(selector);
+        if (text === null) throw new Error(`the row draws no ${selector}`);
+        // A box that paints no background computes it as transparent black.
+        let ground: Element | null = text;
+        for (; ground !== null; ground = ground.parentElement) {
+          if (getComputedStyle(ground).backgroundColor !== "rgba(0, 0, 0, 0)") break;
+        }
+        return {
+          background: ground === null ? "none" : getComputedStyle(ground).backgroundColor,
+          colour: getComputedStyle(text).color,
+          onRow: ground === row,
+          words: text.textContent?.trim() ?? "",
+        };
+      };
+      return { key: ink("[data-inbox-key]"), urgency: ink("[data-inbox-urgency]") };
+    })
+  );
+}
+
+/** A computed opaque `oklch()` colour, which is how Chromium gives back each colour the row's
+ *  key, its urgency word and its background draw: the stylesheet declares Tailwind's palette in
+ *  OKLCH, and the browser answers in the space a colour was declared in. */
+const OKLCH_COLOUR = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/;
+
+/** `colour`, as the browser computed it, in the OKLCH the theme's contrast math reads
+ *  (`contrastRatio`, the one `palette.test.ts` holds every registered pair to). */
+function computedOklch(colour: string): Oklch {
+  const match = OKLCH_COLOUR.exec(colour);
+  if (match === null) throw new Error(`the browser drew ${colour}, no opaque oklch() colour`);
+  const [, l, c, h] = match;
+  return { c: Number(c), h: Number(h), l: Number(l) };
+}
+
+// WCAG 2's 1.4.3 on the list row the reading column shows: while it is selected its background
+// is the muted surface (`InboxRowShell`), and its key and its Medium or Low urgency word, the
+// row's muted words, keep 4.5:1 against it at 1440x900, in light and in dark. Each text is read
+// against the first box behind it that paints, which must be the selected row itself.
+// SLOW(>=2s): two issues and two asks seeded, then two rows selected and read in two schemes.
+test("a selected list row draws its key and its Medium or Low urgency word at 4.5:1 on the row's own background, in light and in dark", async ({
+  browser,
+}) => {
+  const rows = await seedQuietUrgencyRows();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openInbox(page, 1440, rows.size);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const [urgency, { id, key }] of rows) {
+        await selectRow(page, id);
+        const drawn = await drawnInk(page, id);
+        const word = URGENCY_WORDS[urgency];
+        const named = `in ${colorScheme}, the selected ${word} row`;
+        expect(drawn.key.words, `${named}: its key`).toBe(key);
+        expect(drawn.urgency.words, `${named}: its urgency word`).toBe(word);
+        for (const [part, ink] of [
+          ["key", drawn.key],
+          ["urgency word", drawn.urgency],
+        ] as const) {
+          const where = `${named}: its ${part}, ${ink.colour} on ${ink.background}`;
+          expect(ink.onRow, `${where}, stands on the row's own background`).toBe(true);
+          const ratio = contrastRatio(computedOklch(ink.colour), computedOklch(ink.background));
+          const reads = `${where}, at ${ratio.toFixed(2)}:1`;
+          expect.soft(ratio, reads).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+        }
+      }
+    }
   } finally {
     await alice.close();
   }

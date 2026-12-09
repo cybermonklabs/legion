@@ -5,16 +5,18 @@ import { ASK_CARD_WORDS } from "../features/ask-body/ask-body-words";
 import { URGENCY_LABELS } from "../features/inbox/ask-urgency";
 import { usePrototypeChoice } from "../features/prototype/prototype-choices";
 import { dsOrangeText, dsRedText, textPrimaryOnSurface } from "../theme/classes";
-import { pageInkText, pageMutedText, textMutedOnSurface } from "../theme/shell-classes";
+import { pageInkText, pageMutedText, textMutedOnSurfaceMuted } from "../theme/shell-classes";
 import { usePageWords } from "./tooltips";
 
 /** The colour of each urgency's word in an Inbox row: Blocking in red, High in the ink, Medium
- *  and Low quiet. */
+ *  and Low quiet. The quiet words take the stronger muted shade whether or not the row is
+ *  selected: the selected row's background is the muted surface (`InboxRowShell`), on which the
+ *  plain muted shade falls under 4.5:1. */
 const ROW_TONES: Record<AskUrgency, string> = {
   blocking: dsRedText,
   high: textPrimaryOnSurface,
-  low: textMutedOnSurface,
-  med: textMutedOnSurface,
+  low: textMutedOnSurfaceMuted,
+  med: textMutedOnSurfaceMuted,
 };
 
 /**
