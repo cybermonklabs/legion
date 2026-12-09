@@ -1363,8 +1363,7 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
 // meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
-	// Not parallel: its hedged row's keyword read must answer inside the 75 ms the 100 ms bound
-	// leaves it after the hedge, a bound of the wall clock that the tests beside it can make it miss.
+	t.Parallel()
 	const bound = 100 * time.Millisecond
 	for _, server := range []struct {
 		name       string
