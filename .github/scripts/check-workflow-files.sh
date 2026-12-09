@@ -124,11 +124,11 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
-# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
-# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
-# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
-# to none of them.
+# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full;
+# .github/scripts/ci-workflow-rules.test.sh is the harness of rules 12 to 16, 18 and 19. None
+# reads which files a change touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where
+# it holds its `changes` job, and every workflow its jobs call. A ci.yaml without that job (a
+# fixture of another rule) is held to none of them.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
 #      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
 #      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
