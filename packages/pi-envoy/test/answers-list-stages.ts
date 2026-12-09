@@ -11,6 +11,7 @@
 // - the session file's records, read as the host wrote them.
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import * as path from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
 import {
   renderSessionAnswers,
@@ -371,13 +372,28 @@ function gatedItem(item: RouteItem, gated: ReadonlySet<string>): boolean {
   return item.kind === "message" && gated.has(item.id);
 }
 
+/** The sentence main appends as the second text block of every list a request appends
+ *  (`SESSION_ANSWERS_REPLACES`, which `addedBlocks` in main's src/session-answers-context.ts
+ *  appends as `[text, SESSION_ANSWERS_REPLACES]`), written out rather than imported so that the
+ *  model holds main's bytes, not this build's. */
+const MAIN_REPLACES =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+
+/** A message's text blocks as a request carries them: the stand-in model takes text only
+ *  (`input: [text]`, `writeStandinProfile`), and the binary sends such a model a message's text
+ *  blocks joined with a newline in one text. */
+function asCarried(blocks: readonly string[]): string {
+  return blocks.join("\n");
+}
+
 /**
- * The list a request decided on `served` carries with the messages `gated` names left out: main's
- * list of the same response, block for block, without the gated messages' blocks, and nothing else
- * changed. Every other item keeps its words and place, the header and the left-out line stay as
- * main wrote them, and an item main's cap left out stays out. Undefined where main's list is
- * none. The fixtures write no blank line inside an item, so main's blocks are its text's
- * paragraphs; one that does is refused.
+ * The list message a request decided on `served` carries with the messages `gated` names left
+ * out: main's list of the same response, block for block, without the gated messages' blocks, and
+ * nothing else changed, followed by the sentence main appends after every list (`MAIN_REPLACES`),
+ * as the request carries the two (`asCarried`). Every other item keeps its words and place, the
+ * header and the left-out line stay as main wrote them, and an item main's cap left out stays
+ * out. Undefined where main's list is none. The fixtures write no blank line inside an item, so
+ * main's blocks are its text's paragraphs; one that does is refused.
  */
 export function expectedListBlock(served: Served, gated: ReadonlySet<string>): string | undefined {
   const main = renderSessionAnswers(served.response.items, {
@@ -398,9 +414,8 @@ export function expectedListBlock(served: Served, gated: ReadonlySet<string>): s
     const item = byId.get(shown.id);
     return item !== undefined && gatedItem(item, gated) ? [] : [paragraphs[index + 1] as string];
   });
-  return [paragraphs[0] as string, ...kept, ...paragraphs.slice(1 + main.shown.length)].join(
-    "\n\n"
-  );
+  const list = [paragraphs[0] as string, ...kept, ...paragraphs.slice(1 + main.shown.length)];
+  return asCarried([list.join("\n\n"), MAIN_REPLACES]);
 }
 
 /** The read's words (`sessionAnswersWords`) and window start for `served` with the messages `gated`
@@ -426,8 +441,8 @@ export class ListHistory {
   readonly #lists: { readonly served: Served; readonly gated: ReadonlySet<string> }[] = [];
   #words: readonly string[] | undefined;
 
-  /** The list blocks a request decided on `served`, with the messages `gated` names left out,
-   *  carries, oldest first. */
+  /** The list messages a request decided on `served`, with the messages `gated` names left out,
+   *  carries, oldest first, each as the request carries it (`expectedListBlock`). */
   carried(served: Served, gated: ReadonlySet<string>): string[] {
     const block = expectedListBlock(served, gated);
     const next = expectedWords(served, gated);
@@ -468,11 +483,12 @@ function isAnswersList(message: unknown): boolean {
   );
 }
 
-/** The lists a request carries, oldest first: each list message's first text, the list itself. */
+/** The lists a request carries, oldest first: the text of each list message, its text blocks as
+ *  the request carries them (`asCarried`), so the list and the sentence after it. */
 export function listBlocks(request: Request): string[] {
   return ownMessages(request.body)
     .filter(isAnswersList)
-    .map((message) => textsOf(message)[0] as string);
+    .map((message) => asCarried(textsOf(message)));
 }
 
 /** A request's new input: its own messages after its last reply (`role: "assistant"`), or all of
@@ -676,14 +692,20 @@ export function mainRecordsExtension(): string {
 }
 
 /**
- * An Oh My Pi extension that loads the plugin at `entry` on a host without typed input: the host's
- * own extension API, every member as the host gives it, but with no `sendUserInput`, as an Oh My Pi
- * built without it has none. Each other member is bound to the host's API as pi-envoy's own
- * wrapper binds it (`scrubbedHost`, src/scrubbed-host.ts), so the plugin runs as it would on such
- * a host, and nothing of the plugin is changed.
+ * An Oh My Pi extension, to be written at `file`, that loads the plugin at `entry` on a host
+ * without typed input: the host's own extension API, every member as the host gives it, but with
+ * no `sendUserInput`, as an Oh My Pi built without it has none. Each other member is bound to the
+ * host's API as pi-envoy's own wrapper binds it (`scrubbedHost`, src/scrubbed-host.ts), so the
+ * plugin runs as it would on such a host, and nothing of the plugin is changed. It imports the
+ * plugin by a path relative to `file`: the pinned Oh My Pi resolves each package import of an
+ * extension's module graph itself, and follows a relative or package import into that graph but
+ * not an absolute one, so a plugin imported by its absolute path fails to load on its first
+ * package import (`Cannot find package '@legion/contracts'`).
  */
-export function untypedHostExtension(entry: string): string {
-  return `import plugin from ${JSON.stringify(entry)};
+export function untypedHostExtension(entry: string, file: string): string {
+  const relative = path.relative(path.dirname(file), entry);
+  const specifier = relative.startsWith("../") ? relative : `./${relative}`;
+  return `import plugin from ${JSON.stringify(specifier)};
 
 export default function untypedHost(pi) {
   const host = new Proxy(pi, {

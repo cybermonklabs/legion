@@ -497,7 +497,7 @@ async function startSession(
     if (which === "envoy") loaded.push(PLUGIN_ENTRY);
     if (which === "untyped") {
       const facade = path.join(root, "untyped-host.ts");
-      await writeFile(facade, untypedHostExtension(PLUGIN_ENTRY));
+      await writeFile(facade, untypedHostExtension(PLUGIN_ENTRY, facade));
       loaded.push(facade);
     }
     if (mainRecords) {
@@ -1393,7 +1393,7 @@ test.skipIf(skip)(
     const sid = session.sid;
     const now = Date.now();
     const recorded = await recordedAnswers();
-    const sendItem = drivenItem(sid, recorded, "a direct message", () =>
+    const sendItem = drivenItem(sid, recorded, "a direct Send", () =>
       messageItem(sid, personMessage("SEND", "g"), 0.1, { targeted: true, now })
     );
     const send = messageOf(sendItem);
@@ -1508,7 +1508,7 @@ test.skipIf(skip)(
     const sid = session.sid;
     const now = Date.now();
     const recorded = await recordedAnswers();
-    const sendItem = drivenItem(sid, recorded, "a direct message", () =>
+    const sendItem = drivenItem(sid, recorded, "a direct Send", () =>
       messageItem(sid, personMessage("SEND", "h2"), 2, { targeted: true, now })
     );
     const cardItem = drivenItem(
@@ -1643,7 +1643,7 @@ test.skipIf(skip)(
       body: `!printf ${outcome}-${randomUUID().slice(0, 8)}`,
     });
     const handledOnly = personMessage("SEND", "handled");
-    const typed = role("a direct message", personMessage("SEND", "typed"));
+    const typed = role("a direct Send", personMessage("SEND", "typed"));
     const carded = role(
       "a message on the routed issue sent to the session",
       personMessage("ISSUE", "carded")
@@ -1651,7 +1651,7 @@ test.skipIf(skip)(
     const ran = role("a command that ran", command("ran"));
     const refused = role("a command the session refused", command("refused"));
     const notSent = role("a command the session did not send", command("not-sent"));
-    const notKnown = role("a command still running", command("not-known"));
+    const notKnown = role("a command still running, its notice posted", command("not-known"));
     const commands = [ran, refused, notSent, notKnown];
     for (const { id } of [handledOnly, typed, ...commands]) {
       await session.command({
@@ -1708,7 +1708,7 @@ test.skipIf(skip)(
       drivenItem(sid, recorded, "a message on the routed issue sent to the session", () =>
         messageItem(sid, carded, 135, { onIssue: true, targeted: true, now })
       ),
-      drivenItem(sid, recorded, "a direct message", () =>
+      drivenItem(sid, recorded, "a direct Send", () =>
         messageItem(sid, typed, 140, { targeted: true, now })
       ),
       drivenItem(sid, recorded, "a command that ran", () => commandItem(sid, ran, 145, "ran", now)),
@@ -1718,7 +1718,7 @@ test.skipIf(skip)(
       drivenItem(sid, recorded, "a command the session did not send", () =>
         commandItem(sid, notSent, 155, "not_sent", now)
       ),
-      drivenItem(sid, recorded, "a command still running", () =>
+      drivenItem(sid, recorded, "a command still running, its notice posted", () =>
         commandItem(sid, notKnown, 160, "not_known", now)
       ),
     ];
@@ -1781,17 +1781,21 @@ test.skipIf(skip)(
     const sid = session.sid;
     const now = Date.now();
     const recorded = await recordedAnswers();
-    const sendItem = drivenItem(sid, recorded, "a direct message", () =>
+    const sendItem = drivenItem(sid, recorded, "a direct Send", () =>
       messageItem(sid, personMessage("SEND", "old-dispatch"), 1, { targeted: true, now })
     );
-    const runningItem = drivenItem(sid, recorded, "a command still running", () =>
-      commandItem(
-        sid,
-        { id: randomUUID(), body: `!sleep 60 # ${randomUUID().slice(0, 8)}` },
-        2,
-        "not_known",
-        now
-      )
+    const runningItem = drivenItem(
+      sid,
+      recorded,
+      "a command still running, its notice posted",
+      () =>
+        commandItem(
+          sid,
+          { id: randomUUID(), body: `!sleep 60 # ${randomUUID().slice(0, 8)}` },
+          2,
+          "not_known",
+          now
+        )
     );
     const response =
       recorded === undefined
@@ -1832,7 +1836,7 @@ test.skipIf(skip)(
     expect(registration?.body.capabilities).not.toContain(SHELL_INPUT_CAPABILITY);
     const now = Date.now();
     const recorded = await recordedAnswers();
-    const sendItem = drivenItem(sid, recorded, "a direct message", () =>
+    const sendItem = drivenItem(sid, recorded, "a direct Send", () =>
       messageItem(sid, personMessage("SEND", "text"), 0, { targeted: true, now })
     );
     const send = messageOf(sendItem);
@@ -2016,7 +2020,7 @@ test.skipIf(skip)(
     const sid = session.sid;
     const now = Date.now();
     const recorded = await recordedAnswers();
-    const btwItem = drivenItem(sid, recorded, "a direct message", () =>
+    const btwItem = drivenItem(sid, recorded, "a direct Send", () =>
       messageItem(sid, personMessage("BTW", "side"), 0, { targeted: true, now })
     );
     const btw = messageOf(btwItem);
