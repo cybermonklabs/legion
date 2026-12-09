@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -236,7 +237,7 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 		// reads, which keeps this test serial too.
 		savedTimeout := githubapp.RequestTimeout
 		githubapp.RequestTimeout = 24 * time.Hour
-		t.Cleanup(func() { githubapp.RequestTimeout = savedTimeout })
+		testcleanup.Add(t, func() { githubapp.RequestTimeout = savedTimeout })
 		held := github.hold(t, "acme/widgets", ciEachHeadH2)
 		started := time.Now()
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -268,7 +269,7 @@ type ciHeldRead struct {
 func newCIHeldRead(t *testing.T) *ciHeldRead {
 	t.Helper()
 	held := &ciHeldRead{entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
-	t.Cleanup(func() { close(held.release) })
+	testcleanup.Add(t, func() { close(held.release) })
 	return held
 }
 
@@ -300,7 +301,7 @@ func holdCIReadBounds(t *testing.T) *ciReadBounds {
 	bounds := &ciReadBounds{ended: make(chan struct{}, 64)}
 	before := ciReadBound
 	ciReadBound = bounds.bound
-	t.Cleanup(func() { ciReadBound = before })
+	testcleanup.Add(t, func() { ciReadBound = before })
 	return bounds
 }
 

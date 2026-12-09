@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The Decisions read's entries: one entry for each node that holds a
@@ -968,7 +969,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Fatalf("encode the insert: %v", err)
 	}
 	served := httptest.NewServer(handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	edited := runDispatchCLI(t, served.URL, "doc-edit", "--issue", approvedIssue.Key, "--ops-json", string(insert))
 	storeAskRef := "dispatch://" + approvedIssue.Key + "/ask/" + storeAsk
 	if written := fmt.Sprintf("Applied 1 ops (version %d)", approval.Version+1); edited.code != 0 || !strings.Contains(edited.stdout, written) {

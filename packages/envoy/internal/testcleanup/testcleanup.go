@@ -9,7 +9,10 @@
 // live until the binary's last parallel test ends. In internal/dispatch/docs, where most tests build
 // a document service and many a 400 KB document's room, its peers and a shadow of it, that kept
 // the live heap of every finished test: the race binary grew through the run to 8.6 GB, past the
-// 8 GB envoy-go-race-docs allows it, at its end and not at any one test.
+// 8 GB envoy-go-race-docs allows it, at its end and not at any one test. In internal/dispatch/api
+// the same hold kept the server of every finished test live, with its route tables, its route
+// index and its delivery attributor, so the race binary of envoy-go-race-api's share 3 grew with
+// the run in the same way.
 //
 // Add wraps the cleanup in one that drops its reference to it once it has run, so the closure
 // testing keeps holds nothing. It is an ordinary package rather than a _test.go file because Go

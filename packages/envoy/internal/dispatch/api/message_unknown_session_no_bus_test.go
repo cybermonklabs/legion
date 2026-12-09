@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A deployment with no bus and no test hooks sets no AgentPublisher, so Dispatch has nowhere to
@@ -19,7 +20,7 @@ func TestATargetedMessageToAnUnknownSessionWithNoBusSettlesFailed(t *testing.T) 
 	live := false
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true})
 
 	const body = "Pick up the release notes when you are back."
