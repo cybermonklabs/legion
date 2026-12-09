@@ -451,10 +451,10 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 // row that names no field, a row whose object or list is not the field's, a member that must always
 // be written but can be left out, one that must be left out where it does not apply but cannot be,
 // and a member that can be unknown with no reason each fail here. The Go encoding of five example
-// answers is written into packages/contracts' fixtures, which hold the client's schema to what the
-// Go types write, and the examples' projection-only block identities are refused by the decoder of
-// every node route's address, so no write reaches a node through one, while a store address beside
-// them decodes.
+// answers is written into packages/contracts/fixtures/historical-tree/, and those fixtures hold
+// the client's schema to what the Go types write. The examples' projection-only block identities
+// are refused by the decoder of every node route's address, so no write reaches a node through
+// one, while a store address beside them decodes.
 func TestHistoricalTreeFieldInventory(t *testing.T) {
 	t.Parallel()
 	examples := historicalTreeExamples(t)

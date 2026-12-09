@@ -7,14 +7,21 @@ import (
 )
 
 // HistoricalIssueTreeRead is the issue tree of one view at a stored version of the view's
-// document, as `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the historical
-// tree contract, which packages/contracts/src/dispatch-api-history.ts defines.
+// document, as `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the wire model
+// of the historical tree contract, which packages/contracts/src/dispatch-api-history.ts defines.
 //
 // It is written in full and then each member the version's records cannot give is taken out of
 // the encoded answer (asof.OmitAbsent) and named, by its concrete RFC 6901 pointer, in
 // Dispatch-As-Of-Absent (contracts.DispatchAsOfAbsentHeader): `/nodes/2/rank`, never a pointer
 // with `*`. Each member of every object below has one of the classes HISTORICAL_TREE_MEMBER_CLASSES
 // in packages/contracts defines (contracts.HistoricalTreeMember*).
+//
+// HISTORICAL_TREE_SHAPES in packages/contracts is the one inventory of the answer's members, and
+// TestHistoricalTreeFieldInventory in internal/dispatch/api holds the types that write the answer
+// to it. They reuse Actor, ActorOrigin, ActorAct, Anchor, AskOption, Decision, DecisionLink,
+// DecisionKeep, GraphNode, NodeParent, BlockPin and CheckResultRetracted of this package, so a
+// field added to any of them fails that test until the inventory says whether a stored version
+// records it.
 //
 // Issue is the issue read, View its view and Version the version of the view's document the
 // answer reads, never today's. Converted and Tree are false and null for a version read before its
