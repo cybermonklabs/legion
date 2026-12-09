@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,12 +86,13 @@ func TestLegionSimRunsTheLargestSeed(t *testing.T) {
 	}
 }
 
-// Exercise the shipped command's registration, JSON fields and text report.
+// Exercise the shipped command's registration, JSON fields and text report: one row for each
+// entering pull request's own verdict, the other verdicts counted by kind, and the bound.
 func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
-	args := []string{"run", "--window", filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json"),
-		"--merge", "recorded-window", "--seed", "1"}
+	window := filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json")
+	args := []string{"run", "--window", window, "--merge", "recorded-window", "--seed", "1"}
 	var result sim.Result
 	out := runLegionSim(t, binary, append(args, "--json")...)
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
@@ -105,22 +107,35 @@ func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 		if v.Kind == "free" || v.Kind == "" {
 			t.Fatalf("invented a free or absent verdict: %+v", v)
 		}
+		if v.PullRequest != v.Entry {
+			t.Fatalf("a row holds another pull request's verdict than the entering one: %+v", v)
+		}
 		if v.Kind == "not-judged" && (len(v.Unread) == 0 || len(v.Missing) == 0) {
 			t.Fatalf("Not judged without missing/unread observations: %+v", v)
+		}
+		if !slices.Contains(v.Missing, "repository_read_times") {
+			t.Fatalf("a row does not name the unrecorded read times: %+v", v)
 		}
 		if v.QueueCap != 0 || v.ApprovalMode != "review" {
 			t.Fatalf("unstated evaluator parameters: %+v", v)
 		}
 	}
-	if counts["queued"] == 0 || counts["not-judged"] == 0 || !reflect.DeepEqual(counts, result.EntryVerdictCounts) {
-		t.Fatalf("entryVerdictCounts=%v, recomputed=%v", result.EntryVerdictCounts, counts)
+	if counts["not-judged"] == 0 || result.OtherVerdictCounts["queued"] == 0 || !reflect.DeepEqual(counts, result.EntryVerdictCounts) {
+		t.Fatalf("entryVerdictCounts=%v, recomputed=%v, otherVerdictCounts=%v", result.EntryVerdictCounts, counts, result.OtherVerdictCounts)
+	}
+	if result.EntryVerdictBound != sim.MaxEntryVerdicts {
+		t.Fatalf("entryVerdictBound=%d; want %d", result.EntryVerdictBound, sim.MaxEntryVerdicts)
 	}
 	text := runLegionSim(t, binary, args...)
-	for _, want := range []string{"merge window verdicts (first seed):", "queued:", "not-judged:",
-		"queue cap 0, review mode", "unread:", "missing:", "draft_head_ref_base_ref_stack_course"} {
+	for _, want := range []string{"merge window verdicts (first seed):", "retained row bound 50000", "other rows (not printed):", "queued:", "not-judged:",
+		"queue cap 0, review mode", "unread:", "missing:", "draft_head_ref_base_ref_stack_course", "repository_read_times"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text report omitted %q:\n%s", want, text)
 		}
+	}
+	refused, code := runLegionSimFailing(t, binary, "run", "--window", window, "--merge", "recorded-window+repos=acme/missing")
+	if code != 2 || !strings.Contains(refused, "acme/missing is no repository the window records") {
+		t.Fatalf("a repos name the window does not record was not refused: status %d\n%s", code, refused)
 	}
 }
 

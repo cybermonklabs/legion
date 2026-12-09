@@ -757,7 +757,7 @@ The child's earlier creation does not move a blocker's completion or a link's re
 
 - `recorded-window` observes the canonical merge-window evaluator immediately before recorded queue entries, but leaves every queue mutation to `github-queue`.
   It uses no evaluator queue cap (`queueCap 0`) and review mode, not approval-check mode.
-  It accepts the same queue parameters as `github-queue`.
+  It accepts the same queue parameters as `github-queue`, plus `repos=<owner/name,...>` to select which repositories it observes.
 
 `github-queue` and `merge-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
 A repository's queue is the queue of its default branch, as the window's pull requests record it, and runs under that branch's settings.
@@ -767,9 +767,16 @@ A read of a pull request's merge state stands on the base in force on the pull r
 ### Observe canonical verdicts at recorded entries
 
 ```sh
-"$TMPDIR/legion-sim" run --window w1.json.gz --merge recorded-window --seed 1 \
+"$TMPDIR/legion-sim" run --window w1.json.gz \
+  --merge 'recorded-window+repos=cybermonklabs/legion,theorem-labs/agent-infra' --seed 1 \
   --git '<owner>/<repo>=git/<owner>__<repo>.git' --json
 ```
+
+The optional `repos` parameter is a comma-separated list of recorded `owner/name` repositories.
+With it, the observer takes no entry snapshot, retains no row and counts no verdict for any other repository.
+Every repository's queue simulation still runs unchanged.
+A duplicate name or a name that is no recorded repository is refused with the reason.
+Without `repos`, the observer reads every recorded repository.
 
 Repeat `--git <owner>/<repo>=<path>` for each captured clone.
 Bare clones, regular clones and linked worktrees are accepted.
@@ -781,10 +788,39 @@ It calls `Prepare` once per observed entry snapshot, asks `CarryQuestions`, deri
 Snapshot building derives rank from recorded issue facts, never from the simulated queue's numeric rank.
 Repository facts use the entry's simulated moment; each pull request's facts use the recorded moment its own simulated work has reached.
 
+A gap in the record is not the merge window's unread repository state.
+The observer classifies each repository view's `unreadable` entries once and keeps their effects for that repository.
+The feed's blanket `unreadable_inputs` missing field names those entries but does not itself clear the repository's read moment.
+Only the facts named by a gap kind become unknown:
+
+| Unreadable kind and subject | Effect on the observer |
+| --- | --- |
+| `pull-request`, `owner/repo#N` | N gets the unprojected-pull missing fields `head_sha`, `base_branch`, `open`, `issue_attribution_and_rank` and `queue_head_sha`; other pulls retain their facts |
+| `timeline`, `owner/repo#N` | N gets `head_sha`, `open` and `queue_head_sha`; other pulls retain their facts |
+| `git`, `owner/repo#N@HEAD` | Conflict questions naming commit HEAD as `Head`, `Below` or `Protected`, and carry questions naming it, are not sent to Git and remain unanswered |
+| `git`, bare `owner/repo` | No effect: this is a recorded base-commit path reading, and the observer reads no recorded path set |
+| `git-pair`, `owner/repo#N+#M` | Conflict questions with N's and M's current heads as `Below` and `Head`, in either order, are not sent to Git and remain unanswered |
+| `commits`, `commit-pulls` | No extra effect: the feed's own `base_sha` missing field describes what is unknown of the base course |
+| `branch-rules`, `ruleset`, `ruleset-history` | No verdict change: these concern queue settings, the observer runs without a queue cap and reads no writer permission from settings, `queue_settings_history` stays missing, and the feed's `reviewer_permission` keeps reviews unread |
+| `base-branch` | No extra effect: the feed's `base_branch` missing field already makes each pull's base unknown |
+| `repository`, reason `renamed` | No effect: this is the old name, and facts remain under the canonical name |
+| `repository`, any other reason, subject exactly a recorded repository | That repository is unread (`ReadAt = nil`); the feed already drops a repository gap naming an unrecorded repository |
+| `ancestor` | No extra effect: inherited-priority provenance is already carried by issue missing fields and `missingAncestors` |
+| `gate-history`, every `unplaced-*` kind | No effect: these name no merge-window input |
+| Any other kind | Fail closed: the repository is unread and every row names `unreadable_kind:<kind>` among its missing fields |
+
+The live repository read clock requires a completed read of the repository's queue and approvals, at the time that read was made.
+A moment with no such complete read in the preceding 15 minutes must give way under R8.
+The window records no such complete-read times: event times, individual merge-state reads and settings reads cannot supply them.
+Every snapshot therefore names `repository_read_times` missing: the record holds no complete-read times of the repository's queue and approvals, so R8's give-way and its 15-minute bound are unknown here.
+This named unknown has no evaluator effect; the observer keeps the snapshot's `ReadAt` and `QueueReadAt` at the entry moment unless another missing fact or a gap above clears `ReadAt`.
+Those projection clocks are not evidence of a recorded complete read, and the run does not invent a repository read-clock or a give-way history.
+
 Where a clone is given, `NewLocalExecutor` runs the canonical Git worker in private scratch against a temporary `file://` origin.
 It changes no source clone, imports none of its remotes or credentials, and falls back to no network request.
 Carry questions are grouped by their own base and conflict questions use the snapshot's observed base SHA, preserving Below/Head/Protected direction.
 Both kinds use the canonical batch bound and memoise answers by their full question, including the base.
+A Git gap also withholds covered memoised answers, so a previous snapshot cannot fill a named unknown.
 The run closes every executor and removes its scratch on success or error.
 Invalid preparation or executor requests fail the run; per-answer Git failures remain unread answers.
 
@@ -796,12 +832,23 @@ The feed's missing draft/ref/stack courses, reviewer permissions, check requirem
 Merger write permission stays listed as a missing feed observation but is not an evaluator input.
 Unknown missing-field names make the repository unread instead of silently asserting a fact.
 
-JSON output adds `entryVerdicts` and `entryVerdictCounts`.
-Each row names the repository, entry moment and entering pull request, the judged pull request and head, the canonical kind and line, unread facts, missing feed fields, queue cap and approval mode.
-The text report prints the same rows and counts under `merge window verdicts (first seed)`.
-For several seeds, these observations and counts belong to the first seed, not a sum over seeds.
+JSON output adds `entryVerdicts`, `entryVerdictCounts`, `otherVerdictCounts` and `entryVerdictBound`.
+`entryVerdicts` retains exactly one own row per waiting entry of each observed entry step: the verdict whose pull request number equals that entry's number.
+If the entering pull request is in no snapshot head, its row has kind `no-verdict` and line `the entering pull request is in no verdict of the snapshot`.
+Each row names the repository, entry moment and entering pull request, its head, the kind and line, unread facts, missing fields, queue cap and approval mode.
+`entryVerdictCounts` counts these own rows by kind.
+`otherVerdictCounts` counts every other verdict by kind for each waiting entry; the observer retains none of those other rows or their missing and unread lists.
+The text report prints the own counts, then `other rows (not printed):` with its counts, then each own row under `merge window verdicts (first seed)`.
+The retained-row bound is 50,000, stated as `entryVerdictBound: 50000`.
+A run that would retain more fails through the observation-error path, naming the bound and the repository and moment where it was reached.
+Nothing is dropped silently or truncated.
+For several seeds, these observations, counts and the bound belong to the first seed, not a sum over seeds.
+
+Rule-break rows are **NOT PRODUCED**: `not judged: no rule judge in this run`.
+Listed merges are **NOT PRODUCED**: this run has no merge lister.
+Neither absence is a measured count of zero, and these output channels do not establish the root replay controls.
 These observations do not gate entry, replace the simulator's conflict model or establish full recorded-history parity.
-An all-NotJudged run can identify missing inputs; it does not prove the merge-window rule correct on that history.
+An all-NotJudged run can identify missing inputs; it proves nothing about whether the merge-window rule is correct on that history.
 
 ### The priority rules
 

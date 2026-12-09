@@ -121,7 +121,8 @@ type Report struct {
 // RunSeeds runs w once for each seed opts names and answers the whole output: the run of the
 // first seed with each measure of R4 over all of them. A run with no seed of its own runs the
 // one seed Options.Seed gives.
-// Only the first seed sets up window and captured-clone observers.
+// Only the first seed sets up window and captured-clone observers; its Result carries the own
+// entry rows, own and other verdict counts, and retained-row bound without summing later seeds.
 func RunSeeds(w window.Window, opts Options) (Report, error) {
 	seeds := slices.Clone(opts.Seeds)
 	if len(seeds) == 0 {

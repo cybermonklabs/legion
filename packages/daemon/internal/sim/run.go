@@ -3170,6 +3170,7 @@ func (r *run) result(opts Options) Result {
 		Distributions:     r.distributions(),
 	}
 	if observer, ok := r.merge.(EntryObserver); ok {
+		out.EntryVerdictBound = MaxEntryVerdicts
 		out.EntryVerdicts = slices.Clone(observer.EntryVerdicts())
 		if len(out.EntryVerdicts) > 0 {
 			out.EntryVerdictCounts = make(map[string]int)
@@ -3178,6 +3179,9 @@ func (r *run) result(opts Options) Result {
 			v := &out.EntryVerdicts[i]
 			v.Unread, v.Missing = slices.Clone(v.Unread), slices.Clone(v.Missing)
 			out.EntryVerdictCounts[v.Kind]++
+		}
+		if others := observer.OtherVerdictCounts(); len(others) > 0 {
+			out.OtherVerdictCounts = maps.Clone(others)
 		}
 	}
 	for _, key := range r.keys {

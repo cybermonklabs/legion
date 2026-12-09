@@ -26,15 +26,20 @@ import (
 // Queue heads come from actual run entries. Other pull facts are read at each pull's Reached
 // moment, and repository facts at the entry moment. BuildSnapshot derives delivery rank.
 // Captured clones are read only by canonical local executors in owned scratch.
+// It keeps the entering pull request's own verdict and counts every other verdict by kind.
+// A non-nil repos observes only those repositories; the queue of every repository still runs.
 type Rule struct {
 	github        *queue.GitHubRule
+	repos         []string
 	feeds         map[string]*windowfeed.Feed
+	gaps          map[string]*gaps
 	created       map[string]map[int]time.Time
 	seen          map[string]map[int]enteredHead
 	from          time.Time
 	reachStart    time.Time
 	reachEnd      time.Time
 	verdicts      []sim.EntryVerdict
+	others        map[string]int
 	err           error
 	readers       map[string]*gitReader
 	scratchParent string
@@ -68,19 +73,37 @@ var (
 	_ io.Closer           = (*Rule)(nil)
 )
 
-// ObserveWindow reads the run-safe window once before any queue step.
+// ObserveWindow reads the run-safe window once before any queue step: a feed of each observed
+// repository and what that repository's read gaps leave unknown (classifyGaps). It refuses a
+// repos name that is no repository the window records.
 func (r *Rule) ObserveWindow(w *window.Window) error {
+	repos := r.repos
+	if repos == nil {
+		repos = slices.Sorted(maps.Keys(w.Repositories))
+	}
+	for _, repo := range repos {
+		if w.Repositories[repo] == nil {
+			return fmt.Errorf("recorded-window repos: %s is no repository the window records; it records %s",
+				repo, strings.Join(slices.Sorted(maps.Keys(w.Repositories)), ", "))
+		}
+	}
 	r.from = w.From
 	r.reachStart = w.From.Add(-time.Duration(w.Before)).UTC()
 	r.reachEnd = w.End().UTC()
-	r.feeds = make(map[string]*windowfeed.Feed, len(w.Repositories))
-	r.created = make(map[string]map[int]time.Time, len(w.Repositories))
-	for _, repo := range slices.Sorted(maps.Keys(w.Repositories)) {
+	r.feeds = make(map[string]*windowfeed.Feed, len(repos))
+	r.gaps = make(map[string]*gaps, len(repos))
+	r.created = make(map[string]map[int]time.Time, len(repos))
+	for _, repo := range repos {
 		feed, err := windowfeed.New(w, []string{repo})
 		if err != nil {
 			return err
 		}
-		r.feeds[repo] = feed
+		// A read gap has no observation time, so one view holds the repository's gaps at every moment.
+		view, err := feed.Select(repo, w.From, nil, nil)
+		if err != nil {
+			return err
+		}
+		r.feeds[repo], r.gaps[repo] = feed, classifyGaps(repo, view.Unreadable)
 		pulls := w.Repositories[repo].PullRequests
 		created := make(map[int]time.Time, len(pulls))
 		for i := range pulls {
@@ -91,6 +114,7 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 		r.created[repo] = created
 	}
 	r.seen = make(map[string]map[int]enteredHead)
+	r.others = make(map[string]int)
 	return nil
 }
 
@@ -137,15 +161,19 @@ func (r *Rule) Close() error {
 // EntryVerdicts returns the observations the simulator copies before closing the rule.
 func (r *Rule) EntryVerdicts() []sim.EntryVerdict { return r.verdicts }
 
-// ObservationErr returns the first fatal preparation or executor error, if any.
+// OtherVerdictCounts returns the count by kind of every verdict no row keeps.
+func (r *Rule) OtherVerdictCounts() map[string]int { return r.others }
+
+// ObservationErr returns the first fatal observation error, including a retained-row refusal.
 func (r *Rule) ObservationErr() error { return r.err }
 
 // RebuiltGroups delegates the queue's rebuild accounting unchanged.
 func (r *Rule) RebuiltGroups(repo string) []time.Time { return r.github.RebuiltGroups(repo) }
 
-// Step observes only entry moments, without filtering entries or scheduling extra passes.
+// Step observes only entry moments of observed repositories, without filtering entries or
+// scheduling extra passes.
 func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
-	if r.feeds == nil {
+	if r.feeds == nil || !r.observes(q.Repo) {
 		return r.github.Step(q, at)
 	}
 	if r.err != nil {
@@ -161,21 +189,11 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 		pulls = q.Pulls()
 		in, missing := r.snapshot(q, pulls, seen, at)
 		evaluation := r.judge(in, at)
+		if r.err == nil {
+			r.record(q, pulls, evaluation, missing, at)
+		}
 		if r.err != nil {
 			return sim.MergeStep{}
-		}
-		atText := at.UTC().Format(time.RFC3339Nano)
-		for _, entry := range q.Waiting {
-			for _, head := range evaluation.Heads {
-				for _, v := range head.PullRequests {
-					r.verdicts = append(r.verdicts, sim.EntryVerdict{
-						Repo: q.Repo, At: atText, Entry: entry.PullRequest,
-						PullRequest: v.Number, Head: head.Head, Kind: bridge.Name(v.Kind),
-						Unread: slices.Clone(v.Unread), Missing: slices.Clone(missing[v.Number]), Line: v.Line,
-						QueueCap: 0, ApprovalMode: "review",
-					})
-				}
-			}
 		}
 	}
 	step := r.github.Step(q, at)
@@ -195,7 +213,63 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	return step
 }
 
+// observes reports whether the rule observes repo's entries: every repository without repos.
+func (r *Rule) observes(repo string) bool {
+	if r.repos == nil {
+		return true
+	}
+	_, found := slices.BinarySearch(r.repos, repo)
+	return found
+}
+
+// noVerdict is the kind of the row of an entering pull request the evaluation gave no verdict.
+const noVerdict = "no-verdict"
+
+// record keeps one row for each waiting entry: the entering pull request's own verdict, or a
+// no-verdict row where the evaluation holds none. Every other verdict only adds to its kind's
+// count; no other row or nested slice is retained. A row past sim.MaxEntryVerdicts sets r.err,
+// which stops the run rather than dropping or truncating rows.
+func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Evaluation, missing map[int][]string, at time.Time) {
+	atText := at.UTC().Format(time.RFC3339Nano)
+	for _, entry := range q.Waiting {
+		if len(r.verdicts) >= sim.MaxEntryVerdicts {
+			r.err = fmt.Errorf("entry verdict rows reached their bound of %d at %s %s: a run keeps no more rows and drops none",
+				sim.MaxEntryVerdicts, q.Repo, atText)
+			return
+		}
+		row := sim.EntryVerdict{
+			Repo: q.Repo, At: atText, Entry: entry.PullRequest, PullRequest: entry.PullRequest,
+			Kind: noVerdict, Missing: slices.Clone(missing[entry.PullRequest]),
+			Line: "the entering pull request is in no verdict of the snapshot", QueueCap: 0, ApprovalMode: "review",
+		}
+		own := false
+		for _, head := range evaluation.Heads {
+			for _, v := range head.PullRequests {
+				if own || v.Number != entry.PullRequest {
+					r.others[bridge.Name(v.Kind)]++
+					continue
+				}
+				own = true
+				row.Head, row.Kind, row.Unread, row.Line = head.Head, bridge.Name(v.Kind), slices.Clone(v.Unread), v.Line
+			}
+		}
+		if !own {
+			if !slices.Contains(row.Missing, readTimes.Field) {
+				row.Missing = append(row.Missing, readTimes.Field)
+			}
+			for _, p := range pulls {
+				if p.Number == entry.PullRequest {
+					row.Head = p.Head
+					break
+				}
+			}
+		}
+		r.verdicts = append(r.verdicts, row)
+	}
+}
+
 // judge prepares once so carry proof, conflict planning and evaluation share one snapshot.
+// Answers the repository's Git gaps cover are never asked and stay unanswered.
 func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 	if r.err != nil {
 		return bridge.Evaluation{}
@@ -205,14 +279,18 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 		r.err = fmt.Errorf("prepare %s at %s: %w", in.Repo, at.Format(time.RFC3339Nano), err)
 		return bridge.Evaluation{}
 	}
+	reader := r.readers[in.Repo]
+	var unknown unknownAnswers
+	if reader != nil {
+		unknown = r.gaps[in.Repo].answers(in.PullRequests)
+	}
 	lookups := bridge.CarryLookups{}
 	carryQuestions := prepared.CarryQuestions()
-	reader := r.readers[in.Repo]
 	if reader != nil && len(carryQuestions) > 0 {
 		memo := reader.carry
 		var byBase map[string][]bridge.ForwardMergePair
 		for _, q := range carryQuestions {
-			if _, held := memo[q]; !held {
+			if _, held := memo[q]; !held && !unknown.carry(q.Pair) {
 				if byBase == nil {
 					byBase = make(map[string][]bridge.ForwardMergePair)
 				}
@@ -232,6 +310,9 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 			}
 		}
 		lookups.Answer = func(base string, pair bridge.ForwardMergePair) (bridge.ForwardMergeAnswer, bool) {
+			if unknown.carry(pair) {
+				return bridge.ForwardMergeAnswer{}, false
+			}
 			answer, ok := memo[bridge.CarryQuestion{Base: base, Pair: pair}]
 			return answer, ok
 		}
@@ -243,8 +324,15 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 		questions := preparedWindow.Questions()
 		answers = reader.conflicts
 		var pending []bridge.Question
+		withheld := false
 		for _, q := range questions {
 			key := bridge.ConflictKeyOf(in.BaseSHA, q)
+			if unknown.conflict(q) {
+				if _, held := answers[key]; held {
+					withheld = true
+				}
+				continue
+			}
 			if _, held := answers[key]; !held {
 				pending = append(pending, q)
 			}
@@ -259,8 +347,164 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 				answers[bridge.ConflictKeyOf(in.BaseSHA, answer.Question)] = answer
 			}
 		}
+		if withheld {
+			// The memo may hold a covered question another snapshot asked under other pull
+			// requests' heads; the judge reads only this snapshot's answered, uncovered questions.
+			known := make(bridge.Answers, len(questions))
+			for _, q := range questions {
+				key := bridge.ConflictKeyOf(in.BaseSHA, q)
+				if answer, held := answers[key]; held && !unknown.conflict(q) {
+					known[key] = answer
+				}
+			}
+			answers = known
+		}
 	}
 	return preparedWindow.Judge(answers)
+}
+
+// gaps classifies one repository view's untimed unreadable entries once.
+type gaps struct {
+	unread  bool
+	missing []windowfeed.Missing
+	pulls   map[int]pullGap
+	commits map[string]bool
+	pairs   map[[2]int]bool
+}
+
+// pullGap distinguishes a missing whole pull read from missing timeline facts.
+type pullGap struct{ read, timeline bool }
+
+func classifyGaps(repo string, unreadable []window.UnreadableInput) *gaps {
+	g := &gaps{}
+	for _, gap := range unreadable {
+		subject, owned := strings.CutPrefix(gap.Subject, repo)
+		switch gap.Kind {
+		case "pull-request", "timeline":
+			if number, ok := pullOf(subject); owned && ok {
+				if g.pulls == nil {
+					g.pulls = make(map[int]pullGap)
+				}
+				p := g.pulls[number]
+				if gap.Kind == "pull-request" {
+					p.read = true
+				} else {
+					p.timeline = true
+				}
+				g.pulls[number] = p
+			}
+		case "git":
+			pull, head, hasHead := strings.Cut(subject, "@")
+			if _, ok := pullOf(pull); owned && ok && hasHead && head != "" {
+				if g.commits == nil {
+					g.commits = make(map[string]bool)
+				}
+				g.commits[head] = true
+			}
+			// A bare repository names a recorded base-commit path read; this consumer
+			// reads no recorded paths, so that gap covers no Git question.
+		case "git-pair":
+			first, second, _ := strings.Cut(subject, "+")
+			n, okN := pullOf(first)
+			m, okM := pullOf(second)
+			if owned && okN && okM {
+				if g.pairs == nil {
+					g.pairs = make(map[[2]int]bool)
+				}
+				g.pairs[[2]int{min(n, m), max(n, m)}] = true
+			}
+		case "repository":
+			if gap.Reason != "renamed" && gap.Subject == repo {
+				g.unread = true
+			}
+		case "commits", "commit-pulls":
+			// The feed's base_sha missing field describes the base course.
+		case "branch-rules", "ruleset", "ruleset-history":
+			// No queue cap or writer permission comes from settings. The feed names
+			// queue_settings_history and reviewer_permission missing independently.
+		case "base-branch":
+			// The feed's base_branch missing field already makes pull bases unknown.
+		case "ancestor":
+			// The feed carries inherited-priority provenance in issue missing fields.
+		case "gate-history":
+			// No merge-window input.
+		default:
+			if strings.HasPrefix(gap.Kind, "unplaced-") {
+				continue
+			}
+			g.unread = true
+			field := "unreadable_kind:" + gap.Kind
+			if !slices.ContainsFunc(g.missing, func(m windowfeed.Missing) bool { return m.Field == field }) {
+				g.missing = append(g.missing, windowfeed.Missing{
+					Field: field, Reason: "the observer has no input mapping for this unreadable kind",
+				})
+			}
+		}
+	}
+	return g
+}
+
+// pullOf reads "#N" as pull request N.
+func pullOf(text string) (int, bool) {
+	digits, ok := strings.CutPrefix(text, "#")
+	if !ok {
+		return 0, false
+	}
+	number, err := strconv.Atoi(digits)
+	return number, err == nil && number > 0
+}
+
+func (g *gaps) pull(number int) pullGap {
+	if g == nil {
+		return pullGap{}
+	}
+	return g.pulls[number]
+}
+
+// unknownAnswers resolves commit gaps and pull-pair gaps against this snapshot's current heads.
+type unknownAnswers struct {
+	commits map[string]bool
+	pairs   map[[2]string]bool
+}
+
+func (g *gaps) answers(pulls []bridge.SnapshotPullRequest) unknownAnswers {
+	if g == nil {
+		return unknownAnswers{}
+	}
+	u := unknownAnswers{commits: g.commits}
+	if len(g.pairs) == 0 {
+		return u
+	}
+	heads := make(map[int]string, len(pulls))
+	for _, p := range pulls {
+		heads[p.Number] = p.Head
+	}
+	for pair := range g.pairs {
+		if a, b := heads[pair[0]], heads[pair[1]]; a != "" && b != "" {
+			if u.pairs == nil {
+				u.pairs = make(map[[2]string]bool, len(g.pairs))
+			}
+			u.pairs[commitPair(a, b)] = true
+		}
+	}
+	return u
+}
+
+func (u unknownAnswers) conflict(q bridge.Question) bool {
+	return u.commits[q.Below] || u.commits[q.Head] || u.commits[q.Protected] ||
+		u.pairs[commitPair(q.Below, q.Head)]
+}
+
+func (u unknownAnswers) carry(pair bridge.ForwardMergePair) bool {
+	return u.commits[pair.From] || u.commits[pair.To]
+}
+
+// commitPair gives either order of two commits the same key.
+func commitPair(a, b string) [2]string {
+	if b < a {
+		a, b = b, a
+	}
+	return [2]string{a, b}
 }
 
 // effect is the bridge input a missing field prevents us from asserting. Zero means
@@ -279,10 +523,9 @@ const (
 	attribution
 	queueHead
 	baseSHA
-	repositoryUnread
 )
 
-// missingFields maps every field windowfeed emits to its effect on evaluator input.
+// missingFields maps feed fields and named observer unknowns to their evaluator-input effects.
 // Unknown fields fail closed. Run queue state replaces recorded stays and groups.
 var missingFields = map[string]effect{
 	"draft_head_ref_base_ref_stack_course":  state | stack,
@@ -305,7 +548,8 @@ var missingFields = map[string]effect{
 	"review_observations":                   reviews,
 	"workflow_observations":                 checks | approvalCheck,
 	"workflow_status_course":                checks | approvalCheck,
-	"unreadable_inputs":                     repositoryUnread,
+	"unreadable_inputs":                     0, // each gap's kind decides its effect (classifyGaps)
+	"repository_read_times":                 0, // the snapshot reads the repository at the entry moment
 	"own_priority":                          0, // BuildSnapshot reads resolved priority
 	"created":                               0, // open is independently nullable
 	"merge_commit":                          0,
@@ -322,11 +566,19 @@ var missingFields = map[string]effect{
 	"observation_coverage":                  0, // individual missing facts remain unread
 }
 
+// readTimes names what no window records: when a complete read of the repository's queue and
+// approvals was made. The snapshot reads the repository at the entry moment instead, so the
+// live window's give-way after 15 minutes with no such read stays unknown, by this name.
+var readTimes = windowfeed.Missing{
+	Field:  "repository_read_times",
+	Reason: "the record holds no complete-read times of the repository's queue and approvals, so R8's give-way and its 15-minute bound are unknown here",
+}
+
 // applyMissing applies repository fields to all pulls, and pull/issue fields to their pull.
 func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, fields []windowfeed.Missing, headSeen bool) {
 	for _, missing := range fields {
 		e, known := missingFields[missing.Field]
-		if !known || e&repositoryUnread != 0 {
+		if !known {
 			in.ReadAt = nil
 		}
 		if e&baseSHA != 0 {
@@ -406,7 +658,9 @@ func projectPulls(pulls []windowfeed.PullRequest) map[int]projectedPull {
 	return out
 }
 
-// snapshot reads repository facts at entry and each pull's facts at its reached moment.
+// snapshot reads repository facts at entry and each pull's facts at its reached moment. The
+// repository stays read at the entry moment unless a read gap leaves it unread (classifyGaps),
+// and every pull names repository_read_times missing (readTimes).
 func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) (bridge.SnapshotInput, map[int][]string) {
 	type candidate struct {
 		pull    sim.QueuePull
@@ -443,19 +697,26 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		}
 	}
 	in := bridge.SnapshotInput{Repo: q.Repo, ReadAt: &at, QueueReadAt: &at, Issues: map[string]bridge.IssueFacts{}}
-	var repoMissing []windowfeed.Missing
+	repoMissing := []windowfeed.Missing{readTimes}
+	lacks := r.gaps[q.Repo]
+	if lacks != nil {
+		repoMissing = append(repoMissing, lacks.missing...)
+		if lacks.unread {
+			in.ReadAt = nil
+		}
+	}
 	byMoment := make(map[time.Time]map[int]projectedPull, 1+len(otherNumbers))
 	feed := r.feeds[q.Repo]
 	if feed == nil {
 		in.ReadAt = nil
-		repoMissing = []windowfeed.Missing{{Field: "observation_coverage"}}
+		repoMissing = append(repoMissing, windowfeed.Missing{Field: "observation_coverage"})
 	} else {
 		if view, err := feed.Select(q.Repo, at, atNumbers, nil); err != nil {
 			in.ReadAt = nil
-			repoMissing = []windowfeed.Missing{{Field: "observation_coverage"}}
+			repoMissing = append(repoMissing, windowfeed.Missing{Field: "observation_coverage"})
 		} else {
 			in.DefaultBranch, in.BaseSHA = view.BaseBranch, view.BaseSHA
-			repoMissing = view.Missing
+			repoMissing = append(repoMissing, view.Missing...)
 			applyMissing(&in, nil, repoMissing, false)
 			byMoment[entryAt] = projectPulls(view.PullRequests)
 		}
@@ -470,9 +731,14 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 	missing := make(map[int][]string)
 	for _, c := range kept {
 		observed, held := byMoment[c.reached][c.pull.Number]
+		gap := lacks.pull(c.pull.Number)
+		if gap.read {
+			// No read of the pull request was made, so the record holds none of its facts.
+			held = false
+		}
 		// A run's merge wins over the recorded merge. Only an observed non-merge
 		// close removes a pull outside the run's queue and waiting entries.
-		if c.queued < 0 && !c.waiting && held && observed.open != nil && !*observed.open && observed.merged == nil {
+		if c.queued < 0 && !c.waiting && held && !gap.timeline && observed.open != nil && !*observed.open && observed.merged == nil {
 			continue
 		}
 		p := bridge.SnapshotPullRequest{PullRequest: bridge.PullRequest{
@@ -485,6 +751,11 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		} else {
 			p.FactsHead, p.BaseRef = observed.headSHA, observed.recordedBase
 			fields = append(fields, observed.missing...)
+			if gap.timeline {
+				// The timeline holds the pull request's heads, merge and queue entries.
+				fields = append(fields, windowfeed.Missing{Field: "head_sha"}, windowfeed.Missing{Field: "open"},
+					windowfeed.Missing{Field: "queue_head_sha"})
+			}
 			if observed.issueFacts != nil {
 				p.IssueKey, p.CheckedAt = observed.issueKey, &at
 				in.Issues[observed.issueKey] = *observed.issueFacts
@@ -541,27 +812,56 @@ func issueFacts(issue *windowfeed.Issue) (bridge.IssueFacts, []windowfeed.Missin
 	return facts, append(missing, issue.Missing...)
 }
 
+// reposNamed reads the repos parameter: owner/name repositories separated by commas, each named
+// once, sorted. ObserveWindow refuses a name that is no repository the window records.
+func reposNamed(text string) ([]string, error) {
+	var repos []string
+	for name := range strings.SplitSeq(text, ",") {
+		switch {
+		case name == "":
+			return nil, fmt.Errorf("repos %q names an empty repository", text)
+		case slices.Contains(repos, name):
+			return nil, fmt.Errorf("repos %q names %s twice", text, name)
+		}
+		repos = append(repos, name)
+	}
+	slices.Sort(repos)
+	return repos, nil
+}
+
 func init() {
 	var params []sim.Param
 	for _, description := range sim.Rules.Describe(sim.Merge) {
 		if description.Name == "github-queue" {
-			params = description.Params
+			params = slices.Clip(description.Params)
 			break
 		}
 	}
+	params = append(params, sim.Param{
+		Name: "repos",
+		Doc:  "the recorded repositories whose entries are observed, as owner/name separated by commas; every queue still runs",
+	})
 	if err := sim.Register(sim.Rules, sim.Merge, sim.Rule[sim.MergeRule]{
 		Name: "recorded-window", Doc: "observe canonical merge-window verdicts at recorded entries without gating GitHub's queue; queueCap 0, review mode",
 		Params: params,
 		New: func(given sim.Params) (sim.MergeRule, error) {
 			name := "github-queue"
 			for _, key := range slices.Sorted(maps.Keys(given)) {
-				name += "+" + key + "=" + given[key]
+				if key != "repos" {
+					name += "+" + key + "=" + given[key]
+				}
 			}
 			built, err := sim.Pick[sim.MergeRule](sim.Rules, sim.Merge, name)
 			if err != nil {
 				return nil, err
 			}
-			return &Rule{github: built.(*queue.GitHubRule)}, nil
+			rule := &Rule{github: built.(*queue.GitHubRule)}
+			if text, held := given["repos"]; held {
+				if rule.repos, err = reposNamed(text); err != nil {
+					return nil, err
+				}
+			}
+			return rule, nil
 		},
 	}); err != nil {
 		panic(err)

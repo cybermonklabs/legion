@@ -179,6 +179,9 @@ func TestRecordedWindowWithoutGitKeepsConflictsAndMissingFactsUnread(t *testing.
 		if v.Kind == bridge.Name(bridge.Free) || v.Kind == "" {
 			t.Fatalf("invented a free or absent verdict: %+v", v)
 		}
+		if v.PullRequest != v.Entry || !slices.Contains(v.Missing, "repository_read_times") {
+			t.Fatalf("row is not the entry's own verdict or omits unknown read times: %+v", v)
+		}
 		if v.Kind == bridge.Name(bridge.NotJudged) && (len(v.Missing) == 0 || len(v.Unread) == 0) {
 			t.Fatalf("Not judged without missing/unread facts: %+v", v)
 		}
@@ -191,8 +194,11 @@ func TestRecordedWindowWithoutGitKeepsConflictsAndMissingFactsUnread(t *testing.
 			t.Errorf("no verdict at #%d's recorded entry", p.Number)
 		}
 	}
-	if counts[bridge.Name(bridge.Queued)] == 0 || counts[bridge.Name(bridge.NotJudged)] == 0 || !reflect.DeepEqual(counts, result.EntryVerdictCounts) {
-		t.Fatalf("verdict counts=%v, recomputed=%v", result.EntryVerdictCounts, counts)
+	if counts[bridge.Name(bridge.NotJudged)] == 0 || result.OtherVerdictCounts[bridge.Name(bridge.Queued)] == 0 || !reflect.DeepEqual(counts, result.EntryVerdictCounts) {
+		t.Fatalf("verdict counts=%v, recomputed=%v, other counts=%v", result.EntryVerdictCounts, counts, result.OtherVerdictCounts)
+	}
+	if result.EntryVerdictBound != sim.MaxEntryVerdicts {
+		t.Fatalf("entry verdict bound=%d; want %d", result.EntryVerdictBound, sim.MaxEntryVerdicts)
 	}
 	at := moment(t, "11:15:00")
 	in := input(at)
@@ -234,10 +240,11 @@ func TestRuleChangesNothingAboutTheRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if plain.EntryVerdicts != nil || plain.EntryVerdictCounts != nil {
+				if plain.EntryVerdicts != nil || plain.EntryVerdictCounts != nil || plain.OtherVerdictCounts != nil || plain.EntryVerdictBound != 0 {
 					t.Fatal("a rule without a hook gained observations")
 				}
-				observed.EntryVerdicts, observed.EntryVerdictCounts = nil, nil
+				observed.EntryVerdicts, observed.EntryVerdictCounts, observed.OtherVerdictCounts = nil, nil, nil
+				observed.EntryVerdictBound = 0
 				observed.Rules[sim.Merge] = plain.Rules[sim.Merge]
 				if !reflect.DeepEqual(plain, observed) {
 					t.Fatalf("seed %d: observation changed the run\nplain: %+v\nobserved: %+v", seed, plain, observed)
@@ -465,6 +472,7 @@ type hookRule struct {
 	configure      func(map[string]string) error
 	observationErr func() error
 	verdicts       []sim.EntryVerdict
+	others         map[string]int
 	close          func() error
 }
 
@@ -494,6 +502,16 @@ func (r *hookRule) EntryVerdicts() []sim.EntryVerdict {
 	}
 	if observer, ok := r.MergeRule.(sim.EntryObserver); ok {
 		return observer.EntryVerdicts()
+	}
+	return nil
+}
+
+func (r *hookRule) OtherVerdictCounts() map[string]int {
+	if r.others != nil {
+		return r.others
+	}
+	if observer, ok := r.MergeRule.(sim.EntryObserver); ok {
+		return observer.OtherVerdictCounts()
 	}
 	return nil
 }
@@ -594,6 +612,7 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 				return errors.New("hook did not receive the whole run-safe window")
 			}
 			r.verdicts = []sim.EntryVerdict{{Kind: "not-judged", Unread: []string{"original"}, Missing: []string{"open"}}}
+			r.others = map[string]int{"queued": 2}
 			return nil
 		}
 		r.configure = func(got map[string]string) error {
@@ -613,6 +632,7 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 				return nil
 			}
 			closed++
+			r.others["queued"] = 99
 			// Closing must not invalidate either outer or nested result storage.
 			r.verdicts[0].Kind, r.verdicts[0].Unread[0], r.verdicts[0].Missing[0] = "changed", "changed", "changed"
 			return nil
@@ -629,7 +649,7 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 	}
 	check := func(result sim.Result) {
 		t.Helper()
-		if len(result.EntryVerdicts) != 1 || result.EntryVerdicts[0].Kind != "not-judged" || result.EntryVerdicts[0].Unread[0] != "original" || result.EntryVerdicts[0].Missing[0] != "open" || result.EntryVerdictCounts["not-judged"] != 1 {
+		if len(result.EntryVerdicts) != 1 || result.EntryVerdicts[0].Kind != "not-judged" || result.EntryVerdicts[0].Unread[0] != "original" || result.EntryVerdicts[0].Missing[0] != "open" || result.EntryVerdictCounts["not-judged"] != 1 || result.OtherVerdictCounts["queued"] != 2 || result.EntryVerdictBound != sim.MaxEntryVerdicts {
 			t.Fatalf("Result borrowed verdict storage: %+v", result)
 		}
 	}
@@ -957,7 +977,7 @@ func TestRecordedWindowUnreadRepositoryKeepsVerdictsWithClosedGitExecutor(t *tes
 	if !reflect.DeepEqual(got.EntryVerdicts, want.EntryVerdicts) {
 		t.Fatalf("closed Git changed unread entry verdicts:\ngot: %+v\nwant: %+v", got.EntryVerdicts, want.EntryVerdicts)
 	}
-	queued, notJudged := false, false
+	queued, notJudged := got.OtherVerdictCounts[bridge.Name(bridge.Queued)] > 0, false
 	for _, v := range got.EntryVerdicts {
 		switch v.Kind {
 		case bridge.Name(bridge.Queued):
@@ -1069,5 +1089,494 @@ func TestConfigureGitDirsCleansPartialFailureAndCloseIsIdempotent(t *testing.T) 
 	}
 	if _, err := os.Stat(source); err != nil {
 		t.Fatalf("Close removed source: %v", err)
+	}
+}
+
+// All nonqueued pulls in this fixture already have unread reviews and state. Compare the
+// snapshot's missing fields, Unread and read moment as well as the entry verdicts: another
+// NotJudged verdict alone would not demonstrate that a gap has only its specified effect.
+func TestRecordedWindowGapKindsAffectOnlyNamedFacts(t *testing.T) {
+	t.Parallel()
+	at, entered := moment(t, "11:15:00"), moment(t, "11:10:00")
+	type observation struct {
+		in          bridge.SnapshotInput
+		missing     map[int][]string
+		repoMissing []string
+		rows        []sim.EntryVerdict
+	}
+	observe := func(gap *window.UnreadableInput) observation {
+		t.Helper()
+		w := fixture(t, "merge-window")
+		w.Repositories[repository].BaseCommits[0].Branch = "main"
+		if gap != nil {
+			w.Unreadable = []window.UnreadableInput{*gap}
+		}
+		r := recordedRule(t)
+		if err := r.ObserveWindow(&w); err != nil {
+			t.Fatal(err)
+		}
+		q := sim.Queue{
+			Repo: repository, Entries: []sim.QueueEntry{{PullRequest: 10, Entered: entered}},
+			Waiting: []sim.QueueEntry{{PullRequest: 20}},
+		}
+		pulls := []sim.QueuePull{{Number: 10, Head: "h0000001"}, {Number: 20, Head: "h0000004"}}
+		in, missing := r.snapshot(q, pulls, map[int]enteredHead{10: {head: "h0000001", at: entered}}, at)
+		r.record(q, pulls, r.judge(in, at), missing, at)
+		if err := r.ObservationErr(); err != nil {
+			t.Fatal(err)
+		}
+		view, err := r.feeds[repository].Select(repository, at, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoMissing := []string{"repository_read_times"}
+		for _, field := range view.Missing {
+			repoMissing = append(repoMissing, field.Field)
+		}
+		return observation{in: in, missing: missing, repoMissing: repoMissing, rows: r.EntryVerdicts()}
+	}
+	baseline := observe(nil)
+	if baseline.in.ReadAt == nil || len(baseline.rows) != 1 || baseline.rows[0].Kind != bridge.Name(bridge.NotJudged) {
+		t.Fatalf("unexpected baseline: %+v", baseline)
+	}
+	for _, fields := range baseline.missing {
+		if !slices.Contains(fields, "repository_read_times") {
+			t.Fatalf("baseline omits complete-read times: %v", baseline.missing)
+		}
+	}
+	type gapCase struct {
+		name, kind, subject, reason string
+		pullRead, timeline, unread  bool
+		dropped                     bool
+		extra                       string
+	}
+	cases := []gapCase{
+		{name: "pull-request", kind: "pull-request", subject: repository + "#20", pullRead: true},
+		{name: "timeline", kind: "timeline", subject: repository + "#20", timeline: true},
+		{name: "git head", kind: "git", subject: repository + "#20@h0000004"},
+		{name: "git base paths", kind: "git", subject: repository},
+		{name: "git-pair", kind: "git-pair", subject: repository + "#10+#20"},
+		{name: "commits", kind: "commits", subject: repository + ":main"},
+		{name: "commit-pulls", kind: "commit-pulls", subject: repository + ":b0000001"},
+		{name: "branch-rules", kind: "branch-rules", subject: repository + ":main"},
+		{name: "ruleset", kind: "ruleset", subject: repository + ":7"},
+		{name: "ruleset-history", kind: "ruleset-history", subject: repository + ":main"},
+		{name: "base-branch", kind: "base-branch", subject: repository},
+		{name: "repository unread", kind: "repository", subject: repository, unread: true},
+		{name: "repository renamed", kind: "repository", subject: repository, reason: "renamed"},
+		{name: "repository unrecorded", kind: "repository", subject: "acme/missing", dropped: true},
+		{name: "repository nonexact", kind: "repository", subject: repository + ":main"},
+		{name: "repository empty", kind: "repository"},
+		{name: "ancestor", kind: "ancestor", subject: "ACME-0"},
+		{name: "gate-history", kind: "gate-history", subject: "ACME-1"},
+		{name: "unknown kind", kind: "new-gap-kind", subject: repository, unread: true, extra: "unreadable_kind:new-gap-kind"},
+	}
+	for _, kind := range []string{"boot", "pause", "hold", "linger", "entry", "move", "turn", "slot", "future-kind"} {
+		cases = append(cases, gapCase{name: "unplaced-" + kind, kind: "unplaced-" + kind})
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			got := observe(&window.UnreadableInput{Kind: row.kind, Subject: row.subject, Reason: row.reason})
+			if (got.in.ReadAt == nil) != row.unread || got.in.QueueReadAt == nil || !got.in.QueueReadAt.Equal(at) {
+				t.Fatalf("read clocks: %+v; repository unread=%t", got.in, row.unread)
+			}
+			if got.in.ReadAt != nil && !got.in.ReadAt.Equal(at) {
+				t.Fatalf("repository read moved from entry: %v", got.in.ReadAt)
+			}
+			if got.in.BaseSHA != baseline.in.BaseSHA || got.in.DefaultBranch != baseline.in.DefaultBranch {
+				t.Fatalf("a gap changed unrelated repository facts: %+v", got.in)
+			}
+			for i, p := range got.in.PullRequests {
+				want := baseline.in.PullRequests[i]
+				fields := slices.Clone(baseline.missing[p.Number])
+				if p.Number == 20 && row.pullRead {
+					fields = slices.Clone(baseline.repoMissing)
+				}
+				if !row.dropped {
+					fields = append(fields, "unreadable_inputs")
+				}
+				if row.extra != "" {
+					fields = append(fields, row.extra)
+				}
+				if p.Number == 20 && (row.pullRead || row.timeline) {
+					want.FactsHead, want.BaseRef = "", ""
+					fields = append(fields, "head_sha", "open", "queue_head_sha")
+					if row.pullRead {
+						want.IssueKey, want.CheckedAt = "", nil
+						fields = append(fields, "base_branch", "issue_attribution_and_rank")
+					}
+				}
+				slices.Sort(fields)
+				fields = slices.Compact(fields)
+				if !reflect.DeepEqual(p, want) || !slices.Equal(got.missing[p.Number], fields) {
+					t.Fatalf("#%d facts=%+v, missing=%v; want %+v, missing=%v", p.Number, p, got.missing[p.Number], want, fields)
+				}
+			}
+			if row.pullRead {
+				if _, held := got.in.Issues["ACME-2"]; held {
+					t.Fatal("an unread pull kept its issue facts")
+				}
+			} else if !reflect.DeepEqual(got.in.Issues, baseline.in.Issues) {
+				t.Fatalf("unrelated issue facts changed: %+v", got.in.Issues)
+			}
+			if len(got.rows) != 1 || got.rows[0].Entry != 20 || got.rows[0].PullRequest != 20 || got.rows[0].Kind != bridge.Name(bridge.NotJudged) {
+				t.Fatalf("entry verdicts=%+v", got.rows)
+			}
+			if row.unread {
+				if !slices.Equal(got.rows[0].Unread, []string{"GitHub not read yet"}) {
+					t.Fatalf("repository unread reason=%v", got.rows[0].Unread)
+				}
+			} else if row.pullRead || row.timeline {
+				// The gap names the entering pull request itself, so its own verdict may change; it
+				// stays Not judged, and every other pull request is checked above.
+				if len(got.rows[0].Unread) == 0 {
+					t.Fatalf("a gap on the entering pull request left its verdict nothing unread: %+v", got.rows[0])
+				}
+			} else if !slices.Equal(got.rows[0].Unread, baseline.rows[0].Unread) {
+				t.Fatalf("unrelated entry unread reasons changed: %v; want %v", got.rows[0].Unread, baseline.rows[0].Unread)
+			}
+			if !slices.Equal(got.rows[0].Missing, got.missing[20]) {
+				t.Fatalf("entry row omits snapshot missing facts: %+v", got.rows[0])
+			}
+			if v := evaluated(t, got.in, at)[10]; v.Kind != bridge.Queued {
+				t.Fatalf("unaffected queued pull=%+v", v)
+			}
+		})
+	}
+}
+
+func TestRecordedWindowKeepsOwnRowsAndCountsEveryOtherVerdict(t *testing.T) {
+	t.Parallel()
+	at := moment(t, "11:15:00")
+	unread := []string{"the reviews of #20"}
+	missing := map[int][]string{20: {"repository_read_times", "reviewer_permission"}}
+	evaluation := bridge.Evaluation{Heads: []bridge.HeadVerdict{
+		{Head: "h1", PullRequests: []bridge.PullRequestVerdict{{Number: 10, Kind: bridge.Queued, Line: "queued"}}},
+		{Head: "h2", PullRequests: []bridge.PullRequestVerdict{{Number: 20, Kind: bridge.NotJudged, Unread: unread, Line: "not judged"}}},
+	}}
+	r := &Rule{others: map[string]int{}}
+	r.record(sim.Queue{Repo: repository, Waiting: []sim.QueueEntry{{PullRequest: 20}, {PullRequest: 30}}},
+		[]sim.QueuePull{{Number: 20, Head: "h2"}, {Number: 30, Head: "h3"}}, evaluation, missing, at)
+	want := []sim.EntryVerdict{
+		{Repo: repository, At: at.Format(time.RFC3339Nano), Entry: 20, PullRequest: 20, Head: "h2",
+			Kind: "not-judged", Unread: []string{"the reviews of #20"}, Missing: []string{"repository_read_times", "reviewer_permission"},
+			Line: "not judged", ApprovalMode: "review"},
+		{Repo: repository, At: at.Format(time.RFC3339Nano), Entry: 30, PullRequest: 30, Head: "h3",
+			Kind: noVerdict, Missing: []string{"repository_read_times"},
+			Line: "the entering pull request is in no verdict of the snapshot", ApprovalMode: "review"},
+	}
+	if !reflect.DeepEqual(r.EntryVerdicts(), want) || !reflect.DeepEqual(r.OtherVerdictCounts(), map[string]int{"queued": 2, "not-judged": 1}) {
+		t.Fatalf("rows=%+v, other counts=%v", r.EntryVerdicts(), r.OtherVerdictCounts())
+	}
+	unread[0], missing[20][0] = "changed", "changed"
+	if !reflect.DeepEqual(r.EntryVerdicts(), want) {
+		t.Fatal("own rows borrow evaluation or missing-field storage")
+	}
+}
+
+func TestRecordedWindowEntryVerdictBoundRefusesRun(t *testing.T) {
+	t.Parallel()
+	for _, seeds := range []bool{false, true} {
+		var r *Rule
+		opts := sim.Options{
+			Rules: hookRegistry(t, func() sim.MergeRule {
+				rule := recordedRule(t)
+				rule.verdicts = make([]sim.EntryVerdict, sim.MaxEntryVerdicts-1)
+				if !seeds {
+					r = rule
+				}
+				return rule
+			}),
+			Admission: "main", Merge: "hook", Priority: "priority-first", Seeds: []uint64{1, 7},
+		}
+		var err error
+		if seeds {
+			_, err = sim.RunSeeds(fixture(t, "merge-window"), opts)
+		} else {
+			_, err = sim.Run(fixture(t, "merge-window"), opts)
+			if len(r.verdicts) != sim.MaxEntryVerdicts {
+				t.Fatalf("retained %d rows; want exactly the bound", len(r.verdicts))
+			}
+		}
+		for _, text := range []string{"sim: observe merge rule:", "50000", repository, "2001-03-05T"} {
+			if err == nil || !strings.Contains(err.Error(), text) {
+				t.Fatalf("bound refusal=%v; want %q", err, text)
+			}
+		}
+	}
+}
+
+// Check mode supplies a judged control for the Git-answer gate; recorded snapshots themselves
+// retain unread reviewer permissions. Each row still obtains its gap classification from a
+// small recorded window, and reports the resulting entering pull's own verdict through Rule.
+func TestRecordedWindowGitGapsWithholdCoveredConflictAnswers(t *testing.T) {
+	t.Parallel()
+	source, _, _, _, _ := capturedRepo(t)
+	at := moment(t, "11:15:00")
+	in := input(at)
+	in.RequiredChecks = []string{"approval"}
+	in.ApprovalCheck = bridge.ApprovalCheck{Name: "approval", AppID: 7}
+	in.Queue[0].Number = 10
+	for i := range in.PullRequests {
+		p := &in.PullRequests[i]
+		p.Number = (i + 1) * 10
+		p.Unread = nil
+		p.ChecksHead = p.Head
+	}
+	bottom, top := &in.PullRequests[1], &in.PullRequests[2]
+	bottom.Stack = &bridge.StackPlace{Number: 9, Trunk: "main"}
+	top.BaseRef, top.Stack = bottom.HeadRef, bottom.Stack
+	top.ApprovalCheck = &bridge.ApprovalCheckRun{
+		Head: top.Head, AppID: 7, ID: 1, Conclusion: "success", CompletedAt: at.Add(-time.Minute),
+	}
+	prepared, err := bridge.Prepare(in, 0, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved := prepared.ProveCarry(bridge.CarryLookups{})
+	questions := proved.Questions()
+	if !slices.Equal(questions, []bridge.Question{{Head: "h2", Protected: "h1"}, {Below: "h2", Head: "h3", Protected: "h1"}}) {
+		t.Fatalf("stacked fixture questions=%+v", questions)
+	}
+	all := bridge.Answers{}
+	for _, q := range questions {
+		all[bridge.ConflictKeyOf(in.BaseSHA, q)] = bridge.Answer{Question: q, Verdict: bridge.VerdictClean}
+	}
+	cases := []struct {
+		name, kind, subject string
+		covered             []bool
+	}{
+		{name: "no gap", covered: []bool{false, false}},
+		{name: "git Below", kind: "git", subject: repository + "#20@h2", covered: []bool{true, true}},
+		{name: "git Head", kind: "git", subject: repository + "#30@h3", covered: []bool{false, true}},
+		{name: "git Protected", kind: "git", subject: repository + "#10@h1", covered: []bool{true, true}},
+		{name: "git unrelated commit", kind: "git", subject: repository + "#30@old-head", covered: []bool{false, false}},
+		{name: "git base path", kind: "git", subject: repository, covered: []bool{false, false}},
+		{name: "git-pair", kind: "git-pair", subject: repository + "#20+#30", covered: []bool{false, true}},
+		{name: "git-pair reversed", kind: "git-pair", subject: repository + "#30+#20", covered: []bool{false, true}},
+		{name: "git-pair Protected is not Below", kind: "git-pair", subject: repository + "#10+#30", covered: []bool{false, false}},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			w := fixture(t, "merge-window")
+			if row.kind != "" {
+				w.Unreadable = []window.UnreadableInput{{Kind: row.kind, Subject: row.subject, Reason: "not recorded"}}
+			}
+			r := recordedRule(t)
+			if err := r.ObserveWindow(&w); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.ConfigureGitDirs(map[string]string{repository: source}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			reader := r.readers[repository]
+			if err := reader.executor.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for key, answer := range all {
+				reader.conflicts[key] = answer
+			}
+			known := bridge.Answers{}
+			for i, q := range questions {
+				if !row.covered[i] {
+					key := bridge.ConflictKeyOf(in.BaseSHA, q)
+					known[key] = all[key]
+				}
+			}
+			want := proved.Judge(known)
+			got := r.judge(in, at)
+			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("covered memoized answers reached the judge: err=%v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
+			}
+			// Missing covered answers must not be sent to the closed executor either.
+			for i, q := range questions {
+				if row.covered[i] {
+					delete(reader.conflicts, bridge.ConflictKeyOf(in.BaseSHA, q))
+				}
+			}
+			got = r.judge(in, at)
+			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("a covered question consulted Git: %v", r.ObservationErr())
+			}
+			r.record(sim.Queue{Repo: repository, Waiting: []sim.QueueEntry{{PullRequest: 30}}}, nil, got,
+				map[int][]string{30: {"repository_read_times"}}, at)
+			v := r.EntryVerdicts()[0]
+			if v.Entry != 30 || v.PullRequest != 30 {
+				t.Fatalf("wrong own row: %+v", v)
+			}
+			if row.covered[0] || row.covered[1] {
+				if v.Kind != bridge.Name(bridge.NotJudged) || len(v.Unread) == 0 {
+					t.Fatalf("covered conflict did not stay unread: %+v", v)
+				}
+			} else if v.Kind != bridge.Name(bridge.Free) {
+				t.Fatalf("unaffected entry stopped being judged free: %+v", v)
+			}
+			for _, head := range got.Heads {
+				for _, verdict := range head.PullRequests {
+					if verdict.Number == 10 && verdict.Kind != bridge.Queued {
+						t.Fatalf("unaffected queue verdict=%+v", verdict)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	at := moment(t, "11:15:00")
+	in := input(at)
+	in.BaseSHA, in.Queue[0].Head = base, protected
+	for i, head := range []string{protected, conflicting, clean} {
+		p := &in.PullRequests[i]
+		p.Head, p.FactsHead, p.ChecksHead = head, head, head
+		if i == 0 {
+			p.QueueHead = head
+		} else {
+			p.Unread, p.FirstApproved = nil, base
+			p.Approvals = []bridge.Approval{{Reviewer: "recorded-reviewer", Commit: base}}
+			p.ApprovalReads = p.Approvals
+		}
+	}
+	prepared, err := bridge.Prepare(in, 0, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned := prepared.CarryQuestions()
+	if len(planned) == 0 {
+		t.Fatal("fixture planned no carry")
+	}
+	for _, gapHead := range []string{"", conflicting, base} {
+		t.Run(gapHead, func(t *testing.T) {
+			w := gitWindow(t, base, protected, conflicting, clean)
+			if gapHead != "" {
+				w.Unreadable = []window.UnreadableInput{{Kind: "git", Subject: repository + "#20@" + gapHead}}
+			}
+			r := recordedRule(t)
+			if err := r.ObserveWindow(&w); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.ConfigureGitDirs(map[string]string{repository: source}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			reader := r.readers[repository]
+			if err := reader.executor.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range planned {
+				if q.Pair.From != gapHead && q.Pair.To != gapHead {
+					reader.carry[q] = bridge.ForwardMergeAnswer{Pair: q.Pair, ForwardMergeOnly: true, ConflictMerges: []string{}}
+				}
+			}
+			lookups := bridge.CarryLookups{Answer: func(base string, pair bridge.ForwardMergePair) (bridge.ForwardMergeAnswer, bool) {
+				answer, held := reader.carry[bridge.CarryQuestion{Base: base, Pair: pair}]
+				return answer, held
+			}}
+			proved := prepared.ProveCarry(lookups)
+			known := bridge.Answers{}
+			for _, q := range proved.Questions() {
+				if q.Below != gapHead && q.Head != gapHead && q.Protected != gapHead || gapHead == "" {
+					known[bridge.ConflictKeyOf(in.BaseSHA, q)] = bridge.Answer{Question: q, Verdict: bridge.VerdictClean}
+				}
+			}
+			for key, answer := range known {
+				reader.conflicts[key] = answer
+			}
+			got, want := r.judge(in, at), proved.Judge(known)
+			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("covered carry consulted Git or changed unanswered evaluation: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
+			}
+			for _, q := range planned {
+				if gapHead != "" && (q.Pair.From == gapHead || q.Pair.To == gapHead) {
+					if _, held := reader.carry[q]; held {
+						t.Fatalf("covered carry acquired an answer: %+v", q)
+					}
+				}
+			}
+			// Even an earlier memoized answer cannot fill a named carry gap.
+			for _, q := range planned {
+				reader.carry[q] = bridge.ForwardMergeAnswer{Pair: q.Pair, ForwardMergeOnly: true, ConflictMerges: []string{}}
+			}
+			if got := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("covered carry memo reached the prover: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
+			}
+		})
+	}
+}
+
+func TestRecordedWindowReposFilterOnlyObservations(t *testing.T) {
+	t.Parallel()
+	w := fixture(t, "merge-window")
+	second := *w.Repositories[repository]
+	second.PullRequests = slices.Clone(second.PullRequests)
+	for i := range second.PullRequests {
+		second.PullRequests[i].Issue, second.PullRequests[i].OtherProject = "", true
+	}
+	const other = "acme/repo-2"
+	w.Repositories[other] = &second
+	run := func(merge string) sim.Result {
+		t.Helper()
+		out, err := sim.Run(w, sim.Options{Admission: "main", Merge: merge, Priority: "priority-first", Seed: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	all := run("recorded-window")
+	summed := map[string]int{}
+	for _, repo := range []string{repository, other} {
+		only := run("recorded-window+repos=" + repo)
+		var want []sim.EntryVerdict
+		for _, v := range all.EntryVerdicts {
+			if v.Repo == repo {
+				want = append(want, v)
+			}
+		}
+		if len(want) == 0 || !reflect.DeepEqual(only.EntryVerdicts, want) {
+			t.Fatalf("%s rows=%+v; want %+v", repo, only.EntryVerdicts, want)
+		}
+		for kind, count := range only.OtherVerdictCounts {
+			summed[kind] += count
+		}
+		unchanged := all
+		for _, result := range []*sim.Result{&only, &unchanged} {
+			result.EntryVerdicts, result.EntryVerdictCounts, result.OtherVerdictCounts = nil, nil, nil
+			result.EntryVerdictBound = 0
+		}
+		only.Rules[sim.Merge] = unchanged.Rules[sim.Merge]
+		if !reflect.DeepEqual(only, unchanged) {
+			t.Fatalf("repos=%s changed queue simulation", repo)
+		}
+	}
+	if !reflect.DeepEqual(summed, all.OtherVerdictCounts) {
+		t.Fatalf("unobserved repositories were counted: filtered sum=%v, full=%v", summed, all.OtherVerdictCounts)
+	}
+	both := run("recorded-window+repos=" + other + "," + repository + "+build=2")
+	plain := run("github-queue+build=2")
+	both.EntryVerdicts, both.EntryVerdictCounts, both.OtherVerdictCounts = nil, nil, nil
+	both.EntryVerdictBound, both.Rules[sim.Merge] = 0, plain.Rules[sim.Merge]
+	if !reflect.DeepEqual(both, plain) {
+		t.Fatal("repos was forwarded to github-queue or changed its parameters")
+	}
+	for _, row := range []struct{ names, reason string }{
+		{repository + "," + repository, "names " + repository + " twice"},
+		{"acme/missing", "acme/missing is no repository the window records"},
+		{repository + ",", "names an empty repository"},
+	} {
+		_, err := sim.Run(w, sim.Options{Admission: "main", Merge: "recorded-window+repos=" + row.names, Priority: "priority-first"})
+		if err == nil || !strings.Contains(err.Error(), row.reason) {
+			t.Fatalf("repos=%s refusal=%v; want %s", row.names, err, row.reason)
+		}
 	}
 }

@@ -176,8 +176,9 @@ func seedsNamed(text string, seed uint64) ([]uint64, error) {
 // the choices of the rule's own record the loop does not act on, the count of each kind of
 // conflict decision with the model the questions git could not answer were drawn from and the
 // reads the window's reader built, the removals the reader's classifier named, one line for
-// each issue, and each measure with its mean, its 95% interval and its standard error over the
-// seeds.
+// each issue, the merge rule's own verdict of each entering pull request with the count of each
+// kind of the verdicts it prints no row of, and each measure with its mean, its 95% interval and
+// its standard error over the seeds.
 func printRun(stdout io.Writer, report sim.Report) {
 	picked := map[sim.Kind]sim.RuleUsed{}
 	for _, rule := range report.Picked {
@@ -233,9 +234,13 @@ func printRun(stdout io.Writer, report sim.Report) {
 			key, sim.Moment(issue.FirstStart), strings.Join(slots, " "), sim.Moment(issue.Done))
 	}
 	if len(report.EntryVerdicts) > 0 {
-		fmt.Fprintln(stdout, "merge window verdicts (first seed):")
+		fmt.Fprintf(stdout, "merge window verdicts (first seed): retained row bound %d\n", report.EntryVerdictBound)
 		for _, kind := range slices.Sorted(maps.Keys(report.EntryVerdictCounts)) {
 			fmt.Fprintf(stdout, "  %s: %d\n", kind, report.EntryVerdictCounts[kind])
+		}
+		fmt.Fprintln(stdout, "  other rows (not printed):")
+		for _, kind := range slices.Sorted(maps.Keys(report.OtherVerdictCounts)) {
+			fmt.Fprintf(stdout, "    %s: %d\n", kind, report.OtherVerdictCounts[kind])
 		}
 		for _, v := range report.EntryVerdicts {
 			fmt.Fprintf(stdout, "  %s at %s entry #%d: #%d %s %s (queue cap %d, %s mode)\n",

@@ -394,10 +394,13 @@ type GitDirsObserver interface {
 	ConfigureGitDirs(map[string]string) error
 }
 
-// EntryObserver reports verdicts observed at queue-entry moments and any fatal
-// observation error. The run copies the verdicts before closing the rule.
+// EntryObserver reports the own verdict of each pull request entering a queue, observed at the
+// entry moment, the count by kind of every other verdict observed there, and any fatal
+// observation error. It keeps at most MaxEntryVerdicts verdicts and fails through
+// ObservationErr beyond them. The run copies the verdicts and counts before closing the rule.
 type EntryObserver interface {
 	EntryVerdicts() []EntryVerdict
+	OtherVerdictCounts() map[string]int
 	ObservationErr() error
 }
 

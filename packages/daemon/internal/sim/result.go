@@ -28,15 +28,26 @@ type Result struct {
 	Scorecard Scorecard `json:"scorecard"`
 	// Distributions is each distribution the run drew a length from (R2).
 	Distributions []Distribution `json:"distributions,omitempty"`
-	// EntryVerdicts holds the optional merge rule's queue-entry observations.
-	// EntryVerdictCounts counts their kinds. Report keeps the first seed's values.
+	// EntryVerdicts holds the optional merge rule's own verdict of each pull request entering a
+	// queue: one row for each waiting entry of each entry step. EntryVerdictCounts counts those
+	// rows by kind, and OtherVerdictCounts counts by kind every other pull request's verdict at
+	// those steps, which no row keeps. EntryVerdictBound is the most rows a run keeps
+	// (MaxEntryVerdicts). Report keeps the first seed's values.
 	EntryVerdicts      []EntryVerdict `json:"entryVerdicts,omitempty"`
 	EntryVerdictCounts map[string]int `json:"entryVerdictCounts,omitempty"`
+	OtherVerdictCounts map[string]int `json:"otherVerdictCounts,omitempty"`
+	EntryVerdictBound  int            `json:"entryVerdictBound,omitempty"`
 }
 
-// EntryVerdict is one pull request's verdict when Entry asks to enter Repo's queue.
-// At is the run's moment in RFC3339Nano. Kind, Unread and Line are the evaluator's
-// own words; Missing names feed fields unavailable for this reading.
+// MaxEntryVerdicts is the most entry verdict rows a run keeps (Result.EntryVerdicts). An observer
+// that would keep one more fails the run through its ObservationErr, naming the bound and the
+// repository and moment where it was reached: no row is dropped and none is cut short.
+const MaxEntryVerdicts = 50000
+
+// EntryVerdict is the verdict of the pull request Entry when it asks to enter Repo's queue, so
+// PullRequest is Entry; Kind "no-verdict" marks an entering pull request the evaluation gave
+// no verdict. At is the run's moment in RFC3339Nano. Kind, Unread and Line are otherwise the
+// evaluator's own words; Missing names feed fields unavailable for this reading.
 // QueueCap 0 means no cap; ApprovalMode "review" reads reviews, not an approval check.
 type EntryVerdict struct {
 	Repo         string   `json:"repo"`
