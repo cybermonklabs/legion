@@ -44,12 +44,12 @@ const (
 // service's background read of Dispatch has answered, creates legion-go-PRIV-dispatch on its one
 // filter, and is refused the create of legion-go-OTHER-dispatch, by name. While the stand-in answers
 // every call 503, a new connection made once the service has logged a read of PRIV that Dispatch
-// failed is admitted on the answer held about PRIV, well inside projectaccess.KeptAnswerTTL, and
-// creates legion-go-PRIV-dispatch again. Then the stand-in answers that person no longer sees PRIV,
-// and a new connection is refused once the service has read that answer (its client keeps an answer
-// projectaccess.CacheTTL, and the service reads again every 20 s), counted project_not_visible. A
-// broker that wired no Exchange, Access or MemberKind would refuse the first connection
-// held_to_projects.
+// failed is admitted on the answer held about PRIV, well inside projectaccess.KeptAnswerTTL,
+// creates legion-go-PRIV-dispatch again and is refused legion-go-OTHER-dispatch again. Then the
+// stand-in answers that person no longer sees PRIV, and a new connection is refused once the
+// service has read that answer (its client keeps an answer projectaccess.CacheTTL, and the service
+// reads again every 20 s), counted project_not_visible. A broker that wired no Exchange, Access or
+// MemberKind would refuse the first connection held_to_projects.
 func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	t.Parallel()
 	const (
@@ -211,6 +211,44 @@ func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	}
 	if _, err := whileDownJS.CreateOrUpdateConsumer(ctx, bus.Stream, consumer(privDispatch)); err != nil {
 		t.Fatalf("the held daemon of PRIV could not create %s on %s again while Dispatch is down: %v", privDispatch, issueFilter, err)
+	}
+	// The first connection's refusal already left one line naming subject in the server's log and
+	// one violation naming it, and its create has returned, so this waits on each count rising past
+	// what it was just before this create rather than on its presence.
+	violationsNaming := func() ([]string, int) {
+		violationsMu.Lock()
+		defer violationsMu.Unlock()
+		count := 0
+		for _, violation := range violations {
+			if strings.Contains(violation, want) {
+				count++
+			}
+		}
+		return slices.Clone(violations), count
+	}
+	logged := strings.Count(server.Log(), wantLog)
+	_, received := violationsNaming()
+	refusedCtx, cancelRefused := context.WithCancel(ctx)
+	defer cancelRefused()
+	refusedWhileDown := make(chan error, 1)
+	go func() {
+		_, err := whileDownJS.CreateOrUpdateConsumer(refusedCtx, bus.Stream, consumer(otherDispatch))
+		refusedWhileDown <- err
+	}()
+	testwait.Until(t, "the server to log another refusal of "+subject+", the connection's made while Dispatch is down", func() (string, bool) {
+		log := server.Log()
+		return log, strings.Count(log, wantLog) > logged
+	})
+	cancelRefused()
+	if err := testwait.Receive(t, "the refused create of "+otherDispatch+" while Dispatch is down to return after cancellation", refusedWhileDown); err == nil {
+		t.Fatalf("the held daemon of PRIV created %s while Dispatch is down", otherDispatch)
+	}
+	testwait.Until(t, "the connection made while Dispatch is down to receive a violation naming "+subject, func() ([]string, bool) {
+		seen, count := violationsNaming()
+		return seen, count > received
+	})
+	if _, err := adminJS.Consumer(ctx, bus.Stream, otherDispatch); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Fatalf("the admin's read of %s while Dispatch is down = %v, want it not found", otherDispatch, err)
 	}
 	whileDown.Close()
 	dispatch.SetDown(false)
