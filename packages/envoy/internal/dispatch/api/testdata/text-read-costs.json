@@ -2505,22 +2505,22 @@
   },
   "GET /api/v2/comments/{id} [with its blocks]": {
     "cold": {
-      "statements": 13,
-      "round_trips": 23
+      "statements": 14,
+      "round_trips": 24
     },
     "warm": {
-      "statements": 13,
-      "round_trips": 13
+      "statements": 14,
+      "round_trips": 14
     }
   },
   "GET /api/v2/comments/{id} [with its blocks] trees": {
     "cold": {
-      "statements": 13,
-      "round_trips": 23
+      "statements": 14,
+      "round_trips": 24
     },
     "warm": {
-      "statements": 13,
-      "round_trips": 13
+      "statements": 14,
+      "round_trips": 14
     }
   },
   "GET /api/v2/issues/{key} [open asks]": {

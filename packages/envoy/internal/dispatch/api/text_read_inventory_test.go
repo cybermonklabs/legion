@@ -1480,7 +1480,7 @@ func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id strin
 	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}

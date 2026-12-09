@@ -730,7 +730,7 @@ func replyToOf(t *testing.T, tx pgx.Tx, parent string) string {
 // readQuestionMap is the whole question map of doc as who reads it: QuestionMap's statement, then
 // QuestionMapCopies' where that map holds a pending copy, on the same q, as GET
 // /api/v1/references/questions reads it.
-func readQuestionMap(t *testing.T, ctx context.Context, q Queryer, who model.Actor, doc string) map[string]text.Ref {
+func readQuestionMap(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, doc string) map[string]text.Ref {
 	t.Helper()
 	meta, err := QuestionMap(ctx, q, who, doc, NewQuestionBlocksCache())
 	if err == nil && meta.HasPendingCopies() {
@@ -1041,7 +1041,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 
 // walkedCommentScope is an iterative walk of a comment's chain of parents, kept here as
 // the oracle the single recursive scope statement must agree with on every shape.
-func walkedCommentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
+func walkedCommentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (string, error) {
 	seen := map[string]struct{}{}
 	for {
 		if _, loops := seen[id]; loops {
@@ -1060,7 +1060,7 @@ func walkedCommentScope(ctx context.Context, q Queryer, who *model.Actor, id str
 	}
 }
 
-func walkedCommentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
+func walkedCommentScopeRow(ctx context.Context, q store.Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
 	var ownVisible, specVisible bool
 	var args queryArgs
 	key := args.param(id)

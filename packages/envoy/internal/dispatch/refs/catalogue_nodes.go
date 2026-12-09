@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The catalogue of lens kinds and the constraints a requirement or a kind is held to
@@ -23,7 +24,7 @@ var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes)
 // no project, has no parent, and is always project-visible, so every viewer reads it; it is read
 // through the predicate all the same, as every node is. One the store holds gone is absent, as a
 // node that does not exist is.
-func loadLensKindNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
@@ -60,7 +61,7 @@ var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNo
 // no standard (standingText). Through the predicate of its kind, which compares the author a
 // credential proved, a constraint reserved for its author reaches that author alone. One the store
 // holds gone is absent.
-func loadConstraintNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
@@ -127,7 +128,7 @@ type CatalogueSource struct {
 // for who through the predicate of each kind: so a kind added at runtime is read by the next call
 // of any process, and no copy of the catalogue is kept. A kind or a constraint the store holds gone
 // is absent.
-func LensCatalogue(ctx context.Context, q Queryer, who model.Actor) ([]CatalogueKind, error) {
+func LensCatalogue(ctx context.Context, q store.Queryer, who model.Actor) ([]CatalogueKind, error) {
 	rows, err := q.Query(ctx, `
 		select catalogued.id, coalesce(catalogued.attributes->>'`+graphstore.AttributeWords+`', ''), coalesce(tied.sources, '[]')
 		from graph_nodes catalogued

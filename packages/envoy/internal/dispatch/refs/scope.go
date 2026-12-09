@@ -71,7 +71,7 @@ var messageScopeJoin = issueSpecJoin("join", "s", "m")
 // ends at a document who may not see: a document's id is answered only to who may see it. A
 // document's own id is answered as it is given, read or not, as an id no row holds is, and
 // QuestionMap answers it nothing where who may not see it.
-func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
+func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
 }
 
@@ -167,7 +167,7 @@ func AskScopeOf(ask model.Ask, spec string) string {
 
 // scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time resolver's
 // read (Reader.scope), which answers no reader.
-func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
+func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
 		return ScopeMeta{}, nil
@@ -235,7 +235,7 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 // document who may not see ends the walk as none rather than falling through to a visible ancestor.
 // The same statement reads the starting comment's owner with its revision, and whether the walk
 // read a comment or an ask of another owner (ScopeMeta.CrossedOwner).
-func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (ScopeMeta, error) {
+func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
 	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
@@ -391,7 +391,7 @@ var pendingMessageScopeQuery = `
 // It is read through PendingDocument, which reads it only for a text that needs it: every
 // writer of a queued source goes through that, so a body naming no question block costs this
 // read nothing.
-func pendingScope(ctx context.Context, q Queryer, kind string, source PendingSource) (string, error) {
+func pendingScope(ctx context.Context, q store.Queryer, kind string, source PendingSource) (string, error) {
 	switch kind {
 	case "ask":
 		return scopeRow(q.QueryRow(ctx, pendingAskScopeQuery,
@@ -457,7 +457,7 @@ func PendingAskDocument(ask model.Ask) *PendingDocument {
 // failure included: a reader that swallowed one (Reader.failed) has already left the text
 // indexed as it was written, and a second reader of the same source must not pay the read again
 // to be told the same thing.
-func (d *PendingDocument) Scope(ctx context.Context, q Queryer) (string, error) {
+func (d *PendingDocument) Scope(ctx context.Context, q store.Queryer) (string, error) {
 	if !d.read {
 		d.read = true
 		d.document, d.err = pendingScope(ctx, q, d.kind, d.source)
@@ -563,7 +563,7 @@ var scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) {
+func ScopeSources(ctx context.Context, q store.Queryer, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {
 		return []Target{}, nil

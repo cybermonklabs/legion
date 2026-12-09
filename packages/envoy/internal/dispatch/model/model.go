@@ -72,6 +72,9 @@ var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0}
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
+// ReadTokenScopes are the words a read-only personal token may hold.
+var ReadTokenScopes = []string{ScopeRead, ScopePerson}
+
 // ActorAct names the agent that acted when a credential acted for its person, so a write records
 // which credential made it and not only whom it was made for: Session is the session a
 // broker-issued token proved, TokenID and TokenName the personal token presented, and Scopes the
@@ -292,6 +295,9 @@ const (
 	MemberFull       MemberKind = "full"
 	MemberRestricted MemberKind = "restricted"
 )
+
+// MemberKinds are the stored kinds of a member. MemberNone means there is no member row.
+var MemberKinds = []MemberKind{MemberFull, MemberRestricted}
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
@@ -540,6 +546,9 @@ const (
 	ProjectPublic  = "public"
 	ProjectPrivate = "private"
 )
+
+// ProjectVisibilities are the visibility settings a project may store.
+var ProjectVisibilities = []string{ProjectPublic, ProjectPrivate}
 
 // ProjectAccess is who may see one project and who changes that: its owner, its visibility, and
 // the people (lowercase emails) and groups its access list names, each list sorted and never
@@ -1713,6 +1722,9 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
+// ArtifactRoles are the non-empty document roles this build writes.
+var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
+
 // ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
 // other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
@@ -2497,6 +2509,9 @@ const (
 	RoleUndeliveredCopyGone = "copy_gone"
 )
 
+// RoleUndeliveredReasons are the reasons an undelivered role copy may be recorded.
+var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCopyGone}
+
 // RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
 // event whose copy reached no session (EventID, EventType), the role it was routed to, how many
 // times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
@@ -3147,6 +3162,9 @@ const (
 	RewriteFailed = "failed"
 )
 
+// RewriteStates are the states a rewrite may hold.
+var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
+
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
@@ -3678,6 +3696,9 @@ const (
 	DeliveryStateQueued  = "queued"
 	DeliveryStateFailed  = "failed"
 )
+
+// DeliveryStates are the states a comment or message delivery attempt may hold.
+var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
 // list an `in` test over a comment_deliveries or message_deliveries state column takes, so every
@@ -4595,6 +4616,9 @@ type MessageDelivery struct {
 // running now. Null is every other attempt, and every attempt a release older than the column
 // wrote.
 const connectedOnlyMark = "connected_only"
+
+// ConnectedOnlyMarks are the non-null markers for connected-only message delivery.
+var ConnectedOnlyMarks = []string{connectedOnlyMark}
 
 // ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a
 // returning clause over that table.
