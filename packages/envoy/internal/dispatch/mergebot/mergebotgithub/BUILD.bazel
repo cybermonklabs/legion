@@ -4,6 +4,8 @@ go_library(
     name = "mergebotgithub",
     srcs = [
         "completed_attempts.go",
+        "flaky_record.go",
+        "flaky_record_decode.go",
         "reads.go",
         "removal_event.go",
         "staging_reads.go",
@@ -26,11 +28,13 @@ go_test(
         "attempts_test.go",
         "audit_reads_test.go",
         "completed_attempts_test.go",
+        "flaky_record_test.go",
         "job_conclusions_test.go",
         "reads_test.go",
         "removal_event_test.go",
         "unreadable_artifact_test.go",
     ],
+    data = glob(["testdata/**"]),
     deps = [
         ":mergebotgithub",
         "//packages/envoy/internal/dispatch/auth",
