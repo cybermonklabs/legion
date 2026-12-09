@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghbranch",
+    srcs = [
+        "ghbranch.go",
+        "merge.go",
+        "refusal.go",
+        "reset.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/leakguard",
+    ],
+)
+
+go_test(
+    name = "ghbranch_test",
+    srcs = [
+        "ghbranch_test.go",
+        "main_test.go",
+        "merge_test.go",
+        "refusal_test.go",
+        "reset_test.go",
+    ],
+    embed = [":ghbranch"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
+    ],
+)
