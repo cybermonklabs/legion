@@ -25,14 +25,14 @@ type recordedStatement struct {
 	args []any
 }
 
-// statementRecorder is a Queryer that passes every statement on to the Queryer it wraps and
-// records it, in the order it was sent, so a test can run a function's own statement again for
-// its rows or its plan. A pipeline's statements are recorded one by one but for the ones that set
-// a statement's statement_timeout and give it back around it (store.QueueStatementTimeout), which
-// are no statement of the function's own to run again; the Queryer it wraps sends the pipeline,
-// as each one a test wraps - a pool, a transaction or a connection - does.
+// statementRecorder forwards each statement and records it in order, so a test can run the
+// function's own statement again for its rows or its plan. A pipeline's statements are recorded
+// one by one but for the ones that set a statement's statement_timeout and give it back around it
+// (store.QueueStatementTimeout), which are no statement of the function's own to run again; the
+// Queryer it wraps sends the pipeline, as each one a test wraps - a pool, a transaction or a
+// connection - does.
 type statementRecorder struct {
-	Queryer
+	store.Queryer
 	statements []recordedStatement
 }
 

@@ -87,7 +87,7 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 	if err != nil {
 		return "", err
 	}
-	if err := SetAttributes(ctx, tx, id, map[string]string{AttributeRank: key}, actor, at); err != nil {
+	if err := SetAttributes(ctx, tx, id, AttributesPatch{Rank: &key}, actor, at); err != nil {
 		return "", err
 	}
 	return key, nil
@@ -107,7 +107,7 @@ func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
 
 // nextRank is the key of the first priority after previous, bounded above by next where the
 // caller named one: the upper bound of the gap the move lands in.
-func nextRank(ctx context.Context, q Queryer, id, previous, next string) (string, error) {
+func nextRank(ctx context.Context, q store.Queryer, id, previous, next string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
@@ -128,7 +128,7 @@ func nextRank(ctx context.Context, q Queryer, id, previous, next string) (string
 
 // previousRank is the key of the last priority before next: the lower bound of the gap, empty
 // where next is the first priority of the order.
-func previousRank(ctx context.Context, q Queryer, id, next string) (string, error) {
+func previousRank(ctx context.Context, q store.Queryer, id, next string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
@@ -148,7 +148,7 @@ func previousRank(ctx context.Context, q Queryer, id, next string) (string, erro
 
 // lastRank is the key of the last priority of the order, empty where the store holds no other:
 // the lower bound of a move that names no neighbour, which lands at the end.
-func lastRank(ctx context.Context, q Queryer, id string) (string, error) {
+func lastRank(ctx context.Context, q store.Queryer, id string) (string, error) {
 	var key string
 	err := q.QueryRow(ctx, `
 		select `+rankKey+` from priority_nodes
@@ -175,7 +175,7 @@ func lastRank(ctx context.Context, q Queryer, id string) (string, error) {
 // readers above keep reading every row, gone ones included: a deleted priority's key still sits
 // in the order's byte range, and a gap that ignored it would hand out a key equal to one already
 // written.
-func rankBoundary(ctx context.Context, q Queryer, id, neighbor string) (string, error) {
+func rankBoundary(ctx context.Context, q store.Queryer, id, neighbor string) (string, error) {
 	if neighbor == id {
 		return "", fmt.Errorf("%w: %s must name another priority", ErrRankNeighbor, neighbor)
 	}
