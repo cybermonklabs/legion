@@ -1083,7 +1083,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), s.threadOwnerHold(r.Context(), actor, r.PathValue("id")))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1195,4 +1195,26 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
 	)
 	return &event, nil
+}
+
+// threadOwnerHold is the hold of the owner of actor's user_threads row of threadID, the first lock
+// moveThreadReadIn takes, read on the pool as moveThreadReadIn reads it: a standing row's owner
+// never changes (user_threads_record). No row, or one naming no owner, holds nothing, and the
+// transaction answers it as before.
+func (s *server) threadOwnerHold(ctx context.Context, actor model.Actor, threadID string) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	var issueKey, artifactID *string
+	if err := pool.QueryRow(ctx, `
+		select issue_key, artifact_id::text from user_threads where login = $1 and thread_id = $2
+	`, model.CanonicalLogin(actor.ID), threadID).Scan(&issueKey, &artifactID); err != nil {
+		return store.HoldOwners()
+	}
+	owner := store.OwnerOf(issueKey, artifactID)
+	if owner == nil {
+		return store.HoldOwners()
+	}
+	return store.HoldOwners(*owner)
 }

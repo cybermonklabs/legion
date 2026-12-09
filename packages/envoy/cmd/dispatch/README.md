@@ -2452,7 +2452,7 @@ What the two processes share, and what each keeps to itself:
 - The three leased woken loops, the reference excerpts, the edit notices and the Legion facts (lease `legion-facts`), take their lease with no period:
   a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
   The suggestion outcome sweep takes no lease at all:
-  each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself (Background loops, below).
+  each of its pages holds the `suggestion_outcome_cursor` row `for update skip locked`, which serialises two processes by itself (Background loops, below).
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
@@ -2697,6 +2697,10 @@ Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without 
 
 **Session-lock tries and boot publishing limit transaction work.**
 Document snapshot, prune and delete writers, waiting compactions and the decisions step wait for their session-level advisory locks in tries of at most 2 seconds (`store.WaitForSessionLock`, `store.SessionLockTry`), each an implicit transaction of its own before the writer begins its work transaction.
+A request or background write whose transaction's first locks are owner locks, a document's room lock, or another advisory lock it takes first waits for them the same way before it begins (`store.Pool.BeginHolding`): on the connection that then runs the transaction, in the order the transaction takes them, which takes each again at its start and gives the session hold back, so the transaction holds what it held before and waits for none of those locks.
+A live document write holds the owner, makes the flush of the other processes' rooms, takes the writer slot and then holds the room before its transaction begins (`docs.LiveWriteReservation`).
+A hold reads what it needs on the pool before it waits, such as the issue of a comment or a status change's parent, and the transaction reads it again under the locks; a status change whose parent moved between the two holds again for the new parent, and one whose parent moved at both holds answers 409 `PARENT_CONTENDED` as before.
+A writer whose owners another build in the fleet still makes it take as rows waits for those rows inside its transaction as before.
 A boot's dashboard publish (`dashboard.Publish`) holds the dashboard assets' advisory lock shared on its connection's session for its whole length, and a prune (`dashboard.Prune`) holds it exclusive the same way, each taken in those tries.
 The publish reads each file with no transaction open and writes a first build's files in transactions of at most a mebibyte each, except that a larger file occupies one transaction of its own.
 It records the build linked to all its files in one last transaction, so no reader finds it linked to some of them.
@@ -3013,7 +3017,8 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A failed pass is retried a minute later.
   Like the embedding queue, it takes no lease:
   the cursor row each page holds is what serialises two processes woken by one commit, the first pass included, since the row is there from `0154` with a null `event_id`.
-  The second process's page waits on the row and then reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and no wake is given up to another process's pass.
+  The second process's page finds the row held (`skip locked`) and waits for nothing: its pass asks for another after the loop's gap, which reads the cursor the first advanced, so it judges what the first did not rather than the same page twice.
+  A build before this one takes the row with a plain `for update` and waits for the page that holds it.
 
 - The delivery settings both GitHub intakes route by are one cache per process (`delivery.SettingsCache`), read at start and again when `delivery_settings` changes:
   `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite.

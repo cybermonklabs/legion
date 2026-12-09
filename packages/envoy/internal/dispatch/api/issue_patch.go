@@ -416,7 +416,30 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// A write that asks for the open-child check of an acceptance is a dependency write too: the
+	// check and the status it guards run under the deployment dependency lock that every create
+	// with a parent and every reparent takes, so no child is filed between the two. So is a write
+	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
+	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
+	// or a clear below, and what each issue under the written one resolves to after the write, hold
+	// only while no other write of a priority or a parent runs beside this one. Every such write
+	// takes this one lock first, before any owner lock, so two of them run one after the other: a
+	// create under a parent (createIssue), and each step of a status change or of R25's fix that
+	// unlinks a child, which comes through here with a parent of null.
+	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	// The write's first locks are held before its transaction begins (patchHold), and a parent
+	// that moved between the read of it and its hold is read and held again, as
+	// lockPatchOwnersAndParent reads it again inside a transaction that waited for it.
+	var tx pgx.Tx
+	for attempt := 1; ; attempt++ {
+		tx, err = pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, s.patchHold(ctx, pool, call, blockers, parentKey, dependencyWrite)...)
+		if !errors.Is(err, store.ErrHoldStale) {
+			break
+		}
+		if attempt == parentLockAttempts {
+			return issueWriteResult{}, parentContended(key)
+		}
+	}
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -432,17 +455,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
-	// A write that asks for the open-child check of an acceptance is a dependency write too: the
-	// check and the status it guards run under the deployment dependency lock that every create
-	// with a parent and every reparent takes, so no child is filed between the two. So is a write
-	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
-	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
-	// or a clear below, and what each issue under the written one resolves to after the write, hold
-	// only while no other write of a priority or a parent runs beside this one. Every such write
-	// takes this one lock first, before any owner lock, so two of them run one after the other: a
-	// create under a parent (createIssue), and each step of a status change or of R25's fix that
-	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).

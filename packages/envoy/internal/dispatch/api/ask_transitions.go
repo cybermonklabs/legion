@@ -612,7 +612,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 }
 
 func (s *server) closeAskPrepared(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginAskHolding(ctx, id)
 	if err != nil {
 		return model.Ask{}, err
 	}

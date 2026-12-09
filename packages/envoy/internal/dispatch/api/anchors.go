@@ -97,7 +97,7 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 // loadAnchorArtifact reads the document an anchor targets, which must be one of owner's. The caller
 // holds owner's lock; the read takes no row lock, since nothing deletes an artifact or changes its
 // key, and the only update an artifact row takes, its event sequence, moves nothing read here.
-func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+func (s *server) loadAnchorArtifact(ctx context.Context, tx queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(tx.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`

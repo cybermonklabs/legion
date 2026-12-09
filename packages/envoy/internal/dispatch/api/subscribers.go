@@ -290,7 +290,7 @@ func (s *server) completeSubscriptionRemoval(
 		return nil, err
 	}
 	arguments := []any{value, sessionID, requestID}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, own.hold())
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func (s *server) unsubscribeSession(
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), own.hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

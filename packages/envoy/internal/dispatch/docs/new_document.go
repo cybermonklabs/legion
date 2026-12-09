@@ -76,7 +76,8 @@ type NewArtifact struct {
 // a title correction or removal of a project document (beginArtifactWrite). These writes take
 // the project lock before any row lock, room lock or document owner lock.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+	key := store.ProjectArtifactsKey(project)
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil

@@ -458,12 +458,12 @@ func (s *server) planStatusChange(
 func (s *server) planStatusChangeUnderLocks(
 	ctx context.Context, key string, change statusChange, writer issueWriter, read statusChangeRead, resumed *statusChangeRecovery,
 ) (statusChangePlan, *statusChangeRead, error) {
-	tx, err := s.begin(ctx)
+	held := issueWriteLocks(read.steps(change))
+	tx, err := s.beginHolding(ctx, holdIssueOwners(held...))
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	held := issueWriteLocks(read.steps(change))
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -814,7 +814,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	if body == "" && !run.pointed {
 		return nil
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(run.key).hold())
 	if err != nil {
 		return err
 	}

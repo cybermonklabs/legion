@@ -257,7 +257,7 @@ func (s *server) openAsk(
 }
 
 func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, stale *error) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), owner.hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -602,7 +602,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 }
 
 func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, asThePerson *model.Actor, writer specWriter, requestedUrgency string, stale *error) (model.Ask, bool) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginAskHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

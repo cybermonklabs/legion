@@ -86,6 +86,18 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
 	owners := events.OwnerRows{}
 	owners.Add(issue, "")
+	if documents := checkDocuments(checks); len(documents) > 0 {
+		if err := readCheckOwners(ctx, tx, documents, owners.Add); err != nil {
+			return err
+		}
+	}
+	return events.LockOwnerRows(ctx, tx, owners)
+}
+
+// checkDocuments is the ref_keys of the documents of the checks checks names by their dispatch://
+// addresses: a document block's id is its document's ref_key, '#' and its block id. An address
+// that names no block of a document names no document.
+func checkDocuments(checks []string) []string {
 	documents := make(map[string]struct{}, len(checks))
 	for _, check := range checks {
 		kind, id, ok := decodeNodeAddress(check)
@@ -97,22 +109,50 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 			documents[document] = struct{}{}
 		}
 	}
-	if len(documents) > 0 {
-		rows, err := tx.Query(ctx, `
-			select id::text, coalesce(issue_key, '') from artifacts where ref_key = any($1)
-		`, slices.Collect(maps.Keys(documents)))
+	return slices.Collect(maps.Keys(documents))
+}
+
+// readCheckOwners reads the owner of each document of documents, by ref_key, through q, and hands
+// each to add as events.OwnerRows.Add takes it: the issue that owns it, or the document itself.
+func readCheckOwners(ctx context.Context, q queryer, documents []string, add func(issue, artifact string)) error {
+	rows, err := q.Query(ctx, `
+		select id::text, coalesce(issue_key, '') from artifacts where ref_key = any($1)
+	`, documents)
+	if err != nil {
+		return fmt.Errorf("read the documents of the checks the write names: %w", err)
+	}
+	var id, issueKey string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &issueKey}, func() error {
+		add(issueKey, id)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the documents of the checks the write names: %w", err)
+	}
+	return nil
+}
+
+// reasoningHold is the hold of the owners lockReasoningOwners takes for a write of issue that
+// asserts checks, read on the pool before the write's transaction begins as that lock reads them:
+// no write moves a document to another owner (project_scope.go). A read that fails holds nothing,
+// and the transaction takes the owners itself.
+func (s *server) reasoningHold(ctx context.Context, issue string, checks []string) store.HoldStep {
+	owners := []store.Owner{store.IssueOwner(issue)}
+	if documents := checkDocuments(checks); len(documents) > 0 {
+		pool, err := s.readyPool()
 		if err != nil {
-			return fmt.Errorf("read the documents of the checks the write names: %w", err)
+			return store.HoldOwners()
 		}
-		var id, issueKey string
-		if _, err := pgx.ForEachRow(rows, []any{&id, &issueKey}, func() error {
-			owners.Add(issueKey, id)
-			return nil
+		if err := readCheckOwners(ctx, pool, documents, func(issueKey, id string) {
+			if issueKey != "" {
+				owners = append(owners, store.IssueOwner(issueKey))
+			} else {
+				owners = append(owners, store.ArtifactOwner(id))
+			}
 		}); err != nil {
-			return fmt.Errorf("read the documents of the checks the write names: %w", err)
+			return store.HoldOwners()
 		}
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.HoldOwners(owners...)
 }
 
 // writeReasoningNodes is the one write path of the lenses, the findings, the risks and the

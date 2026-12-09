@@ -445,7 +445,7 @@ func (s *server) recordPendingMessageDelivery(
 	replyThread *messageReplyThread,
 	resumeAttempt int,
 ) (pendingMessageDelivery, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, ownerOf(message.IssueKey, nil).hold())
 	if err != nil {
 		return pendingMessageDelivery{}, err
 	}
@@ -1279,7 +1279,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginMessageHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

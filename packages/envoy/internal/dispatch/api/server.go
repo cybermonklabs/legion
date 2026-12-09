@@ -2748,6 +2748,18 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
+func (s *server) beginHolding(ctx context.Context, steps ...store.HoldStep) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, steps...)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction holding its first locks: %w", err)
+	}
+	return tx, nil
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {

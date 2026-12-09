@@ -293,12 +293,12 @@ func (s *server) planParentStatusFix(ctx context.Context) ([]parentStatusFixStep
 // steps need. It answers the plan read again under those locks and true, or, when that plan needs
 // a lock the attempt does not hold, that plan and false, for the next attempt to lock.
 func (s *server) planParentStatusFixUnderLocks(ctx context.Context, steps []parentStatusFixStep) ([]parentStatusFixStep, bool, error) {
-	tx, err := s.begin(ctx)
+	held := issueWriteLocks(steps)
+	tx, err := s.beginHolding(ctx, holdIssueOwners(held...))
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback(ctx)
-	held := issueWriteLocks(steps)
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return nil, false, err
 	}

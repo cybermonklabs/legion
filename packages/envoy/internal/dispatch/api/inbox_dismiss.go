@@ -683,7 +683,7 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 func (s *server) dismissInboxThreads(
 	ctx context.Context, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(model.CanonicalLogin(actor.ID), true)))
 	if err != nil {
 		return 0, nil, err
 	}

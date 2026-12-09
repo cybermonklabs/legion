@@ -339,7 +339,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if parentKey != "" {
 		writer = s.specWriterOf(r, actor)
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), s.createHold(r.Context(), input.Project, blockers, parentKey)...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

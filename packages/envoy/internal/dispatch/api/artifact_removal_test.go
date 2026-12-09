@@ -717,10 +717,10 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 		// The issue's owner lock is held, so the two writers queue for it in this order: the
 		// removal first (beginArtifactWrite), then a settlement that has read the document's row
-		// and waits for its owner's lock (lockArtifactOwner). Both wait on the one statement that
-		// takes the lock (store.OwnerLockStatement), and each reads the issue's row plainly only in
-		// the statement after it. The settlement is under way before the removal deletes anything,
-		// and it reads on only after the removal has committed.
+		// and waits for its owner's lock (settlementHold). Both wait on the one statement that
+		// holds the lock before their transaction begins (store.OwnerHoldStatement), and each
+		// reads the issue's row plainly only in a statement inside it. The settlement is under way
+		// before the removal deletes anything, and it reads on only after the removal has committed.
 		holder, err := queueDatabase.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the transaction holding the issue's owner lock: %v", err)
@@ -734,11 +734,11 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		from := logs.Len()
 		removal := startRequest(func() *httptest.ResponseRecorder { return removeDocument(t, queueHandler, document.ID) })
 		awaitLockWaits(t, ctx, queueDatabase, "the removal never queued for the issue's owner lock", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 1
+			return waiting(store.OwnerHoldStatement) == 1
 		})
 		documents.SettleNow(document.ID)
 		awaitLockWaits(t, ctx, queueDatabase, "the settlement never queued for the issue's owner lock behind the removal", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 2
+			return waiting(store.OwnerHoldStatement) == 2
 		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let the issue's owner lock go: %v", err)

@@ -18,6 +18,11 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// beforePatchHold runs in writeIssue's patchHold once it has read the parent of the issue a
+	// status change writes on the pool, before it holds the issue and that parent; nil, which every
+	// server the deployment builds leaves it, runs nothing. Only a test sets it, to move the parent
+	// between that read and the hold (TestAHeldStatusChangeFollowsAParentThatMovesBeforeItsHold).
+	beforePatchHold func(ctx context.Context, key string)
 	// unguardedReplacements counts the document replacements stored naming no token
 	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
 	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.

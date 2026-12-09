@@ -30,11 +30,12 @@ import (
 // After both it writes the document's node, whose every writer takes the owner's lock first (the
 // store's order, written on markInboxReadThreads).
 //
-// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
-// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
-// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
-// led by its key's column. A wait past it ends the statement, the transaction rolls back with
-// nothing removed, and the route answers as it answers any statement that failed.
+// Both locks are held before its transaction begins (beginArtifactWrite, removalRoomHold), so the
+// removal waits for them outside it. Every lock it waits for inside it waits at most
+// artifactRemovalLockTimeout: each lock its reads and its deletes take, among them the checks of
+// the foreign keys to artifacts (id) that the delete of the artifact row runs, each such check a
+// probe of an index led by its key's column. A wait past it ends the statement, the transaction
+// rolls back with nothing removed, and the route answers as it answers any statement that failed.
 //
 // Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
 // project's document (artifactRowIsUntouched). The removal answers them from the row
@@ -119,7 +120,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tx, artifact, _, ok := s.beginArtifactWrite(w, r)
+	tx, artifact, _, ok := s.beginArtifactWrite(w, r, removalRoomHold)
 	if !ok {
 		return
 	}
@@ -131,9 +132,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
-	// From here on each lock the removal waits for, the room's first, waits at most
-	// artifactRemovalLockTimeout; the owner's lock above was waited for as every writer of the
-	// issue waits for it.
+	// From here on each lock the removal waits for waits at most artifactRemovalLockTimeout; the
+	// owner's lock and the room's were held before the transaction began (removalRoomHold).
 	if _, err := tx.Exec(r.Context(), artifactRemovalLockTimeout); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
 		return
@@ -281,25 +281,35 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
-// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
-// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
-// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
-// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
-// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
-// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
-// document stands as it was, and the removal sent again once the holder lets go removes it.
+// artifactRemovalLockTimeout bounds each lock wait of a removal inside its transaction, which holds
+// the issue's owner lock and the document's room from before it began: the tables and rows its
+// reads and deletes take, and the check of each foreign key to artifacts (id) that the delete of
+// the artifact row runs. Every comment, ask and upload of the issue queues behind that owner lock,
+// so a removal that meets a lock it cannot take gives up rather than hold them for as long as the
+// lock's holder lives: Postgres ends the waiting statement with lock_not_available (55P03), the
+// transaction rolls back with nothing removed, and the route answers 500 INTERNAL, as it answers
+// any statement that failed (writeHandlerError). The document stands as it was, and the removal
+// sent again once the holder lets go removes it.
 //
-// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
-// turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
-// rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
-// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
-// search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
-// without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
-// compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored
-// and refuses (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer
-// that ran longer.
+// The owner's lock and the room's are waited for outside the transaction, in tries
+// (store.Pool.BeginHolding), and so are unbounded: every writer of the issue waits its turn for
+// the owner, and the removal waits on purpose for a room's own writer - a batch of browser
+// updates, a compaction, a snapshot - to let the room's lock go, so that it reads what that writer
+// stored and refuses (artifactIsUntouched). It is five seconds, the bound the store's rename pass
+// gives a statement that waits on a row a request holds (repoRenameLockTimeout) and the migration
+// runner gives every migration (pgmigrate.LockTimeout).
 const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
+
+// removalRoomHold is the room's lock of a removal whose row passes the refusals the row alone
+// answers (artifactRowIsUntouched), held before its transaction begins after the owner's lock
+// (beginArtifactWrite), in the order the removal takes the two. A removal that row refuses takes
+// no room lock, as before, and waits for no room writer.
+func removalRoomHold(artifact model.Artifact) []store.HoldStep {
+	if artifactRowIsUntouched(artifact) != nil {
+		return nil
+	}
+	return []store.HoldStep{store.HoldKeys(store.RoomKey(artifact.ID))}
+}
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
 // is a document of an issue. These are the four tests R10 names first - the kind, the role, the

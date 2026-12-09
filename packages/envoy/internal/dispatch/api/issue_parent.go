@@ -158,9 +158,8 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 // project's lock through it, and its id is hashtext of the project key, so a caller holding
 // several takes them in docs.ProjectsInLockOrder's order.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`, project); err != nil {
+	key := store.ProjectDependenciesKey(project)
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
 	}
 	return nil
@@ -194,9 +193,8 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
 // second key, so a project whose key happens to hash to that literal cannot collide with it.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
+	key := store.DeploymentDependenciesKey()
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)
 	}
 	return nil
@@ -260,6 +258,40 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 		}
 	}
 	return lockDeploymentIssueDependencies(ctx, tx)
+}
+
+// heldDependencyKeys is the dependency locks lockIssueDependencyWrite will take for a write of an
+// issue of project naming targets and parent, in its order, read on the pool before the write's
+// transaction begins so the write can wait for them outside it. An issue's project never changes
+// (project_scope.go), so a key that names an issue now names the same project inside the
+// transaction. A key that names no issue yet could name one by then, whose project's lock the
+// transaction would take after the deployment lock a hold had already taken, so such a write, and
+// one whose read fails, holds none (false) and waits inside its transaction as before.
+func heldDependencyKeys(ctx context.Context, pool *store.Pool, project string, targets []string, parent string) ([]store.AdvisoryKey, bool) {
+	keys := targets
+	if parent != "" {
+		keys = append([]string{parent}, targets...)
+	}
+	named, err := readDependencyKeys(ctx, pool, keys)
+	if err != nil {
+		return nil, false
+	}
+	projects := []string{project}
+	for _, dependency := range named {
+		if dependency.project == "" {
+			return nil, false
+		}
+		projects = append(projects, dependency.project)
+	}
+	ordered, err := docs.ProjectsInLockOrder(ctx, pool, projects)
+	if err != nil {
+		return nil, false
+	}
+	held := make([]store.AdvisoryKey, 0, len(ordered)+1)
+	for _, locked := range ordered {
+		held = append(held, store.ProjectDependenciesKey(locked))
+	}
+	return append(held, store.DeploymentDependenciesKey()), true
 }
 
 // foreignDependencyTargets is the parent ("" for none) and every blocked_by target of targets
@@ -427,8 +459,89 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 			return err
 		}
 	}
+	return parentContended(key)
+}
+
+// parentContended is the 409 PARENT_CONTENDED of a PATCH of key whose parent moved at each of its
+// parentLockAttempts reads before it could lock it, so nothing was applied.
+func parentContended(key string) error {
 	return errorf(apicode.ParentContended,
 		"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
+}
+
+// createHold is the first locks a create of an issue in project takes, held before its
+// transaction begins: the dependency locks of a create with blockers or a parent, read as
+// lockIssueDependencyWrite will take them (heldDependencyKeys), and then the project's owner. A
+// create whose dependency locks cannot be read so holds nothing.
+func (s *server) createHold(ctx context.Context, project string, blockers []string, parent string) []store.HoldStep {
+	if len(blockers) == 0 && parent == "" {
+		return []store.HoldStep{projectOwner(project).hold()}
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil
+	}
+	keys, ok := heldDependencyKeys(ctx, pool, project, blockers, parent)
+	if !ok {
+		return nil
+	}
+	return []store.HoldStep{store.HoldKeys(keys...), projectOwner(project).hold()}
+}
+
+// patchHold is the first locks writeIssue takes for call, held before its transaction begins: a
+// dependency write's dependency locks (heldDependencyKeys) and a rank move's rank lock, in that
+// order, which come before every owner lock of such a write; or for any other write, the one
+// owner call it takes first: the issue, the issue its fenced step names, and for a status change
+// the parent the status change appends to, which the hold reads again once it holds the issue
+// (store.ErrHoldStale where it moved), since only a writer holding the issue's lock moves its
+// parent. A write whose locks cannot be read so holds nothing and waits inside its transaction.
+func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWriteCall, blockers []string, parent string, dependencyWrite bool) []store.HoldStep {
+	input, key := call.fields, call.key
+	if dependencyWrite || input.Rank != nil {
+		var project string
+		if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+			return nil
+		}
+		var steps []store.HoldStep
+		if dependencyWrite {
+			keys, ok := heldDependencyKeys(ctx, pool, project, blockers, parent)
+			if !ok {
+				return nil
+			}
+			steps = append(steps, store.HoldKeys(keys...))
+		}
+		if input.Rank != nil {
+			steps = append(steps, store.HoldKeys(store.IssueRankKey(project)))
+		}
+		return steps
+	}
+	owners := []string{key}
+	if call.step != nil && call.step.fence != nil {
+		owners = append(owners, call.step.named)
+	}
+	if input.Status == nil {
+		return []store.HoldStep{holdIssueOwners(owners...)}
+	}
+	var current *string
+	if err := pool.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&current); err != nil {
+		return nil
+	}
+	if s.beforePatchHold != nil {
+		s.beforePatchHold(ctx, key)
+	}
+	if current != nil {
+		owners = append(owners, *current)
+	}
+	return []store.HoldStep{holdIssueOwners(owners...).Then(func(ctx context.Context, q store.Queryer) error {
+		var held *string
+		if err := q.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&held); err != nil {
+			return err
+		}
+		if !stringPointersEqual(current, held) {
+			return store.ErrHoldStale
+		}
+		return nil
+	})}
 }
 
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a

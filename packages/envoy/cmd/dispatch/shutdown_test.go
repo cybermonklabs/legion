@@ -1086,18 +1086,16 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // waitForRenameBehind waits for the title change's backend to queue behind holder's lock on the
 // issue (storetest.WaitForStatementBehind, through testwait with no bound of its own; its give-up
 // names the backends it last read running the statement). The title change runs in the Dispatch
-// process, so its backend is found by its statement, the owner-lock statement a PATCH sends first
-// (lockIssueOwners in internal/dispatch/api/issue_parent.go). A settlement sends the same statement
-// for the same lock
-// before it takes its document's advisory lock (settleRoomWithin calls lockArtifactOwner before
-// readLocked takes lockSettlementCursor), so while it waits there it holds no advisory lock but
-// the owner lock's gate, which every write of this build takes shared in that same statement
-// (store.OwnerLockGateNamespace), as the title change does: nothing the database shows tells the
-// two apart. The row calls this before the edit's settle timer can fire (inFlightSettleDelay), so
-// the backend waiting on the owner-lock statement behind holder is the title change's.
+// process, so its backend is found by its statement: the hold of the issue's owner a PATCH waits
+// at before its transaction begins (store.OwnerHoldStatement, patchHold in
+// internal/dispatch/api/issue_parent.go). A settlement sends the same statement for the same lock
+// before it holds its document's advisory lock (settlementHold), so while it waits there it holds
+// no lock at all, as the title change holds none: nothing the database shows tells the two apart.
+// The row calls this before the edit's settle timer can fire (inFlightSettleDelay), so the backend
+// waiting on that statement behind holder is the title change's.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) {
 	t.Helper()
-	storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+	storetest.WaitForStatementBehind(t, database, holder, store.OwnerHoldStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch

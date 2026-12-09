@@ -286,14 +286,22 @@ func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {
 // whether the document is retired (artifactOwner.Retired), which takes no new text
 // (RetireDocument): such a write is refused with a RetiredDocumentError (retiredWriteRefusal)
 // before it takes the writer slot.
+//
+// A transaction whose context carries a reservation that holds the slot (LiveWriteReservation)
+// flushed and took the slot before it began, holding the owner, in this same order: its write
+// takes that slot over, flushes nothing again, and takes the owner's lock, which it holds already,
+// for the read beside it. A refusal from there on ends the slot with the transaction's ledger.
 func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
 	if write := ledger.liveWriteFor(artifactID); write != nil {
 		return write, nil
 	}
-	// The flush runs before any lock of the document's: a per-document gate that orders this
-	// process's writers goes ahead of it, never after the owner row or the advisory lock.
-	if err := s.flushOtherRooms(ctx, ledger.tx, artifactID); err != nil {
-		return nil, err
+	reserved := reservationFor(ctx, artifactID).take(ledger)
+	if reserved == nil {
+		// The flush runs before any lock of the document's: a per-document gate that orders this
+		// process's writers goes ahead of it, never after the owner row or the advisory lock.
+		if err := s.flushOtherRooms(ctx, ledger.tx, artifactID); err != nil {
+			return nil, err
+		}
 	}
 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
 	if err != nil {
@@ -305,9 +313,11 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return nil, err
 	}
-	write, err := s.openLiveWrite(ctx, ledger, artifactID)
-	if err != nil {
-		return nil, err
+	write := reserved
+	if write == nil {
+		if write, err = s.openLiveWrite(ctx, ledger, artifactID); err != nil {
+			return nil, err
+		}
 	}
 	write.ownerClosed = !open
 	return write, nil
@@ -336,6 +346,18 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 // write waits for it (awaitRetirement), and forks from the room the close was refused, or from the
 // store once it closed, never from a room the close then takes away under it.
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
+	write, err := s.reserveLiveWrite(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	ledger.addLiveWrite(write)
+	return write, nil
+}
+
+// reserveLiveWrite takes artifactID's writer slot as openLiveWrite does, for no ledger yet: a
+// reservation (LiveWriteReservation) takes it before its transaction begins and hands it to the
+// transaction's ledger at its first write.
+func (s *Service) reserveLiveWrite(ctx context.Context, artifactID string) (*liveWrite, error) {
 	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
 	for {
 		state := s.lockState(artifactID)
@@ -376,7 +398,6 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 			return nil, ctx.Err()
 		}
 	}
-	ledger.addLiveWrite(write)
 	return write, nil
 }
 

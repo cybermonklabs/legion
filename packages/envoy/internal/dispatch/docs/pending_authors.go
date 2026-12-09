@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A document's pending authors - every author whose change no committed version lists yet - are
@@ -815,7 +816,7 @@ func (s *Service) persistLastActor(ctx context.Context, room string, snapshot cl
 	if !snapshot.row.present {
 		return false, nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(room)))
 	if err != nil {
 		return false, fmt.Errorf("begin the latest-edit-source transaction: %w", err)
 	}

@@ -2769,7 +2769,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
-	tx, err := s.store.Pool.Begin(storeCtx)
+	tx, err := s.store.Pool.BeginHolding(storeCtx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(artifactID)))
 	if err != nil {
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}

@@ -1261,7 +1261,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.Begin(ctx)
+	// The document owner's lock is the transaction's first lock (lockArtifactOwner), so it is held
+	// before the transaction begins.
+	held, _ := s.artifactOwnerHold(ctx, document.id)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, held)
 	if err != nil {
 		return false, false, err
 	}

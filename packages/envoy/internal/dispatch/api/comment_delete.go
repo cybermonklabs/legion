@@ -65,7 +65,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 func (s *server) deleteCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor) (stale error) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

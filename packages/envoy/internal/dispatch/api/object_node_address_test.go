@@ -207,11 +207,12 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": "Scratch.md"}, "alice")
 	}()
-	// The create's own owner lock, which every upload takes before its owner check (issueStatus
-	// under lockIssue): a document settlement queues on the issue's owner lock too, and is never
-	// taken for the create, since no settlement runs on the document service's unmoved clock.
-	waitForLockWait(t, database, `%public.owner_lock(%`, answered)
-	// The create's transaction has begun. The removal states the node gone at its own time and
+	// The create's own owner lock, which every upload holds before its transaction begins
+	// (artifactTarget.firstLock): a document settlement queues on the issue's owner lock too, and
+	// is never taken for the create, since no settlement runs on the document service's unmoved
+	// clock.
+	waitForLockWait(t, database, `%owner_lock_hold%`, answered)
+	// The create waits for the owner. The removal states the node gone at its own time and
 	// deletes the row, as removeArtifact does, then commits.
 	goneAt, err := graphstore.StatementTime(ctx, removal, graphstore.KindArtifact, first.RefKey)
 	if err != nil {

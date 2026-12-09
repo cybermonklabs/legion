@@ -62,7 +62,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), ownerForArtifact(artifact).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

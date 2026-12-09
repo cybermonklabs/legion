@@ -1146,6 +1146,7 @@ go_test(
         "handoff_bodies_test.go",
         "handoffs_test.go",
         "heavy_document_write_test.go",
+        "held_owner_lock_test.go",
         "iap_socket_test.go",
         "id_prefix_test.go",
         "inbox_approval_gate_test.go",

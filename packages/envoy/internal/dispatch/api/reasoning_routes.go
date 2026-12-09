@@ -419,7 +419,9 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	tx, err := s.begin(ctx)
+	// The issue's owner lock is the first lock the write takes (lockIssueOwner, after plain reads),
+	// so it is held before the transaction begins.
+	tx, err := s.beginHolding(ctx, issueOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -541,7 +543,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -656,7 +658,14 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	tx, err := s.begin(ctx)
+	// A risk that asserts a prevented_by takes its owners first (lockReasoningOwners), and one
+	// that asserts none the issue's after plain reads of its lens (lockIssueOwner), so either holds
+	// them before its transaction begins.
+	hold := issueOwner(key).hold()
+	if input.PreventedBy != nil {
+		hold = s.reasoningHold(ctx, key, []string{*input.PreventedBy})
+	}
+	tx, err := s.beginHolding(ctx, hold)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

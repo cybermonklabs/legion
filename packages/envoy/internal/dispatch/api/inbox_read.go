@@ -622,7 +622,10 @@ func (s *server) markInboxReadThreads(
 	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
-	tx, err := s.begin(ctx)
+	// Step 0, the caller's marks lock, is held before the transaction begins and taken again
+	// inside it (lockPersonMarks), so the transaction waits for none of it. Step 1's owners are
+	// those of the threads the read under that lock finds, so they are waited for inside, after it.
+	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(login, true)))
 	if err != nil {
 		return 0, nil, err
 	}

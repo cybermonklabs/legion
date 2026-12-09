@@ -168,7 +168,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 func (s *server) reopenCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor) (stale error) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -309,7 +309,7 @@ func (s *server) editCommentPrepared(w http.ResponseWriter, r *http.Request, act
 		}
 		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -557,7 +557,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 // where the preparation was stale (docs.ErrPreparationStale), which it returns having answered
 // nothing and rolled back, for WithPrepared to run it again.
 func (s *server) commentActionIn(w http.ResponseWriter, r *http.Request, actor model.Actor, action string, writer specWriter) (stale error) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

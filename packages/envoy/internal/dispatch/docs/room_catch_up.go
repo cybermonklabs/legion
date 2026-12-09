@@ -10,9 +10,12 @@ import (
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Room catch-up is what a process does with the durable change another process announces
@@ -237,7 +240,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if cursor == nil {
 		return false, nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(room)))
 	if err != nil {
 		return false, err
 	}

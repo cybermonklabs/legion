@@ -681,6 +681,10 @@ func (resolved commentResolution) routeSuppression() (suppressed bool, suppresse
 type commentWrite struct {
 	tx     pgx.Tx
 	status *string
+	// reservation is the writer slot of the document the comment anchors to, taken with the
+	// transaction's first locks (anchorReservation); the caller releases it once the transaction
+	// has ended, and a slot the transaction's write took over ends with that write instead.
+	reservation *docs.LiveWriteReservation
 	commentResolution
 }
 
@@ -815,10 +819,14 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 // beginCommentWrite opens the comment's transaction, takes its owner's lock, and verifies that the
 // route the listener resolved is still the one the issue row carries, read under that lock. A
 // route that moved in between leaves the resolution unusable, so the write is resolved once more
-// rather than suppressing the wrong session's fan-out.
-func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved commentResolution, write closedWrite) (commentWrite, error) {
-	tx, err := s.begin(ctx)
+// rather than suppressing the wrong session's fan-out. The owner's lock is held before the
+// transaction begins, and for a comment anchored to a document, that document's flush, writer
+// slot and room after it (anchorReservation), in the order the anchor's write takes them.
+func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchor *model.AnchorInput, resolved commentResolution, write closedWrite) (commentWrite, error) {
+	reservation := s.anchorReservation(ctx, owner, anchor)
+	tx, err := s.beginHolding(ctx, append([]store.HoldStep{owner.hold()}, reservation.Steps()...)...)
 	if err != nil {
+		reservation.Release()
 		return commentWrite{}, err
 	}
 	// The transaction is the caller's on success only, so every refusal unwinds here: a later
@@ -826,9 +834,29 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)
+		reservation.Release()
 		return commentWrite{}, err
 	}
-	return commentWrite{tx: tx, status: status, commentResolution: resolved}, nil
+	return commentWrite{tx: tx, status: status, reservation: reservation, commentResolution: resolved}, nil
+}
+
+// anchorReservation is the reservation of the writer slot of the document anchor names, read on
+// the pool as the transaction reads it (loadAnchorArtifact), or nil for a comment with no anchor,
+// or one whose anchor names no document that read finds: its transaction refuses it, or takes the
+// slot inside, as before.
+func (s *server) anchorReservation(ctx context.Context, owner owner, anchor *model.AnchorInput) *docs.LiveWriteReservation {
+	if anchor == nil || s.deps.Docs == nil {
+		return nil
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil
+	}
+	artifact, err := s.loadAnchorArtifact(ctx, pool, owner, strings.TrimSpace(anchor.Artifact))
+	if err != nil || artifact.Kind != "doc" {
+		return nil
+	}
+	return s.deps.Docs.ReserveLiveWrite(artifact.ID)
 }
 
 // lockCommentOwner takes the owner's lock inside an open comment transaction and returns its
@@ -963,7 +991,7 @@ func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, ow
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write)
+			return s.beginCommentWrite(ctx, owner, input.Anchor, resolved, write)
 		},
 		errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
@@ -981,8 +1009,9 @@ func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, ow
 			Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
 		})
 	}
+	defer start.reservation.Release()
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(start.reservation.Context(r.Context()), tx)
 	defer ledger.Discard()
 	// The owner lock above decided this comment is written, a closed issue's included, so its
 	// anchor's document writes are comment marks (docs.WithCommentMarks); a suggestion's are not,

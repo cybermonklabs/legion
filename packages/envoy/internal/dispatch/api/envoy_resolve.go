@@ -494,7 +494,7 @@ func settleDeliveryAttempt[T any](
 	stated func(b *store.WriteBatch, attempt T) error,
 ) (T, error) {
 	var zero T
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, (owner{IssueKey: receipt.IssueKey, ArtifactID: receipt.ArtifactID, ProjectKey: receipt.ProjectKey}).hold())
 	if err != nil {
 		return zero, err
 	}

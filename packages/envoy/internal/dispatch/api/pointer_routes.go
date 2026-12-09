@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // --- POST /api/v1/issues/{key}/nodes/{id}/pointers ----------------------------------------------
@@ -142,7 +143,13 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	tx, err := s.begin(ctx)
+	// An append and a retarget of a prevented_by take their owners first (lockReasoningOwners),
+	// so they hold them before the transaction begins.
+	var hold store.HoldStep
+	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
+		hold = s.reasoningHold(ctx, key, []string{input.To})
+	}
+	tx, err := s.beginHolding(ctx, hold)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

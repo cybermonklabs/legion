@@ -413,7 +413,14 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 // taken too: read then ran before the rows were locked, and a process of an earlier build may have
 // been writing them. So in that mode its answer is dropped unread, and the round trip that takes
 // the rows runs read again behind them: one more round trip, in that mode alone.
+//
+// Inside a held transaction (Pool.BeginHolding) a lock that waits is first checked against the
+// hold (heldOwners.admit), and one that would make the hold no prefix of the transaction's lock
+// calls is refused with ErrHoldIncomplete before it sends anything.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, bool, error) {
+	if err := admitHeld(ctx, level, owners); err != nil {
+		return nil, false, level.failed(owners, err)
+	}
 	keys := lockKeys(owners)
 	var (
 		rows    pgx.Rows

@@ -300,7 +300,9 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	tx, err := s.begin(ctx)
+	// The issue's owner lock is the first lock the write takes (writeNodeState, after plain
+	// reads), so it is held before the transaction begins.
+	tx, err := s.beginHolding(ctx, issueOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

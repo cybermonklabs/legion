@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -34,6 +35,38 @@ func projectOwner(key string) owner {
 
 func ownerOf(issueKey, artifactID *string) owner {
 	return owner{IssueKey: issueKey, ArtifactID: artifactID}
+}
+
+func (o owner) storeOwner() store.Owner {
+	switch {
+	case o.IssueKey != nil:
+		return store.IssueOwner(*o.IssueKey)
+	case o.ArtifactID != nil:
+		return store.ArtifactOwner(*o.ArtifactID)
+	case o.ProjectKey != nil:
+		return store.ProjectOwner(*o.ProjectKey)
+	default:
+		return store.Owner{}
+	}
+}
+
+func (o owner) hold() store.HoldStep {
+	if locked := o.storeOwner(); locked.Kind != "" {
+		return store.HoldOwners(locked)
+	}
+	return store.HoldOwners()
+}
+
+func holdIssueOwners(keys ...string) store.HoldStep {
+	owners := make([]store.Owner, len(keys))
+	for index, key := range keys {
+		owners[index] = store.IssueOwner(key)
+	}
+	return store.HoldOwners(owners...)
+}
+
+func (o owner) holdShared() store.HoldStep {
+	return store.HoldOwnersShared(o.storeOwner())
 }
 
 func (o owner) event(eventType string, actor model.Actor, payload any) model.Event {
@@ -218,4 +251,46 @@ func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, wr
 		return err
 	}
 	return refuseClosed(open, write)
+}
+
+// These rows never move between owners. Resolving the owner on the pool before beginning puts the
+// owner's wait outside the write's transaction; each write keeps its own read under the owner
+// lock as its existence and permission check. An id that is no uuid, or that no row holds, takes
+// no hold, and that check refuses it where it always has.
+func (s *server) beginCommentHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from comments where id = $1`, id)
+}
+
+func (s *server) beginAskHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, artifact_id::text from asks where id = $1`, id)
+}
+
+func (s *server) beginMessageHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select issue_key, null::text from messages where id = $1`, id)
+}
+
+// beginArtifactHolding holds the owner ownerForArtifact names: the issue, or the document itself
+// for a project document.
+func (s *server) beginArtifactHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `
+		select issue_key, case when issue_key is null then id::text end from artifacts where id = $1`, id)
+}
+
+func (s *server) beginResultHolding(ctx context.Context, id string) (pgx.Tx, error) {
+	return s.beginOwnerReadHolding(ctx, `select check_issue_key, null::text from check_results where id = $1`, id)
+}
+
+func (s *server) beginOwnerReadHolding(ctx context.Context, statement, id string) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	var own owner
+	if parsed, err := uuid.Parse(id); err == nil {
+		err = pool.QueryRow(ctx, statement, parsed.String()).Scan(&own.IssueKey, &own.ArtifactID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return s.beginHolding(ctx, own.hold())
 }

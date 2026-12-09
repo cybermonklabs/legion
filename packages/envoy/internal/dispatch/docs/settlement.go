@@ -272,7 +272,7 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	defer func() { settle.tx, settle.ledger = nil, nil }()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, s.settlementHold(ctx, room)...)
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -335,6 +335,38 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	}
 	_, outcome := settle.commitVersion(ctx)
 	return outcome
+}
+
+// settlementHold is the locks a settlement of room takes first, held before its transaction
+// begins: the document owner's lock (artifactOwnerHold), and then the document's room
+// (lockSettlementCursor), which a settlement during Shutdown waits for only inside, at most 100 ms.
+// A document the read does not find takes no hold, and the transaction's own read stops short as
+// before.
+func (s *Service) settlementHold(ctx context.Context, room string) []store.HoldStep {
+	owner, ok := s.artifactOwnerHold(ctx, room)
+	if !ok {
+		return nil
+	}
+	steps := []store.HoldStep{owner}
+	if !s.shuttingDown(room) {
+		steps = append(steps, store.HoldKeys(store.RoomKey(room)))
+	}
+	return steps
+}
+
+// artifactOwnerHold is the hold of the owner lock lockArtifactOwner takes for the document
+// artifactID names - its issue's, or for a document of no issue its own - read from the artifact
+// row on the pool, since a document never moves to another owner. A row the read does not find
+// is false.
+func (s *Service) artifactOwnerHold(ctx context.Context, artifactID string) (store.HoldStep, bool) {
+	var issue *string
+	if err := s.store.Pool.QueryRow(ctx, `select issue_key from artifacts where id = $1`, artifactID).Scan(&issue); err != nil {
+		return store.HoldStep{}, false
+	}
+	if issue != nil {
+		return store.HoldOwners(store.IssueOwner(*issue)), true
+	}
+	return store.HoldOwners(store.ArtifactOwner(artifactID)), true
 }
 
 // lockSettlementFence queues the take of the document's document_block_versions row `for no key

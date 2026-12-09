@@ -887,7 +887,13 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	// The conversion takes the owners of the issue and of the documents of the checks its map
+	// names first (lockReasoningOwners), so it holds them before its transaction begins.
+	var checks []string
+	for _, entry := range entries {
+		checks = append(checks, entry.Checks...)
+	}
+	tx, err := s.beginHolding(ctx, s.reasoningHold(ctx, r.PathValue("key"), checks))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

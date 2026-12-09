@@ -38,7 +38,9 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("take %s to gone: %v", target.address, err)
 	}
 	// The sessions already waiting on the gone's owner lock before the post is sent: a pass of
-	// the server's own may queue there too, and the post is the one more that waits.
+	// the server's own may queue there too, and the post is the one more that waits. The post
+	// waits for its owners before its transaction begins (store.Pool.BeginHolding), on the
+	// statement of a hold of one owner or of one owner's key hash; a pass may wait inside its own.
 	var gone int64
 	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&gone); err != nil {
 		t.Fatalf("read the gone's backend: %v", err)
@@ -48,8 +50,8 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		var waiting int
 		if err := rig.database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)) and query = $2
-		`, gone, store.OwnerLockStatement).Scan(&waiting); err != nil {
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)) and query = any($2::text[])
+		`, gone, []string{store.OwnerLockStatement, store.OwnerHoldStatement, store.OwnerHashHoldStatement}).Scan(&waiting); err != nil {
 			t.Fatalf("read what waits on the gone: %v", err)
 		}
 		return waiting

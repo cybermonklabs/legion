@@ -130,6 +130,7 @@ type transactionWay struct {
 var transactionWays = []transactionWay{
 	{name: "Pool.Begin", opener: "beginOnPool", open: beginOnPool, ends: longtx.Commit},
 	{name: "Pool.BeginTx", opener: "beginTxOnPool", open: beginTxOnPool, ends: longtx.Commit},
+	{name: "Pool.BeginHolding", opener: "beginHoldingOnPool", open: beginHoldingOnPool, ends: longtx.Commit},
 	{name: "Pool.Acquire", opener: "beginOnAcquired", open: beginOnAcquired, ends: longtx.Commit},
 	{name: "Pool.Rooms", opener: "beginOnRooms", open: beginOnRooms, ends: longtx.Commit, application: roomsApplicationName},
 	{name: "Pool.Dedicated", opener: "beginOnDedicated", open: beginOnDedicated, ends: longtx.Commit, application: dedicatedApplicationName},
@@ -165,6 +166,14 @@ func beginOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool)
 
 func beginTxOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return err
+	}
+	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+func beginHoldingOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(RoomKey("transaction-watch-held-room")))
 	if err != nil {
 		return err
 	}

@@ -105,8 +105,9 @@ type transactionWay struct {
 // observer's own reads are their own way, which TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves
 // opens on its connection.
 var transactionWays = map[string]transactionWay{
-	"Pool.Begin":   {opener: "beginOnPool", bound: callerTransactionBound},
-	"Pool.BeginTx": {opener: "beginTxOnPool", bound: callerTransactionBound},
+	"Pool.Begin":        {opener: "beginOnPool", bound: callerTransactionBound},
+	"Pool.BeginTx":      {opener: "beginTxOnPool", bound: callerTransactionBound},
+	"Pool.BeginHolding": {opener: "beginHoldingOnPool", bound: callerTransactionBound},
 	"Begin on a connection held from Pool.Acquire":  {opener: "beginOnAcquired", bound: callerTransactionBound},
 	"Begin on the rooms pool (Pool.Rooms)":          {opener: "beginOnRooms", bound: callerTransactionBound},
 	"Begin on a connection of Pool.Dedicated":       {opener: "beginOnDedicated", bound: callerTransactionBound},

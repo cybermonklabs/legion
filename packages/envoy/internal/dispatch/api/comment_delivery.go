@@ -353,7 +353,7 @@ func openCommentDeliveryAttempt(
 func (s *server) claimCommentDeliveryAttempt(
 	ctx context.Context, comment model.Comment, target ResolvedMention, resume attemptClaim,
 ) (claimedCommentDelivery, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, ownerOf(comment.IssueKey, comment.ArtifactID).hold())
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -1551,7 +1551,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginCommentHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

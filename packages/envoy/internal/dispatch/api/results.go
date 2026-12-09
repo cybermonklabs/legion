@@ -600,7 +600,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
 	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
 ) (recordedCheckResult, indexedCheck, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, holdIssueOwners(issueKey, check.IssueKey))
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}

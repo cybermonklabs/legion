@@ -132,7 +132,7 @@ const warnCompactionForget = "dispatch: take a document with nothing to fold off
 // meanwhile either committed before the delete reads the rows, which then keeps the entry, or
 // names the document again after it.
 func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room string) (bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := store.NewPool(pool).BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(room)))
 	if err != nil {
 		return false, fmt.Errorf("begin forget the document's compaction entry: %w", err)
 	}

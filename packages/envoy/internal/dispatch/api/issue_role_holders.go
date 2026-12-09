@@ -669,7 +669,7 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), issueOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

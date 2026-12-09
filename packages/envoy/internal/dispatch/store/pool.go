@@ -53,10 +53,13 @@ var ErrNestedAcquire = errors.New(
 // transaction, or one it acquired directly. One writer sets it and one reader tests it, so a
 // flag is the whole state - a transaction never opens a second transaction of its own. wrote
 // records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
-// gives it its transaction id; the release that clears connection clears it too.
+// gives it its transaction id; owners is the owners a held transaction's hold took
+// (BeginHolding), which its owner locks are checked against (heldOwners.admit); the release that
+// clears connection clears both.
 type holding struct {
 	connection atomic.Bool
 	wrote      atomic.Bool
+	owners     atomic.Pointer[heldOwners]
 }
 
 type holdingKey struct{}
@@ -94,6 +97,7 @@ func hold(ctx context.Context) func() {
 	return sync.OnceFunc(func() {
 		state.connection.Store(false)
 		state.wrote.Store(false)
+		state.owners.Store(nil)
 	})
 }
 
@@ -1439,11 +1443,14 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's
 // BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
 // release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// has no mark, and one with no step commits as it is. conn is the connection a held transaction
+// runs on (BeginHolding), which it gives back to the pool when it ends, before it clears the mark.
 type trackedTx struct {
 	pgx.Tx
+	conn         *pgxpool.Conn
 	release      func()
 	beforeCommit BeforeCommit
+	ended        sync.Once
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -1462,11 +1469,17 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 	return t.Tx.Rollback(ctx)
 }
 
-// end clears the caller's mark, when the pool tracks one.
+// end gives a held transaction's connection back, and clears the caller's mark, when the pool
+// tracks one, once whichever end runs first.
 func (t *trackedTx) end() {
-	if t.release != nil {
-		t.release()
-	}
+	t.ended.Do(func() {
+		if t.conn != nil {
+			t.conn.Release()
+		}
+		if t.release != nil {
+			t.release()
+		}
+	})
 }
 
 type errRow struct {

@@ -68,6 +68,9 @@ type API interface {
 	// first are prepared outside any transaction (Service.WithPrepared), and again, prepared
 	// again, each time attempt returns ErrPreparationStale.
 	WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error
+	// ReserveLiveWrite reserves a document's writer slot for one transaction attempt, taken with
+	// the attempt's first locks before it begins (LiveWriteReservation.Steps).
+	ReserveLiveWrite(artifactID string) *LiveWriteReservation
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error

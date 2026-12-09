@@ -142,7 +142,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

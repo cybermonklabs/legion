@@ -448,7 +448,7 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, ownerOf(issueKey, nil).hold())
 	if err != nil {
 		return model.Message{}, nil, err
 	}

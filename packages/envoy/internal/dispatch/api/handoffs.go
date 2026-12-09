@@ -118,7 +118,7 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(issueKey).hold())
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}

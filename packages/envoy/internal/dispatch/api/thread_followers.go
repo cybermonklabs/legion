@@ -52,7 +52,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.beginCommentHolding(ctx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

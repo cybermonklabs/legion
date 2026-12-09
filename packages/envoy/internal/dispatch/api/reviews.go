@@ -488,7 +488,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginArtifactHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -730,7 +730,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginArtifactHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1363,7 +1363,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginArtifactHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

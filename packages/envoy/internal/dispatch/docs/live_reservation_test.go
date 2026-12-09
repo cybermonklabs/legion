@@ -1,0 +1,387 @@
+package docs
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+)
+
+// reservationTestApplication is the application_name of the connections these tests hold locks
+// and sample on, so a sample of the writer's backends counts none of them.
+const reservationTestApplication = "dispatch-reservation-test"
+
+// reservedRoomHolderSpan is how long each queued holder of a document room keeps it once granted:
+// three of them make a wait of between two and three spans, past the 5 s a transaction is held to.
+const reservedRoomHolderSpan = 3 * time.Second
+
+// connectApartFrom opens a connection of its own to database, named reservationTestApplication,
+// closed when t ends.
+func connectApartFrom(t *testing.T, database *store.Store) *pgx.Conn {
+	t.Helper()
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = reservationTestApplication
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("connect to the test database: %v", err)
+	}
+	testcleanup.Add(t, func() { conn.Close(context.Background()) })
+	return conn
+}
+
+// waitsOnALock reports whether backend pid of database waits on a lock.
+func waitsOnALock(t *testing.T, conn *pgx.Conn, pid uint32) bool {
+	t.Helper()
+	var waits bool
+	if err := conn.QueryRow(context.Background(), `
+		select exists (select from pg_stat_activity
+			where datname = current_database() and pid = $1 and `+lockwaittest.Waiting+`)`, pid).Scan(&waits); err != nil {
+		t.Fatalf("read whether backend %d waits: %v", pid, err)
+	}
+	return waits
+}
+
+// queueRoomHolders takes room's lock in three transactions of their own, each kept for
+// reservedRoomHolderSpan once granted, the second and third queued behind the first, and answers
+// once both are queued.
+func queueRoomHolders(t *testing.T, database *store.Store, room string) {
+	t.Helper()
+	ctx := context.Background()
+	key := store.RoomKey(room)
+	watch := connectApartFrom(t, database)
+	var group sync.WaitGroup
+	for index := range 3 {
+		conn := connectApartFrom(t, database)
+		granted := make(chan error, 1)
+		group.Go(func() {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				granted <- err
+				return
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
+				granted <- err
+				return
+			}
+			granted <- nil
+			time.Sleep(reservedRoomHolderSpan)
+			if err := tx.Commit(ctx); err != nil {
+				t.Errorf("commit room holder %d: %v", index+1, err)
+			}
+		})
+		if index == 0 {
+			if err := testwait.Receive(t, "the first room holder's lock", granted); err != nil {
+				t.Fatalf("take the first room holder's lock: %v", err)
+			}
+			continue
+		}
+		pid := conn.PgConn().PID()
+		testwait.Until(t, fmt.Sprintf("room holder %d to queue", index+1), func() (bool, bool) {
+			waits := waitsOnALock(t, watch, pid)
+			return waits, waits
+		})
+	}
+	testcleanup.Add(t, func() { group.Wait() })
+}
+
+// sampleRoomTries samples, every 50 ms until stop runs, how long each transaction of database's
+// backends but the test's own has been open while it runs a session-level room lock's try, and
+// answers the longest and whether it saw one.
+func sampleRoomTries(t *testing.T, database *store.Store) (stop func() (time.Duration, bool)) {
+	t.Helper()
+	conn := connectApartFrom(t, database)
+	quit := make(chan struct{})
+	type sampled struct {
+		longest time.Duration
+		saw     bool
+	}
+	ended := make(chan sampled, 1)
+	go func() {
+		var samples sampled
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var age *time.Duration
+			if err := conn.QueryRow(context.Background(), `
+				select max(clock_timestamp() - xact_start) from pg_stat_activity
+				where datname = current_database() and application_name <> $1
+				  and query like '%pg_advisory_lock(hashtext%'`, reservationTestApplication).Scan(&age); err == nil && age != nil {
+				samples.saw = true
+				samples.longest = max(samples.longest, *age)
+			}
+			select {
+			case <-quit:
+				ended <- samples
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() (time.Duration, bool) {
+		close(quit)
+		samples := testwait.Receive(t, "the sampler to stop", ended)
+		return samples.longest, samples.saw
+	}
+}
+
+// joinedTransactionAge is how long tx has been open, read off its backend's xact_start.
+func joinedTransactionAge(t *testing.T, ctx context.Context, tx pgx.Tx) time.Duration {
+	t.Helper()
+	var age time.Duration
+	if err := tx.QueryRow(ctx, `select clock_timestamp() - xact_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&age); err != nil {
+		t.Fatalf("read the transaction's age: %v", err)
+	}
+	return age
+}
+
+// reservedEdit is a live edit of artifactID, the document of issue DOC-1, the way the API's live
+// writes make it: the owner, the flush, the writer slot and the room held before the transaction
+// begins (LiveWriteReservation), then the edit and its commit. It answers the transaction's age
+// just before its commit. It calls no method of a test, so a goroutine of the test may run it.
+func reservedEdit(ctx context.Context, service *Service, artifactID string, ops []model.EditOp) (time.Duration, error) {
+	reservation := service.ReserveLiveWrite(artifactID)
+	defer reservation.Release()
+	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(reservation.Context(ctx), tx)
+	defer ledger.Discard()
+	if _, err := service.ApplyOps(joined, artifactID, ops, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+		return 0, err
+	}
+	var age time.Duration
+	if err := tx.QueryRow(ctx, `select clock_timestamp() - xact_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&age); err != nil {
+		return 0, fmt.Errorf("read the transaction's age: %w", err)
+	}
+	return age, ledger.Commit(ctx)
+}
+
+// A live edit whose owner, flush, writer slot and room are held before its transaction begins
+// (LiveWriteReservation) waits behind three queued holders of the document's room with no
+// transaction of its own open past one try: it commits, its tries were each open under
+// SessionLockTry and a margin, its transaction under 1 s, and the flush it made before it held the
+// room ran, with no line saying it was skipped.
+func TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it holds the edit's transactions to wall-clock bounds (2.25 s a try, 1 s the
+	// transaction) over a wait of about 9 s.
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	logs, logger := testLogger(slog.LevelInfo)
+	service := newTestServiceOnTo(t, database, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	ctx := store.WithTransactionTracking(context.Background())
+
+	queueRoomHolders(t, database, artifactID)
+	stop := sampleRoomTries(t, database)
+	started := time.Now()
+	age, err := reservedEdit(ctx, service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}})
+	waited := time.Since(started)
+	longest, saw := stop()
+	if err != nil {
+		t.Fatalf("the reserved edit: %v", err)
+	}
+	t.Logf("waited %v; longest room try open %v; transaction open %v before its commit", waited, longest, age)
+	if waited < 2*reservedRoomHolderSpan {
+		t.Errorf("the edit waited %v, want at least %v behind the queue", waited, 2*reservedRoomHolderSpan)
+	}
+	if !saw {
+		t.Errorf("the sampler saw no room try")
+	}
+	if bound := store.SessionLockTry + 250*time.Millisecond; longest >= bound {
+		t.Errorf("a room try's transaction was open %v, want under %v", longest, bound)
+	}
+	if age >= time.Second {
+		t.Errorf("the edit's transaction was open %v before its commit, want under 1s", age)
+	}
+	if skipped := linesHolding(logs.String(), "the flush is skipped"); skipped != "" {
+		t.Errorf("the edit's flush was skipped:\n%s", skipped)
+	}
+	if got := liveMarkdownOf(t, service, artifactID); !strings.Contains(got, "Beta paragraph.") {
+		t.Errorf("the document reads %q after the edit, want the edit in it", got)
+	}
+}
+
+// The negative control of TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction: the same
+// queue, with the room taken inside the transaction (lockDocumentRoom, through the edit's read of
+// the document), keeps that transaction open past the 5 s a transaction is held to.
+func TestALiveEditBehindQueuedRoomHoldersInsideItsTransactionKeepsItOpen(t *testing.T) {
+	// Not parallel: it reads how long a transaction stayed open over a wait of about 9 s.
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	ctx := store.WithTransactionTracking(context.Background())
+	queueRoomHolders(t, database, artifactID)
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock the room: %v", err)
+	}
+	if age := joinedTransactionAge(t, ctx, tx); age <= 5*time.Second {
+		t.Errorf("the transaction that waited for the room inside was open %v once it held it, want over 5s", age)
+	}
+}
+
+// A second live write of a document whose writer slot a first one holds, past its commit, waits
+// for that slot outside any transaction (LiveWriteReservation): while it waits the database holds
+// no open transaction at all, and once the first write lets the slot go the second commits.
+func TestASecondLiveWriteWaitsForTheSlotOutsideAnyTransaction(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n\nGamma paragraph.\n")
+	deps := testServiceDeps(database)
+	deps.TestHooks = true
+	service := New(deps)
+	service.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nGamma paragraph.\n")
+	if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
+		t.Fatalf("arm the first write's pause: %v", err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := reservedEdit(store.WithTransactionTracking(context.Background()), service, artifactID,
+			[]model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}})
+		first <- err
+	}()
+	if err := service.AwaitLiveWriteParked(testwait.Context(t), artifactID, PauseAfterCommit); err != nil {
+		t.Fatalf("await the first write's park: %v", err)
+	}
+
+	acquired := database.Pool.Stat().AcquiredConns()
+	second := make(chan error, 1)
+	go func() {
+		_, err := reservedEdit(store.WithTransactionTracking(context.Background()), service, artifactID,
+			[]model.EditOp{{Op: "replace", Find: "Gamma", With: "Delta"}})
+		second <- err
+	}()
+	// The second write holds its connection and the owner, and has had its flush answered, while
+	// it waits for the slot the parked first write still holds: the database then holds no open
+	// transaction, read twice, 200 ms apart, the wait unanswered between.
+	watch := connectApartFrom(t, database)
+	openTransactions := func() int {
+		var open int
+		if err := watch.QueryRow(context.Background(), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and xact_start is not null`).Scan(&open); err != nil {
+			t.Fatalf("read the database's open transactions: %v", err)
+		}
+		return open
+	}
+	testwait.Until(t, "the second write to take its connection and wait with no transaction open", func() (string, bool) {
+		held, open := database.Pool.Stat().AcquiredConns(), openTransactions()
+		return fmt.Sprintf("%d connections acquired (want %d), %d transactions open", held, acquired+1, open), held == acquired+1 && open == 0
+	})
+	time.Sleep(200 * time.Millisecond)
+	if open := openTransactions(); open != 0 {
+		t.Errorf("%d transactions are open while the second write waits for the writer slot, want none", open)
+	}
+	select {
+	case err := <-second:
+		t.Fatalf("the second write answered %v while the first held the slot", err)
+	default:
+	}
+
+	if _, err := service.ReleaseLiveWritePause(artifactID, PauseAfterCommit); err != nil {
+		t.Fatalf("release the first write: %v", err)
+	}
+	if err := testwait.Receive(t, "the first write", first); err != nil {
+		t.Errorf("the first write: %v", err)
+	}
+	if err := testwait.Receive(t, "the second write", second); err != nil {
+		t.Errorf("the second write: %v", err)
+	}
+	if got := liveMarkdownOf(t, service, artifactID); !strings.Contains(got, "Beta paragraph.") || !strings.Contains(got, "Delta paragraph.") {
+		t.Errorf("the document reads %q, want both writes in it", got)
+	}
+}
+
+// A reservation released with no transaction's write having taken its slot over gives the slot
+// back, once; one whose slot a write took over leaves it to that write's ledger, and its release
+// after the ledger's end changes nothing.
+func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	ctx := store.WithTransactionTracking(context.Background())
+	holder := func(t *testing.T) *liveWrite {
+		t.Helper()
+		state := service.lockExistingState(artifactID)
+		if state == nil {
+			return nil
+		}
+		writer := state.liveWriter
+		service.unlockState(artifactID, state)
+		return writer
+	}
+
+	t.Run("released before any write took it", func(t *testing.T) {
+		reservation := service.ReserveLiveWrite(artifactID)
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		if holder(t) == nil {
+			t.Fatalf("the reservation holds no writer slot")
+		}
+		_ = tx.Rollback(ctx)
+		reservation.Release()
+		reservation.Release()
+		if holder(t) != nil {
+			t.Errorf("the writer slot is still held after the release")
+		}
+	})
+
+	t.Run("taken over by the transaction's write and rolled back", func(t *testing.T) {
+		reservation := service.ReserveLiveWrite(artifactID)
+		defer reservation.Release()
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		reserved := holder(t)
+		joined, ledger := service.Join(reservation.Context(ctx), tx)
+		defer ledger.Discard()
+		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+			t.Fatalf("edit: %v", err)
+		}
+		if ledger.liveWriteFor(artifactID) != reserved {
+			t.Errorf("the transaction's write took another slot than the reservation's")
+		}
+		_ = tx.Rollback(ctx)
+		ledger.Discard()
+		reservation.Release()
+		if holder(t) != nil {
+			t.Errorf("the writer slot is still held after the rollback")
+		}
+	})
+}

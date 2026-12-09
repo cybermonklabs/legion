@@ -173,7 +173,7 @@ func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginAskHolding(r.Context(), askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

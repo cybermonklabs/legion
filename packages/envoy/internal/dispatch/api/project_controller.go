@@ -140,7 +140,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, revision *int64) (projectControllerRecord, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, projectOwner(key).hold())
 	if err != nil {
 		return projectControllerRecord{}, err
 	}

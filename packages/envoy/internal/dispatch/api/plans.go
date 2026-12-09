@@ -112,7 +112,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), issueOwner(key).holdShared())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

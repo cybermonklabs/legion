@@ -338,7 +338,9 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	tx, err := s.begin(ctx)
+	// The issues of the messages own them for good, so they are read on the pool and held before
+	// the transaction begins, the owners its first lock takes (Events.LockOwners below).
+	tx, err := s.beginHolding(ctx, s.withdrawalOwnersHold(ctx, valid))
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
@@ -431,4 +433,23 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	}
 	s.publish(ctx, changes...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+}
+
+// withdrawalOwnersHold is the hold of the issues the messages ids name, read on the pool as the
+// withdrawal's transaction reads them before its first lock: a message never moves to another
+// issue. A read that fails holds nothing, and the transaction takes the owners itself.
+func (s *server) withdrawalOwnersHold(ctx context.Context, ids []string) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	rows, err := pool.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
+	if err != nil {
+		return store.HoldOwners()
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return store.HoldOwners()
+	}
+	return holdIssueOwners(keys...)
 }

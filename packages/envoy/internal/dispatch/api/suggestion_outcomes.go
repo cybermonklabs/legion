@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -276,12 +277,22 @@ with swept as (
 )
 update suggestion_outcome_cursor set event_id = coalesce($2::bigint, event_id)`
 
+// errSuggestionCursorHeld is a page that found the cursor row held by another process's page
+// (judgeSuggestionPage): that page judges what this one would have, so this pass stops.
+var errSuggestionCursorHeld = errors.New("another process's page holds the suggestion outcome cursor")
+
 // sweepSuggestionOutcomePages judges page after page up to safe, each in a transaction of its own
 // (judgeSuggestionPage), until one comes back short. It returns how long until a row held back
-// for being younger than settle is old enough to judge, or zero when it held back nothing.
+// for being younger than settle is old enough to judge, or zero when it held back nothing. A page
+// that found the cursor held by another process (errSuggestionCursorHeld) ends the pages with a
+// wait of a millisecond, so the pass asks for another (suggestionOutcomePass), which the loop runs
+// no sooner than its gap.
 func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (settlesIn time.Duration, err error) {
 	for {
 		full, settlesIn, err := judgeSuggestionPageInTransaction(ctx, pool, safe, page, settle)
+		if errors.Is(err, errSuggestionCursorHeld) {
+			return time.Millisecond, nil
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -311,6 +322,12 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 // (suggestionOutcomePass). It reports whether the page was full - more events or suggestions may
 // be waiting - and, when it held back an event or a suggestion younger than settle, how long
 // until that one is old enough to judge.
+//
+// The cursor is taken `for update skip locked`: a page another process's transaction holds the
+// row for is no page for this one, which answers errSuggestionCursorHeld at once rather than wait
+// inside its transaction for that one to end. The holder judges the page, and this process's pass
+// asks for another after the loop's gap (sweepSuggestionOutcomePages), which reads the cursor the
+// holder advanced.
 //
 // A cursor still null is the first pass on this database: the rules run over every suggestion,
 // as each pass of the previous release did, and the cursor moves to the highest event id at or
@@ -342,7 +359,9 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 // RunSuggestionOutcomeSweep).
 func judgeSuggestionPage(ctx context.Context, tx pgx.Tx, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
 	var cursor *int64
-	if err := tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update`).Scan(&cursor); err != nil {
+	if err := tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update skip locked`).Scan(&cursor); errors.Is(err, pgx.ErrNoRows) {
+		return false, 0, errSuggestionCursorHeld
+	} else if err != nil {
 		return false, 0, fmt.Errorf("read the suggestion outcome cursor: %w", err)
 	}
 	if cursor == nil {
@@ -457,14 +476,18 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 // It takes no lease (duty.WokenLoop.Lease empty), as the embedding queue takes none: every page
 // runs in a transaction holding the suggestion_outcome_cursor row `for update`
 // (judgeSuggestionPage), which is what serialises two processes woken by one commit. The second
-// process's page waits there for the first's transaction and then reads the cursor that
-// transaction advanced, so it judges what the first did not rather than the same page twice. That
-// holds for the first pass on a database too: the row exists from migration 0154, with event_id
-// null, so the pass that finds it null holds the same row and the one behind it reads the id that
-// pass recorded. A lease over that would only make the second process retry later for a page the
-// cursor already serialises, and the work no wake announces - the Idempotency-Keys past their
-// window and the deliveries a dead process owed - is a leased timer of its own
-// (RunMaintenanceSweep), which is why this loop holds no lease connection and keeps no tick.
+// process's page takes the row `skip locked`, so it finds none while the first's transaction holds
+// it, and ends its pass at once instead of waiting inside a transaction of its own; it asks for a
+// pass after the loop's gap (no commit of a page notifies), and the pass it then runs reads the
+// cursor the first advanced and judges what the first did not rather than the same page twice. A
+// build before this one takes the row with a plain `for update` and waits for a page of this
+// build's, as it waits for one of its own. That holds for the first pass on a database too:
+// the row exists from migration 0154, with event_id null, so the pass that finds it null holds the
+// same row and the one after it reads the id that pass recorded. A lease over that would only make
+// the second process retry later for a page the cursor already serialises, and the work no wake
+// announces - the Idempotency-Keys past their window and the deliveries a dead process owed - is a
+// leased timer of its own (RunMaintenanceSweep), which is why this loop holds no lease connection
+// and keeps no tick.
 //
 // Only an event can resolve a suggestion - every rule needs one written after the suggestion - so
 // a suggestion that commits after every pass its own write's event earned stays unswept until the

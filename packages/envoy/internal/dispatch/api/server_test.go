@@ -344,6 +344,10 @@ type testServerOptions struct {
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
 	afterIssueLoad func(ctx context.Context, key string)
+	// beforePatchHold runs in writeIssue's patchHold between its pool read of a status change's
+	// parent and its hold of that parent (server.beforePatchHold); nil runs nothing, as every
+	// server the deployment builds does.
+	beforePatchHold func(ctx context.Context, key string)
 	// relatedBound is the related-item check's meaning allowance and its wait for the
 	// cross-project leg, with the check's own allowance past them (server.withRelatedBound);
 	// zero keeps production's. A case whose verdict is what the check's meaning stage found
@@ -638,6 +642,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.beforePatchHold = options.beforePatchHold
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

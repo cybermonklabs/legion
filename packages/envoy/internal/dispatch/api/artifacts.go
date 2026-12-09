@@ -868,7 +868,7 @@ func (s *server) storeArtifactIn(
 	personScoped bool,
 ) (stale error) {
 	actor := writer.actor
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), target.firstLock())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1920,7 +1920,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 // where the preparation was stale (docs.ErrPreparationStale), which it returns having answered
 // nothing and rolled back, for WithPrepared to run it again.
 func (s *server) nameVersionIn(w http.ResponseWriter, r *http.Request, actor model.Actor, summary string, writer specWriter) (stale error) {
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), s.requestArtifactHold(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2167,7 +2167,11 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 // (docs.ErrPreparationStale), which it returns having answered nothing and rolled back, for
 // WithPrepared to run it again. release ends the conditional edit gate once its commit has run.
 func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor, personScoped bool, artifact model.Artifact, writer specWriter, release func()) (stale error) {
-	tx, err := s.begin(r.Context())
+	// The edit's locks are held before its transaction begins, in the order the edit takes them:
+	// the document owner's, then the flush, the writer slot and the room (docs.LiveWriteReservation).
+	reservation := s.deps.Docs.ReserveLiveWrite(artifact.ID)
+	defer reservation.Release()
+	tx, err := s.beginHolding(r.Context(), append([]store.HoldStep{ownerForArtifact(artifact).hold()}, reservation.Steps()...)...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2192,7 +2196,7 @@ func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input edit
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(reservation.Context(r.Context()), tx)
 	defer ledger.Discard()
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
@@ -3292,14 +3296,28 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 //
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
-func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request, then ...func(model.Artifact) []store.HoldStep) (pgx.Tx, model.Artifact, artifactTarget, bool) {
 	ctx := r.Context()
 	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false
 	}
-	tx, err := s.begin(ctx)
+	// The first locks the write takes below, in its order, held before it begins, and then those
+	// the caller's write takes next (then), read from the row as the pool read it.
+	var hold []store.HoldStep
+	switch {
+	case artifact.IssueKey != nil:
+		hold = append(hold, issueOwner(*artifact.IssueKey).hold())
+	case artifact.Project != "":
+		hold = append(hold, store.HoldKeys(store.ProjectArtifactsKey(artifact.Project)), documentOwner(artifact.ID).hold())
+	}
+	if len(hold) > 0 {
+		for _, next := range then {
+			hold = append(hold, next(artifact)...)
+		}
+	}
+	tx, err := s.beginHolding(ctx, hold...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false
@@ -3370,4 +3388,32 @@ func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookQuiesceDocuments})
+}
+
+// firstLock is the first lock an upload to target takes in its transaction (storeArtifactIn): the
+// conversation's upload lock, the issue's owner lock, or the project's upload lock.
+func (target artifactTarget) firstLock() store.HoldStep {
+	switch {
+	case target.Session != "":
+		return store.HoldKeys(store.AgentArtifactsKey(target.Session))
+	case target.IssueKey != nil:
+		return issueOwner(*target.IssueKey).hold()
+	default:
+		return store.HoldKeys(store.ProjectArtifactsKey(target.Project))
+	}
+}
+
+// requestArtifactHold holds the owner of the document the request names, read on the pool before
+// its transaction begins: a document never moves to another owner. A document the read does not
+// find takes no hold, and the transaction's own read refuses it as before.
+func (s *server) requestArtifactHold(r *http.Request) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	artifact, err := s.loadArtifactForRequest(r.Context(), pool, r)
+	if err != nil {
+		return store.HoldOwners()
+	}
+	return ownerForArtifact(artifact).hold()
 }

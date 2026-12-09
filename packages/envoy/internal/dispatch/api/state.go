@@ -146,7 +146,7 @@ func (stale *userStateStale) Error() string { return "user state was updated by 
 // writeUserIssueState is PUT /api/v1/me/issues/{key}/state's write in a transaction of its own
 // (writeUserIssueStateIn), its event appended and published once it commits.
 func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (userIssueState, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, s.issueProjectHold(ctx, key))
 	if err != nil {
 		return userIssueState{}, err
 	}
@@ -163,6 +163,22 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 	}
 	s.publish(ctx, event)
 	return value, nil
+}
+
+// issueProjectHold is the hold of the owner lock of the project of the issue key names, which the
+// state's write takes first (writeUserIssueStateIn), read on the pool as that write reads it: an
+// issue's project never changes (project_scope.go). An issue the read does not find holds
+// nothing, and the write answers it as before.
+func (s *server) issueProjectHold(ctx context.Context, key string) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	var project string
+	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		return store.HoldOwners()
+	}
+	return projectOwner(project).hold()
 }
 
 // writeUserIssueStateIn writes, in tx, the fields input names onto actor's state for the issue key
@@ -429,7 +445,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 // and the prune - in an order of its own, so it takes the person's marks lock first
 // (lockPersonMarks).
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (userAgentState, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(model.CanonicalLogin(actor.ID), false)))
 	if err != nil {
 		return userAgentState{}, err
 	}
@@ -651,7 +667,7 @@ const (
 // hashtext of the person's canonical login (lockPersonMarks), as an owner lock's are
 // (store.OwnerLockNamespace and the owner's key). It is the two-key form, which Postgres keeps
 // apart from the one-key locks - a document's room (docs' lockDocumentRoom) among them.
-const personMarksLockNamespace int32 = 0x4D41524B
+const personMarksLockNamespace = store.PersonMarksLockNamespace
 
 // lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
 // canonical login, as the first lock of a transaction that writes more than one of one
@@ -666,13 +682,8 @@ const personMarksLockNamespace int32 = 0x4D41524B
 // holding nothing; two people's never share such a row. It is held to the commit, as every
 // transaction-scoped advisory lock is.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	var err error
-	if mode == marksBesideTheInbox {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	} else {
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	}
-	if err != nil {
+	key := store.PersonMarksKey(login, mode == marksBesideTheInbox)
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
 	}
 	return nil

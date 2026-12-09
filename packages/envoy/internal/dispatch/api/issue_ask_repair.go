@@ -275,7 +275,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 
 func (s *server) repairIssueAsksPrepared(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(issueKey).hold())
 	if err != nil {
 		return repair, err
 	}

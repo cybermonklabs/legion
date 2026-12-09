@@ -319,7 +319,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		}
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), issueOwner(key).holdShared())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

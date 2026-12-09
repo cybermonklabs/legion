@@ -443,7 +443,7 @@ func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, wi
 }
 
 func (s *server) sweepClosedIssueAsksPrepared(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(issueKey).hold())
 	if err != nil {
 		return err
 	}

@@ -101,7 +101,7 @@ func (s *server) retractCheckResultAs(
 	// request holds. The transaction asks again below, once it has read the result and before it
 	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
 	callerProject, _ := s.callerProject(r)
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginResultHolding(r.Context(), resultID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false

@@ -1,0 +1,740 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+)
+
+// heldWaiterName is the application_name of the connections of the pool a held waiter runs on
+// (heldStore), by which a sampler on a connection of its own finds that waiter's backend in
+// pg_stat_activity without counting its own.
+const heldWaiterName = "dispatch-hold-waiter"
+
+// queuedHolderSpan is how long each holder of a queue (queueHolders) keeps its lock once Postgres
+// grants it: three holders of it make a wait of between two and three spans, longer than the 5 s a
+// transaction is held to (longtx.After), so a transaction that spans the wait cannot be short.
+const queuedHolderSpan = 3 * time.Second
+
+// heldStore is a store at the newest schema whose pool's connections name themselves
+// heldWaiterName, and the project, issue and owner its rows write: the issue's owner, which no
+// other test's lock names in the database of its own.
+func heldStore(t *testing.T) (*Store, Owner) {
+	t.Helper()
+	s := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.MaxConns = 4
+		config.ConnConfig.RuntimeParams["application_name"] = heldWaiterName
+	})
+	if _, err := s.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ('HLD', 'Held', 'alice@example.com');
+		insert into issues (key, number, project_key, rank, title, created_by) values ('HLD-1', 1, 'HLD', 'a', 'One', '{}')`); err != nil {
+		t.Fatalf("seed the owner: %v", err)
+	}
+	return s, IssueOwner("HLD-1")
+}
+
+// connectApart opens one connection of its own to s's database, closed when t ends, that names
+// itself apart from the held waiter's pool (heldWaiterName), so a sampler of the waiter counts
+// none of the test's own holders.
+func connectApart(t *testing.T, s *Store) *pgx.Conn {
+	t.Helper()
+	config := s.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = "dispatch-hold-test"
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("connect to the test database: %v", err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	return conn
+}
+
+// queueHolders takes lock with args on three connections of their own, each in a transaction it
+// keeps for queuedHolderSpan once Postgres grants the lock: the first at once, the second and the
+// third queued behind it in that order, each start waiting for the one before it to be granted or
+// queued. It answers once both are queued, with a channel that closes once the last has committed.
+func queueHolders(t *testing.T, s *Store, lock string, args ...any) <-chan struct{} {
+	t.Helper()
+	ctx := context.Background()
+	done := make(chan struct{})
+	var group sync.WaitGroup
+	for index := range 3 {
+		conn := connectApart(t, s)
+		granted := make(chan error, 1)
+		group.Go(func() {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				granted <- err
+				return
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, lock, args...); err != nil {
+				granted <- err
+				return
+			}
+			granted <- nil
+			time.Sleep(queuedHolderSpan)
+			if err := tx.Commit(ctx); err != nil {
+				t.Errorf("commit holder %d: %v", index+1, err)
+			}
+		})
+		if index == 0 {
+			if err := testwait.Receive(t, "the first holder's lock", granted); err != nil {
+				t.Fatalf("take the first holder's lock: %v", err)
+			}
+			continue
+		}
+		pid := conn.PgConn().PID()
+		testwait.Until(t, fmt.Sprintf("holder %d to queue on the lock", index+1), func() (bool, bool) {
+			waits := backendWaits(t, s, pid)
+			return waits, waits
+		})
+	}
+	go func() {
+		group.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() { testwait.Receive(t, "the queued holders to commit", done) })
+	return done
+}
+
+// backendWaits reports whether the backend pid of s's database waits on a lock.
+func backendWaits(t *testing.T, s *Store, pid uint32) bool {
+	t.Helper()
+	var waits bool
+	if err := s.Pool.QueryRow(context.Background(), `
+		select exists (select from pg_stat_activity
+			where datname = current_database() and pid = $1 and `+lockwaittest.Waiting+`)`, pid).Scan(&waits); err != nil {
+		t.Fatalf("read whether backend %d waits: %v", pid, err)
+	}
+	return waits
+}
+
+// transactionSamples is what a sampler of the held waiter's backends (sampleWaiter) saw: the
+// longest a transaction of theirs had been open while it ran a hold's wait, and while it ran
+// anything else, and whether it saw a hold's wait at all.
+type transactionSamples struct {
+	longestTry, longestOther time.Duration
+	sawTry                   bool
+}
+
+// sampleWaiter reads, every 50 ms on a connection of its own, how long each transaction of a
+// backend named heldWaiterName has been open (clock_timestamp() - xact_start), until stop runs,
+// which answers the longest it saw while the backend ran a hold's wait (a statement naming
+// owner_lock_hold, or a room's session lock) and while it ran anything else.
+func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
+	t.Helper()
+	ctx := context.Background()
+	conn := connectApart(t, s)
+	quit := make(chan struct{})
+	ended := make(chan transactionSamples, 1)
+	go func() {
+		var samples transactionSamples
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			rows, err := conn.Query(ctx, `
+				select query, clock_timestamp() - xact_start from pg_stat_activity
+				where datname = current_database() and application_name = $1 and xact_start is not null`, heldWaiterName)
+			if err == nil {
+				for rows.Next() {
+					var query string
+					var age time.Duration
+					if rows.Scan(&query, &age) != nil {
+						continue
+					}
+					if strings.Contains(query, "owner_lock_hold") || strings.Contains(query, "pg_advisory_lock(hashtext") {
+						samples.sawTry = true
+						samples.longestTry = max(samples.longestTry, age)
+					} else {
+						samples.longestOther = max(samples.longestOther, age)
+					}
+				}
+				rows.Close()
+			}
+			select {
+			case <-quit:
+				ended <- samples
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() transactionSamples {
+		close(quit)
+		return testwait.Receive(t, "the sampler to stop", ended)
+	}
+}
+
+// transactionAge is how long tx has been open, read off its own backend's xact_start.
+func transactionAge(t *testing.T, ctx context.Context, tx pgx.Tx) time.Duration {
+	t.Helper()
+	var age time.Duration
+	if err := tx.QueryRow(ctx, `
+		select clock_timestamp() - xact_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&age); err != nil {
+		t.Fatalf("read the transaction's age: %v", err)
+	}
+	return age
+}
+
+// advisoryLocksOf counts the advisory locks backend pid holds or waits for in s's database.
+func advisoryLocksOf(t *testing.T, s *Store, pid uint32) int {
+	t.Helper()
+	var locks int
+	if err := s.Pool.QueryRow(context.Background(), `
+		select count(*) from pg_locks
+		where locktype = 'advisory' and pid = $1
+		  and database = (select oid from pg_database where datname = current_database())`, pid).Scan(&locks); err != nil {
+		t.Fatalf("read backend %d's advisory locks: %v", pid, err)
+	}
+	return locks
+}
+
+// advisoryLocksBesides counts the advisory locks of s's database that a backend other than those
+// of pids holds or waits for, and the test's own reading backend.
+func advisoryLocksBesides(t *testing.T, s *Store, pids ...uint32) int {
+	t.Helper()
+	others := make([]int64, 0, len(pids))
+	for _, pid := range pids {
+		others = append(others, int64(pid))
+	}
+	var locks int
+	if err := s.Pool.QueryRow(context.Background(), `
+		select count(*) from pg_locks
+		where locktype = 'advisory' and pid <> pg_backend_pid() and not (pid = any($1::int[]))
+		  and database = (select oid from pg_database where datname = current_database())`, others).Scan(&locks); err != nil {
+		t.Fatalf("read the database's advisory locks: %v", err)
+	}
+	return locks
+}
+
+// TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction holds that a transaction that holds its
+// owner before it begins (Pool.BeginHolding) waits behind three queued holders of that owner with
+// no transaction of its own open past a try: it commits, each try's implicit transaction was open
+// under SessionLockTry and a margin, the transaction itself under 1 s from BEGIN to its commit,
+// and afterwards its backend holds no advisory lock and its context no hold mark.
+func TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it holds the waiter's transactions to wall-clock bounds (2.25 s a try, 1 s
+	// the transaction) over a wait of about 9 s, which the package's parallel tests would share
+	// the machine with.
+	s, owner := heldStore(t)
+	ctx := WithTransactionTracking(context.Background())
+	queueHolders(t, s, ownerLock, OwnerLockNamespace, owner.LockKey())
+	stop := sampleWaiter(t, s)
+
+	started := time.Now()
+	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
+	if err != nil {
+		stop()
+		t.Fatalf("begin holding the owner: %v", err)
+	}
+	waited := time.Since(started)
+	defer tx.Rollback(ctx)
+	pid := tx.Conn().PgConn().PID()
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		t.Fatalf("lock the held owner: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update issues set title = 'Held' where key = $1`, owner.Key); err != nil {
+		t.Fatalf("write under the held owner: %v", err)
+	}
+	age := transactionAge(t, ctx, tx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the held transaction: %v", err)
+	}
+	samples := stop()
+	t.Logf("waited %v outside the transaction; longest try open %v; transaction open %v before its commit (longest sampled %v)",
+		waited, samples.longestTry, age, samples.longestOther)
+
+	if waited < 2*queuedHolderSpan {
+		t.Errorf("BeginHolding waited %v, want at least %v behind the queue", waited, 2*queuedHolderSpan)
+	}
+	if !samples.sawTry {
+		t.Errorf("the sampler saw no hold try of the waiter")
+	}
+	if bound := SessionLockTry + 250*time.Millisecond; samples.longestTry >= bound {
+		t.Errorf("a hold try's transaction was open %v, want under %v", samples.longestTry, bound)
+	}
+	if age >= time.Second || samples.longestOther >= time.Second {
+		t.Errorf("the held transaction was open %v before its commit (longest sampled %v), want under 1s", age, samples.longestOther)
+	}
+	if locks := advisoryLocksOf(t, s, pid); locks != 0 {
+		t.Errorf("the waiter's backend holds %d advisory locks after its commit, want 0", locks)
+	}
+	if HoldsPooledConnection(ctx) {
+		t.Errorf("the waiter's context still holds its hold mark after the commit")
+	}
+}
+
+// TestAnOwnerLockBehindTheSameQueueInsideItsTransactionKeepsItOpen is the negative control of
+// TestAHeldOwnerWaitsBehindAQueueOutsideItsTransaction: the same queue, with the owner taken inside
+// the transaction (Pool.Begin and LockOwner), keeps that transaction open past the 5 s a
+// transaction is held to.
+func TestAnOwnerLockBehindTheSameQueueInsideItsTransactionKeepsItOpen(t *testing.T) {
+	// Not parallel: it reads how long a transaction stayed open over a wait of about 9 s behind
+	// holders that each hold their lock for a wall-clock span.
+	s, owner := heldStore(t)
+	ctx := WithTransactionTracking(context.Background())
+	queueHolders(t, s, ownerLock, OwnerLockNamespace, owner.LockKey())
+
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		t.Fatalf("lock the owner: %v", err)
+	}
+	if age := transactionAge(t, ctx, tx); age <= 5*time.Second {
+		t.Errorf("the transaction that waited inside was open %v once it held the owner, want over 5s", age)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack holds the release of a
+// hold on each way it ends: a context that ends while a try waits, a context that ends inside the
+// transaction, a transaction idle 4.5 s before its commit, a BeforeCommit step that fails, a commit
+// followed by the caller's deferred rollback, and a check that finds the hold stale. Each leaves no
+// advisory lock in the database but the holder's, the pool's acquired connections as they were,
+// and the context with no hold mark.
+func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	acquired := s.Pool.Stat().AcquiredConns()
+	settled := func(t *testing.T, ctx context.Context, holders ...uint32) {
+		t.Helper()
+		testwait.Until(t, "no advisory lock but the holder's, and the pool's connections back", func() (string, bool) {
+			locks, conns := advisoryLocksBesides(t, s, holders...), s.Pool.Stat().AcquiredConns()
+			return fmt.Sprintf("%d advisory locks, %d acquired connections (want %d)", locks, conns, acquired), locks == 0 && conns == acquired
+		})
+		if HoldsPooledConnection(ctx) {
+			t.Errorf("the context still holds its hold mark")
+		}
+	}
+
+	t.Run("a context ended while a try waits", func(t *testing.T) {
+		ctx := context.Background()
+		holder := connectApart(t, s)
+		held, err := holder.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder: %v", err)
+		}
+		defer held.Rollback(ctx)
+		if _, err := held.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
+			t.Fatalf("hold the owner: %v", err)
+		}
+		waiting, cancel := context.WithCancel(WithTransactionTracking(ctx))
+		defer cancel()
+		answered := make(chan error, 1)
+		go func() {
+			tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldOwners(owner))
+			if err == nil {
+				_ = tx.Rollback(ctx)
+			}
+			answered <- err
+		}()
+		testwait.Until(t, "the hold to wait behind the holder", func() (int, bool) {
+			waiters := 0
+			if err := s.Pool.QueryRow(ctx, `
+				select count(*) from pg_stat_activity
+				where datname = current_database() and application_name = $1 and query like '%owner_lock_hold%' and `+lockwaittest.Waiting,
+				heldWaiterName).Scan(&waiters); err != nil {
+				t.Fatalf("read the hold's wait: %v", err)
+			}
+			return waiters, waiters == 1
+		})
+		cancel()
+		if err := testwait.Receive(t, "the cancelled hold to answer", answered); !errors.Is(err, context.Canceled) {
+			t.Errorf("the cancelled hold answered %v, want context.Canceled", err)
+		}
+		settled(t, waiting, holder.PgConn().PID())
+	})
+
+	t.Run("a context ended inside the transaction", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(WithTransactionTracking(context.Background()))
+		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		cancel()
+		if _, err := tx.Exec(ctx, `select 1`); err == nil {
+			t.Errorf("a statement under the ended context answered no error")
+		}
+		_ = tx.Rollback(context.Background())
+		settled(t, ctx)
+	})
+
+	t.Run("a transaction idle 4.5s before its commit", func(t *testing.T) {
+		ctx := WithTransactionTracking(context.Background())
+		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		time.Sleep(4500 * time.Millisecond)
+		if err := LockOwner(ctx, tx, owner); err != nil {
+			t.Fatalf("lock the held owner after the idle: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit after the idle: %v", err)
+		}
+		settled(t, ctx)
+	})
+
+	t.Run("a BeforeCommit step that fails", func(t *testing.T) {
+		refused := errors.New("the step refused the commit")
+		ctx := WithBeforeCommit(WithTransactionTracking(context.Background()), func(context.Context, pgx.Tx) error { return refused })
+		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if err := LockOwner(ctx, tx, owner); err != nil {
+			t.Fatalf("lock the held owner: %v", err)
+		}
+		if err := tx.Commit(ctx); !errors.Is(err, refused) {
+			t.Errorf("commit answered %v, want the step's refusal", err)
+		}
+		settled(t, ctx)
+	})
+
+	t.Run("a commit and then the deferred rollback", func(t *testing.T) {
+		ctx := WithTransactionTracking(context.Background())
+		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner))
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		if err := LockOwner(ctx, tx, owner); err != nil {
+			t.Fatalf("lock the held owner: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		if err := tx.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("the rollback after the commit answered %v, want pgx.ErrTxClosed", err)
+		}
+		settled(t, ctx)
+	})
+
+	t.Run("a check that finds the hold stale", func(t *testing.T) {
+		ctx := WithTransactionTracking(context.Background())
+		checked := false
+		_, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner).Then(func(ctx context.Context, q Queryer) error {
+			checked = true
+			if HoldsPooledConnection(ctx) == false {
+				t.Errorf("the check ran under no hold mark")
+			}
+			return ErrHoldStale
+		}))
+		if !errors.Is(err, ErrHoldStale) || !checked {
+			t.Errorf("the stale hold answered %v (checked %t), want ErrHoldStale", err, checked)
+		}
+		settled(t, ctx)
+	})
+}
+
+// TestEveryHoldKeyIsTheLockItsTransactionTakes holds that each key a hold can take is the lock its
+// transaction then asks for: held at session level on one connection while another session queues
+// on it, the key's transaction-level statement in a transaction of the holding session is granted
+// under a lock_timeout of 50 ms, as only a lock the session already holds is, and its unlock answers
+// true and leaves the transaction's lock in place, so the queued session waits on until the
+// transaction ends. For the owner locks the transaction's statement is the owner lock's own
+// (LockOwner, LockOwners, LockOwnersShared), behind a hold BeginHolding made.
+func TestEveryHoldKeyIsTheLockItsTransactionTakes(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	ctx := context.Background()
+
+	for name, key := range map[string]AdvisoryKey{
+		"a document room":                     RoomKey("6f9f1a2e-0d4b-4f53-9a5e-2f3f7c1b9d10"),
+		"a project's documents":               ProjectArtifactsKey("HLD"),
+		"an agent's documents":                AgentArtifactsKey("ses_held"),
+		"a project's rank allocation":         IssueRankKey("HLD"),
+		"a project's issue dependencies":      ProjectDependenciesKey("HLD"),
+		"the deployment's issue dependencies": DeploymentDependenciesKey(),
+		"a person's marks":                    PersonMarksKey("alice@example.com", false),
+		"a person's marks shared":             PersonMarksKey("alice@example.com", true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			holder := connectForTest(t, ctx, s)
+			if _, err := holder.Exec(ctx, key.Session, key.Args...); err != nil {
+				t.Fatalf("hold %s at session level: %v", key.What, err)
+			}
+			waiter := connectForTest(t, ctx, s)
+			waiting := make(chan error, 1)
+			go func() {
+				// An exclusive request of the same key queues behind a shared hold as behind an
+				// exclusive one.
+				exclusive := strings.NewReplacer("_lock_shared(", "_lock(").Replace(key.Xact)
+				tx, err := waiter.Begin(ctx)
+				if err == nil {
+					_, err = tx.Exec(ctx, exclusive, key.Args...)
+					_ = tx.Rollback(ctx)
+				}
+				waiting <- err
+			}()
+			pid := waiter.PgConn().PID()
+			testwait.Until(t, "the other session to queue on the key", func() (bool, bool) {
+				return backendWaits(t, s, pid), backendWaits(t, s, pid)
+			})
+			tx, err := holder.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin on the holding session: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '50ms'`); err != nil {
+				t.Fatalf("bound the transaction's lock wait: %v", err)
+			}
+			if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
+				t.Fatalf("take %s in the holding session's transaction: %v", key.What, err)
+			}
+			var freed bool
+			if err := tx.QueryRow(ctx, key.Unlock, key.Args...).Scan(&freed); err != nil || !freed {
+				t.Fatalf("give back the session hold of %s: freed %t, %v", key.What, freed, err)
+			}
+			if !backendWaits(t, s, pid) {
+				t.Errorf("the queued session stopped waiting once the session hold was given back: the unlock gave back the transaction's lock too")
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the holding session's transaction: %v", err)
+			}
+			if err := testwait.Receive(t, "the queued session to take the key", waiting); err != nil {
+				t.Errorf("the queued session's lock: %v", err)
+			}
+		})
+	}
+
+	owners := []Owner{IssueOwner("HLD-1"), IssueOwner("HLD-2"), ProjectOwner("HLD"), ArtifactOwner("6f9f1a2e-0d4b-4f53-9a5e-2f3f7c1b9d10")}
+	for _, shape := range []struct {
+		name   string
+		step   HoldStep
+		lock   func(context.Context, pgx.Tx) error
+		owners []Owner
+	}{
+		{"one owner", HoldOwners(owners[0]), func(ctx context.Context, tx pgx.Tx) error { return LockOwner(ctx, tx, owners[0]) }, owners[:1]},
+		{"several owners", HoldOwners(owners...), func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, owners...) }, owners},
+		{"one owner shared", HoldOwnersShared(owners[0]), func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, owners[0]) }, owners[:1]},
+		{"several owners shared", HoldOwnersShared(owners...), func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, owners...) }, owners},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			waiters := make([]uint32, 0, len(shape.owners))
+			waited := make(chan error, len(shape.owners))
+			queue := func(ctx context.Context, _ Queryer) error {
+				for _, owner := range shape.owners {
+					waiter := connectForTest(t, ctx, s)
+					waiters = append(waiters, waiter.PgConn().PID())
+					go func() {
+						tx, err := waiter.Begin(ctx)
+						if err == nil {
+							_, err = tx.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey())
+							_ = tx.Rollback(ctx)
+						}
+						waited <- err
+					}()
+				}
+				testwait.Until(t, "a session to queue on each held owner", func() (int, bool) {
+					queued := 0
+					for _, pid := range waiters {
+						if backendWaits(t, s, pid) {
+							queued++
+						}
+					}
+					return queued, queued == len(waiters)
+				})
+				return nil
+			}
+			held := WithTransactionTracking(ctx)
+			tx, err := s.Pool.BeginHolding(held, pgx.TxOptions{}, shape.step.Then(queue))
+			if err != nil {
+				t.Fatalf("begin holding: %v", err)
+			}
+			defer tx.Rollback(held)
+			if _, err := tx.Exec(held, `set local lock_timeout = '50ms'`); err != nil {
+				t.Fatalf("bound the transaction's lock wait: %v", err)
+			}
+			if err := shape.lock(held, tx); err != nil {
+				t.Fatalf("the transaction's own owner lock, behind queued sessions: %v", err)
+			}
+			for _, pid := range waiters {
+				if !backendWaits(t, s, pid) {
+					t.Errorf("backend %d stopped waiting while the held transaction is open", pid)
+				}
+			}
+			if err := tx.Commit(held); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			for range shape.owners {
+				if err := testwait.Receive(t, "a queued session to take its owner", waited); err != nil {
+					t.Errorf("a queued session's owner lock: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf holds the hold's runtime guard
+// (heldOwners.admit): inside a held transaction an owner lock that names an owner the hold does not
+// cover, hashed below the one it does, beside it, is refused with ErrHoldIncomplete rather than
+// waited for, and so is an owner lock that comes before the hold's own owner is asked for, and an
+// exclusive lock of an owner held shared; the owner lock the hold took, and a later one once it has
+// been asked for, are not.
+func TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	ctx := context.Background()
+	// low and high: two issue owners whose lock keys hash in that order, as owner_lock takes them.
+	var low, high string
+	if err := s.Pool.QueryRow(ctx, `
+		select (array_agg(k order by h))[1], (array_agg(k order by h desc))[1]
+		from (select k, hashtext('issue:' || k) as h from unnest(array['HLD-1', 'HLD-2', 'HLD-3', 'HLD-4']) k) c`).Scan(&low, &high); err != nil {
+		t.Fatalf("order two owners by their lock's hash: %v", err)
+	}
+	lower, higher := IssueOwner(low), IssueOwner(high)
+	begin := func(t *testing.T, steps ...HoldStep) (context.Context, pgx.Tx) {
+		t.Helper()
+		held := WithTransactionTracking(ctx)
+		tx, err := s.Pool.BeginHolding(held, pgx.TxOptions{}, steps...)
+		if err != nil {
+			t.Fatalf("begin holding: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(held) })
+		return held, tx
+	}
+	refused := func(t *testing.T, err error, what string) {
+		t.Helper()
+		if !errors.Is(err, ErrHoldIncomplete) {
+			t.Errorf("%s answered %v, want ErrHoldIncomplete", what, err)
+		}
+	}
+
+	t.Run("a lower-hashed owner the hold does not cover", func(t *testing.T) {
+		held, tx := begin(t, HoldOwners(higher))
+		refused(t, LockOwners(held, tx, lower, higher), "the call of both owners")
+	})
+	t.Run("an owner before the hold's own", func(t *testing.T) {
+		held, tx := begin(t, HoldOwners(lower))
+		refused(t, LockOwner(held, tx, higher), "the lock of an owner the hold does not cover")
+	})
+	t.Run("an owner held shared asked for exclusive", func(t *testing.T) {
+		held, tx := begin(t, HoldOwnersShared(lower))
+		refused(t, LockOwner(held, tx, lower), "the exclusive lock")
+	})
+	t.Run("an owner held shared by one step and exclusive by a later one", func(t *testing.T) {
+		held := WithTransactionTracking(ctx)
+		_, err := s.Pool.BeginHolding(held, pgx.TxOptions{}, HoldOwnersShared(lower), HoldOwners(lower))
+		refused(t, err, "the hold")
+		if HoldsPooledConnection(held) {
+			t.Errorf("the refused hold left its mark")
+		}
+	})
+	t.Run("the hold's own owners and a later call", func(t *testing.T) {
+		held, tx := begin(t, HoldOwners(lower, higher))
+		if err := LockOwners(held, tx, higher, lower); err != nil {
+			t.Fatalf("the hold's own call: %v", err)
+		}
+		if err := LockOwner(held, tx, ProjectOwner("HLD")); err != nil {
+			t.Fatalf("a later call: %v", err)
+		}
+		if err := LockOwners(held, tx, lower, IssueOwner("HLD-9")); err != nil {
+			t.Fatalf("a later call beside an owner already asked for: %v", err)
+		}
+		if err := tx.Commit(held); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	})
+	t.Run("a shared owner held exclusive", func(t *testing.T) {
+		held, tx := begin(t, HoldOwners(lower))
+		if err := LockOwnersShared(held, tx, lower); err != nil {
+			t.Fatalf("the shared lock of an owner held exclusive: %v", err)
+		}
+	})
+}
+
+// TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock runs, 200 rounds at once, writers that hold
+// two owners before they begin and then take a third (BeginHolding, LockOwners, LockOwner) beside
+// writers that take the same owners inside their transaction in the same calls, and writers that
+// take the third and one of the two: the hold adds no edge a cycle could close through, so no
+// round ends in a deadlock (SQLSTATE 40P01).
+func TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	a, b, c := IssueOwner("HLD-1"), IssueOwner("HLD-2"), ProjectOwner("HLD")
+	writers := []func(ctx context.Context) error{
+		func(ctx context.Context) error {
+			tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(a, b))
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if err := LockOwners(ctx, tx, a, b); err != nil {
+				return err
+			}
+			if err := LockOwner(ctx, tx, c); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+		func(ctx context.Context) error {
+			tx, err := s.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if err := LockOwners(ctx, tx, b, a); err != nil {
+				return err
+			}
+			if err := LockOwner(ctx, tx, c); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+		func(ctx context.Context) error {
+			tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(b))
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if err := LockOwner(ctx, tx, b); err != nil {
+				return err
+			}
+			if err := LockOwner(ctx, tx, c); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+	}
+	var group sync.WaitGroup
+	failures := make(chan error, 200)
+	for round := range 200 {
+		write := writers[round%len(writers)]
+		group.Go(func() {
+			if err := write(WithTransactionTracking(context.Background())); err != nil {
+				failures <- err
+			}
+		})
+		if round%4 == 3 {
+			group.Wait()
+		}
+	}
+	group.Wait()
+	close(failures)
+	for err := range failures {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+			t.Errorf("a writer deadlocked: %v", err)
+			continue
+		}
+		t.Errorf("a writer failed: %v", err)
+	}
+}

@@ -79,7 +79,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		return model.Ask{}, false
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginAskHolding(r.Context(), askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

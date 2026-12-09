@@ -64,7 +64,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), projectOwner(r.PathValue("key")).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

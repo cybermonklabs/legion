@@ -480,7 +480,7 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, ownerOf(comment.IssueKey, comment.ArtifactID).hold())
 	if err != nil {
 		return false, err
 	}

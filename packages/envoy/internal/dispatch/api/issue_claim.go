@@ -619,7 +619,7 @@ func (s *server) claimWrite(
 	actor model.Actor,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, issueOwner(key).hold())
 	if err != nil {
 		return claimApplied{}, err
 	}

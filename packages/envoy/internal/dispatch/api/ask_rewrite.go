@@ -116,7 +116,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 // wording it keeps as the run's original is the ask's then. It answers the ask's project and
 // whether the ask exists, for the request's record.
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id string, chosen reviewer.Model) (askRewriteAnswer, string, bool, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginAskHolding(ctx, id)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
@@ -481,7 +481,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 }
 
 func (s *server) applyAskRewritePrepared(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (string, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginAskHolding(ctx, run.askID)
 	if err != nil {
 		return "", err
 	}
@@ -656,7 +656,7 @@ func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason s
 }
 
 func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, reason string) error {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginAskHolding(ctx, run.askID)
 	if err != nil {
 		return err
 	}

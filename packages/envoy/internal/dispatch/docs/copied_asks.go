@@ -447,11 +447,11 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 // (lockProjectIssueDependencies in package api, whose id is the same hashtext). Postgres computes
 // the order so it is hashtext's own; ties break by key so two colliding keys sit next to each
 // other.
-func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]string, error) {
+func ProjectsInLockOrder(ctx context.Context, q Queryer, projects []string) ([]string, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select p from unnest($1::text[]) as p group by p order by hashtext(p), p`, projects)
+	rows, err := q.Query(ctx, `select p from unnest($1::text[]) as p group by p order by hashtext(p), p`, projects)
 	if err != nil {
 		return nil, fmt.Errorf("read project lock order: %w", err)
 	}
