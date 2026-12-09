@@ -120,6 +120,20 @@ func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, ca
 	if configure != nil {
 		configure(&h.cfg)
 	}
+	r := admissionProjectOn(t, board, broker, trace, h)
+	r.signals.trace = trace
+	base := r.tune
+	r.tune = func(o *overrides) {
+		base(o)
+		o.admissionSignals = r.signals.read
+	}
+	return r
+}
+
+// admissionProjectOn shares real lifecycle and protocol-speaking claimants without replacing
+// the production signal collector. Only the controlled-signal proof's wrapper installs one.
+func admissionProjectOn(t *testing.T, board *scratchDispatch, broker string, trace *admissionEvidence, h *personHandoverRig) *admissionProject {
+	t.Helper()
 	st, err := store.Open(t.Context(), h.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -140,13 +154,12 @@ func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, ca
 		js: workflowJetStream(t, broker), notices: notices}
 	r := &admissionProject{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: board,
 		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
-		board: h, trace: trace, signals: proofSignals{trace: trace}}
+		board: h, trace: trace}
 	r.promptRead = func(token claim.Token, prompt shimwire.Prompt) {
 		trace.put("runtime-prompt", map[string]any{"claim": token, "delivery": prompt.DeliveryID, "task": prompt.Message})
 	}
 	r.tune = func(o *overrides) {
 		o.controllerFirstWake = time.Hour
-		o.admissionSignals = r.signals.read
 		o.beforeStartTask = func(_ context.Context, row record.OutboxRow, task record.SuperviseRequest) {
 			trace.put("task-handout", map[string]any{"project": r.cfg.Project, "row": row.ID, "issue": row.Issue,
 				"role": task.Role, "phase": task.Phase, "generation": task.Generation, "entry": task.Entry, "task": task.Task})

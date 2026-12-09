@@ -99,3 +99,29 @@ setsidHost.describe("the driver check", () => {
     expect(run.out).toMatch(/\nfixture proof e2e: PASS in \d+s \(evidence: .*\)\n$/);
   });
 });
+
+for (const name of [
+  "LEGION_E2E_ADMISSION_DISPATCH_BIN",
+  "ADMISSION_SIGNALS_DRIVER",
+  "LEGION_E2E_ADMISSION_CURRENT_BIN",
+]) {
+  test(`admission signals refuses a non-executable ${name} before starting its stack`, () => {
+    const dir = scratch();
+    const env = {
+      ...process.env,
+      LEGION_E2E_ADMISSION_DISPATCH_BIN: process.execPath,
+      ADMISSION_SIGNALS_DRIVER: "",
+      LEGION_E2E_ADMISSION_CURRENT_BIN: "",
+      [name]: join(dir, "missing-executable"),
+    };
+    const run = Bun.spawnSync(["bash", join(root, "scripts/e2e/admission-signals.sh")], {
+      env,
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr.toString()).toContain(`FAIL prerequisites: ${name} is not executable`);
+    expect(run.stdout.toString()).not.toContain("== broker");
+  });
+}

@@ -213,7 +213,7 @@ func newDispatchBrokerRigConfigured(t *testing.T, lifetime time.Duration, natsUR
 	t.Cleanup(listener.Close)
 	github := httptest.NewServer(http.HandlerFunc(rigGitHub))
 	t.Cleanup(github.Close)
-	settings := scratchDispatchOptions{root: root, natsURL: natsURL, env: []string{
+	settings := scratchDispatchOptions{root: root, binary: os.Getenv(admissionDispatchBinaryEnv), natsURL: natsURL, env: []string{
 		"DISPATCH_SERVER_URL=" + rigServerURL,
 		"DISPATCH_AGENT_SECRETS_URL=" + r.broker.URL,
 		// UIToken is the token of the account the rig's BROKER_API_ACCOUNTS lists as the caller

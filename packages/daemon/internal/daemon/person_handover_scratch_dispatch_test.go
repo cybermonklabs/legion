@@ -487,6 +487,14 @@ func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissio
 // projects' daemons can run beside each other on one Dispatch, as a deployment's do.
 func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, repository string, admissionCap int) *personHandoverRig {
 	t.Helper()
+	scratchProject(t, scratch.base, project, repository)
+	return existingProjectRigOn(t, scratch, natsURL, project, admissionCap)
+}
+
+// existingProjectRigOn attaches a daemon fixture to a project already created by another
+// real-server fixture, such as the broker's own-project identity and authorization setup.
+func existingProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project string, admissionCap int) *personHandoverRig {
+	t.Helper()
 	baseURL := scratch.base
 	cfg := workflowConfig(t, natsURL)
 	cfg.Project = project
@@ -503,7 +511,6 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
-	scratchProject(t, baseURL, cfg.Project, repository)
 	raw, err := pgxpool.New(t.Context(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)

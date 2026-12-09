@@ -1,55 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for admission by signals: a person turns admission by
-// signals on and sets each limit while the daemon runs, through the built `legion` binary, and the
-// daemon keeps each change. With the rule on and the merge queue's wait over its limit, a P0 issue
-// starts as it does with the rule off and the two issues below P0 wait, the state names the
-// signal that holds them with its value and its limit, and the daemon logs each start the signal
-// held. A lower limit keeps the first of them waiting at its own pass, which is the proof's
-// negative control, and a limit raised above the signal's value starts it with no restart, while
-// the second stays behind the Dispatch link that holds it. A restart over the same store reads back
-// the switch, the limit, who set them, why and the record of changes. A limit outside its signal's
-// range is refused with its reason and changes nothing. A limit cleared while the rule is on takes
-// that limit alone away, the other still holding. With the rule off again the cap starts the
-// second issue once its link is gone, though the queue still reads over its limit.
-// scripts/e2e/admission-signals.sh builds this driver with `-tags e2e` and owns the nats-server
-// and the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration load,
-// the real store and its migrations, the real HTTP API, the real claim supervision, the real
-// openWorkflow with its live signals and their timer, the real JetStream consumers, the real
-// boot reads of GitHub's merge queue and of Dispatch's open asks, and the real outbox lanes. Each
-// change of admission by signals is the operator's `legion project signals` of the binary this
-// checkout builds, and each step is judged by that binary's `legion state --json` and by the
-// daemon's own log records. The issues enter only by the transports production has: Dispatch's
-// envelopes on the ENVOY_NOTIFICATIONS stream, read with Dispatch's own view of each issue.
-//
-// The queue's wait is the one signal the proof puts over a limit, from a recorded source and never
-// from a value: GitHub's timeline of cybermonklabs/legion#4910 as testdata/queue records it
-// (added, removed, added again two seconds later, then removed and merged), served by the GitHub
-// stand-in with every time moved by one offset so that its last event is 20 minutes before the
-// run, which keeps its two waits, 5h47m55s and 1h07m32s, inside the six hours the queue reads. The
-// store is seeded as an earlier boot of this release leaves it: that boot began keeping the merge
-// queue 8 hours before the run, so the six-hour window is whole, and it kept the pull request's
-// first entry into the queue, so the store holds an open wait. The proof's boot then reads the
-// pull request's timeline, as every boot reads the timeline of each open wait the queue no longer
-// shows (readQueueOnce), and keeps what it shows. The queue reads the median of the two waits,
-// 3.46 hours.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Dispatch is liveDispatch, the board the
-// package's whole-daemon live proofs share (dispatch_board_test.go), fronted by signalsDispatch,
-// which adds to each read of an issue the priority and the blocked_by links the driver's last
-// event of it carried, since the daemon prepares a todo event of an unrecorded issue from
-// Dispatch's own view of it, and which refuses and records any write of an admission reading: the
-// daemon calls no route of Dispatch for one, so the proof holds that none came. Envoy's
-// listener is the package's noticeListener. GitHub is admissionSignalsGitHub: the recorded
-// timeline, a merge queue of no entry on each branch, each repository's default branch, and each
-// issue branch the workflow creates. No agent runs: every claim is launched by the package's fake
-// runtime, which provisions each claim's workspace in its own pod, and the daemon's supervision
-// timers never fire (fakeRuntime's stillClock), so each started issue's claim stays launching.
 package daemon
 
 import (
@@ -58,13 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
-	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,186 +23,249 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/cipherclient"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	// admissionSignalsCap is the cap the proof runs under: room for every issue it starts, so no
-	// start waits for the cap and every wait it reads is the queue's or the Dispatch link's.
-	admissionSignalsCap = 4
-	// admissionSignalsQueueRepo and admissionSignalsQueuePull are the pull request whose recorded
-	// timeline (admissionSignalsTimeline) puts the merge queue over its limit.
+	admissionSignalsCap       = 1
 	admissionSignalsQueueRepo = "cybermonklabs/legion"
 	admissionSignalsQueuePull = 4910
 	admissionSignalsTimeline  = "timeline-4910.json"
-	// admissionSignalsQueueWait is the queue's wait those events give: the median of the two waits
-	// the timeline records, 5h47m55s and 1h07m32s, which is their mean, 3h27m43.5s.
 	admissionSignalsQueueWait = (5*time.Hour + 47*time.Minute + 55*time.Second + time.Hour + 7*time.Minute + 32*time.Second) / 2
-	// admissionSignalsLastEvent is how long before the run the timeline's last event stands once
-	// its times are moved, which keeps both of its exits inside the six hours the queue reads.
 	admissionSignalsLastEvent = 20 * time.Minute
-	// admissionSignalsKeptSince is how long before the run the earlier boot the store is seeded as
-	// began keeping the merge queue: more than the six hours the queue's span needs.
 	admissionSignalsKeptSince = 8 * time.Hour
+	queueLimitLow             = 1.0
+	queueLimitLower           = 2.0
+	queueLimitRaised          = 4.0
+	queueLimitRefused         = 200.0
+	killsLimit                = 5.0
+	killsLimitRefused         = 2.5
+	refusalsLimitRefused      = 3.0
 )
 
-// The limits of the merge queue's wait the proof sets, in hours: one and two under the queue's
-// 3.46, so the queue holds; four above it, so it does not; and 200, outside the queue's range,
-// which tops out at 168. The kills take a whole number, which 2.5 is not. The provider's one part
-// is its headroom, so a limit on its refusals, 3, is refused whatever its value.
-const (
-	queueLimitLow        = 1.0
-	queueLimitLower      = 2.0
-	queueLimitRaised     = 4.0
-	queueLimitRefused    = 200.0
-	killsLimit           = 5.0
-	killsLimitRefused    = 2.5
-	refusalsLimitRefused = 3.0
-)
-
-// admissionSignalsLive is one run of the proof: the booted daemon, the `legion` binary it is
-// driven with, the Dispatch front and the GitHub stand-in it reads, its own log as a step reads it
-// back, and the run's issues.
+// The real broker supplies both Force authorization and the own-project daemon identity that
+// publishes decisions. The shared admission rig supplies lifecycle operations and actual
+// shimwire claimants, but not its controlled signal callback. GitHub's recorded timeline is
+// the input to the production queue collector, LiveSignals, settings API and change record.
 type admissionSignalsLive struct {
-	liveProof
-	front  *signalsDispatch
-	github string
-	// daemon is the daemon's own log, kept for the steps and written to the evidence file the
-	// script names, across both boots.
-	daemon *recordingLog
-	// legion is the `legion` binary this checkout builds, the operator's command line.
-	legion string
-	// p0 is the P0 issue; first and second the two issues below it, P1 and P2; blocker the
-	// Dispatch issue the second waits on until a person takes the link away.
-	p0, first, second, blocker string
-	// seq is the Dispatch sequence the next envelope the driver publishes carries.
-	seq int64
-	// evidence is the run's evidence directory, where each state a step was judged on is written,
-	// "" where the script names none.
-	evidence string
-	states   int
-	// boots is the daemon's boot count at the first read, which a restart moves by one.
-	boots int
+	*admissionProject
+	broker                     *dispatchBrokerRig
+	rank                       *rankBoardRig
+	proxy                      *rankProxy
+	legion, evidence, queueAPI string
+	forceToken, ordinaryToken  string
+	states                     int
+	reopenMark                 int
+	created                    map[string]scratchIssue
+	promptMu                   sync.Mutex
+	prompts                    map[claim.Token][]shimwire.Prompt
+	pods                       *signalsPodRuntime
+	idleIssue                  string
+	returning, holder, forced  scratchIssue
+	ordinary, urgent, reopened scratchIssue
+	unfinishedDependency       scratchIssue
+	architectClaim, planner    *stepClaimant
+	returnPermit               record.RunPermit
+	ask                        string
 }
 
-// TestAdmissionSignalsLive drives the nine steps of the proof against one daemon, restarted once
-// over the same store, in their order.
+// The shared release runtime models clean issue pods. Assign each simulated launch its own
+// claim's Sandbox locator under one lock; a global FIFO script would race concurrent roles.
+type signalsPodRuntime struct {
+	*releaseRuntime
+	launches sync.Mutex
+}
+
+func (r *signalsPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	r.launches.Lock()
+	defer r.launches.Unlock()
+	r.ScriptPodRepository(spec.Claim, spec.Repository.String())
+	r.ScriptSpawn(fake.SpawnResult{Locator: admissionPodLocator(spec.Claim, sandbox.SandboxName(spec.Claim), spec.Generation)})
+	return r.Runtime.Spawn(ctx, spec)
+}
+
+func (r *signalsPodRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	r.launches.Lock()
+	defer r.launches.Unlock()
+	r.ScriptPodRepository(spec.Claim, spec.Repository.String())
+	r.ScriptResume(fake.SpawnResult{Locator: admissionPodLocator(spec.Claim, sandbox.SandboxName(spec.Claim), spec.Generation)})
+	return r.Runtime.Resume(ctx, previous, spec)
+}
+
 func TestAdmissionSignalsLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its negative control watches liveSettle's 3 s for a start that must not happen.
+	// Not parallel: the script supplies one private broker and one evidence directory.
 	r := newAdmissionSignalsLive(t)
-	r.step("fresh-state-off-with-no-limits", r.freshStateOffWithNoLimits)
-	r.step("limit-and-switch-before-the-candidates", r.limitAndSwitchBeforeTheCandidates)
-	r.step("the-p0-starts-and-the-others-wait", r.theP0StartsAndTheOthersWait)
-	r.step("negative-control-a-lower-limit-keeps-the-candidate-waiting", r.aLowerLimitKeepsTheCandidateWaiting)
-	r.step("the-raised-limit-starts-the-candidate", r.theRaisedLimitStartsTheCandidate)
-	r.step("a-restart-keeps-the-settings-and-the-record", r.aRestartKeepsTheSettingsAndTheRecord)
-	r.step("a-limit-outside-its-range-is-refused", r.aLimitOutsideItsRangeIsRefused)
-	r.step("a-limit-cleared-while-another-holds", r.aLimitClearedWhileAnotherHolds)
-	r.step("off-lets-the-cap-start-the-held-candidate", r.offLetsTheCapStartTheHeldCandidate)
+	for _, row := range []struct {
+		name string
+		run  func()
+	}{
+		{"new-rank", r.newRank},
+		{"limit-breach", r.limitBreach},
+		{"return-after-restart", r.returnAfterRestart},
+		{"continued-transition", r.continuedTransition},
+		{"architect-reopen", r.architectReopen},
+		{"force-scope", r.forceScope},
+		{"force-ineligible", r.forceIneligible},
+		{"rank-current", r.rankIsCurrent},
+		{"settings", r.settings},
+	} {
+		if !t.Run(row.name, func(t *testing.T) {
+			// The running stack belongs to the parent test; assertions belong to this row.
+			before := r.t
+			r.t = t
+			defer func() { r.t = before }()
+			r.step(row.name, row.run)
+		}) {
+			t.Fatalf("FAIL %s: see the row's task, state and Dispatch evidence", row.name)
+		}
+	}
 }
 
-// newAdmissionSignalsLive builds the `legion` binary, moves the recorded timeline to the run's
-// clock, seeds the store as an earlier boot of this release leaves it, and boots the daemon.
 func newAdmissionSignalsLive(t *testing.T) *admissionSignalsLive {
 	t.Helper()
-	proof := newLiveProof(t, "scripts/e2e/admission-signals.sh")
-	proof.cfg.AdmissionCap = admissionSignalsCap
-	root := proofCheckoutRoot(t)
-	r := &admissionSignalsLive{
-		liveProof: proof,
-		p0:        proof.cfg.Project + "-1", first: proof.cfg.Project + "-2", second: proof.cfg.Project + "-3", blocker: proof.cfg.Project + "-4",
+	for _, name := range []string{liveNATSURLEnv, testbuild.RootEnv, admissionDispatchBinaryEnv, "LEGION_TEST_PG_DSN", "BROKER_TEST_DATABASE_URL"} {
+		if os.Getenv(name) == "" {
+			t.Fatalf("%s is required; invoke scripts/e2e/admission-signals.sh", name)
+		}
 	}
-	if log := os.Getenv(liveDaemonLogEnv); log != "" {
-		r.evidence = filepath.Dir(log)
+	brokerURL := os.Getenv(liveNATSURLEnv)
+	trace := admissionTrace(t, "signals")
+	b := newDispatchBrokerRigWithSettings(t, time.Hour, brokerURL, true)
+	b.call(http.MethodPut, "/api/v1/projects/"+rigP+"/default-repository", true, map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	h := existingProjectRigOn(t, b.dispatch, brokerURL, rigP, admissionSignalsCap)
+	h.cfg.DispatchURL, h.cfg.DispatchTokenFile, h.cfg.DispatchTokenBroker = b.url, "", true
+	h.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	h.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
+	r := &admissionSignalsLive{admissionProject: admissionProjectOn(t, b.dispatch, brokerURL, trace, h), broker: b, created: map[string]scratchIssue{}}
+	r.prompts = map[claim.Token][]shimwire.Prompt{}
+	observePrompt := r.promptRead
+	r.promptRead = func(token claim.Token, prompt shimwire.Prompt) {
+		observePrompt(token, prompt)
+		r.promptMu.Lock()
+		r.prompts[token] = append(r.prompts[token], prompt)
+		r.promptMu.Unlock()
 	}
-	r.legion = buildProofLegion(t, root, t.TempDir())
-	r.note("built legion from %s", filepath.Join(root, "packages", "daemon"))
+	r.evidence = os.Getenv(admissionEvidenceEnv)
+	r.legion = os.Getenv(admissionCurrentBinaryEnv)
+	if r.legion == "" {
+		r.legion = buildProofLegion(t, os.Getenv(testbuild.RootEnv), t.TempDir())
+	}
+	p := &deliveryRankProof{liveProof: liveProof{t: t}, root: os.Getenv(testbuild.RootEnv), broker: brokerURL}
+	r.rank = p.withBoard(b.dispatch)
+	r.proxy = newRankProxy(t, b.url, nil)
+	// A transparent rank-answer hold is also a real origin of this isolated Dispatch. No
+	// reply is replaced; DPoP still proves the daemon credential and the actual caller origin.
+	b.dispatch.stop()
+	b.dispatch.env = append(b.dispatch.env, "DISPATCH_PROOF_ORIGINS="+r.proxy.url)
+	b.dispatch.start()
+	r.cfg.DispatchURL = r.proxy.url
+	if _, err := r.rank.pool.Exec(t.Context(), `insert into project_rank_orders(project_key, rank_order) values ($1, $2)
+		on conflict(project_key) do update set rank_order = excluded.rank_order`, rigP, rankBoard); err != nil {
+		t.Fatal(err)
+	}
+	r.seedQueue()
+	subject, _ := b.daemonSubject()
+	environ := append(os.Environ(), cipherclient.BrokerURLVar+"="+b.broker.URL,
+		cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar+"="+subject)
+	base := r.tune
+	r.tune = func(o *overrides) {
+		base(o)
+		o.environ = environ
+		o.githubAPI = r.queueAPI
+		r.pods = &signalsPodRuntime{releaseRuntime: &releaseRuntime{Runtime: r.rt, image: runtime.PodImageConfigured}}
+		if r.idleIssue != "" {
+			r.pods.sandboxName = sandbox.SandboxName(r.tokenOf(r.idleIssue, claim.RoleArchitect))
+			r.rt.ScriptIssuePod(r.idleIssue, "signals-pod")
+			for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+				r.rt.ScriptPodRepository(r.tokenOf(r.idleIssue, role), liveRepo)
+			}
+		}
+		o.runtime = fakeRuntime(r.pods, r.built).runtime
+		o.clock = supervise.RealClock{}
+		o.idleTick, o.outboxSweep = 100*time.Millisecond, 100*time.Millisecond
+	}
+	r.bootProof()
+	t.Cleanup(func() { r.d.stop() })
+	b.call(http.MethodPut, "/api/v2/projects/"+rigP+"/legion/daemon", true, map[string]any{"state_url": r.d.base}, http.StatusOK, nil)
+	// Mint through the real permission-delegation route, not a seeded accepted request.
+	for _, credential := range []struct {
+		name   string
+		scopes []string
+		into   *string
+	}{{"signals-force", []string{"force-start"}, &r.forceToken}, {"signals-ordinary", []string{"person"}, &r.ordinaryToken}} {
+		var minted struct {
+			Token string `json:"token"`
+		}
+		b.call(http.MethodPost, "/api/v1/me/agent-tokens", true, map[string]any{"name": credential.name, "scopes": credential.scopes}, http.StatusCreated, &minted)
+		if minted.Token == "" {
+			t.Fatal("Dispatch minted no private credential")
+		}
+		*credential.into = minted.Token
+	}
+	return r
+}
 
-	recorded, err := os.ReadFile(filepath.Join(root, "packages", "daemon", "internal", "daemon", "testdata", "queue", admissionSignalsTimeline))
+func (r *admissionSignalsLive) seedQueue() {
+	t := r.t
+	recorded, err := os.ReadFile(filepath.Join(os.Getenv(testbuild.RootEnv), "packages/daemon/internal/daemon/testdata/queue", admissionSignalsTimeline))
 	if err != nil {
-		t.Fatalf("read the recorded timeline: %v", err)
+		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	timeline := shiftTimeline(t, recorded, now.Add(-admissionSignalsLastEvent))
 	var items []json.RawMessage
 	if err := json.Unmarshal(timeline, &items); err != nil {
-		t.Fatalf("decode the moved timeline: %v", err)
+		t.Fatal(err)
 	}
 	events, err := parseQueueTimeline(admissionSignalsQueuePull, items)
 	if err != nil || len(events) == 0 {
-		t.Fatalf("read the moved timeline's queue events = %v, %v; want the recorded events", events, err)
+		t.Fatalf("recorded queue events: %v %v", events, err)
 	}
-	for _, event := range events {
-		r.note("served timeline of %s#%d: event %d at %s, enters %t", event.Repo, event.PullRequest, event.ID, event.At.Format(time.RFC3339), event.Enters)
-	}
-
-	// The board lists what it holds, which at the first boot is the blocker alone, an issue no
-	// one handed to Legion, so that boot's reconcile admits nothing behind the driver's back.
-	proof.board.mu.Lock()
-	proof.board.lists = true
-	proof.board.mu.Unlock()
-	r.front = &signalsDispatch{board: proof.board, views: map[string]issueView{}}
-	front := httptest.NewServer(r.front)
-	t.Cleanup(front.Close)
-	r.cfg.DispatchURL = front.URL
-	r.github = admissionSignalsGitHub(t, timeline)
-
-	kept := now.Add(-admissionSignalsKeptSince)
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.BeginSignalInput(ctx, tx, r.cfg.Project, signals.Queue, kept); err != nil {
+	r.trace.put("github-queue-source", map[string]any{"fixture": admissionSignalsTimeline, "events": events})
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.BeginSignalInput(ctx, tx, r.cfg.Project, signals.Queue, now.Add(-admissionSignalsKeptSince)); err != nil {
 			return err
 		}
 		return r.records.KeepQueueEvents(ctx, tx, r.cfg.Project, events[:1], now)
 	}); err != nil {
-		t.Fatalf("seed the earlier boot's merge queue: %v", err)
+		t.Fatal(err)
 	}
-	r.note("seeded: the daemon keeps the merge queue since %s, and holds the entry of %s#%d at %s, an open wait",
-		kept.Format(time.RFC3339), events[0].Repo, events[0].PullRequest, events[0].At.Format(time.RFC3339))
-	r.board.place(r.blocker, "in_progress", "", false)
-	r.daemon = newRecordingLog(r.log())
-	r.boot()
-	return r
+	r.queueAPI = admissionSignalsGitHub(t, timeline, r.github.url)
 }
 
-// boot starts the daemon over the run's configuration and store with a fresh fake runtime: the
-// first boot, and the restart, which rebinds the API port first.
-func (r *admissionSignalsLive) boot() {
-	r.t.Helper()
-	rt := fake.NewRuntime()
-	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
-	// the daemon cloning acme/widgets from github.com.
-	rt.InPod = true
-	o := fakeRuntime(rt, &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.githubAPI = r.github
-	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.daemon))
-}
-
-// shiftTimeline is the recorded timeline with every event's created_at moved by one offset, so
-// that its latest event stands at last: the events, their order, their ids and the spans between
-// them are the recording's, and only the clock they are read on moves.
+// shiftTimeline moves only the clock, preserving the recording's identities, order and waits.
 func shiftTimeline(t *testing.T, recorded []byte, last time.Time) []byte {
 	t.Helper()
 	var items []map[string]any
 	if err := json.Unmarshal(recorded, &items); err != nil {
-		t.Fatalf("decode the recorded timeline: %v", err)
+		t.Fatal(err)
 	}
 	var latest time.Time
 	for _, item := range items {
 		if created, ok := item["created_at"].(string); ok {
 			at, err := time.Parse(time.RFC3339, created)
 			if err != nil {
-				t.Fatalf("read created_at %q of the recorded timeline: %v", created, err)
+				t.Fatal(err)
 			}
 			if at.After(latest) {
 				latest = at
@@ -267,166 +281,72 @@ func shiftTimeline(t *testing.T, recorded []byte, last time.Time) []byte {
 	}
 	moved, err := json.Marshal(items)
 	if err != nil {
-		t.Fatalf("encode the moved timeline: %v", err)
+		t.Fatal(err)
 	}
 	return moved
 }
 
-// admissionSignalsGitHub is GitHub as this proof's daemon reads it: the timeline of the queue's
-// pull request, as recorded and moved to the run's clock; a merge queue of no entry on every
-// branch the boot reads, which GitHub answers as null; no pull request; each repository with
-// default branch main at one commit; and each issue branch the workflow creates there taken.
-// Nothing else is answered, and nothing reaches github.com.
-func admissionSignalsGitHub(t *testing.T, timeline []byte) string {
+// Queue reads use the recorded source. Every other GitHub call goes to the shared lifecycle
+// fixture, including real phase transitions' pull-request reads. Nothing reaches github.com.
+func admissionSignalsGitHub(t *testing.T, timeline []byte, fallback string) string {
 	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
-		parts := strings.Split(rest, "/")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repos/%s/issues/%d/timeline", admissionSignalsQueueRepo, admissionSignalsQueuePull):
+	upstream, err := url.Parse(fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == fmt.Sprintf("/repos/%s/issues/%d/timeline", admissionSignalsQueueRepo, admissionSignalsQueuePull) {
 			_, _ = w.Write(timeline)
-		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
-			body, _ := io.ReadAll(r.Body)
+			return
+		}
+		if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			if bytes.Contains(body, []byte("mergeQueue")) {
 				_, _ = io.WriteString(w, `{"data":{"repository":{"mergeQueue":null}}}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
-		case r.Method == http.MethodGet && isRepository && len(parts) == 2:
-			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-		case r.Method == http.MethodGet && isRepository && strings.HasSuffix(rest, "/git/ref/heads/main"):
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
-		case r.Method == http.MethodPost && isRepository && strings.HasSuffix(rest, "/git/refs"):
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			req.Body = io.NopCloser(bytes.NewReader(body))
 		}
+		proxy.ServeHTTP(w, req)
 	}})
 }
 
-// signalsDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),
-// which lists the issues it holds, with the priority and the blocked_by links of each issue an event
-// of the driver's gave them added to every read and every listing of that issue, as Dispatch's own
-// issue row and listing carry them (dispatch.Client.IssueRow, ListIssues), since the board keeps
-// neither and the daemon prepares a todo event of an unrecorded issue from Dispatch's view of it
-// (repositories.go's prepareIssue). The board lists because the proof restarts the daemon, whose
-// boot reads the project's listing again: a listing that left out the issues the run recorded
-// would be a Dispatch that no longer holds them. Any write whose route names an admission reading,
-// a signal or an eval it refuses 403 and records: the daemon calls no route of Dispatch for a
-// reading, so the proof holds the record empty. Every other request is the board's own, which
-// fails the test on a call it does not model.
-type signalsDispatch struct {
-	board *liveDispatch
-	mu    sync.Mutex
-	views map[string]issueView
-	// readings is each write of an admission reading the daemon made, "METHOD path".
-	readings []string
+func (r *admissionSignalsLive) file(title, parent string) scratchIssue {
+	issue := r.admissionProject.file(title, parent)
+	r.created[issue.Key] = issue
+	return issue
 }
 
-// issueView is what Dispatch's view of one issue carries beyond the board's: its priority, 0 for
-// P0 to 3 for P3, and the issues it is blocked by.
-type issueView struct {
-	priority  int
-	blockedBy []string
-}
-
-// show records the view of key an event of the driver's gave it.
-func (d *signalsDispatch) show(key string, view issueView) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.views[key] = view
-}
-
-// readingWrites is each write of an admission reading the daemon made.
-func (d *signalsDispatch) readingWrites() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.readings)
-}
-
-func (d *signalsDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	path := strings.ToLower(req.URL.Path)
-	if req.Method != http.MethodGet && (strings.Contains(path, "reading") || strings.Contains(path, "signal") ||
-		strings.Contains(path, "admission") || strings.Contains(path, "eval")) {
-		d.mu.Lock()
-		d.readings = append(d.readings, req.Method+" "+req.URL.Path)
-		d.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		answerRefusal(w, http.StatusForbidden, "READING_REFUSED", "this Dispatch takes no admission reading from a daemon")
-		return
+func (r *admissionSignalsLive) state(label string, want func(api.State) bool) api.State {
+	r.t.Helper()
+	admissionWait(r.t, label, func() bool { return want(r.d.state()) })
+	stdout, stderr, err := r.run("state", "--json")
+	if err != nil {
+		r.t.Fatalf("legion state: %v %s", err, stderr)
 	}
-	key := issueOfDispatchPath(req.URL.Path)
-	listing := req.URL.Path == "/api/v1/issues"
-	issueRead := key != "" && (req.URL.Path == "/api/v1/issues/"+key ||
-		req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts")
-	if req.Method != http.MethodGet || !listing && !issueRead {
-		d.board.ServeHTTP(w, req)
-		return
+	var state api.State
+	if err := json.Unmarshal([]byte(stdout), &state); err != nil {
+		r.t.Fatal(err)
 	}
-	read := httptest.NewRecorder()
-	d.board.ServeHTTP(read, req)
-	var issues []map[string]any
-	var decoded error
-	if listing {
-		decoded = json.Unmarshal(read.Body.Bytes(), &issues)
-	} else {
-		issues = []map[string]any{{}}
-		decoded = json.Unmarshal(read.Body.Bytes(), &issues[0])
+	if !want(state) {
+		r.t.Fatalf("CLI state changed before %s: active=%v rank=%+v", label, state.Admission.Active, state.Admission.Rank)
 	}
-	if read.Code != http.StatusOK || decoded != nil {
-		w.WriteHeader(read.Code)
-		_, _ = w.Write(read.Body.Bytes())
-		return
-	}
-	d.mu.Lock()
-	for _, issue := range issues {
-		if listed, ok := issue["key"].(string); ok {
-			if view, viewed := d.views[listed]; viewed {
-				issue["priority"] = view.priority
-				issue["blocked_by"] = append([]string{}, view.blockedBy...)
-			}
+	r.states++
+	if r.evidence != "" {
+		if err := os.WriteFile(filepath.Join(r.evidence, fmt.Sprintf("state-%02d.json", r.states)), []byte(stdout+"\n"), 0o600); err != nil {
+			r.t.Fatal(err)
 		}
 	}
-	d.mu.Unlock()
-	var answer any = issues
-	if !listing {
-		answer = issues[0]
-	}
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(answer); err != nil {
-		d.board.t.Errorf("write the Dispatch read %s: %v", req.URL.Path, err)
-	}
+	r.trace.put("consumer-state", map[string]any{"label": label, "state": state})
+	return state
 }
 
-// publishIssue publishes Dispatch's issue.updated event of key at status, labelled for Legion, at
-// priority and blocked by blockedBy, as a person's move from the Dispatch dashboard makes one, on
-// the next sequence. The event stands for a write already on Dispatch's board, so the board and
-// its front show it first.
-func (r *admissionSignalsLive) publishIssue(key, status string, priority int, blockedBy []string) {
-	r.t.Helper()
-	r.board.place(key, status, "", true)
-	r.front.show(key, issueView{priority: priority, blockedBy: blockedBy})
-	r.seq++
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
-		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": nil, "rank": "M", "priority": priority,
-			"blocked_by": append([]string{}, blockedBy...), "labels": liveDispatchLabels(true), "last_seq": r.seq,
-			"project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
-	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
-	r.note("drove Dispatch's issue.updated of %s: %s, P%d, blocked by %v", key, status, priority, blockedBy)
-}
-
-// run runs the `legion` binary this checkout built against the booted daemon, from a directory and
-// a HOME of its own, and answers its standard output, its standard error and its exit error.
 func (r *admissionSignalsLive) run(args ...string) (string, string, error) {
 	r.t.Helper()
 	cmd := exec.Command(r.legion, append(args, "--port", strconv.Itoa(r.cfg.Port))...)
@@ -435,158 +355,45 @@ func (r *admissionSignalsLive) run(args ...string) (string, string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	return strings.TrimRight(stdout.String(), "\n"), strings.TrimRight(stderr.String(), "\n"), err
+	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
 }
 
-// signals runs `legion project signals <action> <flags>` with the operator's bearer, and answers
-// both streams and the exit error: a refusal is what a step reads.
 func (r *admissionSignalsLive) signals(action string, flags ...string) (string, error) {
-	r.t.Helper()
 	args := append([]string{"project", "signals", action, "--operator-token-file", r.cfg.OperatorTokenFile}, flags...)
-	stdout, stderr, err := r.run(args...)
-	words := make([]string, 0, len(flags))
-	for _, flag := range flags {
-		if strings.ContainsRune(flag, ' ') {
-			flag = strconv.Quote(flag)
-		}
-		words = append(words, flag)
-	}
-	r.note("$ legion project signals %s %s", action, strings.Join(words, " "))
-	out := strings.TrimSpace(stdout + "\n" + stderr)
-	r.note("  %s", out)
-	return out, err
+	out, stderr, err := r.run(args...)
+	answer := strings.TrimSpace(out + "\n" + stderr)
+	r.note("legion project signals %s %v: %s", action, flags, answer)
+	return answer, err
 }
 
-// mustSignals is signals for a change the daemon must take.
-func (r *admissionSignalsLive) mustSignals(action string, flags ...string) string {
+func (r *admissionSignalsLive) mustSignals(action string, flags ...string) {
 	r.t.Helper()
-	out, err := r.signals(action, flags...)
-	if err != nil {
-		r.t.Fatalf("legion project signals %s: %v\n%s", action, err, out)
+	if out, err := r.signals(action, flags...); err != nil {
+		r.t.Fatalf("signals %s: %v %s", action, err, out)
 	}
-	return out
 }
 
-// legionState is `legion state --json` now, decoded, with what a step turns on printed under it
-// and the answer written to the evidence directory under label.
-func (r *admissionSignalsLive) legionState(label string) api.State {
-	r.t.Helper()
-	stdout, stderr, err := r.run("state", "--json")
-	if err != nil {
-		r.t.Fatalf("legion state --json: %v\n%s", err, stderr)
-	}
-	var state api.State
-	if err := json.Unmarshal([]byte(stdout), &state); err != nil {
-		r.t.Fatalf("decode legion state --json %s: %v", stdout, err)
-	}
-	if r.evidence != "" {
-		r.states++
-		path := filepath.Join(r.evidence, fmt.Sprintf("state-%02d-%s.json", r.states, label))
-		if err := os.WriteFile(path, []byte(stdout+"\n"), 0o600); err != nil {
-			r.t.Fatalf("write the evidence file %s: %v", path, err)
-		}
-	}
-	r.note("legion state --json (%s): admission active %v, waiting %v, blocked %v", label, state.Admission.Active, state.Admission.Waiting, blockedKeys(state))
-	if reading := state.Admission.Signals; reading != nil {
-		r.note("  admission.signals: on %t; %s", reading.On, seriesWordsOf(*reading))
-	}
-	return state
-}
-
-// waitState polls GET /legion/v1/state until want holds of it, and then answers `legion state
-// --json`, the answer the step is judged on. A wait that gives up prints that answer first.
-func (r *admissionSignalsLive) waitState(label, what string, want func(api.State) bool) api.State {
-	r.t.Helper()
-	held := false
-	defer func() {
-		if !held {
-			r.legionState("gave-up-" + label)
-		}
-	}()
-	testwait.Eventually(r.t, what, func() bool { return want(r.d.state()) })
-	held = true
-	return r.legionState(label)
-}
-
-// awaitLog waits for the daemon to write a record matching want after the first from, and answers
-// it.
-func (r *admissionSignalsLive) awaitLog(what string, from int, want func(loggedRecord) bool) loggedRecord {
-	r.t.Helper()
-	var found *loggedRecord
-	testwait.Eventually(r.t, what, func() bool {
-		found = r.daemon.firstAfter(from, want)
-		return found != nil
+func (r *admissionSignalsLive) limit(value float64, reason string) {
+	r.mustSignals("set-limit", "--signal", signals.Queue, "--limit", strconv.FormatFloat(value, 'g', -1, 64), "--reason", reason)
+	r.state(reason, func(s api.State) bool {
+		q := seriesOf(r.t, s, signals.Queue, "")
+		return q.Limit != nil && *q.Limit == value && q.Holds == (s.Admission.Signals.On && value <= admissionSignalsQueueWait.Hours())
 	})
-	return *found
 }
 
-// queueHeldStart matches the daemon's line of a start the queue held, of issue at limit.
-func queueHeldStart(issue string, limit float64) func(loggedRecord) bool {
-	return func(line loggedRecord) bool {
-		return line.Message == admit.SignalHeldStartLine && line.Attrs["issue"] == issue &&
-			line.Attrs["signal"] == signals.Queue && line.Attrs["limit"] == limit
-	}
-}
-
-// seriesOf is the series signal, with part for the provider, of state's admission.signals.
 func seriesOf(t *testing.T, state api.State, signal, part string) store.SignalSeriesReading {
 	t.Helper()
-	if state.Admission.Signals == nil {
-		t.Fatalf("the state carries no admission.signals")
-	}
-	for _, series := range state.Admission.Signals.Series {
-		if series.Signal == signal && (series.Part == nil && part == "" || series.Part != nil && *series.Part == part) {
-			return series
+	if state.Admission.Signals != nil {
+		for _, series := range state.Admission.Signals.Series {
+			if series.Signal == signal && (series.Part == nil && part == "" || series.Part != nil && *series.Part == part) {
+				return series
+			}
 		}
 	}
-	t.Fatalf("admission.signals carries no series %s %s", signal, part)
+	t.Fatalf("state has no signal series %s/%s", signal, part)
 	return store.SignalSeriesReading{}
 }
 
-// seriesWordsOf is each series of reading in one line: its value or why it is absent, its limit
-// and whether it holds.
-func seriesWordsOf(reading store.SignalsReading) string {
-	words := make([]string, 0, len(reading.Series))
-	for _, series := range reading.Series {
-		name := series.Signal
-		if series.Part != nil {
-			name += "/" + *series.Part
-		}
-		value := "absent"
-		if series.Value != nil {
-			value = strconv.FormatFloat(*series.Value, 'g', 6, 64)
-		}
-		limit := "none"
-		if series.Limit != nil {
-			limit = strconv.FormatFloat(*series.Limit, 'g', -1, 64)
-		}
-		words = append(words, fmt.Sprintf("%s %s limit %s holds %t", name, value, limit, series.Holds))
-	}
-	return strings.Join(words, "; ")
-}
-
-// blockedKeys is each issue of admission.blocked with what it waits on.
-func blockedKeys(state api.State) []string {
-	keys := make([]string, 0, len(state.Admission.Blocked))
-	for _, row := range state.Admission.Blocked {
-		keys = append(keys, fmt.Sprintf("%s on %v", row.Issue, row.BlockedBy))
-	}
-	return keys
-}
-
-// holdsSlot reports whether key is listed in state.Admission.Active (kept locally after
-// provider removal of p0_start_live_test.go so the preserved old live driver compiles).
-func holdsSlot(state api.State, key string) bool {
-	return slices.Contains(state.Admission.Active, key)
-}
-
-// queueReads says whether the queue's value in state is the recorded timeline's wait.
-func (r *admissionSignalsLive) queueReads(series store.SignalSeriesReading) bool {
-	return series.Value != nil && math.Abs(*series.Value-admissionSignalsQueueWait.Hours()) < 1e-9
-}
-
-// changesOf is each entry of the record of changes in state of what, for signal ("" for the
-// switch), oldest first.
 func changesOf(state api.State, what store.SignalChangeKind, signal string) []store.SignalChange {
 	var entries []store.SignalChange
 	for _, entry := range slices.Backward(state.Admission.SignalChanges) {
@@ -597,371 +404,694 @@ func changesOf(state api.State, what store.SignalChangeKind, signal string) []st
 	return entries
 }
 
-// requireSetBy fails the step unless entry is a person's change through the operator's command at
-// a moment, with reason.
-func (r *admissionSignalsLive) requireSetBy(entry store.SignalChange, reason string) {
-	r.t.Helper()
-	if entry.SetBy == nil || entry.SetBy.Kind != store.PauseByOperator || entry.Reason == nil || *entry.Reason != reason || entry.At.IsZero() {
-		r.t.Fatalf("the record's entry %+v names no operator's change at a moment with the reason %q", entry, reason)
-	}
+func (r *admissionSignalsLive) queueReads(q store.SignalSeriesReading) bool {
+	return q.Value != nil && math.Abs(*q.Value-admissionSignalsQueueWait.Hours()) < 1e-9
 }
 
-// requireContiguous fails the step unless the ids of the newest entries rise by one.
-func (r *admissionSignalsLive) requireContiguous(state api.State) {
+func (r *admissionSignalsLive) current(label string) api.State {
+	return r.state(label, func(s api.State) bool {
+		return s.Admission.Rank != nil && s.Admission.Rank.ReadAt != nil && s.Admission.Rank.Unread == nil
+	})
+}
+
+func (r *admissionSignalsLive) decision(label string) record.RankDecision {
 	r.t.Helper()
-	changes := state.Admission.SignalChanges
-	for i := 1; i < len(changes); i++ {
-		if changes[i-1].ID != changes[i].ID+1 {
-			r.t.Fatalf("the record's entries %d and %d are adjacent, newest first, and their ids do not rise by one: %+v", changes[i-1].ID, changes[i].ID, changes)
+	s := r.current(label)
+	got, err := store.ReadOnly(r.t.Context(), r.st.Pool(), "read actual stored Dispatch rank", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+		return r.records.RankState(ctx, tx, r.cfg.Project)
+	})
+	if err != nil || got.Decision == nil || got.Unread != nil || !got.Decision.ReadAt.Equal(*s.Admission.Rank.ReadAt) {
+		r.t.Fatalf("stored current decision: %+v %v", got, err)
+	}
+	// Compare the persisted bands with the unmodified real server response, not a second ranker.
+	found := false
+	for _, exchange := range r.proxy.exchanges() {
+		var wire record.RankDecision
+		if exchange.status == http.StatusOK && json.Unmarshal(exchange.body, &wire) == nil && wire.ReadAt.Equal(got.Decision.ReadAt) {
+			if !reflect.DeepEqual(wire.Bands, got.Decision.Bands) {
+				r.t.Fatal("stored rank differs from Dispatch's actual answer")
+			}
+			found = true
+		}
+	}
+	if !found {
+		r.t.Fatal("stored rank has no actual Dispatch response")
+	}
+	r.trace.put("dispatch-rank-decision", got.Decision)
+	return *got.Decision
+}
+
+func (r *admissionSignalsLive) start(issue scratchIssue) *stepClaimant {
+	r.todo(issue)
+	c := r.architect(issue)
+	r.delivered(c)
+	return c
+}
+
+// delivered correlates the protocol observation with the durable phase entry and the claim's
+// served entry. The shared claimant waits for taskConfirmedApplied, not just an outbox enqueue.
+func (r *admissionSignalsLive) delivered(c *stepClaimant) {
+	r.t.Helper()
+	var entry int64
+	var task string
+	var delivered shimwire.Prompt
+	admissionWait(r.t, "served entry of "+string(c.token), func() bool {
+		err := r.st.Pool().QueryRow(r.t.Context(), `select p.entry, p.entry_task from phases p join claims c on c.token = $2
+			where p.issue = $1 and p.role = $3 and p.entry > 0 and c.served_entry = p.entry
+			and c.serving_generation = $4`, c.issue, c.token, c.role, r.permit(c.issue).Generation).Scan(&entry, &task)
+		if err != nil || task == "" {
+			return false
+		}
+		r.promptMu.Lock()
+		defer r.promptMu.Unlock()
+		for _, prompt := range slices.Backward(r.prompts[c.token]) {
+			if prompt.DeliveryID != "" && strings.Contains(prompt.Message, task) {
+				applied, failed := r.confirmations.read(c.token, prompt.DeliveryID)
+				if applied > 0 && failed == nil {
+					delivered = prompt
+					return true
+				}
+			}
+		}
+		return false
+	})
+	r.trace.put("delivered-task-entry", map[string]any{"issue": c.issue, "claim": c.token, "role": c.role,
+		"entry": entry, "task": task, "permit": r.permit(c.issue), "delivery": delivered.DeliveryID, "prompt": delivered.Message})
+}
+
+func (r *admissionSignalsLive) takeTask(role claim.Role) *stepClaimant {
+	c := r.take(role)
+	r.delivered(c)
+	return c
+}
+
+func (r *admissionSignalsLive) endByPerson(issue scratchIssue) {
+	r.admissionProject.endByPerson(issue)
+	for token, c := range r.claims {
+		if c.issue == issue.Key {
+			c.closeConn()
+			delete(r.claims, token)
 		}
 	}
 }
 
-// The reasons each change cites, as a person's word.
-const (
-	reasonQueueLimit   = "the owner set the merge queue's limit at 1 hour in the weekly plan"
-	reasonOn           = "the owner turned admission by signals on in the weekly plan"
-	reasonQueueLower   = "the owner set the merge queue's limit at 2 hours"
-	reasonQueueRaised  = "the owner raised the merge queue's limit to 4 hours"
-	reasonQueueRefused = "the owner asked for a limit of 200 hours"
-	reasonKillsRefused = "the owner asked for a limit of 2.5 kills"
-	reasonRefusals     = "the owner asked for a limit on the provider's refusals"
-	reasonQueueAgain   = "the owner set the merge queue's limit back at 1 hour"
-	reasonKills        = "the owner set the kills' limit at 5"
-	reasonKillsCleared = "the owner took the kills' limit away"
-	reasonOff          = "the owner turned admission by signals off"
-)
-
-// Step 1. The daemon boots with room in its cap, admission by signals off and no limit, and its
-// boot has read the recorded timeline of the open wait it holds: the queue reads the median of the
-// timeline's two waits, 3.46 hours, holding nothing. Until that read the queue reads the seeded
-// open wait alone, the wait so far of a pull request still in the queue, so the step waits for the
-// timeline's value rather than for any value.
-func (r *admissionSignalsLive) freshStateOffWithNoLimits() {
-	t := r.t
-	state := r.waitState("fresh", "the boot's read of the merge queue's timeline", func(state api.State) bool {
-		return state.Admission.Signals != nil && r.queueReads(seriesOf(t, state, signals.Queue, ""))
-	})
-	r.boots = state.Daemon.Boots
-	reading := state.Admission.Signals
-	if reading.On || reading.Switch != nil {
-		t.Fatalf("admission.signals is on %t with switch %+v; want a fresh project off, its switch never set", reading.On, reading.Switch)
+func (r *admissionSignalsLive) launchChanged(c *stepClaimant) bool {
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.BootToken != c.bootToken {
+			return true
+		}
 	}
-	for _, series := range reading.Series {
+	return false
+}
+
+func (r *admissionSignalsLive) restartReal() {
+	r.d.stop()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.bootProof()
+	for token, c := range r.claims {
+		state := r.d.claim(token)
+		if state.State == string(supervise.StateSuspended) || state.State == string(supervise.StateRetired) {
+			continue
+		}
+		c.reconnect()
+	}
+	r.broker.call(http.MethodPut, "/api/v2/projects/"+rigP+"/legion/daemon", true, map[string]any{"state_url": r.d.base}, http.StatusOK, nil)
+}
+
+func (r *admissionSignalsLive) idleRelease(c *stepClaimant) {
+	r.t.Helper()
+	r.idleIssue = c.issue
+	r.pods.mu.Lock()
+	r.pods.sandboxName = sandbox.SandboxName(c.token)
+	r.pods.mu.Unlock()
+	before := len(r.pods.teardownsAsked())
+	admissionWait(r.t, "the real idle producer releases "+c.issue, func() bool {
+		_, err := r.st.Pool().Exec(r.t.Context(), `update claims set updated_at = now() - interval '30 minutes',
+			activity_at = now() - interval '25 minutes', activity_background = false, activity_kinds = '',
+			activity_next_reminder_at = null where issue = $1`, c.issue)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		_, err = r.st.Pool().Exec(r.t.Context(), `insert into listener_reports(project, ready_at) values ($1, now())
+			on conflict(project) do update set ready_at = excluded.ready_at`, r.project)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		state := r.d.claim(c.token)
+		var marked bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from issue_releases where issue = $1)`, c.issue).Scan(&marked); err != nil {
+			r.t.Fatal(err)
+		}
+		return state.State == string(supervise.StateSuspended) && state.SuspendedBy == string(supervise.SuspendedByReleased) && !marked
+	})
+	if !slices.Contains(r.pods.teardownsAsked()[before:], "ReleaseIssue") {
+		r.t.Fatal("idle release never reached the runtime teardown")
+	}
+	r.trace.put("idle-released", map[string]any{"issue": c.issue, "claim": c.token, "permit": r.permit(c.issue)})
+}
+
+func (r *admissionSignalsLive) resumeReleased(c *stepClaimant) {
+	state := r.d.claim(c.token)
+	if state.State == string(supervise.StateSuspended) && state.SuspendedBy == string(supervise.SuspendedByReleased) {
+		code, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(c.token)+"/resume", nil, true)
+		if code != http.StatusOK && code != http.StatusAccepted {
+			r.t.Fatalf("resume released claim: %d %s", code, body)
+		}
+		admissionWait(r.t, "a new runtime launch for "+string(c.token), func() bool { return r.launchChanged(c) })
+	}
+	if r.launchChanged(c) {
+		c.attach(lastLaunch(r.t, r.rt, c.token))
+	}
+}
+
+func (r *admissionSignalsLive) assertHeld(keys ...string) {
+	r.t.Helper()
+	until := time.Now().Add(liveSettle)
+	for {
+		r.forbidden(keys...)
+		if !time.Now().Before(until) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func (r *admissionSignalsLive) newRank() {
+	s := r.state("recorded queue, fresh settings", func(s api.State) bool {
+		return s.Admission.Signals != nil && r.queueReads(seriesOf(r.t, s, signals.Queue, ""))
+	})
+	if s.Admission.Signals.On || s.Admission.Signals.Switch != nil || len(s.Admission.Active) != 0 || len(s.Admission.Signals.Series) != len(signals.Names()) {
+		r.t.Fatal("fresh settings are not off, empty and complete")
+	}
+	for _, series := range s.Admission.Signals.Series {
 		if series.Limit != nil || series.LimitSet != nil || series.Holds {
-			t.Fatalf("series %+v has a limit, a setter or a hold; want a fresh project with no limit", series)
+			r.t.Fatalf("fresh series has settings: %+v", series)
 		}
 	}
-	if len(reading.Series) != len(signals.Names()) {
-		t.Fatalf("admission.signals carries %d series; want the five of signals.Names()", len(reading.Series))
+	occupant := r.file("Atlas occupancy", "")
+	r.start(occupant)
+	borrower := r.file("Birch prerequisite", "")
+	lender := r.file("Cedar dependent", "")
+	middle := r.file("Dogwood independent", "")
+	urgent := r.file("Elm numeric classification", "")
+	r.patch(borrower.Key, map[string]any{"priority": 3})
+	r.patch(urgent.Key, map[string]any{"priority": 0})
+	r.patch(lender.Key, map[string]any{"blocked_by": []string{borrower.Key}, "rank": map[string]string{"before": borrower.Key}})
+	r.patch(middle.Key, map[string]any{"rank": map[string]string{"before": borrower.Key}})
+	r.patch(urgent.Key, map[string]any{"rank": map[string]string{"before": borrower.Key}})
+	for _, issue := range []scratchIssue{lender, borrower, middle, urgent} {
+		r.todo(issue)
 	}
-	queue := seriesOf(t, state, signals.Queue, "")
-	if !r.queueReads(queue) {
-		t.Fatalf("the queue reads %v (absent %v); want %v hours, the median of the recorded timeline's two waits", queue.Value, queue.Absent, admissionSignalsQueueWait.Hours())
+	r.state("all rank contenders wait", func(s api.State) bool {
+		return len(s.Admission.Waiting) == 4 && slices.Equal(blockedBy(s, lender.Key), []string{borrower.Key})
+	})
+	d := r.decision("inherited effective rank")
+	if d.Setting != record.BoardRankAlone || d.First != borrower.Key {
+		r.t.Fatalf("actual Dispatch first = %s, want inherited prerequisite %s: %+v", d.First, borrower.Key, d)
 	}
-	for _, what := range []store.SignalChangeKind{store.SignalChangeSwitch, store.SignalChangeLimit} {
-		if entries := changesOf(state, what, ""); len(entries) != 0 {
-			t.Fatalf("the record holds %s entries %+v before any person changed one", what, entries)
+	s = r.d.state()
+	if !(s.Issues[urgent.Key].Rank < s.Issues[borrower.Key].Rank) || s.Issues[borrower.Key].Priority == nil || *s.Issues[borrower.Key].Priority != 3 || s.Issues[urgent.Key].Priority == nil || *s.Issues[urgent.Key].Priority != 0 {
+		r.t.Fatal("numeric/own-rank disagreement was not constructed")
+	}
+	r.assertHeld(borrower.Key, lender.Key, middle.Key, urgent.Key)
+	r.endByPerson(occupant)
+	// Each release gives the next ranked ordinary run its actual architect task. The P0
+	// contender is last, despite its numeric classification and better own rank than Birch.
+	for _, issue := range []scratchIssue{borrower, lender, middle, urgent} {
+		r.architect(issue)
+		r.delivered(r.worker(claim.RoleArchitect))
+		r.snapshot("ordinary rank winner "+issue.Key, issue.Key)
+		if issue.Key != urgent.Key {
+			r.endByPerson(issue)
 		}
 	}
-	if state.Admission.Cap != admissionSignalsCap || len(state.Admission.Active) != 0 {
-		t.Fatalf("admission is cap %d with %v active; want a cap of %d with every slot free", state.Admission.Cap, state.Admission.Active, admissionSignalsCap)
-	}
-	r.note("read back: off, no limit; the queue reads %v hours from the recorded timeline; cap %d, no slot taken", *queue.Value, state.Admission.Cap)
+	r.returning = urgent
+	r.architectClaim = r.worker(claim.RoleArchitect)
+	r.gate(urgent, r.architectClaim, false)
+	r.planner = r.takeTask(claim.RolePlanner)
+	r.planner.endTurn()
+	r.returnPermit = r.permit(urgent.Key)
 }
 
-// Step 2. Before any candidate is ready, a person sets the queue's limit at 1 hour and turns
-// admission by signals on, so the rule off cannot start them early. The queue now holds.
-func (r *admissionSignalsLive) limitAndSwitchBeforeTheCandidates() {
-	t := r.t
-	mark := r.daemon.count()
-	limit := strconv.FormatFloat(queueLimitLow, 'g', -1, 64)
-	r.mustSignals("set-limit", "--signal", signals.Queue, "--limit", limit, "--reason", reasonQueueLimit)
-	r.mustSignals("on", "--reason", reasonOn)
-	state := r.waitState("on", "the queue holding under its limit", func(state api.State) bool {
-		return seriesOf(t, state, signals.Queue, "").Holds
+func (r *admissionSignalsLive) limitBreach() {
+	r.limit(queueLimitLow, "recorded queue limit")
+	r.mustSignals("on", "--reason", "bind ordinary new runs to recorded queue waits")
+	r.state("binding queue", func(s api.State) bool {
+		q := seriesOf(r.t, s, signals.Queue, "")
+		return q.Holds && q.Since != nil && r.queueReads(q)
 	})
-	queue := seriesOf(t, state, signals.Queue, "")
-	if !state.Admission.Signals.On || queue.Limit == nil || *queue.Limit != queueLimitLow || queue.Since == nil {
-		t.Fatalf("admission.signals on %t, queue %+v; want on, the queue's limit %v and its hold dated", state.Admission.Signals.On, queue, queueLimitLow)
-	}
-	if set := state.Admission.Signals.Switch; set == nil || set.By.Kind != store.PauseByOperator || set.Reason != reasonOn {
-		t.Fatalf("the switch was set by %+v; want the operator, with the reason %q", set, reasonOn)
-	}
-	line := r.awaitLog("the daemon's line of the queue's hold", mark, func(line loggedRecord) bool {
-		return line.Message == admit.SignalHoldLine && line.Attrs["signal"] == signals.Queue && line.Attrs["holds"] == true
-	})
-	r.note("the daemon's log: %s signal=%v holds=%v value=%v limit=%v", line.Message, line.Attrs["signal"], line.Attrs["holds"], line.Attrs["value"], line.Attrs["limit"])
-}
-
-// Step 3. One P0 issue and two below it become ready to start, the second blocked by a Dispatch
-// link. The P0 issue starts as it does with the rule off. The first below it waits for the queue,
-// which `legion state --json` names holding with its value and its limit, and the daemon logs the
-// start the queue held; the second waits on its link.
-func (r *admissionSignalsLive) theP0StartsAndTheOthersWait() {
-	t := r.t
-	mark := r.daemon.count()
-	r.publishIssue(r.p0, "todo", 0, nil)
-	r.publishIssue(r.first, "todo", 1, nil)
-	r.publishIssue(r.second, "todo", 2, []string{r.blocker})
-	state := r.waitState("held", "the P0 issue on a slot and both others in the line", func(state api.State) bool {
-		return holdsSlot(state, r.p0) && slices.Contains(state.Admission.Waiting, r.first) && slices.Contains(state.Admission.Waiting, r.second)
-	})
-	line := r.awaitLog("the daemon's line of the start the queue held", mark, queueHeldStart(r.first, queueLimitLow))
-	r.note("the daemon's log: %s issue=%v signal=%v value=%v limit=%v", line.Message, line.Attrs["issue"], line.Attrs["signal"], line.Attrs["value"], line.Attrs["limit"])
-	if value, ok := line.Attrs["value"].(float64); !ok || math.Abs(value-admissionSignalsQueueWait.Hours()) > 1e-9 {
-		t.Fatalf("the held start's line names the value %v; want the queue's %v", line.Attrs["value"], admissionSignalsQueueWait.Hours())
-	}
-	state = r.legionState("held-read")
-	if holdsSlot(state, r.first) || holdsSlot(state, r.second) {
-		t.Fatalf("admission.active = %v; want neither %s nor %s on a slot while the queue holds", state.Admission.Active, r.first, r.second)
-	}
-	if !slices.Equal(blockedBy(state, r.second), []string{r.blocker}) {
-		t.Fatalf("admission.blocked names %s waiting on %v; want its link to %s", r.second, blockedBy(state, r.second), r.blocker)
-	}
-	queue := seriesOf(t, state, signals.Queue, "")
-	if !queue.Holds || !r.queueReads(queue) || queue.Limit == nil || *queue.Limit != queueLimitLow {
-		t.Fatalf("the queue reads %+v; want it holding at %v hours over its limit %v", queue, admissionSignalsQueueWait.Hours(), queueLimitLow)
+	r.ordinary, r.urgent = r.file("Fir ordinary candidate", ""), r.file("Ginkgo P0 candidate", "")
+	r.patch(r.urgent.Key, map[string]any{"priority": 0})
+	r.todo(r.ordinary)
+	r.todo(r.urgent)
+	// A real person wait removes the only active row, so capacity cannot mask a P0 bypass.
+	r.ask = r.question(r.architectClaim, r.returning.Key)
+	r.waitingForPerson(r.returning.Key)
+	r.snapshot("signal holds with genuinely free capacity")
+	for _, limit := range []float64{queueLimitLow, queueLimitLower, admissionSignalsQueueWait.Hours()} {
+		r.limit(limit, "binding queue boundary "+strconv.FormatFloat(limit, 'g', -1, 64))
+		for _, issue := range []scratchIssue{r.ordinary, r.urgent} {
+			r.awaitHeldLog(issue.Key, limit)
+		}
+		r.assertHeld(r.ordinary.Key, r.urgent.Key)
 	}
 	text, stderr, err := r.run("state")
+	if err != nil || !strings.Contains(text, "queue") {
+		r.t.Fatalf("text state omits queue: %v %s %s", err, text, stderr)
+	}
+	r.limit(queueLimitLow, "keep queue binding through continuations")
+}
+
+func (r *admissionSignalsLive) awaitHeldLog(issue string, limit float64) {
+	r.t.Helper()
+	admissionWait(r.t, "signal/value/limit log for "+issue, func() bool {
+		for line := range strings.Lines(r.logs.String()) {
+			var row map[string]any
+			if json.Unmarshal([]byte(line), &row) == nil && row["msg"] == admit.SignalHeldStartLine && row["issue"] == issue && row["signal"] == signals.Queue && row["limit"] == limit {
+				value, ok := row["value"].(float64)
+				if !ok || math.Abs(value-admissionSignalsQueueWait.Hours()) > 1e-9 {
+					r.t.Fatalf("held-start log has wrong recorded queue value: %v", row)
+				}
+				r.trace.put("signal-held-start", row)
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (r *admissionSignalsLive) returnAfterRestart() {
+	prerequisite := r.board.create(asPerson, "Hazel external obligation", map[string]any{"force": true})
+	r.patch(prerequisite.Key, map[string]any{"status": "in_progress"})
+	r.patch(r.returning.Key, map[string]any{"blocked_by": []string{prerequisite.Key}})
+	dispatchCall(r.t, r.broker.dispatch.base, http.MethodPost, "/api/v1/asks/"+r.ask+"/answer", map[string]any{"text": "Proceed after the prerequisite.", "expected_edited_at": nil}, nil)
+	r.board.quiet(r.returning.Key)
+	r.snapshot("unfinished prerequisite still reserves no capacity")
+	r.keepsPermit(r.returning.Key, r.returnPermit)
+	r.idleRelease(r.planner)
+	r.restartReal()
+	r.state("restarted while prerequisite remains unresolved", func(s api.State) bool {
+		return s.Issues[r.returning.Key].Slot == nil && slices.Equal(blockedBy(s, r.returning.Key), []string{prerequisite.Key}) && seriesOf(r.t, s, signals.Queue, "").Holds
+	})
+	r.keepsPermit(r.returning.Key, r.returnPermit)
+	r.holder = r.file("Ivy full ceiling", "")
+	r.todo(r.holder)
+	r.force(r.holder, "started", "")
+	r.architect(r.holder)
+	r.delivered(r.worker(claim.RoleArchitect))
+	r.snapshot("ceiling full before prerequisite resolution", r.holder.Key)
+	done := r.patch(prerequisite.Key, map[string]any{"status": "done"})
+	r.snapshot("prerequisite resolution returns above ceiling", r.returning.Key, r.holder.Key)
+	r.samePass(r.returning.Key, r.applied(prerequisite.Key, done.LastSeq))
+	admissionWait(r.t, "released planner is relaunched by its returning task", func() bool { return r.launchChanged(r.planner) })
+	r.on(r.returning.Key)
+	r.planner.attach(lastLaunch(r.t, r.rt, r.planner.token))
+	r.planner = r.takeTask(claim.RolePlanner)
+	r.keepsPermit(r.returning.Key, r.returnPermit)
+	r.assertHeld(r.ordinary.Key, r.urgent.Key)
+}
+
+func (r *admissionSignalsLive) continuedTransition() {
+	r.on(r.returning.Key)
+	r.finish(r.planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
+	imp := r.takeTask(claim.RoleImplementer)
+	r.keepsPermit(r.returning.Key, r.returnPermit)
+	r.github.open(claim.IssueBranch(r.returning.Key), r.number)
+	r.finish(imp, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	tester := r.takeTask(claim.RoleTester)
+	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	reviewer := r.takeTask(claim.RoleReviewer)
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Accepting)
+	// The architect's claim was idle-released too; wake its real session before its API act.
+	r.resumeReleased(r.architectClaim)
+	code, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: r.architectClaim.grant(), Issue: r.returning.Key, To: phase.Implementing, Reason: "Acceptance requires a second invariant."}, false)
+	if code != http.StatusOK {
+		r.t.Fatalf("send-back: %d %s", code, body)
+	}
+	r.waitPhase(phase.Implementing)
+	imp = r.takeTask(claim.RoleImplementer)
+	imp.endTurn()
+	r.keepsPermit(r.returning.Key, r.returnPermit)
+	r.idleRelease(imp)
+	r.resumeReleased(imp)
+	imp = r.takeTask(claim.RoleImplementer)
+	imp.endTurn()
+	r.keepsPermit(r.returning.Key, r.returnPermit)
+	r.snapshot("send-back, next phase and recreated claim keep one permit", r.returning.Key, r.holder.Key)
+	r.assertHeld(r.ordinary.Key, r.urgent.Key)
+}
+
+func (r *admissionSignalsLive) architectReopen() {
+	r.reopened = r.file("Juniper design only", "")
+	r.todo(r.reopened)
+	r.force(r.reopened, "started", "")
+	arch := r.architect(r.reopened)
+	r.delivered(arch)
+	permit := r.permit(r.reopened.Key)
+	var phaseWorkers int
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from phases where issue = $1 and role <> 'architect' and entry > 0`, r.reopened.Key).Scan(&phaseWorkers); err != nil || phaseWorkers != 0 {
+		r.t.Fatalf("architect-only premise: %d phase tasks, %v", phaseWorkers, err)
+	}
+	ask := r.question(arch, r.reopened.Key)
+	r.waitingForPerson(r.reopened.Key)
+	r.snapshot("architect wait releases only its own capacity", r.returning.Key, r.holder.Key)
+	before := arch.workedAlone()
+	dispatchCall(r.t, r.broker.dispatch.base, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "Use the approved region.", "expected_edited_at": nil}, nil)
+	r.board.quiet(r.reopened.Key)
+	arch.awaitAlone(before + 1)
+	r.delivered(arch)
+	r.keepsPermit(r.reopened.Key, permit)
+	r.snapshot("architect design returns above ceiling", r.returning.Key, r.holder.Key, r.reopened.Key)
+	r.endByPerson(r.reopened)
+	r.reopenMark = len(r.rt.Calls())
+	r.todo(r.reopened)
+	r.state("reopened generation needs fresh admission", func(s api.State) bool {
+		return s.Issues[r.reopened.Key].Generation > permit.Generation && slices.Contains(s.Admission.Waiting, r.reopened.Key)
+	})
+	until := time.Now().Add(liveSettle)
+	for {
+		r.noReopenedStart(r.reopenMark)
+		if !time.Now().Before(until) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func (r *admissionSignalsLive) noReopenedStart(mark int) {
+	r.t.Helper()
+	issue := recordOf(r.t, r.st.Pool(), r.records, r.reopened.Key)
+	if record.Continues(issue) || issue.RunPermit != nil || r.d.state().Issues[issue.Key].Slot != nil {
+		r.t.Fatalf("reopened run inherited permission: %+v", issue.RunPermit)
+	}
+	for _, call := range r.rt.Calls()[mark:] {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue.Key {
+			r.t.Fatal("reopened run received a runtime task without fresh admission")
+		}
+	}
+}
+
+func (r *admissionSignalsLive) forceAnswer(issue scratchIssue, credential string) (int, []byte) {
+	r.t.Helper()
+	request, err := http.NewRequestWithContext(r.t.Context(), http.MethodPost, r.broker.dispatch.base+forceStackPath(issue.Key), strings.NewReader("{}"))
 	if err != nil {
-		t.Fatalf("legion state: %v\n%s", err, stderr)
+		r.t.Fatal(err)
 	}
-	for line := range strings.Lines(text) {
-		if strings.HasPrefix(line, "signals: ") {
-			r.note("legion state: %s", strings.TrimSpace(line))
-		}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+credential)
+	request.Header.Set("Idempotency-Key", uuid.NewString())
+	response, err := (&http.Client{Timeout: 75 * time.Second}).Do(request)
+	if err != nil {
+		r.t.Fatal("real Force start request failed (credential withheld)")
 	}
-	r.note("read back: %s on a slot; %s waits for the queue, %s on %s", r.p0, r.first, r.second, r.blocker)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return response.StatusCode, body
 }
 
-// Step 4, the negative control. A lower limit, still under the queue's value, runs a pass of its
-// own, and that pass holds the first issue again: the start a limit holds is held at each pass,
-// not only the first, so it does not start while the limit stays under the value.
-func (r *admissionSignalsLive) aLowerLimitKeepsTheCandidateWaiting() {
-	t := r.t
-	mark := r.daemon.count()
-	r.mustSignals("set-limit", "--signal", signals.Queue, "--limit", strconv.FormatFloat(queueLimitLower, 'g', -1, 64), "--reason", reasonQueueLower)
-	line := r.awaitLog("the daemon's line of the start the lower limit held", mark, queueHeldStart(r.first, queueLimitLower))
-	r.note("the daemon's log: %s issue=%v signal=%v value=%v limit=%v", line.Message, line.Attrs["issue"], line.Attrs["signal"], line.Attrs["value"], line.Attrs["limit"])
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if holdsSlot(r.d.state(), r.first) {
-			t.Fatalf("%s took a slot under the limit %v, which the queue's %v hours is over", r.first, queueLimitLower, admissionSignalsQueueWait.Hours())
-		}
-		time.Sleep(100 * time.Millisecond)
+func (r *admissionSignalsLive) force(issue scratchIssue, state, code string) dispatch.ForceStartResult {
+	r.t.Helper()
+	status, body := r.forceAnswer(issue, r.forceToken)
+	var result dispatch.ForceStartResult
+	if err := json.Unmarshal(body, &result); err != nil || status != http.StatusCreated || result.State != state || result.Code != code || result.RequestID == "" {
+		r.t.Fatalf("real Force start answer: HTTP %d %s (%v), want %s %s", status, body, err, state, code)
 	}
-	state := r.legionState("negative-control-held")
-	if holdsSlot(state, r.first) || !seriesOf(t, state, signals.Queue, "").Holds {
-		t.Fatalf("admission.active = %v and the queue %+v; want %s waiting while the queue holds", state.Admission.Active, seriesOf(t, state, signals.Queue, ""), r.first)
-	}
-	r.note("read back over %s: %s still waits under the limit %v", liveSettle, r.first, queueLimitLower)
-}
-
-// Step 5. The limit raised above the queue's value, with no restart, starts the first issue below
-// P0 at its own pass. The second stays behind its link.
-func (r *admissionSignalsLive) theRaisedLimitStartsTheCandidate() {
-	t := r.t
-	r.mustSignals("set-limit", "--signal", signals.Queue, "--limit", strconv.FormatFloat(queueLimitRaised, 'g', -1, 64), "--reason", reasonQueueRaised)
-	state := r.waitState("negative-control-raised", r.first+" on a slot under the raised limit", func(state api.State) bool {
-		return holdsSlot(state, r.first)
+	decision, err := store.ReadOnly(r.t.Context(), r.st.Pool(), "read real Force decision", func(ctx context.Context, tx pgx.Tx) (*record.ForceStartDecision, error) {
+		return r.records.ForceStartDecision(ctx, tx, result.RequestID)
 	})
-	queue := seriesOf(t, state, signals.Queue, "")
-	if queue.Holds || queue.Limit == nil || *queue.Limit != queueLimitRaised || !r.queueReads(queue) {
-		t.Fatalf("the queue reads %+v; want it at %v hours under its limit %v, holding nothing", queue, admissionSignalsQueueWait.Hours(), queueLimitRaised)
+	if err != nil || decision == nil || !reflect.DeepEqual(decision.Result, result) || decision.Request.CredentialKind != "personal_token" || decision.Request.Actor.ID != r.broker.broker.Operator {
+		r.t.Fatalf("Force request/decision correlation: %+v %v", decision, err)
 	}
-	if holdsSlot(state, r.second) || !slices.Equal(blockedBy(state, r.second), []string{r.blocker}) {
-		t.Fatalf("%s is on a slot or waits on %v; want it still waiting on %s", r.second, blockedBy(state, r.second), r.blocker)
+	var stored bool
+	if err := r.rank.pool.QueryRow(r.t.Context(), `select exists(select 1 from force_start_requests where request_id = $1 and issue_key = $2)`, result.RequestID, issue.Key).Scan(&stored); err != nil || !stored {
+		r.t.Fatalf("Dispatch lost Force request correlation: %t %v", stored, err)
 	}
-	if state.Daemon.Boots != r.boots {
-		t.Fatalf("the daemon has booted %d times; want %d, no restart", state.Daemon.Boots, r.boots)
+	r.trace.put("real-force-decision", decision)
+	if state == "started" {
+		permit := r.permit(issue.Key)
+		if permit.Source != record.RunPermitForce || permit.Owner != r.broker.broker.Operator || result.Generation == nil || permit.Generation != *result.Generation {
+			r.t.Fatalf("Force permit attribution: %+v result %+v", permit, result)
+		}
+	} else {
+		if result.Message == "" {
+			r.t.Fatal("Force refusal names no prerequisite")
+		}
+		r.assertHeld(issue.Key)
 	}
-	r.note("read back: %s started under the limit %v with no restart; %s still waits on %s", r.first, queueLimitRaised, r.second, r.blocker)
+	return result
 }
 
-// Step 6. The daemon restarts over the same store. The switch, the limit, who set them, why, and
-// every entry of the record of changes read back as they were, and the two started issues keep
-// their slots.
-func (r *admissionSignalsLive) aRestartKeepsTheSettingsAndTheRecord() {
-	t := r.t
-	before := r.legionState("before-restart")
-	r.d.stop()
-	rebindHeldPorts(t, &r.cfg)
-	r.boot()
-	state := r.waitState("after-restart", "the restarted daemon's reading of the signals", func(state api.State) bool {
-		return state.Daemon.Boots == before.Daemon.Boots+1 && state.Admission.Signals != nil
+func (r *admissionSignalsLive) forceScope() {
+	unscoped := r.file("Katsura unscoped request", "")
+	r.todo(unscoped)
+	status, body := r.forceAnswer(unscoped, r.ordinaryToken)
+	if status != http.StatusForbidden || !strings.Contains(string(body), "OAUTH_SCOPE_REQUIRED") {
+		r.t.Fatalf("unscoped actual request: %d %s", status, body)
+	}
+	var requests int
+	if err := r.rank.pool.QueryRow(r.t.Context(), `select count(*) from force_start_requests where issue_key = $1`, unscoped.Key).Scan(&requests); err != nil || requests != 0 {
+		r.t.Fatalf("unscoped request wrote authorization: %d %v", requests, err)
+	}
+	r.trace.put("real-force-scope-refusal", jsonAnswer(status, body))
+	r.assertHeld(unscoped.Key)
+	r.forced = r.file("Larch scoped request", "")
+	r.todo(r.forced)
+	before := len(r.d.state().Admission.Active)
+	r.force(r.forced, "started", "")
+	arch := r.architect(r.forced)
+	r.delivered(arch)
+	s := r.state("authorized Force delivered above ceiling and binding queue", func(s api.State) bool {
+		return len(s.Admission.Active) == before+1 && seriesOf(r.t, s, signals.Queue, "").Holds
 	})
-	reading := state.Admission.Signals
-	if !reading.On || reading.Switch == nil || reading.Switch.By.Kind != store.PauseByOperator || reading.Switch.Reason != reasonOn {
-		t.Fatalf("after the restart the switch is on %t, set %+v; want on, set by the operator with the reason %q", reading.On, reading.Switch, reasonOn)
+	if len(s.Admission.Active) <= s.Admission.Cap {
+		r.t.Fatal("Force test never exceeded the full ceiling")
 	}
-	queue := seriesOf(t, state, signals.Queue, "")
-	if queue.Limit == nil || *queue.Limit != queueLimitRaised || queue.LimitSet == nil || queue.LimitSet.By.Kind != store.PauseByOperator ||
-		queue.LimitSet.Reason != reasonQueueRaised || queue.LimitSet.At.IsZero() {
-		t.Fatalf("after the restart the queue's limit is %+v; want %v, set by the operator with the reason %q", queue, queueLimitRaised, reasonQueueRaised)
-	}
-	for _, kept := range before.Admission.SignalChanges {
-		at := slices.IndexFunc(state.Admission.SignalChanges, func(entry store.SignalChange) bool { return entry.ID == kept.ID })
-		if at < 0 {
-			t.Fatalf("after the restart the record has no entry %d; it held %+v", kept.ID, kept)
-		}
-		if got, _ := json.Marshal(state.Admission.SignalChanges[at]); string(got) != mustJSON(t, kept) {
-			t.Fatalf("after the restart the record's entry %d is %s; it was %s", kept.ID, got, mustJSON(t, kept))
-		}
-	}
-	r.requireContiguous(state)
-	switches := changesOf(state, store.SignalChangeSwitch, "")
-	if len(switches) != 1 || switches[0].Value == nil || *switches[0].Value != 1 {
-		t.Fatalf("the record's switch entries are %+v; want the one that turned it on", switches)
-	}
-	r.requireSetBy(switches[0], reasonOn)
-	limits := changesOf(state, store.SignalChangeLimit, signals.Queue)
-	wantLimits := []float64{queueLimitLow, queueLimitLower, queueLimitRaised}
-	wantReasons := []string{reasonQueueLimit, reasonQueueLower, reasonQueueRaised}
-	if len(limits) != len(wantLimits) {
-		t.Fatalf("the record's limit entries of the queue are %+v; want %v", limits, wantLimits)
-	}
-	for i, entry := range limits {
-		if entry.Value == nil || *entry.Value != wantLimits[i] || entry.Part != nil {
-			t.Fatalf("the record's limit entry %d of the queue is %+v; want %v", i, entry, wantLimits[i])
-		}
-		r.requireSetBy(entry, wantReasons[i])
-	}
-	holds := changesOf(state, store.SignalChangeHolds, signals.Queue)
-	if len(holds) < 2 || *holds[0].Value != 1 || *holds[len(holds)-1].Value != 0 || holds[0].SetBy != nil || holds[0].Reason != nil {
-		t.Fatalf("the record's holds entries of the queue are %+v; want it holding at the switch and not since the raised limit, each with no setter", holds)
-	}
-	for _, key := range []string{r.p0, r.first} {
-		if !holdsSlot(state, key) {
-			t.Fatalf("after the restart admission.active = %v; want %s still on its slot", state.Admission.Active, key)
-		}
-	}
-	r.note("read back after the restart: on, set by the operator; the queue's limit %v with its reason; the %d entries of before, ids contiguous; %s and %s on their slots",
-		*queue.Limit, len(before.Admission.SignalChanges), r.p0, r.first)
+	r.assertHeld(r.ordinary.Key, r.urgent.Key)
+	r.endByPerson(unscoped)
 }
 
-// Step 7. A limit outside its signal's range is refused with the reason, and changes nothing:
-// neither the settings nor the record. So is a limit on the provider's refusals, a part the
-// provider does not have, which the state shows no series of.
-func (r *admissionSignalsLive) aLimitOutsideItsRangeIsRefused() {
-	t := r.t
-	before := r.legionState("before-refusal")
-	for _, refused := range []struct {
-		signal, part, reason, why string
-		limit                     float64
-	}{
-		{signals.Queue, "", reasonQueueRefused, "which is not above 0 and at most 168", queueLimitRefused},
-		{signals.Kills, "", reasonKillsRefused, "which is no whole number from 1 to 1000000", killsLimitRefused},
-		{signals.Provider, "refusals", reasonRefusals, "provider (part headroom)", refusalsLimitRefused},
+func (r *admissionSignalsLive) forceIneligible() {
+	dependency := r.board.create(asPerson, "Maple unresolved obligation", map[string]any{"force": true})
+	blocked := r.file("Nettle dependent request", "")
+	r.patch(blocked.Key, map[string]any{"blocked_by": []string{dependency.Key}})
+	r.todo(blocked)
+	// Register the actual, unapproved document through its running architect's grant.
+	r.on(r.forced.Key)
+	arch := r.worker(claim.RoleArchitect)
+	r.board.registerGate(r.forced.Key, r.forced.PrimaryArtifactID, arch.grant)
+	child := r.file("Oak closed design request", r.forced.Key)
+	r.todo(child)
+	r.state("dependency and design gate are recorded", func(s api.State) bool {
+		return slices.Contains(blockedBy(s, blocked.Key), dependency.Key) && s.Issues[child.Key].Tree == r.forced.Key
+	})
+	r.force(blocked, "refused", "FORCE_START_DISPATCH_BLOCKER")
+	r.force(child, "refused", "FORCE_START_DESIGN_GATE")
+	r.unfinishedDependency = blocked
+}
+
+func (r *admissionSignalsLive) rankIsCurrent() {
+	for _, issue := range []scratchIssue{r.returning, r.holder, r.forced} {
+		r.endByPerson(issue)
+	}
+	r.snapshot("capacity restored but queue still binds")
+	r.decision("rank before membership changes")
+	held := r.proxy.hold(r.t)
+	candidate := r.file("Pine new membership", "")
+	r.todo(candidate)
+	answer := testwait.Receive(r.t, "real Dispatch answer held after membership changed", held.arrived)
+	if answer.status != http.StatusOK {
+		r.t.Fatalf("real held rank HTTP %d %s", answer.status, answer.body)
+	}
+	r.trace.put("held-real-rank-answer", json.RawMessage(answer.body))
+	r.state("stored decision is not current for new membership", func(s api.State) bool {
+		return len(s.Admission.Active) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	r.limit(queueLimitRaised, "rank alone must hold ordinary admission")
+	r.assertHeld(r.ordinary.Key, r.urgent.Key, candidate.Key)
+	r.noReopenedStart(r.reopenMark)
+	held.open()
+	s := r.state("real current answer restores ordinary admission", func(s api.State) bool {
+		return len(s.Admission.Active) == 1 && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+	})
+	winner := r.created[s.Admission.Active[0]]
+	if winner.Key == "" {
+		r.t.Fatal("rank admitted no known ordinary candidate")
+	}
+	r.architect(winner)
+	r.delivered(r.worker(claim.RoleArchitect))
+	r.limit(queueLimitLow, "bind queue before restoring settings room")
+	r.endByPerson(winner)
+	r.snapshot("settings row begins with ceiling room and binding queue")
+}
+
+func (r *admissionSignalsLive) signalRecordThrough(id int64) string {
+	r.t.Helper()
+	var kept string
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select coalesce(jsonb_agg(to_jsonb(c) order by id), '[]')::text
+		from signal_changes c where project = $1 and id <= $2`, r.cfg.Project, id).Scan(&kept); err != nil {
+		r.t.Fatal(err)
+	}
+	return kept
+}
+
+func (r *admissionSignalsLive) settings() {
+	before := r.current("ranked ordinary work before limit change")
+	decision := r.decision("settings admission order")
+	if decision.First == "" {
+		r.t.Fatal("settings row has no eligible ordinary work")
+	}
+	r.limit(queueLimitRaised, "raise queue limit without restart")
+	winner := r.created[decision.First]
+	r.architect(winner)
+	r.delivered(r.worker(claim.RoleArchitect))
+	s := r.state("raised limit starts the ranked ordinary winner", func(s api.State) bool { return slices.Equal(s.Admission.Active, []string{winner.Key}) })
+	if s.Daemon.Boots != before.Daemon.Boots {
+		r.t.Fatal("limit change needed a daemon restart")
+	}
+	lastEntry := s.Admission.SignalChanges[0].ID
+	persisted := r.signalRecordThrough(lastEntry)
+	r.restartReal()
+	after := r.state("settings survive restart", func(s api.State) bool { return s.Daemon.Boots == before.Daemon.Boots+1 && s.Admission.Signals != nil })
+	if !reflect.DeepEqual(s.Admission.Signals.Switch, after.Admission.Signals.Switch) {
+		r.t.Fatal("restart changed switch attribution/time")
+	}
+	for _, name := range signals.Names() {
+		part := ""
+		if name == signals.Provider {
+			part = store.PartHeadroom
+		}
+		was, now := seriesOf(r.t, s, name, part), seriesOf(r.t, after, name, part)
+		if !reflect.DeepEqual(was.Limit, now.Limit) || !reflect.DeepEqual(was.LimitSet, now.LimitSet) {
+			r.t.Fatalf("restart changed %s settings", name)
+		}
+	}
+	for _, entry := range s.Admission.SignalChanges {
+		i := slices.IndexFunc(after.Admission.SignalChanges, func(e store.SignalChange) bool { return e.ID == entry.ID })
+		if i >= 0 && !reflect.DeepEqual(entry, after.Admission.SignalChanges[i]) {
+			r.t.Fatalf("restart changed consumer-visible record entry %d", entry.ID)
+		}
+	}
+	// The CLI serves a bounded tail. Check the entire earlier prefix in storage too, so a
+	// legitimate new entry cannot hide a lost old entry by pushing it outside that tail.
+	if r.signalRecordThrough(lastEntry) != persisted {
+		r.t.Fatal("restart changed persisted signal record")
+	}
+	r.trace.put("persisted-signal-record", json.RawMessage(persisted))
+	for _, entry := range after.Admission.SignalChanges {
+		if entry.What == store.SignalChangeLimit || entry.What == store.SignalChangeSwitch {
+			if entry.SetBy == nil || entry.SetBy.Kind != store.PauseByOperator || entry.At.IsZero() || entry.Reason == nil || *entry.Reason == "" {
+				r.t.Fatalf("setting lacks actor/time/reason: %+v", entry)
+			}
+		}
+	}
+	r.refuseInvalidLimits()
+	r.limit(queueLimitLow, "queue still binds after clearing another limit")
+	r.mustSignals("set-limit", "--signal", signals.Kills, "--limit", "5", "--reason", "set memory kill limit")
+	r.mustSignals("clear-limit", "--signal", signals.Kills, "--reason", "clear memory kill limit only")
+	cleared := r.state("only kill limit cleared", func(s api.State) bool {
+		return seriesOf(r.t, s, signals.Kills, "").Limit == nil && seriesOf(r.t, s, signals.Queue, "").Holds
+	})
+	entries := changesOf(cleared, store.SignalChangeLimit, signals.Kills)
+	if len(entries) != 2 || entries[0].Value == nil || *entries[0].Value != killsLimit || entries[1].Value != nil || entries[1].Reason == nil || *entries[1].Reason != "clear memory kill limit only" {
+		r.t.Fatalf("clear-limit record: %+v", entries)
+	}
+	r.mustSignals("off", "--reason", "disable only the measured signal restriction")
+	off := r.state("signals off leaves full ceiling intact", func(s api.State) bool {
+		return !s.Admission.Signals.On && slices.Equal(s.Admission.Active, []string{winner.Key})
+	})
+	q := seriesOf(r.t, off, signals.Queue, "")
+	if q.Holds || !r.queueReads(q) || q.Limit == nil || *q.Limit > *q.Value {
+		r.t.Fatalf("off changed the measured input or its limit: %+v", q)
+	}
+	// A fresh candidate cannot exploit switch-off to skip the ceiling. A held real rank
+	// answer then proves switch-off cannot skip the current-decision barrier either.
+	last := r.file("Quince disabled signal", "")
+	r.todo(last)
+	status, body := r.forceAnswer(last, r.ordinaryToken)
+	if status != http.StatusForbidden || !strings.Contains(string(body), "OAUTH_SCOPE_REQUIRED") {
+		r.t.Fatalf("signals off removed Force authorization: %d %s", status, body)
+	}
+	r.force(r.unfinishedDependency, "refused", "FORCE_START_DISPATCH_BLOCKER")
+	design := r.file("Redwood disabled-signal design", "")
+	r.todo(design)
+	r.force(design, "started", "")
+	arch := r.architect(design)
+	r.delivered(arch)
+	r.board.registerGate(design.Key, design.PrimaryArtifactID, arch.grant)
+	child := r.file("Spruce disabled-signal gate", design.Key)
+	r.todo(child)
+	r.force(child, "refused", "FORCE_START_DESIGN_GATE")
+	r.endByPerson(design)
+	r.assertHeld(last.Key)
+	r.decision("rank with signals off and ceiling full")
+	held := r.proxy.hold(r.t)
+	r.endByPerson(winner)
+	answer := testwait.Receive(r.t, "real rank after freeing ceiling with signals off", held.arrived)
+	if answer.status != http.StatusOK {
+		r.t.Fatalf("real rank answer: %d", answer.status)
+	}
+	r.assertHeld(last.Key)
+	r.state("signals off still waits for current rank", func(s api.State) bool {
+		return len(s.Admission.Active) == 0 && s.Admission.Rank != nil && s.Admission.Rank.Unread != nil
+	})
+	held.open()
+	started := r.state("ranked ordinary start with only signals disabled", func(s api.State) bool { return len(s.Admission.Active) == 1 && !s.Admission.Signals.On })
+	actual := r.created[started.Admission.Active[0]]
+	r.architect(actual)
+	r.delivered(r.worker(claim.RoleArchitect))
+	for i := 1; i < len(started.Admission.SignalChanges); i++ {
+		if started.Admission.SignalChanges[i-1].ID != started.Admission.SignalChanges[i].ID+1 {
+			r.t.Fatal("signal record has a gap")
+		}
+	}
+}
+
+func (r *admissionSignalsLive) refuseInvalidLimits() {
+	before := r.state("before invalid limits", func(s api.State) bool { return s.Admission.Signals != nil })
+	for _, refused := range []struct{ signal, part, why, limit string }{
+		{signals.Queue, "", "which is not above 0 and at most 168", strconv.FormatFloat(queueLimitRefused, 'g', -1, 64)},
+		{signals.Kills, "", "which is no whole number from 1 to 1000000", strconv.FormatFloat(killsLimitRefused, 'g', -1, 64)},
+		{signals.Provider, "refusals", "provider (part headroom)", strconv.FormatFloat(refusalsLimitRefused, 'g', -1, 64)},
 	} {
-		flags := []string{"--signal", refused.signal, "--limit", strconv.FormatFloat(refused.limit, 'g', -1, 64), "--reason", refused.reason}
+		flags := []string{"--signal", refused.signal, "--limit", refused.limit, "--reason", "reject invalid limit"}
 		if refused.part != "" {
 			flags = append(flags, "--part", refused.part)
 		}
 		out, err := r.signals("set-limit", flags...)
 		if err == nil || !strings.Contains(out, refused.why) || !strings.Contains(out, "nothing changed") {
-			t.Fatalf("legion project signals set-limit %v exited %v with %q; want it refused, saying %q and that nothing changed",
-				flags, err, out, refused.why)
+			r.t.Fatalf("invalid limit was not refused with reason: %v %s", err, out)
 		}
 	}
-	state := r.legionState("after-refusal")
-	if mustJSON(t, state.Admission.Signals.Switch) != mustJSON(t, before.Admission.Signals.Switch) {
-		t.Fatalf("the refusals moved the switch from %+v to %+v", before.Admission.Signals.Switch, state.Admission.Signals.Switch)
+	after := r.state("after invalid limits", func(s api.State) bool { return s.Admission.Signals != nil })
+	if !reflect.DeepEqual(before.Admission.Signals.Switch, after.Admission.Signals.Switch) {
+		r.t.Fatal("invalid limit changed switch")
 	}
-	for _, series := range state.Admission.Signals.Series {
-		if series.Signal == signals.Provider && (series.Part == nil || *series.Part != store.PartHeadroom) {
-			t.Fatalf("the state serves the provider's series %+v; want its headroom alone", series)
+	for _, was := range before.Admission.Signals.Series {
+		part := ""
+		if was.Part != nil {
+			part = *was.Part
+		}
+		now := seriesOf(r.t, after, was.Signal, part)
+		if !reflect.DeepEqual(was.Limit, now.Limit) || !reflect.DeepEqual(was.LimitSet, now.LimitSet) {
+			r.t.Fatalf("invalid limit changed %s", was.Signal)
 		}
 	}
-	for _, entry := range state.Admission.SignalChanges {
+	for _, entry := range after.Admission.SignalChanges {
+		if entry.ID > before.Admission.SignalChanges[0].ID && (entry.What == store.SignalChangeLimit || entry.What == store.SignalChangeSwitch) {
+			r.t.Fatalf("invalid limit added a settings record: %+v", entry)
+		}
 		if entry.Signal != nil && *entry.Signal == signals.Provider && (entry.Part == nil || *entry.Part != store.PartHeadroom) {
-			t.Fatalf("the record holds %+v; want no entry of a provider's part but its headroom's", entry)
+			r.t.Fatal("record invented provider refusals series")
 		}
 	}
-	for _, name := range []string{signals.Queue, signals.Kills} {
-		was, is := seriesOf(t, before, name, ""), seriesOf(t, state, name, "")
-		if mustJSON(t, was.Limit) != mustJSON(t, is.Limit) || mustJSON(t, was.LimitSet) != mustJSON(t, is.LimitSet) {
-			t.Fatalf("the refusals moved the %s's limit from %+v to %+v", name, was, is)
+	for _, series := range after.Admission.Signals.Series {
+		if series.Signal == signals.Provider && (series.Part == nil || *series.Part != store.PartHeadroom) {
+			r.t.Fatal("state invented provider refusals series")
 		}
 	}
-	newest := before.Admission.SignalChanges[0].ID
-	for _, entry := range state.Admission.SignalChanges {
-		if entry.ID > newest && (entry.What == store.SignalChangeLimit || entry.What == store.SignalChangeSwitch) {
-			t.Fatalf("the record gained %+v after the refusals; want no change of a limit or the switch", entry)
-		}
-	}
-	r.note("read back: the three refused with their reasons; the switch, the queue's and the kills' limits and the record stand as before, and no series of the provider's refusals exists")
-}
-
-// Step 8. With the queue's limit at 1 hour again, holding, and the kills' limit set, a person
-// clears the kills' limit while the rule is on. That limit alone goes, with its entry naming who
-// cleared it and why; the queue's still holds; and no holder loses its slot for the queue.
-func (r *admissionSignalsLive) aLimitClearedWhileAnotherHolds() {
-	t := r.t
-	r.mustSignals("set-limit", "--signal", signals.Queue, "--limit", strconv.FormatFloat(queueLimitLow, 'g', -1, 64), "--reason", reasonQueueAgain)
-	r.mustSignals("set-limit", "--signal", signals.Kills, "--limit", strconv.FormatFloat(killsLimit, 'g', -1, 64), "--reason", reasonKills)
-	r.waitState("two-limits", "the queue holding again and the kills' limit set", func(state api.State) bool {
-		kills := seriesOf(t, state, signals.Kills, "")
-		return seriesOf(t, state, signals.Queue, "").Holds && kills.Limit != nil && *kills.Limit == killsLimit
-	})
-	r.mustSignals("clear-limit", "--signal", signals.Kills, "--reason", reasonKillsCleared)
-	state := r.waitState("cleared", "the kills' limit cleared", func(state api.State) bool {
-		return seriesOf(t, state, signals.Kills, "").Limit == nil
-	})
-	kills := seriesOf(t, state, signals.Kills, "")
-	if kills.LimitSet == nil || kills.LimitSet.By.Kind != store.PauseByOperator || kills.LimitSet.Reason != reasonKillsCleared {
-		t.Fatalf("the kills' limit was last set %+v; want the operator's clear with the reason %q", kills.LimitSet, reasonKillsCleared)
-	}
-	entries := changesOf(state, store.SignalChangeLimit, signals.Kills)
-	if len(entries) != 2 || entries[0].Value == nil || *entries[0].Value != killsLimit || entries[1].Value != nil {
-		t.Fatalf("the record's limit entries of the kills are %+v; want the limit %v and then its clear, valued null", entries, killsLimit)
-	}
-	r.requireSetBy(entries[0], reasonKills)
-	r.requireSetBy(entries[1], reasonKillsCleared)
-	queue := seriesOf(t, state, signals.Queue, "")
-	if !state.Admission.Signals.On || !queue.Holds || queue.Limit == nil || *queue.Limit != queueLimitLow {
-		t.Fatalf("after the clear admission.signals is on %t and the queue %+v; want on, the queue holding under its limit %v", state.Admission.Signals.On, queue, queueLimitLow)
-	}
-	for _, key := range []string{r.p0, r.first} {
-		if !holdsSlot(state, key) {
-			t.Fatalf("admission.active = %v; want %s on its slot: the pass takes no slot from a holder for a signal", state.Admission.Active, key)
-		}
-	}
-	r.requireContiguous(state)
-	r.note("read back: the kills' limit cleared with its entry; the queue still holds under %v; %s and %s keep their slots", queueLimitLow, r.p0, r.first)
-}
-
-// Step 9. A person turns admission by signals off. The queue still reads over its limit and holds
-// nothing. A person then takes the second issue's link away, and the cap alone starts it. No write
-// of an admission reading reached Dispatch in the whole run.
-func (r *admissionSignalsLive) offLetsTheCapStartTheHeldCandidate() {
-	t := r.t
-	r.mustSignals("off", "--reason", reasonOff)
-	off := r.waitState("off", "admission by signals off", func(state api.State) bool {
-		return state.Admission.Signals != nil && !state.Admission.Signals.On
-	})
-	queue := seriesOf(t, off, signals.Queue, "")
-	if queue.Holds || !r.queueReads(queue) || queue.Limit == nil || *queue.Limit > *queue.Value {
-		t.Fatalf("with the rule off the queue reads %+v; want its %v hours at or over its limit %v, holding nothing", queue, admissionSignalsQueueWait.Hours(), queueLimitLow)
-	}
-	switches := changesOf(off, store.SignalChangeSwitch, "")
-	if len(switches) != 2 || switches[1].Value == nil || *switches[1].Value != 0 {
-		t.Fatalf("the record's switch entries are %+v; want on and then off", switches)
-	}
-	r.requireSetBy(switches[1], reasonOff)
-	r.publishIssue(r.second, "todo", 2, nil)
-	state := r.waitState("started-by-the-cap", r.second+" on a slot once its link is gone", func(state api.State) bool {
-		return holdsSlot(state, r.second)
-	})
-	queue = seriesOf(t, state, signals.Queue, "")
-	if state.Admission.Signals.On || !r.queueReads(queue) || *queue.Limit > *queue.Value {
-		t.Fatalf("%s started with admission.signals on %t and the queue %+v; want it started by the cap alone while the queue reads over its limit", r.second, state.Admission.Signals.On, queue)
-	}
-	if got := len(state.Admission.Active); got > state.Admission.Cap {
-		t.Fatalf("%d issues hold a slot of a cap of %d", got, state.Admission.Cap)
-	}
-	if readings := r.front.readingWrites(); len(readings) != 0 {
-		t.Fatalf("the daemon wrote admission readings to Dispatch: %v; want none", readings)
-	}
-	r.note("read back: off; the queue reads %v hours over its limit %v and holds nothing; %s started on the cap; Dispatch took no reading", *queue.Value, *queue.Limit, r.second)
 }
