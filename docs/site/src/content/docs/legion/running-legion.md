@@ -334,6 +334,42 @@ App's key, it says once as the reading starts that it reads each installation of
 naming their ids and the interval. An App on `token_command` holds no key to list its
 installations with, so it is not read, and the daemon says so once as the reading starts.
 
+**Native GitHub costs.**
+The daemon's owned GitHub clients also emit `github-native-cost-receipt/v1` records through the
+same `packages/envoy/githubrate` implementation that Dispatch uses. Its stream opens before the
+token manager sends, uses an immutable execution ID, checkpoints every minute even with no
+requests, and closes when the workflow stops. A restart gets a new execution ID. The old reading
+fields above stay compatible: own calls are counts, not GraphQL points. Native receipts keep
+HTTP-attempt counts, answered REST request units and received GraphQL primary points separate for
+each caller and installation. REST units count answered requests, including 304 and `/rate_limit`;
+they do not reconstruct charged REST points. The shared GraphQL hook records an explicit received
+price, including zero, before an error return; no daemon-only charge accumulator or extra GitHub
+read supplies it.
+
+Build the canonical reader from its pinned checkout root and run its binary directly:
+
+```sh
+BIN=/absolute/owned/scratch/github-native-cost
+MANIFEST=/absolute/path/manifest.json
+go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+"$BIN" --manifest "$MANIFEST"
+```
+
+`github-native-cost-manifest/v1` fixes the prospectively approved half-open interval, source
+revision, App, judged caller, repositories, installations and separate native budgets. The
+manifest also points to independent membership evidence and every participant's receipt stream,
+including zero-request processes and joins/leaves. Keep streams from their opening receipts through
+their close or first checkpoint after the interval, including boundary-spanning attempts. The reader
+checks supplied membership, sequences, pairing and coverage; it does not authenticate an
+arbitrary population file. Missing participants or closing coverage, unknown installations,
+unfinished or unpriced judged-caller attempts and unbounded timeout penalties produce
+`UNKNOWN`/exit 4, with no passing budget verdict. With complete evidence, `PASS`/exit 0 requires
+each upper amount within budget, and `FAIL`/exit 3 requires a lower amount above budget. Do not
+run through `go run`, which loses those nonzero exit statuses. Other callers' evidence stays
+separate, sampled installation-wide usage is never a caller charge, and old reading-only inputs
+remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas,
+result fields and the shared fixtures that the emitters' tests and the command use.
+
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` hold the permissions above and carry no
 webhook, and `scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to
@@ -1104,9 +1140,21 @@ What each part is for:
   ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
   interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
   the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
-  that has an Envoy message waiting, which Envoy keeps for one hour, and the relaunch of a role
-  whose own process died; the second holds every other paced wake. At each turn the pacing lets
-  out the head of the first queue, except that while both hold wakes the turn after three
+  that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
+  own process died, and the merger's start after an architect signs off an issue; the second holds
+  every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
+  settlement) among them. The sign-off is recorded on the acceptance's step, and the task's first
+  move into `merging` in that run takes it, so only that move's start of the merger is marked. The
+  daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
+  or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
+  the start or the claim retires, so a restart and a pause keep the merger in the first queue; the
+  start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
+  that start's work. A sign-off an earlier release made counts only where the store's records
+  prove it outstanding; where they prove neither that nor its use, the merger's start gets no
+  sign-off priority, though a waiting message or a charged death still puts it first, and the log
+  names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
+  logs how many such sign-offs stand, zero included. At each turn the pacing
+  lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate. A launch that
   begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
@@ -1115,8 +1163,9 @@ What each part is for:
   turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
   later than that its work started (`laterThanDue`, read as the work starts rather than at the
   pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
-  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile. A `catch-up` names the
-  same fields, its work starting when the outbox publishes it. The line is a warning with
+  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a wake of the first
+  queue also names its `reason` (`sign-off`, `message` or `death`). A `catch-up` names the same
+  fields, its work starting when the outbox publishes it. The line is a warning with
   `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
   it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any

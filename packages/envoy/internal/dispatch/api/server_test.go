@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -244,9 +245,10 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on, and which the deploy routes and every agent-state cutoff read their now from: nil is
-	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
-	// passes a clocktest.Fake.
+	// on, which the deploy routes and every agent-state cutoff read their now from, and which
+	// dates a Define use and a Rewrite request's row: nil is clock.Real(), and a test that drives
+	// a timer, or sets the moment a route judges against or a row is dated at, passes a
+	// clocktest.Fake.
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -284,6 +286,12 @@ type testServerOptions struct {
 	// dashboardEntry is the entry chunk of the dashboard build the server serves; empty is a
 	// server with no dashboard, as the Go test rigs are.
 	dashboardEntry string
+	// rewriteDefine is a person's Rewrite and Define (Deps.RewriteDefine); nil is a deployment
+	// that sets no model group for them.
+	rewriteDefine *RewriteDefine
+	// testModels are the models a request may name in its Dispatch-Test-Model header
+	// (Deps.TestModels), which a server with testHooks reads.
+	testModels map[string]reviewer.Model
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
 	buildCommit string
@@ -299,6 +307,8 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
+	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
@@ -577,7 +587,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
-		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
+		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
@@ -597,6 +607,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Answerer:               options.answerer,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
+		RewriteDefine:          options.rewriteDefine,
+		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
 		QuestionMapETagKeys:    questionMapKeys,
 		DashboardAssets:        options.dashboardAssets,
@@ -621,6 +633,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	if options.issueMapWalkLimit > 0 {
+		served.issueMapWalkLimit = options.issueMapWalkLimit
+	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.claimWalkStatement = options.claimWalkStatement

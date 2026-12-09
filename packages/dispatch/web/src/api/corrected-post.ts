@@ -274,6 +274,10 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "credential-grants": "the credentials the reader granted",
   "credential-pending": "the credential requests waiting on the reader",
   decisions: "the issue's decisions, read from its decisions document (census 1.16)",
+  "define-citation":
+    "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",
+  definition:
+    "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
   delivery: "the delivery dashboard's prefix: runs, jobs and measures",
   "delivery measures": "the delivery dashboard's measures",
   "delivery pipeline": "the delivery pipeline's runs and jobs",
@@ -290,6 +294,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
+  "issue-map": "one issue tree's map: cards, their arrows and the outside issues they wait on",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
   issues: "issue lists: keys, titles, statuses and labels",
   "issues advances": "the issues advancing a priority",

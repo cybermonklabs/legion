@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envoy",
+    srcs = [
+        "account_token.go",
+        "client.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/fileerr",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/roleholder",
+    ],
+)
+
+go_test(
+    name = "envoy_test",
+    srcs = [
+        "account_token_test.go",
+        "call_deadline_test.go",
+        "client_role_not_kept_test.go",
+        "client_test.go",
+        "client_transport_test.go",
+        "google_identity_test.go",
+        "identity_unchecked_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":envoy"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+# Real listener answers decoded by //packages/envoy/listenerwire:listenerwire_test
+# (fixtures_test.go), named in its data.
+# keep
+filegroup(
+    name = "reads_listenerwire",
+    srcs = glob(["testdata/*.json"]),
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+)

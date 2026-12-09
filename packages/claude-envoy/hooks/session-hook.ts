@@ -1,4 +1,5 @@
-// Claude Code hook commands, one bundle for all three; hooks.json names the mode as the argument.
+// Claude Code and Codex hook commands, one bundle for all four; hooks.json names the mode as the
+// argument.
 // Each mode is a hook command of its own because Claude Code caps each hook's output at 10,000
 // characters, so a long open-asks summary or answers list sharing a command with the skill could
 // push it out.
@@ -82,6 +83,24 @@
 // (`answers-refresh.lock`, holding its pid), so a burst of SubagentStart hooks runs the command
 // once; a refresher started while envoy.json named another Dispatch answers no hook.
 //
+// stop-open-asks (every `Stop` of the main conversation, in Claude Code and, with `--host codex`,
+// in Codex): the turn-end stale-ask check, the Claude Code and Codex host of the one Oh My Pi runs
+// (`packages/pi-envoy/src/stale-asks-stop.ts`). It reads the asks the session authored that are
+// still open (`GET /api/v1/asks/open?author_session=<session_id>`) and, where one is at least the
+// threshold old (24 hours, or `ENVOY_STALE_ASK_HOURS` in hours, `0` turning the check off) and no
+// reminder named it within that span, prints one `{"decision":"block","reason":<reminder>}`, which
+// both hosts read as "continue this turn with this text". Which asks are due and what the
+// reminder says are `@legion/envoy-client/stale-asks`'s; the time each ask was last named is in
+// `stale-asks.json` of the session's Dispatch state directory, written before the block is
+// printed. It resolves nothing, runs no `!` command and makes no request when the input's
+// `stop_hook_active` says the host already continued this turn once (a continuation is never
+// continued again), when the threshold is 0, and when that directory holds the marker a Legion
+// pane's `ready_for_update` left (`../src/update-answered-marker`), whose pod is about to be
+// replaced. Dispatch resolves as open-asks resolves it, so a `!` token command runs under
+// envoy-config's own 10 s, and the read is bounded at `OPEN_ASKS_TIMEOUT_MS`. Every failure is one
+// `envoy:` line on stderr and an empty stdout, and the hook always exits 0, through
+// `endOnceWritten`, so a broker trade still pending does not hold it past its 20 s timeout.
+//
 // The name a person gave the session is recorded by a bundle of its own,
 // `hooks/session-title-hook.ts`: it runs before every user prompt, with the prompt blocked on it,
 // so it must not pay for this bundle's zod and Dispatch client. `open-asks` records it too, from
@@ -89,9 +108,11 @@
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { urlForText } from "@legion/contracts/log-text"
+import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
   dispatchFirstSkillFile,
@@ -112,6 +133,12 @@ import {
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings"
 import {
+  evaluateStaleAsks,
+  readStaleAskLedger,
+  staleAskThresholdSeconds,
+  writeStaleAskLedger,
+} from "@legion/envoy-client/stale-asks"
+import {
   exportJjSessionAttribution,
   paneAttributionOptions,
   userConfigChain,
@@ -121,6 +148,7 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
+import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { endOnceWritten } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
 import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-bounds"
@@ -374,10 +402,7 @@ async function openAsks(raw: unknown): Promise<void> {
       // `dispatch open-asks` does, not as `asked of nobody`, and prints no `Left out at <cut>:`
       // line.
       const cut = new AnswerCut()
-      const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-        deadlineMs: OPEN_ASKS_TIMEOUT_MS,
-        userAgent: HOOKS_USER_AGENT,
-      }).openAsks(input.session_id, undefined, cut)
+      const snapshot = await openAsksClient(dispatch).openAsks(input.session_id, undefined, cut)
       process.stdout.write(
         `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: cut.cut })}\n`,
       )
@@ -420,6 +445,81 @@ async function dispatchFirst(raw: unknown): Promise<void> {
       },
     }),
   )
+}
+
+/** The client of the open-asks read, for both modes that make it: bounded at
+ *  `OPEN_ASKS_TIMEOUT_MS`, a broker's token trade inside that same bound (`./open-asks-bounds`),
+ *  and named as these hooks. The one place this bundle hands `fetch` on. */
+function openAsksClient(dispatch: ActiveDispatchConfig): DispatchClient {
+  return new DispatchClient(dispatch.url, dispatch.credential, fetch, {
+    deadlineMs: OPEN_ASKS_TIMEOUT_MS,
+    userAgent: HOOKS_USER_AGENT,
+  })
+}
+
+/** The `Stop` input of Claude Code and Codex, read loosely: the session, its directory, and
+ *  whether the host already continued this turn once. Both send more (`hook_event_name`,
+ *  `transcript_path`, `last_assistant_message`, and Codex's `turn_id` and `model`), which this
+ *  mode does not read, and a `cwd` that is no string reads as none. */
+const StopInput = z.object({
+  session_id: z.string().min(1),
+  cwd: z.string().optional().catch(undefined),
+  stop_hook_active: z.unknown(),
+})
+
+/** The stop-open-asks mode, the turn-end stale-ask check: prints the one block that continues the
+ *  turn with the reminder of the session's old open asks, or nothing. It never throws: a failure
+ *  is one `envoy:` line on stderr, with nothing on stdout. */
+async function stopOpenAsks(text: string): Promise<void> {
+  try {
+    const input = StopInput.parse(JSON.parse(text))
+    // The host already continued this turn once, for this hook or another: a continuation is
+    // never continued again, so a session cannot loop on its own reminders.
+    if (input.stop_hook_active === true) return
+    const thresholdSeconds = staleAskThresholdSeconds(process.env)
+    if (thresholdSeconds === 0) return
+    const stateDirectory = sessionDirectory(process.env, input.session_id)
+    // A Legion pane whose `ready_for_update` answered waits for its pod to be replaced: what a
+    // continued turn did would go with the pod, and the daemon would see no turn end.
+    if (updateAnsweredMarked(stateDirectory)) return
+    const directory = claudeProjectDirectory(
+      { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+      input.cwd ?? process.cwd(),
+    )
+    const { dispatch } = await sessionDispatchSettings(
+      sessionConfigFile(HOST, process.env),
+      process.env,
+      { cwd: directory, session: input.session_id },
+    )
+    if (!dispatch.enabled) {
+      if (dispatch.error !== null) {
+        process.stderr.write(
+          `envoy: the turn-end stale-ask check has no Dispatch — ${dispatch.error}\n`,
+        )
+      }
+      return
+    }
+    const snapshot = await openAsksClient(dispatch).openAsks(input.session_id)
+    const ledger = readStaleAskLedger(stateDirectory)
+    const { prompt, nextLedger } = evaluateStaleAsks(snapshot, ledger, {
+      thresholdSeconds,
+      linkBase: linkBaseOf(dispatch.publicUrl ?? dispatch.url),
+      nowMs: Date.now(),
+      host: HOST,
+    })
+    // The stamps land before the reminder is printed, and a ledger that cannot be written
+    // continues no turn: with no stamp kept, the end of every turn would name the same asks again.
+    if (!isDeepStrictEqual(ledger.prompted, nextLedger.prompted)) {
+      writeStaleAskLedger(stateDirectory, nextLedger)
+    }
+    if (prompt !== null) {
+      process.stdout.write(JSON.stringify({ decision: "block", reason: prompt }))
+    }
+  } catch (error) {
+    process.stderr.write(
+      `envoy: the turn-end stale-ask check sent no reminder — ${messageFor(error)}\n`,
+    )
+  }
 }
 
 function refreshLockHeld(lock: string): boolean {
@@ -670,17 +770,26 @@ if (mode === "answers-refresh") {
   }
   await answersRefresh(session, cwd)
 }
-if (mode !== "open-asks" && mode !== "dispatch-first" && mode !== "answers") {
+if (
+  mode !== "open-asks" &&
+  mode !== "dispatch-first" &&
+  mode !== "answers" &&
+  mode !== "stop-open-asks"
+) {
   throw new Error(
-    `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers`,
+    `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
   )
 }
 const text = await Bun.stdin.text()
 if (mode === "answers") await answers(text)
-const input: unknown = JSON.parse(text)
-if (mode === "open-asks") {
-  await openAsks(input)
+if (mode === "dispatch-first") {
+  await dispatchFirst(JSON.parse(text))
+} else {
+  if (mode === "stop-open-asks") await stopOpenAsks(text)
+  else await openAsks(JSON.parse(text))
+  // Both modes can leave a broker trade pending past the hook's timeout; a hook holding the
+  // device-login lock is left to finish its refresh.
   await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
     process.exit(code),
   )
-} else await dispatchFirst(input)
+}
