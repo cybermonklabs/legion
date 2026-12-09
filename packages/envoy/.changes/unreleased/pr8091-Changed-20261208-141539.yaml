@@ -1,7 +1,6 @@
 kind: Changed
 body: |-
-  Both Go modules share the database file-copy source check through the public sourcecheck
-  package. The creation and its file-copy clause still must be on the same source line.
+  Removed the copied database file-copy source check test from the Envoy module.
 time: 2026-12-08T14:15:39Z
 custom:
   Issue: pr8091

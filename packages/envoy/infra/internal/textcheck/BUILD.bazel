@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/textcheck",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "core_imports_test.go",
+        "gcp_imports_test.go",
+        "test_executables_test.go",
+    ],
+    data = [
+        "//packages/envoy/infra:tree",  # keep
+        "//packages/envoy/infra/core",  # keep
+        "//packages/envoy/infra/gcp",  # keep
+    ],
+    embed = [":textcheck"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
+        "@com_github_stretchr_testify//require",
+    ],
+)
