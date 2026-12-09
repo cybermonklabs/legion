@@ -255,6 +255,7 @@ packages/envoy:
       - internal/cmdtest
       - internal/testpg/testdb
       - internal/kvchunk
+      - internal/jsapitap
       - internal/cputest
       - cmd/natstail
       - loadtest/browsertype

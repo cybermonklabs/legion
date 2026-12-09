@@ -10,6 +10,7 @@ go_library(
         "cluster_reload.go",
         "connections.go",
         "consumer_creates.go",
+        "consumer_leader.go",
         "consumerstate.go",
         "fill.go",
         "gate.go",
@@ -17,6 +18,8 @@ go_library(
         "handshake_hold.go",
         "hooks.go",
         "image.go",
+        "jetstream_unanswered.go",
+        "jsapi.go",
         "leader_reads.go",
         "legacykeys.go",
         "memory.go",
@@ -25,10 +28,13 @@ go_library(
         "nats.go",
         "nkeys.go",
         "ordered_loss.go",
+        "permission_violations.go",
         "procnet.go",
+        "protocol_relay.go",
         "proxy.go",
         "relay.go",
         "replicating_write.go",
+        "reply_hold_relay.go",
         "responsetimer.go",
         "serverwrite.go",
         "snapshot.go",
@@ -46,7 +52,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -56,7 +64,6 @@ go_library(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -64,7 +71,6 @@ go_library(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -73,7 +79,6 @@ go_library(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -81,7 +86,6 @@ go_library(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -89,7 +93,6 @@ go_library(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -97,7 +100,6 @@ go_library(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -105,7 +107,6 @@ go_library(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -113,7 +114,6 @@ go_library(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -122,7 +122,6 @@ go_library(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -130,7 +129,6 @@ go_library(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -138,7 +136,6 @@ go_library(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/testwait",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -156,6 +153,7 @@ go_test(
         "closed_address_test.go",
         "cluster_test.go",
         "connections_test.go",
+        "consumer_leader_test.go",
         "consumerstate_test.go",
         "delete_streams_test.go",
         "gate_test.go",
@@ -165,11 +163,15 @@ go_test(
         "handshake_stalled_test.go",
         "image_test.go",
         "image_url_test.go",
+        "jetstream_unanswered_test.go",
+        "jsapi_test.go",
         "loopback_test.go",
         "nats_test.go",
         "past_give_up_test.go",
+        "permission_violations_test.go",
         "proxy_test.go",
         "relay_test.go",
+        "reply_hold_relay_test.go",
         "responsetimer_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
@@ -187,10 +189,13 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
@@ -198,9 +203,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/clock",
@@ -208,9 +211,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
@@ -218,9 +219,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/clock",
@@ -228,9 +227,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/clock",
@@ -238,9 +235,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/clock",
@@ -248,9 +243,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/clock",
@@ -258,9 +251,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/clock",
@@ -268,9 +259,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",
@@ -278,9 +267,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/clock",
@@ -288,9 +275,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/clock",
@@ -298,9 +283,7 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
