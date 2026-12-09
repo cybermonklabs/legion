@@ -13,6 +13,9 @@ export interface ShellWord {
   // The original spelling, with ANSI-C escapes and pre-expanded text restored.
   rawForMention?: () => string;
   dynamic?: true;
+  // An unquoted `*` or `?`, or a `[` that an unquoted `]` later in the word closes, past escapes,
+  // quoted parts and substitutions, or that an expansion after it may close; in a parameter's
+  // arm, any unquoted `[` (#word).
   glob?: true;
   // The shell may make the word other than exactly one argument: an unquoted expansion it splits,
   // an unquoted glob or brace, a list (`$@`, `${A[@]}`) or an indirect expansion (`${!x}`, whose x
@@ -26,11 +29,11 @@ export interface ShellWord {
   // `$?` or `$$` is; a double-quoted part, also `$"..."`, that holds one or more list expansions
   // that can give no word (VANISHING_LIST, INDIRECT_LIST) and no text, count or default with text
   // (DEFAULT_OPERATOR); or a brace expansion each of whose alternatives can vanish
-  // (#vanishingBrace). A brace that joins an unquoted `$name` before it, or an alternative that
-  // ends in `$`, makes the word able to vanish, since bash expands braces before parameters. Where
-  // the text sets nullglob (NULLGLOB), a word with a glob can vanish too. An unquoted default
-  // with a literal arm can still expand to blanks that splitting removes, so it stays a part that
-  // can vanish.
+  // (#vanishingBrace). A brace, also a sequence one (`{a..c}`), that joins an unquoted `$name` or
+  // special parameter before it, or an alternative that ends in `$`, makes the word able to
+  // vanish, since bash expands braces before parameters. Where the text sets nullglob (NULLGLOB),
+  // a word with a glob can vanish too. An unquoted default with a literal arm can still expand to
+  // blanks that splitting removes, so it stays a part that can vanish.
   expansionsOnly?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
@@ -177,9 +180,6 @@ const COUNT_PARAMETER = /#(?:[@*#?$!-]|\d+|[A-Za-z_]\w*(?:\[[^\]]*\])?)?\}/y;
 // unset or empty, so it always gives text, whatever its word holds. A `?` without `:` can give
 // the empty value of a set parameter.
 const DEFAULT_OPERATOR = /(?:[a-zA-Z_]\w*(?:\[[^\]$`]*\])?|[0-9]+|[@*#?$!_-]):[-=?]/y;
-const GLOB_CHAR = /[*?[]/;
-// A `]` later in the word: a `[` is a pattern character only where one closes it.
-const CLOSED_BRACKET = /[^ \t\r\n;&|()<>]*\]/y;
 // A single unquoted character keeps the repeated alternatives unambiguous.
 const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]|'[^']*'|"[^"$`\\]*")+$/;
 const COMPOUNDS: Readonly<Record<string, string>> = {
@@ -373,14 +373,20 @@ interface Copy {
   spellings?: Map<number, ShellExpansion>;
 }
 
+// An expansion in a `shopt` command's option words, which may name nullglob: a `$`, a backtick,
+// or a brace expansion, a `{` with a `,` or a sequence's `..` after it in the word
+// (`null{glob,}`). NULLGLOB reads it, and so does the session's reading of `shopt -s`
+// (readSession in scored-runs.ts).
+export const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
+
 // Whether a text may set the shell option nullglob, under which a glob that matches nothing gives
 // no word, read by a regex over the whole text with its quotes and backslashes taken out, so that
 // `null'glob'` reads as `nullglob`: the name `nullglob` anywhere, also after `bash -O` or in
-// `BASHOPTS=`, and a `shopt` whose words hold an expansion or a backtick, which may name it. It
-// takes the option as set too often (after `shopt -u nullglob`, before the `shopt`, in a subshell
-// or a comment), and misses a name the text never spells out, as one that an ANSI-C escape
-// (`$'null\x67lob'`) or an expansion outside a word `shopt` builds (`$s -s null$g`).
-const NULLGLOB = /nullglob|\bshopt\b[^\n;&|]*[$`]/;
+// `BASHOPTS=`, and a `shopt` whose words hold an expansion (OPTION_EXPANSION), which may name it.
+// It takes the option as set too often (after `shopt -u nullglob`, before the `shopt`, in a
+// subshell or a comment), and misses a name the text never spells out, as one that an ANSI-C
+// escape (`$'null\x67lob'`) or an expansion outside a word `shopt` builds (`$s -s null$g`).
+const NULLGLOB = new RegExp(String.raw`nullglob|\bshopt\b[^\n;&|]*(?:${OPTION_EXPANSION.source})`);
 
 // Where the quote or backtick span that opens at `at` closes: at the next `'`, or the next
 // unescaped `"` or backtick, also the next unescaped `'` where `escapes` is set, as in `$'...'`;
@@ -396,22 +402,30 @@ function quoteEnd(source: string, at: number, escapes = source.charAt(at) !== "'
 }
 
 // Where the `)` that closes a `(` before `from` stands, past nested parentheses, quotes, backtick
-// spans and escapes; or the text's end.
+// spans and escapes, and past each `${` to the `}` that closes it, in which no parenthesis counts
+// (`$(echo ${x:+)})` closes at its last `)`); or the text's end.
 function closingParen(source: string, from: number): number {
   let depth = 0;
+  let braces = 0;
   for (let i = from; i < source.length; i++) {
     const char = source.charAt(i);
     if (char === "\\") i++;
+    else if (char === "'" || char === '"' || char === "`") i = quoteEnd(source, i);
+    else if (char === "$" && source.charAt(i + 1) === "{") {
+      braces++;
+      i++;
+    } else if (char === "}" && braces > 0) braces--;
+    else if (braces > 0) continue;
     else if (char === "(") depth++;
     else if (char === ")" && depth-- === 0) return i;
-    else if (char === "'" || char === '"' || char === "`") i = quoteEnd(source, i);
   }
   return source.length;
 }
 
 // A substitution's text that closingParen may end at the wrong `)`: one with a `#`, the word
-// `case`, a `<<`, a `$'` or a quote that holds a `$(` or a backtick (#braceAlternatives).
-const MISREAD_SUBSTITUTION = /#|\bcase\b|<<|\$'|"[^"]*(?:\$\(|`)|'[^']*(?:\$\(|`)/;
+// `case`, a `<<`, a `$'`, a `${`, whose close it may take from a quote or a substitution in it,
+// or a quote that holds a `$(` or a backtick (#braceAlternatives).
+const MISREAD_SUBSTITUTION = /#|\bcase\b|<<|\$'|\$\{|"[^"]*(?:\$\(|`)|'[^']*(?:\$\(|`)/;
 
 // What the scanners that read one text share. `readings` holds, for each `$((` body decided so
 // far, keyed `body:close`, whether bash may run it as commands (#commandReading), and for each
@@ -720,8 +734,8 @@ class Scanner {
   // reading, or one past the nesting bound, steps over a substitution to the `)` that balances
   // its parentheses (closingParen) instead, and gives "word", so that the word is taken to be
   // able to vanish, where the substitution's text is one it may misread (MISREAD_SUBSTITUTION).
-  // None where that `{` opens no alternatives: no top-level comma (a `{a}` or a sequence
-  // `{1..3}`), or no `}` that closes it.
+  // A sequence (`{1..3}`) has no commas. None where that `{` opens no brace expansion: no
+  // top-level comma or `..` (a `{a}`), or no `}` that closes it.
   #braceAlternatives(
     at: number,
     depth: number
@@ -749,7 +763,7 @@ class Scanner {
         }
       } else if (WORD_END.test(char)) return undefined;
       else if (char === "}" && level === 0 && (commas.length > 0 || sequence))
-        return commas.length > 0 ? { commas, close: i } : undefined;
+        return { commas, close: i };
       else if (char === "{") level++;
       else if (char === "}" && level > 0) level--;
       else if (char === "," && level === 0) commas.push(i);
@@ -773,12 +787,13 @@ class Scanner {
   }
 
   // How the brace expansion whose `{` is at `at` can vanish (#braceAlternatives), decided once per
-  // text (ScanState's braces): its close, where each of its alternatives is empty or can vanish
-  // as a word of its own, read one level deeper (#vanishingText; past the nesting bound an
-  // alternative is taken to vanish); "word", so that the word is taken to be able to vanish,
-  // where the brace joins an expansion around it, since bash expands braces before parameters:
-  // an alternative ends in `$`, or `joined` says an unquoted `$name` or special parameter ends
-  // right before it (`$x{a,b}` gives `$xa` and `$xb`); and none otherwise.
+  // text (ScanState's braces): its close, where it has alternatives and each of them is empty or
+  // can vanish as a word of its own, read one level deeper (#vanishingText; past the nesting
+  // bound an alternative is taken to vanish); "word", so that the word is taken to be able to
+  // vanish, where the brace, also a sequence one, joins an expansion around it, since bash
+  // expands braces before parameters: an alternative, or a sequence's text, ends in `$`, or
+  // `joined` says an unquoted `$name` or special parameter ends right before it (`$x{a,b}` gives
+  // `$xa` and `$xb`, and `$x{a..c}` gives `$xa`, `$xb` and `$xc`); and none otherwise.
   #vanishingBrace(at: number, depth: number, joined: boolean): number | "word" | undefined {
     const braces = this.state.braces ?? new Map<number, number | "word" | undefined>();
     this.state.braces = braces;
@@ -791,7 +806,7 @@ class Scanner {
       const vanishes = (text: string) =>
         text === "" || depth + 1 >= MAX_NESTING || this.#vanishingText(text, depth + 1);
       if (joined || texts.some((text) => text.endsWith("$"))) decided = "word";
-      else if (texts.every(vanishes)) decided = brace.close;
+      else if (brace.commas.length > 0 && texts.every(vanishes)) decided = brace.close;
     }
     braces.set(at, decided);
     return decided;
@@ -832,6 +847,9 @@ class Scanner {
     let quoted = false;
     let dynamic = false;
     let glob = false;
+    // Where in `value` the first unquoted `[` of the word stands, which a later unquoted `]` of
+    // the word closes as a glob's bracket (ShellWord's glob).
+    let bracket: number | undefined;
     let split = false;
     // Whether the word can expand to no word (ShellWord's expansionsOnly): each part read so far
     // is an unquoted expansion that can give no text, a brace expansion whose alternatives each
@@ -1132,9 +1150,15 @@ class Scanner {
         const at = this.#at - 1;
         if (!delimiter && fieldSplit() && /[*?[{}~]/.test(char)) {
           dynamic = true;
-          CLOSED_BRACKET.lastIndex = this.#at;
-          glob ||= char === "[" ? CLOSED_BRACKET.test(source) : GLOB_CHAR.test(char);
+          glob ||= char === "*" || char === "?";
           split ||= char !== "~";
+        }
+        // A `[` makes the word a glob only where an unquoted `]` later in the word closes it, as
+        // bash's unquoted_glob_pattern_p reads the word: past escapes, quoted parts and
+        // substitutions, so `[\ ]`, `[' ']` and `[$(echo a)]` close, and `[\]` and `x[` do not.
+        if (!delimiter && fieldSplit()) {
+          if (char === "[") bracket ??= value.length;
+          else if (char === "]" && bracket !== undefined) glob = true;
         }
         if (
           char === "{" &&
@@ -1159,6 +1183,10 @@ class Scanner {
       }
     }
     const raw = source.slice(start, this.#at);
+    // An expansion after the `[` may give the `]` that closes it, and in a parameter's arm the
+    // text after the expansion may: the word is then taken to be a glob.
+    if (bracket !== undefined && (parameterArm || value.includes(UNKNOWN_WORD, bracket)))
+      glob = true;
     const vanishingParts = vanishes && (expansions !== undefined || braceEnd >= 0);
     // Where the text sets nullglob, a word with a glob that matches nothing gives no word.
     const nullGlob = glob && this.state.nullglob === true;

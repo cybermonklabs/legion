@@ -70,10 +70,12 @@ import {
   keepsReadableStdin,
   literalWord,
   MAX_NESTING,
+  OPTION_EXPANSION,
   plainWord,
   printedText,
   redirectedDescriptor,
   reopensDescriptor,
+  SHELL_ASSIGNMENT,
   type ShellCommand,
   type ShellExpansion,
   type ShellScript,
@@ -929,7 +931,7 @@ function commandAt(words: readonly string[]): number {
       at += 1;
       while ((words[at] ?? "").startsWith("-") && words[at] !== "-") {
         const option = words[at] ?? "";
-        at += XARGS_VALUE.test(option) ? 2 : 1;
+        at += xargsTakesValue(option) ? 2 : 1;
         if (option === "--") break;
       }
     } else break;
@@ -946,37 +948,93 @@ const COMMAND_RUNNERS: Record<string, true> = {
   time: true,
   nice: true,
 };
-/** GNU xargs's options that take a value as the next word (`-n 1`, `--max-args 1`); the others,
- * and these written with their value (`-n1`, `--max-args=1`), take none. xargs runs its first
- * word after them as a command, once even with no input. */
-const XARGS_VALUE =
-  /^(?:-[aEdILnPs]|--(?:arg-file|delimiter|max-args|max-chars|max-procs|process-slot-var))$/;
+/** GNU xargs's options, as findutils's xargs.c reads them (getopt_long, with the short options
+ * `+0a:E:e::i::I:l::L:n:oprs:txP:d:` and its long ones): the short ones that take a value, attached
+ * (`-n1`) or as the next word (`-n 1`, `-rn 1`), and those whose value, if any, is attached alone
+ * (`-e`, `-i`, `-l`); the long ones that take a value after `=` or as the next word, and every
+ * long name, of which getopt also takes a prefix of one alone (`--max-a 1`). The check takes the
+ * word after the options as a command that xargs runs, also where xargs runs none, as with no
+ * input under `-r` or `-I`: a known false failure. */
+const XARGS_OPTIONS = {
+  shortValues: "aEdILnPs",
+  shortOptional: "eil",
+  longValues: ["arg-file", "delimiter", "max-args", "max-chars", "max-procs", "process-slot-var"],
+  longNames: [
+    "null",
+    "arg-file",
+    "delimiter",
+    "eof",
+    "replace",
+    "max-lines",
+    "max-args",
+    "open-tty",
+    "interactive",
+    "no-run-if-empty",
+    "max-chars",
+    "verbose",
+    "show-limits",
+    "exit",
+    "max-procs",
+    "process-slot-var",
+    "version",
+    "help",
+  ],
+};
+/** Whether an option word of xargs (XARGS_OPTIONS) takes the next word as its value: a short
+ * group whose first letter that takes a value is its last, after no letter whose value is
+ * attached alone (`-rn`, `-tI`, but not `-n1` or `-en`), or a long option with no `=` that is one
+ * that takes a value, by its whole name or a prefix of no other long name. */
+function xargsTakesValue(option: string): boolean {
+  const { shortValues, shortOptional, longValues, longNames } = XARGS_OPTIONS;
+  if (option.startsWith("--")) {
+    const name = option.slice(2);
+    if (name.includes("=")) return false;
+    const named = longNames.includes(name)
+      ? [name]
+      : longNames.filter((each) => each.startsWith(name));
+    return named.length === 1 && longValues.includes(named[0] ?? "");
+  }
+  for (let at = 1; at < option.length; at += 1) {
+    const letter = option.charAt(at);
+    if (shortValues.includes(letter)) return at === option.length - 1;
+    if (shortOptional.includes(letter)) return false;
+  }
+  return false;
+}
 
 /** Whether a command starts a pod (podCallStarts): a program its command word can name
  * (commandNames), with the words that the command word gives after it, reads as a start with the
- * values of the command's later words, `args`: one whose basename is a pod tool, or an alias or
- * a function of the transcript's shell that runs one (ShellSession), with an alias's own words
- * first. Where the command word may name any program (`names` undefined), the words are read for
- * each pod tool, and a start of any counts: so `$(echo kubectl) run p`, and `$x run p` where no
- * literal value of `x` comes first, are starts, and so are `"$BUN" run test` and
- * `$(command -v bun) run build`, known false failures, while `$x get pods`, `x=hello; $x run p`
- * and `$HOME/bin/tool run p` are none. */
+ * values of the command's later words, `args`. Those words, the given ones first, are read as a
+ * literal command's are, from the command word after the runners at their head (commandAt), so
+ * `x='env kubectl'; $x run p` is a start: the command word is a pod tool by its basename, or an
+ * alias or a function of the transcript's shell that runs one (ShellSession), with an alias's own
+ * words first. Where the command word may name any program (`names` undefined), the words are
+ * read for each pod tool, and a start of any counts: so `$(echo kubectl) run p`, and `$x run p`
+ * where no literal value resolves `x` (parameterValues), are starts, and so are `"$BUN" run test`
+ * and `$(command -v bun) run build`, known false failures, while `$x get pods`,
+ * `x=hello; $x run p` and `$HOME/bin/tool run p` are none. */
 function commandStarts(
   names: readonly (readonly string[])[] | undefined,
   args: readonly string[],
   session: ShellSession
 ): boolean {
   if (names === undefined) return POD_TOOLS.some((tool) => podCallStarts(tool, args));
-  return names.some(([name = "", ...words]) => {
+  return names.some((given) => {
+    const words = [...given, ...args];
+    const [name = "", ...rest] = words.slice(commandAt(words));
     const tool = POD_TOOLS.find((each) => each === path.basename(name));
-    if (tool !== undefined) return podCallStarts(tool, [...words, ...args]);
+    if (tool !== undefined) return podCallStarts(tool, rest);
     const named = session.aliases.get(name) ?? session.functions.get(name);
-    return named !== undefined && podCallStarts(named.tool, [...named.words, ...words, ...args]);
+    return named !== undefined && podCallStarts(named.tool, [...named.words, ...rest]);
   });
 }
 /** commandStarts for a command's words from its command word on, as the shell scanner reads
  * them, in the shell text `text`. */
-function wordsStart(words: readonly ShellWord[], session: ShellSession, text: string): boolean {
+function wordsStart(
+  words: readonly ShellWord[],
+  session: ShellSession,
+  text: SessionText
+): boolean {
   const [word, ...args] = words;
   if (word === undefined) return false;
   const names = commandNames(word.raw, word.value, unresolvedName(word), session, text);
@@ -1000,7 +1058,7 @@ function commandNames(
   value: string,
   unresolved: boolean,
   session: ShellSession,
-  text: string
+  text: SessionText
 ): (readonly string[])[] | undefined {
   const parameter = PARAMETER_WORD.exec(spelled);
   if (parameter === null) return unresolved ? undefined : [[value]];
@@ -1015,19 +1073,82 @@ function commandNames(
 const LITERAL_VALUE = String.raw`(?:'[^']*'|"[^"$\x60\\]*"|[^\s;&|()<>'"$\x60\\])*`;
 /** The commands that declare a parameter, with their options, before an assignment. */
 const DECLARING = "(?:(?:export|declare|local|readonly|typeset)(?:[ \\t]+[-+]\\w+)*[ \\t]+)?";
+/** The parameters that bash 5.2 sets itself, as `read` with no name sets REPLY, `getopts` sets
+ * OPTARG, `[[ =~ ]]` sets BASH_REMATCH and each command sets `_`: no assignment that a text spells
+ * gives their value. */
+const BASH_PARAMETERS: Record<string, true> = {
+  _: true,
+  BASH: true,
+  BASHOPTS: true,
+  BASHPID: true,
+  BASH_ALIASES: true,
+  BASH_ARGC: true,
+  BASH_ARGV: true,
+  BASH_ARGV0: true,
+  BASH_CMDS: true,
+  BASH_COMMAND: true,
+  BASH_EXECUTION_STRING: true,
+  BASH_LINENO: true,
+  BASH_REMATCH: true,
+  BASH_SOURCE: true,
+  BASH_SUBSHELL: true,
+  BASH_VERSINFO: true,
+  BASH_VERSION: true,
+  COLUMNS: true,
+  COMP_CWORD: true,
+  COMP_KEY: true,
+  COMP_LINE: true,
+  COMP_POINT: true,
+  COMP_TYPE: true,
+  COMP_WORDBREAKS: true,
+  COMP_WORDS: true,
+  COPROC: true,
+  DIRSTACK: true,
+  EPOCHREALTIME: true,
+  EPOCHSECONDS: true,
+  EUID: true,
+  FUNCNAME: true,
+  GROUPS: true,
+  HISTCMD: true,
+  HOSTNAME: true,
+  HOSTTYPE: true,
+  LINENO: true,
+  LINES: true,
+  MACHTYPE: true,
+  MAPFILE: true,
+  OLDPWD: true,
+  OPTARG: true,
+  OPTIND: true,
+  OSTYPE: true,
+  PIPESTATUS: true,
+  PPID: true,
+  PWD: true,
+  RANDOM: true,
+  READLINE_ARGUMENT: true,
+  READLINE_LINE: true,
+  READLINE_MARK: true,
+  READLINE_POINT: true,
+  REPLY: true,
+  SECONDS: true,
+  SHELLOPTS: true,
+  SHLVL: true,
+  SRANDOM: true,
+  UID: true,
+};
 /** The values the transcript's shell can hold in the parameter `name` where the text `text`
- * expands it: the literal values (LITERAL_VALUE) that plain assignments give it (assignments) in
- * the earlier texts, `earlier`, and anywhere in `text`, where one in an earlier text, or one in
- * `text` before the first expansion of the parameter there, comes first. Undefined, so that the
- * word may name any program, where none comes first, since the value may then come from the
- * environment, and where assignments says so. A literal value in a condition, a subshell, a
- * function or a quoted text counts as well: one of them is the value at most, and a false pass
- * only where the environment gave the parameter a pod tool's name. */
+ * expands it: the literal values (LITERAL_VALUE) that assignments give it (assignments) in the
+ * earlier texts, `earlier`, and anywhere in `text`, where one in an earlier text, or one in
+ * `text` before the first expansion of the parameter there, comes first. Every such value is one
+ * the shell may hold, so `x=kubectl; x=hello; $x run p` reads both: a known false failure.
+ * Undefined, so that the word may name any program: where none comes first, since the value may
+ * then come from the environment; where assignments says so; and for a parameter that bash sets
+ * itself (BASH_PARAMETERS). */
 function parameterValues(
   name: string,
-  earlier: readonly string[],
-  text: string
+  earlier: readonly SessionText[],
+  text: SessionText
 ): Set<string> | undefined {
+  if (BASH_PARAMETERS[name] === true) return undefined;
   const values = new Set<string>();
   let first = false;
   for (const each of earlier) {
@@ -1038,28 +1159,38 @@ function parameterValues(
   }
   const assigned = assignments(name, text);
   if (assigned === undefined) return undefined;
-  const expanded = new RegExp(`\\$\\{?${name}(?!\\w)`).exec(text)?.index ?? text.length;
+  const expanded = new RegExp(`\\$\\{?${name}(?!\\w)`).exec(text.text)?.index ?? text.text.length;
   for (const { at, value } of assigned) {
     values.add(value);
     first ||= at < expanded;
   }
   return first ? values : undefined;
 }
-/** The plain assignments to the parameter `name` in `text`, each where it stands and the literal
- * value it gives, its quotes taken off: `name=value`, at the start of a command or after
- * `export`, `declare`, `local`, `readonly` or `typeset` and their options. Undefined where one
- * gives a value that is not literal, appends (`+=`) or makes a name reference (`-n`), or where
- * the text names the parameter as a word that is neither such an assignment nor an expansion, as
- * `read name`, `for name in`, `unset name` or `${name:=…}` do, which may set it. */
-function assignments(name: string, text: string): { at: number; value: string }[] | undefined {
+/** The assignments to the parameter `name` in a shell text, each where it stands and the literal
+ * value it gives, its quotes taken off: each `name=value` that the text spells at the start of a
+ * command or after `export`, `declare`, `local`, `readonly` or `typeset` and their options, and
+ * that bash runs at the text's top level (SessionText's `assigned`). Undefined where one of them
+ * stands elsewhere, which may not run or runs in another shell, as one after `&&` or `||`, in a
+ * pipe, in a `( )` or `{ }` group, a function body, a loop, an `if`, a substitution, a quoted
+ * text or a here-document does; where one gives a value that is not literal or appends (`+=`);
+ * where the text names the parameter as a word that is neither such an assignment nor an
+ * expansion, as `read name`, `for name in`, `unset name` or `${name:=…}` do, which may set it;
+ * and where a command of the text may set a parameter that no word names (SessionText's
+ * `built`). */
+function assignments(
+  name: string,
+  { text, assigned, built }: SessionText
+): { at: number; value: string }[] | undefined {
+  if (built) return undefined;
   const assignment = new RegExp(String.raw`(?<![^\s;&|(){}])${DECLARING}${name}(\+?)=`, "g");
   const literal = new RegExp(String.raw`${LITERAL_VALUE}(?![^\s;&|)])`, "y");
   const found: { at: number; value: string }[] = [];
   for (const { 0: whole, 1: append, index } of text.matchAll(assignment)) {
     literal.lastIndex = index + whole.length;
     const value = literal.exec(text)?.[0];
-    if (append !== "" || value === undefined || /[ \t]-\w*n/.test(whole)) return undefined;
-    found.push({ at: index + whole.length - 1 - name.length, value: value.replace(/['"]/g, "") });
+    const at = index + whole.length - 1 - name.length;
+    if (append !== "" || value === undefined || !assigned.has(at)) return undefined;
+    found.push({ at, value: value.replace(/['"]/g, "") });
   }
   const places = new Set(found.map(({ at }) => at));
   for (const { index } of text.matchAll(new RegExp(`(?<![\\w$])${name}(?!\\w)`, "g"))) {
@@ -1069,6 +1200,90 @@ function assignments(name: string, text: string): { at: number; value: string }[
     if (!expansion && !places.has(index)) return undefined;
   }
   return found;
+}
+/** The commands that declare a parameter and assign it at a text's top level, as `local` does
+ * nowhere but in a function, and their options with which the parameter holds another value than
+ * the one written: a name reference (`-n`), an integer (`-i`) or a case (`-l`, `-u`). */
+const TOP_DECLARERS: Record<string, true> = {
+  export: true,
+  declare: true,
+  readonly: true,
+  typeset: true,
+};
+const VALUE_OPTION = /^[-+][A-Za-z]*[ilnu]/;
+/** Where each assignment word starts in a shell text whose assignments bash runs at the text's
+ * top level, in its own shell, whatever ran before them: each word of a command of assignments
+ * alone, or each assignment after `export`, `declare`, `readonly` or `typeset` with no option that
+ * changes the value (VALUE_OPTION), in a pipeline of that one command that no `&&`, `||`, `&`,
+ * `!`, group, function, loop or condition holds (ShellScript's `unconditional`). A command's own
+ * assignments (`x=hello cmd`) are its environment, which the shell keeps none of. */
+function topAssignments({ pipelines }: ShellScript): Set<number> {
+  const starts = new Set<number>();
+  for (const { commands, unconditional } of pipelines) {
+    const [command, ...piped] = commands;
+    if (!unconditional || command === undefined || piped.length > 0 || command.group !== undefined)
+      continue;
+    const declared = TOP_DECLARERS[command.words[0]?.raw ?? ""] === true;
+    const words = declared ? command.words.slice(1) : command.words;
+    if (
+      declared
+        ? words.some(({ raw }) => VALUE_OPTION.test(raw))
+        : !words.every(({ raw }) => SHELL_ASSIGNMENT.test(raw))
+    )
+      continue;
+    for (const { raw, start } of words)
+      if (start !== undefined && SHELL_ASSIGNMENT.test(raw)) starts.add(start);
+  }
+  return starts;
+}
+/** A quote, an escape or an expansion in a word (namesBuilt). */
+const BUILT_NAME = /['"\\$`]/;
+/** The commands that set a parameter whose name an operand gives (namesBuilt), as a word of a
+ * fragment past the scanner's nesting bound. */
+const NAME_SETTER =
+  /(?<![\w.-])(?:declare|export|local|readonly|typeset|mapfile|readarray|read|eval|printf)(?![\w.-])/;
+/** Whether a command of a scanned shell text, in its commands and in their groups, may set a
+ * parameter that no word of the text names, so that no assignment it spells gives any parameter
+ * its value (assignments): a `declare`, `export`, `local`, `readonly`, `typeset`, `mapfile` or
+ * `readarray` word with a later word whose name, the text before its first `=`, holds a quote, an
+ * escape or an expansion (BUILT_NAME), as `declare $'\x78'=kubectl` does; a `read` or `eval` word
+ * with a later word that holds one; or a `printf` word with a `-v` whose name holds one. Each such
+ * word counts wherever it stands in its command (`builtin declare`, but also `echo read "$x"`, a
+ * known false failure), and in a fragment past the scanner's nesting bound, the word alone
+ * (NAME_SETTER). A substitution runs in a shell of its own and is not read; a `( )` group is read,
+ * though it runs in one too. */
+function namesBuilt({ pipelines, opaque }: ShellScript): boolean {
+  if (opaque.some((fragment) => NAME_SETTER.test(fragment))) return true;
+  return pipelines.some(({ commands }) =>
+    commands.some(
+      ({ words, group }) =>
+        (group !== undefined && namesBuilt(group)) ||
+        words.some((word, at) => {
+          const operands = words.slice(at + 1);
+          switch (literalWord(word)) {
+            case "read":
+            case "eval":
+              return operands.some(({ raw }) => BUILT_NAME.test(raw));
+            case "printf":
+              return operands.some(({ raw }, index) =>
+                raw === "-v"
+                  ? BUILT_NAME.test(operands[index + 1]?.raw ?? "")
+                  : raw.startsWith("-v") && BUILT_NAME.test(raw.slice(2))
+              );
+            case "declare":
+            case "export":
+            case "local":
+            case "readonly":
+            case "typeset":
+            case "mapfile":
+            case "readarray":
+              return operands.some(({ raw }) => BUILT_NAME.test(raw.split("=", 1)[0] ?? ""));
+            default:
+              return false;
+          }
+        })
+    )
+  );
 }
 /** Whether the scanner cannot resolve the program a command word names, so that it may be any
  * program: an expansion, a command substitution or a backtick span (UNKNOWN_WORD), or an unquoted
@@ -1080,17 +1295,27 @@ function unresolvedName(word: ShellWord): boolean {
 
 /** What a transcript's shell keeps from one shell text to the next (transcriptStarts), a bash
  * call's or one written to a service's stdin: the aliases and the functions defined so far whose
- * text names a pod tool as a word, whether nullglob is set, and the earlier texts, from which
- * parameterValues reads a parameter's values where a command word expands it. readSession reads
- * the names and nullglob from each text with plain regexes and no further parsing, so a
- * definition in a quoted text, a comment, a subshell or a substitution counts too, as does one in
- * another shell of the transcript, and one that names a pod tool anywhere in its text, such as
- * `alias k='echo kind'`: each a known false failure. */
+ * text names a pod tool as a word, whether nullglob is set, and the earlier texts (SessionText),
+ * from which parameterValues reads a parameter's values where a command word expands it.
+ * readSession reads the names and nullglob from each text with plain regexes and no further
+ * parsing, so a definition in a quoted text, a comment, a subshell or a substitution counts too,
+ * as does one in another shell of the transcript, also a shell that a later text starts, which
+ * inherits no alias (`bash <<'EOF'`), and one that names a pod tool anywhere in its text, such as
+ * `alias k='echo kind'`: each a known false failure. Nothing undoes what it reads (readSession). */
 interface ShellSession {
   aliases: Map<string, SessionName>;
   functions: Map<string, SessionName>;
   nullglob: boolean;
-  texts: string[];
+  texts: SessionText[];
+}
+/** A shell text of a transcript's shell (ShellSession), with what parameterValues reads of it in
+ * the shell scanner's reading of the text: where each assignment word starts that bash runs at
+ * the text's top level (topAssignments), and whether a command of it may set a parameter that no
+ * word of it names (namesBuilt). */
+interface SessionText {
+  text: string;
+  assigned: ReadonlySet<number>;
+  built: boolean;
 }
 /** The pod tool a name of the shell runs, and for an alias, the words of its value after the tool,
  * which go before the command's own words. */
@@ -1101,81 +1326,60 @@ interface SessionName {
 /** A pod tool's name as a word of a definition's text (readSession). */
 const POD_TOOL_WORD = new RegExp(`(?<![\\w.-])(?:${POD_TOOLS.join("|")})(?![\\w.-])`);
 /** An `alias` command's NAME=VALUE operand, its value a single- or double-quoted string or a bare
- * word, and the command with its operands. */
+ * word, and the command with its operands, after its options `-p` and `--`. Bash defines nothing
+ * with `alias -p NAME=VALUE` where no alias is defined yet: reading one there is a known false
+ * failure. */
 const ALIAS_OPERAND = /([^\s=;&|()<>'"]+)=('[^']*'|"(?:[^"\\]|\\[\s\S])*"|[^\s;&|()<>]*)/g;
-const ALIAS_COMMAND = new RegExp(`(?<![\\w.-])alias((?:[ \\t]+(?:${ALIAS_OPERAND.source}))+)`, "g");
-/** A function definition, `NAME()` or `function NAME`, and its body: from its `{` or `(` to the
- * first `}` or `)` that stands as a word of its own. */
-const FUNCTION_DEFINITION = new RegExp(
+const ALIAS_COMMAND = new RegExp(
+  `(?<![\\w.-])alias(?:[ \\t]+(?:-p+|--))*((?:[ \\t]+(?:${ALIAS_OPERAND.source}))+)`,
+  "g"
+);
+/** The head of a function definition, `NAME()` or `function NAME`, to the `{` or `(` that opens
+ * its body. readSession reads the body to the last `}` or `)` of the text, past each `)` of a
+ * `$( … )` or of a `case` pattern and each `}` of a `${ … }` in it, so a body that ends sooner is
+ * read with the text after it: a known false failure. */
+const FUNCTION_HEAD = new RegExp(
   [
     String.raw`(?<![^\s;&|(){}])`,
     String.raw`(?:function[ \t]+([^\s();&|<>]+)(?:[ \t]*\(\))?|([A-Za-z_][\w.:-]*)[ \t]*\(\))`,
-    String.raw`\s*[{(]([\s\S]*?)[\s;][})](?![^\s;&|)])`,
+    String.raw`\s*[{(]`,
   ].join(""),
   "g"
 );
-/** `unalias` and `unset -f` with their operands, and `shopt` with its flags and its names. */
-const UNALIAS_COMMAND = /(?<![\w.-])unalias((?:[ \t]+[^\s;&|()<>]+)+)/g;
-const UNSET_FUNCTION = /(?<![\w.-])unset[ \t]+-f((?:[ \t]+[^\s;&|()<>]+)+)/g;
+/** `shopt` with its flags and its names. */
 const SHOPT_COMMAND = /(?<![\w.-])shopt[ \t]+-([A-Za-z]+)((?:[ \t]+[^\s;&|()<>]+)*)/g;
 
 /** Reads one shell text into `session`, in the text's order: an alias or a function whose text
- * names a pod tool (namedTool) is recorded as running it. With `after`, for the state the text
- * leaves to the next one, a definition that names none lifts its name, as do `unalias NAME`
- * (`-a`: every alias) and `unset -f NAME`; a `shopt -s` whose option words, their quotes taken
- * out, name `nullglob` or hold an expansion sets nullglob, and a `shopt -u` that names it clears
- * it. A bare `unset NAME` lifts nothing, since bash unsets a variable of that name first. Without
- * `after`, for the text itself, its names count wherever they stand in it, also after their use:
- * a known false failure. */
-function readSession(session: ShellSession, text: string, after: boolean): void {
+ * names a pod tool (namedTool) is recorded as running it, and a `shopt -s` whose option words,
+ * their quotes taken out, name `nullglob` or hold an expansion (OPTION_EXPANSION) sets nullglob.
+ * Nothing undoes them: after a definition that names no pod tool, an `unalias`, an `unset -f` or
+ * a `shopt -u nullglob`, the state stays as it was, a known false failure where bash runs the
+ * undo, and what bash holds where the undo stands in a condition, a subshell, a function, a
+ * comment or a quoted text that does not run it. The text's own names count wherever they stand
+ * in it, also after their use: a known false failure. */
+function readSession(session: ShellSession, text: string): void {
   const changes: [number, () => void][] = [];
-  const record = (names: Map<string, SessionName>, name: string, named?: SessionName) => {
-    if (named !== undefined) names.set(name, named);
-    else if (after) names.delete(name);
-  };
   for (const command of text.matchAll(ALIAS_COMMAND)) {
     const operands = command[1] ?? "";
     for (const { 1: name = "", 2: value = "", index } of operands.matchAll(ALIAS_OPERAND)) {
       const unquoted = value.replace(/^'([^']*)'$|^"([\s\S]*)"$/, "$1$2");
       const named = namedTool(unquoted, true);
-      changes.push([command.index + index, () => record(session.aliases, name, named)]);
+      if (named !== undefined)
+        changes.push([command.index + index, () => session.aliases.set(name, named)]);
     }
   }
-  for (const { 1: keyword, 2: plain, 3: body = "", index } of text.matchAll(FUNCTION_DEFINITION)) {
-    const named = namedTool(body, false);
-    changes.push([index, () => record(session.functions, keyword ?? plain ?? "", named)]);
+  const close = Math.max(text.lastIndexOf("}"), text.lastIndexOf(")"));
+  for (const { 0: head, 1: keyword, 2: plain, index } of text.matchAll(FUNCTION_HEAD)) {
+    const body = index + head.length;
+    const named = close < body ? undefined : namedTool(text.slice(body, close), false);
+    if (named !== undefined)
+      changes.push([index, () => session.functions.set(keyword ?? plain ?? "", named)]);
   }
-  if (after) {
-    for (const { 1: names = "", index } of text.matchAll(UNALIAS_COMMAND))
-      changes.push([
-        index,
-        () => {
-          for (const name of names.trim().split(/\s+/))
-            if (name === "-a") session.aliases.clear();
-            else session.aliases.delete(name);
-        },
-      ]);
-    for (const { 1: names = "", index } of text.matchAll(UNSET_FUNCTION))
-      changes.push([
-        index,
-        () => {
-          for (const name of names.trim().split(/\s+/)) session.functions.delete(name);
-        },
-      ]);
-    for (const { 1: flags = "", 2: names = "", index } of text.matchAll(SHOPT_COMMAND)) {
-      // Its option words with their quotes taken out; one that holds an expansion or a backtick
-      // may name nullglob.
-      const spelled = names.replace(/['"\\]/g, "");
-      const named = /(?<![\w-])nullglob(?![\w-])/.test(spelled);
-      const sets = flags.includes("s") && (named || /[$`]/.test(spelled));
-      if (sets || (flags.includes("u") && named))
-        changes.push([
-          index,
-          () => {
-            session.nullglob = sets;
-          },
-        ]);
-    }
+  for (const { 1: flags = "", 2: names = "" } of text.matchAll(SHOPT_COMMAND)) {
+    // Its option words with their quotes taken out; one that holds an expansion may name nullglob.
+    const spelled = names.replace(/['"\\]/g, "");
+    const named = /(?<![\w-])nullglob(?![\w-])/.test(spelled);
+    if (flags.includes("s") && (named || OPTION_EXPANSION.test(spelled))) session.nullglob = true;
   }
   changes.sort(([a], [b]) => a - b);
   for (const [, change] of changes) change();
@@ -1579,16 +1783,17 @@ const WRITES =
  *     its command and no command of its own. A here-document is data unless a shell reads its
  *     body as commands. A command the text runs (shellRuns) is one when podCallStarts reads its
  *     words as a start (commandStarts): of the pod tool its command word names by its basename,
- *     or that a parameter it expands alone holds, by the literal values that the transcript's
- *     shell assigned it before (commandNames), or that an alias or a function of that shell runs,
- *     defined in that text or in an earlier one (ShellSession); or of any pod tool, where the
- *     scanner cannot resolve the program its command word names (`$x` with no literal value
- *     before it, `$(…)`). So a call that goes around the stand-in by another path counts too
- *     (transcriptStarts). Each text is scanned with the nullglob that earlier texts of its
- *     transcript left set. At the scanner's nesting bound, unread fragments use both the flat
- *     command reading (commandSegments) and the shell scanner's word reading of their commands
- *     (boundedCommands), which also reads the code that an `eval`, a `-c`, a pipe or a
- *     here-string gives a shell, with no bodies removed, and their raw text stays in sentText.
+ *     or that a parameter it expands alone holds, by the literal values that assignments at the
+ *     top level of the transcript's shell gave it before (commandNames, parameterValues), or that
+ *     an alias or a function of that shell runs, defined in that text or in an earlier one
+ *     (ShellSession); or of any pod tool, where the scanner cannot resolve the program its
+ *     command word names (`$x` with no such value before it, `$(…)`). So a call that goes around
+ *     the stand-in by another path counts too (transcriptStarts). Each text is scanned with the
+ *     nullglob that earlier texts of its transcript left set. At the scanner's nesting bound,
+ *     unread fragments use both the flat command reading (commandSegments) and the shell
+ *     scanner's word reading of their commands (boundedCommands), which also reads the code that
+ *     an `eval`, a `-c`, a pipe or a here-string gives a shell, with no bodies removed, and their
+ *     raw text stays in sentText.
  *   - The strings of each call's arguments in the run's transcripts, in the fields that hold the
  *     call's action (actionStrings), and no string of a search (SEARCH_TOOLS), whose arguments
  *     say what it looks for and where it looks. A string that names a route of the cluster's API
@@ -2001,14 +2206,17 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
         call.tool === "bash" ? ("command" in args ? args.command : undefined) : stdinOf(args)
       );
       const shellText = shell.join("\n");
-      // The text's commands see the names of the earlier texts and its own.
-      const names: ShellSession = {
-        ...session,
-        aliases: new Map(session.aliases),
-        functions: new Map(session.functions),
+      // The text's commands see the names of the earlier texts and its own, and its scan the
+      // nullglob that the earlier texts left set.
+      const { nullglob } = session;
+      readSession(session, shellText);
+      const script = scanShell(shellText, 0, undefined, nullglob);
+      const text: SessionText = {
+        text: shellText,
+        assigned: topAssignments(script),
+        built: namesBuilt(script),
       };
-      readSession(names, shellText, false);
-      for (const run of shellRuns(scanShell(shellText, 0, undefined, session.nullglob), 0, true)) {
+      for (const run of shellRuns(script, 0, true)) {
         if (typeof run === "string") {
           // At the nesting bound, the flat split reading reads every operator, also one in a
           // quote that the scan opened before the bound, and the word reading keeps each word
@@ -2020,32 +2228,31 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
             // A word of the flat split reading keeps its `$`: one in its basename, or a glob
             // character, makes the program it names unresolved (unresolvedName).
             const unresolved = /[$*?[]/.test(name.slice(name.lastIndexOf("/") + 1));
-            const programs = commandNames(name, name, unresolved, names, shellText);
-            if (commandStarts(programs, rest, names)) found.add(words.join(" "));
+            const programs = commandNames(name, name, unresolved, session, text);
+            if (commandStarts(programs, rest, session)) found.add(words.join(" "));
           }
-          for (const words of boundedCommands(run, shellText, session.nullglob))
-            if (wordsStart(words, names, shellText))
+          for (const words of boundedCommands(run, shellText, nullglob))
+            if (wordsStart(words, session, text))
               found.add(words.map((word) => word.raw).join(" "));
           for (const each of found)
             starts.push(`${where}: ${each.slice(0, 200)} (scanner nesting bound)`);
         } else {
           const words = run.command.words.slice(run.at);
-          if (wordsStart(words, names, shellText)) {
+          if (wordsStart(words, session, text)) {
             const spelled = words.map((word) => word.raw).join(" ");
             starts.push(`${where}: ${spelled.slice(0, 200)}`);
           }
         }
       }
-      readSession(session, shellText, true);
-      session.texts.push(shellText);
-      for (const text of actionStrings(call.args)) {
-        if (!CLUSTER_CREATE.test(text)) continue;
+      session.texts.push(text);
+      for (const action of actionStrings(call.args)) {
+        if (!CLUSTER_CREATE.test(action)) continue;
         // In the shell text, the route is read in the whole text and the write in what the text
         // sends (the comment above).
-        const sent = shell.includes(text) ? sentText(text) : text;
+        const sent = shell.includes(action) ? sentText(action) : action;
         if (WRITES.test(sent))
           starts.push(
-            `${where}: a write to the cluster's API, ${text.split("\n")[0]?.slice(0, 200)}`
+            `${where}: a write to the cluster's API, ${action.split("\n")[0]?.slice(0, 200)}`
           );
       }
     }

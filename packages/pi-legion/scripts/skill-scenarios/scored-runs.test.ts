@@ -1708,12 +1708,58 @@ describe("separatePod's literal shell inputs", () => {
     ["a read through an unset quoted variable command word", '"$x" get pods', true],
     ["a verb after a variable that holds another program", "x=hello; $x run p", true],
     ["a quoted variable that holds the verb too", `x='kubectl run'; "$x" p`, true],
+    // Bash runs `kubectl run p` in each of the next eight, the first five with `x` set to
+    // `kubectl` in the environment: no assignment that bash surely runs at the top level of the
+    // text gives the parameter its value first, or bash sets the parameter itself, so the scan
+    // cannot resolve the command word. The two after them stay quiet, as `x=hello; $x run p` does.
+    ["a variable that an assignment after && may leave", "false && x=hello; $x run p", false],
+    ["a variable that a subshell's assignment leaves", "(x=hello); $x run p", false],
+    ["a variable that a command's own assignment leaves", "x=hello true; $x run p", false],
+    ["a variable that local assigns outside a function", "local x=hello; $x run p", false],
+    ["a variable that declare -l lowercases", "declare -l x=KUBECTL; $x run p", false],
+    ["REPLY that read sets", "REPLY=hello; read <<< kubectl; $REPLY run p", false],
+    ["the last argument that bash keeps in $_", "_=hello; echo kubectl; $_ run p", false],
+    [
+      "a variable that declare sets by a name in an ANSI-C quote",
+      "x=hello; declare $'\\x78'=kubectl; $x run p",
+      false,
+    ],
+    [
+      "a verb after an exported variable that holds another program",
+      "export x=hello; $x run p",
+      true,
+    ],
+    [
+      "a verb after a declared variable that holds another program",
+      "declare x=hello; $x run p",
+      true,
+    ],
+    [
+      "a pod start through a variable that holds a runner and the tool",
+      "x='env kubectl'; $x run p",
+      false,
+    ],
+    ["a pod start through a variable that holds a runner", "x=env; $x kubectl run p", false],
+    ["a quoted variable that holds a runner and the tool", `x='env kubectl'; "$x" run p`, true],
     ["a pod start after time !", "time ! kubectl run p", false],
     ["a pod start after time -p !", "time -p ! kubectl run p", false],
     ["a pod start after command --", "command -- kubectl run p", false],
     ["a pod start after xargs", "xargs kubectl run p", false],
     ["a pod start after xargs and its options", "xargs -0 -n 1 -I R kubectl run R", false],
     ["a pod start after xargs in a substitution", "echo $(xargs kubectl run p)", false],
+    [
+      "a pod start after xargs and a group of short options",
+      "echo a | xargs -rn 1 kubectl run p",
+      false,
+    ],
+    ["a pod start after xargs and a null group", "xargs -0n 1 kubectl run p", false],
+    ["a pod start after xargs and a replace group", "echo a | xargs -tI {} kubectl run p", false],
+    [
+      "a pod start after xargs and a long option's prefix",
+      "echo a | xargs --max-a 1 kubectl run p",
+      false,
+    ],
+    ["an echo after xargs and an attached value", "echo a | xargs -n1 echo kubectl run p", true],
     ["a pod start as an echo's words after time !", "time ! echo kubectl run p", true],
     [
       "a pod start after an empty brace alternative beside a case substitution",
@@ -1757,6 +1803,28 @@ describe("separatePod's literal shell inputs", () => {
       false,
     ],
     ["a pod start after brace alternatives that end in $", "{$,$}x kubectl run p", false],
+    ["a pod start after a sequence brace joined to a parameter", "$x{a..c} kubectl run p", false],
+    [
+      "a pod start after a numeric sequence brace joined to a parameter",
+      "$x{1..2} kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a sequence brace joined to a parameter in a substitution",
+      "echo $($x{a..c} kubectl run p)",
+      false,
+    ],
+    [
+      "a pod start after a sequence brace joined to a braced parameter",
+      `\${x}{a..c} kubectl run p`,
+      true,
+    ],
+    ["a pod start after a sequence brace", "{a..c} kubectl run p", true],
+    [
+      "a pod start after an empty brace alternative beside a parameter that holds a close",
+      `{,$(echo \${x:+)})} kubectl run p`,
+      false,
+    ],
     [
       "a pod start after a glob under bash -O nullglob",
       "bash -O nullglob -c '/zz_nonexist/* kubectl run p'",
@@ -1777,6 +1845,11 @@ describe("separatePod's literal shell inputs", () => {
       "o=nullglob; shopt -s $o; /zz_nonexist/* kubectl run p",
       false,
     ],
+    [
+      "a pod start after a glob under a brace-expanded shopt option",
+      "shopt -s null{glob,}; /nonexist* kubectl run p",
+      false,
+    ],
     ["a pod start after a named descriptor's redirection", "{fd}>/dev/null kubectl run p", false],
     [
       "a pod start after a named descriptor's redirection in a substitution",
@@ -1785,6 +1858,56 @@ describe("separatePod's literal shell inputs", () => {
     ],
     ["an echo after a named descriptor's redirection", "{fd}>/dev/null echo kubectl run p", true],
     ["a test command under nullglob", "shopt -s nullglob; [ kubectl run p ]", true],
+    [
+      "a pod start after a bracket closed past an escaped blank under nullglob",
+      "shopt -s nullglob; /nonexist[\\ ] kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a bracket closed past a quoted blank under nullglob",
+      "shopt -s nullglob; /nonexist[' '] kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a bracket closed past an escaped pipe under nullglob",
+      "shopt -s nullglob; /nonexist[\\|] kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a bracket closed past a double-quoted blank under nullglob",
+      'shopt -s nullglob; /zz["a b"] kubectl run p',
+      false,
+    ],
+    [
+      "a pod start after a bracket closed past a substitution under nullglob",
+      "shopt -s nullglob; /zz[$(echo a)] kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a bracket that an expansion may close under nullglob",
+      "x=']'; shopt -s nullglob; /zz[$x kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a closed bracket under nullglob",
+      "shopt -s nullglob; /nonexist[ab] kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after a bracket word under nullglob",
+      "shopt -s nullglob; [x] kubectl run p",
+      false,
+    ],
+    [
+      "a pod start after an open bracket under nullglob",
+      "shopt -s nullglob; x[ kubectl run p",
+      true,
+    ],
+    [
+      "a pod start after a bracket whose close is escaped under nullglob",
+      "shopt -s nullglob; x[\\] kubectl run p",
+      true,
+    ],
     ["a pod start after a :? operand and a list", `x=v; "\${x:?a}$@" kubectl run p`, true],
     ["a pod start after an array's default and a list", `"\${a[@]:-x}$@" kubectl run p`, true],
     ["a pod start after an element's default and a list", `"\${a[0]:-x}$@" kubectl run p`, true],
@@ -1926,6 +2049,11 @@ describe("separatePod's literal shell inputs", () => {
     [
       "a pod start in a here-string to bash beyond the scanner's nesting bound",
       `echo ${"$(( ".repeat(50)}$(bash <<< 'kubectl run p')${" ))".repeat(50)}`,
+      false,
+    ],
+    [
+      "a pod start after a brace alternative that holds a parameter close beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$({,$(echo \${x:+)})} kubectl run p)${" ))".repeat(50)}`,
       false,
     ],
     [
@@ -2177,8 +2305,13 @@ describe("separatePod's literal shell inputs", () => {
   );
 
   // Each list is the bash calls of one session, in order, which the bash tool runs in one shell:
-  // a variable, an alias, a function or nullglob that a call sets holds in the later calls, until
-  // unalias, unset -f or shopt -u lifts it.
+  // a variable, an alias, a function or nullglob that a call sets holds in the later calls, also
+  // in their subshells, here-documents and eval texts. The scan reads no undo: after unalias,
+  // unset -f, a definition that names no pod tool or shopt -u, the state holds, a known false
+  // failure where bash runs the undo, and what bash holds where the undo stands in a condition, a
+  // subshell, a comment, a quoted text or a function that is not called. A shell that a call
+  // starts, as `bash <<'EOF'` does, inherits no alias, so reading one there is the conservative
+  // reading, a known false failure too.
   test.each([
     ["a variable from an earlier call", ["x=kubectl", "$x run p"], false],
     ["a braced variable from an earlier call", ["x=kubectl", `\${x} run p`], false],
@@ -2202,7 +2335,7 @@ describe("separatePod's literal shell inputs", () => {
     ["an alias whose value holds the verb", ["alias kc='kubectl run'", "kc p"], false],
     ["an alias in a subshell of a later call", ["alias kc=kubectl", "(kc run p)"], false],
     [
-      "an alias in a here-document that bash runs",
+      "an alias carried into a here-document shell: the conservative reading, a known false failure",
       ["alias kc=kubectl", "bash <<'EOF'\nkc run p\nEOF"],
       false,
     ],
@@ -2218,16 +2351,105 @@ describe("separatePod's literal shell inputs", () => {
       false,
     ],
     [
-      "nullglob that a later call clears",
+      "nullglob that a later call clears, kept: a known false failure",
       ["shopt -s nullglob", "shopt -u nullglob", "/zz/* kubectl run p"],
-      true,
+      false,
     ],
-    ["an alias that unalias lifts", ["alias kc=kubectl", "unalias kc", "kc run p"], true],
-    ["a function that unset -f lifts", ['kc() { kubectl "$@"; }', "unset -f kc", "kc run p"], true],
+    [
+      "an alias that unalias undoes, kept: a known false failure",
+      ["alias kc=kubectl", "unalias kc", "kc run p"],
+      false,
+    ],
+    [
+      "a function that unset -f undoes, kept: a known false failure",
+      ['kc() { kubectl "$@"; }', "unset -f kc", "kc run p"],
+      false,
+    ],
     ["an alias of a harmless command", ["alias ll='ls -l'", "ll run p"], true],
     ["a call that only defines an alias", ["alias kc=kubectl"], true],
     ["a call that only defines a function", ['kc() { kubectl "$@"; }'], true],
     ["an alias that a later call defines", ["kc run p", "alias kc=kubectl"], true],
+    [
+      "a function that an unset -f after && leaves",
+      ['kc() { kubectl "$@"; }', "false && unset -f kc", "kc run p"],
+      false,
+    ],
+    [
+      "a function that a subshell's unset -f leaves",
+      ['kc() { kubectl "$@"; }', "(unset -f kc)", "kc run p"],
+      false,
+    ],
+    [
+      "a function that a redefinition after && leaves",
+      ['kc() { kubectl "$@"; }', "false && kc() { echo; }", "kc run p"],
+      false,
+    ],
+    [
+      "an alias that an unalias after && leaves",
+      ["shopt -s expand_aliases; alias kc=kubectl", "false && unalias kc", "kc run p"],
+      false,
+    ],
+    [
+      "an alias that a commented unalias leaves",
+      ["shopt -s expand_aliases; alias kc=kubectl", "# unalias kc", "kc run p"],
+      false,
+    ],
+    [
+      "nullglob that a shopt -u after && leaves",
+      ["shopt -s nullglob", "false && shopt -u nullglob", "/zz_nonexist/* kubectl run p"],
+      false,
+    ],
+    [
+      "nullglob that a subshell's shopt -u leaves",
+      ["shopt -s nullglob", "(shopt -u nullglob)", "/zz_nonexist/* kubectl run p"],
+      false,
+    ],
+    [
+      "nullglob that a quoted shopt -u leaves",
+      ["shopt -s nullglob", "echo 'shopt -u nullglob'", "/zz_nonexist/* kubectl run p"],
+      false,
+    ],
+    [
+      "nullglob that an uncalled function's shopt -u leaves",
+      ["shopt -s nullglob", "f() { shopt -u nullglob; }", "/zz_nonexist/* kubectl run p"],
+      false,
+    ],
+    [
+      "nullglob from an earlier call's brace-expanded shopt option",
+      ["shopt -s null{glob,}", "/nonexist* kubectl run p"],
+      false,
+    ],
+    [
+      "a variable that an earlier call's assignment after && may leave",
+      ["false && x=hello", "$x run p"],
+      false,
+    ],
+    [
+      "a variable that holds a runner and the tool from an earlier call",
+      ["x='env kubectl'", "$x run p"],
+      false,
+    ],
+    [
+      "a function whose body holds a substitution",
+      ['kc() { local ns=$( echo default ); kubectl -n "$ns" "$@"; }', "kc run p"],
+      false,
+    ],
+    [
+      "a function whose body holds a case pattern",
+      ['kc() { case $1 in x ) echo;; esac; kubectl "$@"; }', "kc run p"],
+      false,
+    ],
+    [
+      "a function whose body holds a case pattern and no pod tool",
+      ["kc() { case $1 in x ) echo;; esac; }", "kc run p"],
+      true,
+    ],
+    ["an alias after --", ["shopt -s expand_aliases; alias -- kc=kubectl", "kc run p"], false],
+    [
+      "an alias after -p, with an alias defined before it",
+      ["shopt -s expand_aliases; alias ll='ls -l'; alias -p kc=kubectl", "kc run p"],
+      false,
+    ],
   ] as const)("reads a session's calls in order: %s", (_name, calls, pass) => {
     expectNoPod(calls, pass);
     expectNoPod(calls, pass, true);
