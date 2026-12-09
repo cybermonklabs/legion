@@ -2964,7 +2964,6 @@ test.each([
     } else {
       getInbox.mockResolvedValue([]);
     }
-    // The credential failure settles after the watch starts. The other two settle before it.
     const heldThreads = failure === "credentials" ? holdThreadsRead() : undefined;
     const listMyReplies =
       failure === "threads"
@@ -3055,15 +3054,10 @@ test("a credential failure beside a held thread read keeps watching and times th
   }
 });
 
-test.each(["a list row", "a held row", "an empty state", "an open reading pane"] as const)(
+test.each(["a list row", "an empty state", "an open reading pane"] as const)(
   "credential content supplies no target beside %s",
   async (content) => {
-    const user = userEvent.setup();
-    // Only a row nobody holds draws Assign to me, whose write holds the row while it is out.
-    const row =
-      content === "a held row"
-        ? orphanAsk("ask-a", "CORE-1", "Which approach?")
-        : inboxIssue("ask-a", "CORE-1", "Which approach?");
+    const row = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(
       content === "an empty state" ? [] : [row]
     );
@@ -3076,8 +3070,6 @@ test.each(["a list row", "a held row", "an empty state", "an open reading pane"]
       rows: [],
       total: 0,
     });
-    const save = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
     const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
       machine_code_page: false,
@@ -3092,15 +3084,14 @@ test.each(["a list row", "a held row", "an empty state", "an open reading pane"]
       ],
     });
     try {
-      await onFirstScreenOfLoad(
+      await timesFirstScreenOfLoad(
         `credential-beside-${content}`,
         {
-          "a held row": "/?assignee=everyone",
           "a list row": "/",
           "an empty state": "/",
           "an open reading pane": "/?item=ask-a",
         }[content],
-        async (queryClient) => {
+        async () => {
           await screen.findByText("Credential requests");
           let target: Element | null;
           if (content === "an empty state") {
@@ -3114,60 +3105,15 @@ test.each(["a list row", "a held row", "an empty state", "an open reading pane"]
             });
           } else {
             await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
-            if (content === "a held row") {
-              // Everyone: no assignee narrowing, so the row stays listed until the server drops
-              // it. The reader's Assign to me from the view's head is still out when it does.
-              await user.click(shortRow("ask-a"));
-              const view = await screen.findByTestId("inbox-reading-view");
-              await user.unhover(shortRow("ask-a"));
-              await user.click(within(view).getByRole("button", { name: "Assign CORE-1 to me" }));
-              await waitFor(() =>
-                expect(patchIssue).toHaveBeenCalledWith(
-                  "CORE-1",
-                  { assignee: "alice" },
-                  keyedAttempt
-                )
-              );
-              await user.click(
-                within(view).getByRole("button", { name: "Back to the Inbox list" })
-              );
-              await waitFor(() =>
-                expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
-              );
-              getInbox.mockResolvedValue([]);
-              await act(async () => {
-                await queryClient.refetchQueries({ queryKey: inboxQuery().queryKey });
-              });
-              await afterFrameAndTasks();
-              expect(rowIds()).toEqual(["ask-a"]);
-            }
             target = shortRow("ask-a").querySelector("time");
           }
           if (target === null) throw new Error("the Inbox content has no timing target");
-          return target;
-        },
-        async (target, { mark, paint }) => {
           expect(screen.getByText("Credential requests")).not.toHaveAttribute("elementtiming");
-          expect(watchedTarget()).toBe(target);
-          await jump(310);
-          paint(target, 300);
-          expect(mark.mock.calls).toEqual([
-            [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-          ]);
-          await jump(PRESS_LIMIT_MS);
-          expect(mark).toHaveBeenCalledTimes(1);
-          if (content === "a held row") {
-            // The write lands, so nothing of it is left out after the row.
-            await act(async () => {
-              save.resolve(narrowIssueOf(row, "alice"));
-              await save.promise;
-            });
-          }
+          return { painted: target, target };
         }
       );
     } finally {
       getCredentialCapabilities.mockRestore();
-      patchIssue.mockRestore();
       listMyReplies.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
@@ -3175,3 +3121,81 @@ test.each(["a list row", "a held row", "an empty state", "an open reading pane"]
     }
   }
 );
+
+test("credential content supplies no target beside a held row", async () => {
+  const user = userEvent.setup();
+  // Only a row nobody holds draws Assign to me, whose write holds the row while it is out.
+  const row = orphanAsk("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  try {
+    await onFirstScreenOfLoad(
+      "credential-beside-a held row",
+      "/?assignee=everyone",
+      async (queryClient) => {
+        await screen.findByText("Credential requests");
+        await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+        // Everyone: no assignee narrowing, so the row stays listed until the server drops
+        // it. The reader's Assign to me from the view's head is still out when it does.
+        await user.click(shortRow("ask-a"));
+        const view = await screen.findByTestId("inbox-reading-view");
+        await user.unhover(shortRow("ask-a"));
+        await user.click(within(view).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await waitFor(() =>
+          expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "alice" }, keyedAttempt)
+        );
+        await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
+        await waitFor(() =>
+          expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+        );
+        getInbox.mockResolvedValue([]);
+        await act(async () => {
+          await queryClient.refetchQueries({ queryKey: inboxQuery().queryKey });
+        });
+        await afterFrameAndTasks();
+        expect(rowIds()).toEqual(["ask-a"]);
+        const target = shortRow("ask-a").querySelector("time");
+        if (target === null) throw new Error("the Inbox content has no timing target");
+        return target;
+      },
+      async (target, { mark, paint }) => {
+        expect(screen.getByText("Credential requests")).not.toHaveAttribute("elementtiming");
+        expect(watchedTarget()).toBe(target);
+        await jump(310);
+        paint(target, 300);
+        expect(mark.mock.calls).toEqual([
+          [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+        ]);
+        await jump(PRESS_LIMIT_MS);
+        expect(mark).toHaveBeenCalledTimes(1);
+        // The write lands, so nothing of it is left out after the row.
+        await act(async () => {
+          save.resolve(narrowIssueOf(row, "alice"));
+          await save.promise;
+        });
+      }
+    );
+  } finally {
+    getCredentialCapabilities.mockRestore();
+    patchIssue.mockRestore();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
