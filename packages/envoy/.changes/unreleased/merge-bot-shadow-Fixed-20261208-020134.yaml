@@ -3,7 +3,8 @@ body: |-
   The merge bot's shadow report includes every preceding queue entry in a cumulative merge
   group. Failed runs read the cause recorded for their exact run and attempt; absent and
   unexplained causes stay unknown. Each run compares its members, order and outcomes with the
-  bot group in effect at the attempt's start, including groups carried from earlier days.
+  newest bot group eligible at or before its members' earliest current queue entry, including
+  groups carried from earlier days.
   Differences give fixed reasons, including the bot's left-out code, without private issue
   details. Missing comparison facts are explicit rather than agreement.
   Known membership requires a nonempty list whose entries each name a pull request and its head.
