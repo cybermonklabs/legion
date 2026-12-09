@@ -371,7 +371,19 @@ export function measureWidths({
       };
       if (rem !== 16) allocationErrors.push(`root font: measured ${rem} px, expected 16 px`);
       near(pageFrame.left, 0, "P left edge (rail-inclusive)");
-      near(pageFrame.width, document.documentElement.clientWidth - comment, "P allocation");
+      // An open modal sheet locks the page's scroll (`useDialog`'s `scrollLock`): the body's
+      // `overflow: hidden` takes the classic scrollbar away, so `clientWidth` grows by its width,
+      // and the lock pads the body's right by that same width so the page under the sheet stays
+      // where it was. P is read against the page's room before the lock.
+      const lockGutter =
+        document.body.style.overflow === "hidden"
+          ? Number.parseFloat(document.body.style.paddingRight || "0")
+          : 0;
+      near(
+        pageFrame.width,
+        document.documentElement.clientWidth - lockGutter - comment,
+        "P allocation"
+      );
       near(bodyFrame.left, pageFrame.left, "B left edge (rail-inclusive)");
       const fixture = document.querySelector("[data-layout-proof-allocation]");
       const fixtureWidth = boxOf(fixture)?.width ?? 0;
