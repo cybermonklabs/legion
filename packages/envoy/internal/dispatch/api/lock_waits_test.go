@@ -152,8 +152,8 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 			t.Fatalf("mark-all failed after %s, before its %s bound: %s", elapsed, shortBound, logged.String())
 		}
 		logText := logged.String()
-		if !strings.Contains(logText, "SQLSTATE 57014") || !strings.Contains(logText, "lock the marked threads' issues") {
-			t.Fatalf("mark-all's failure log did not record SQLSTATE 57014 on the issue owner lock wait:\n%s", logText)
+		if !strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxRead") {
+			t.Fatalf("mark-all's handler error line did not record SQLSTATE 57014 at markInboxRead after its owner lock wait:\n%s", logText)
 		}
 	})
 	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {
