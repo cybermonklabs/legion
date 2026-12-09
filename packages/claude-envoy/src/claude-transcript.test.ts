@@ -1,12 +1,17 @@
 import { expect, spyOn, test } from "bun:test"
+import { appendFileSync, statSync, utimesSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
-import { setImmediate as nextTurn } from "node:timers/promises"
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
-import { createClaudeTranscript, pruneClaudeTranscriptAnnotations } from "./claude-transcript"
+import {
+  createClaudeTranscript,
+  pruneClaudeTranscriptAnnotations,
+  TRANSCRIPT_READ_FAILED,
+} from "./claude-transcript"
 
 const { appendFile, mkdir, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
@@ -271,6 +276,90 @@ test("a transcript that keeps growing by appends while it is read is still read"
     await writer
   }
   expect(answers).toEqual([true, true, true])
+})
+
+/** Moves the file's times forward and leaves its size, as another process's append does between
+ * the time update at the start of its write and the size update as it copies its bytes. */
+function moveTimes(path: string): void {
+  const later = new Date(statSync(path).mtimeMs + 1_000)
+  utimesSync(path, later, later)
+}
+
+/** A transcript of two rows, and a source whose index passes call `atFirstRow` at the first row. */
+async function twoRowTranscript(atFirstRow: (path: string) => void) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const rows = [user("u1", null, "first"), user("u2", "u1", "second")]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const warnings: string[] = []
+  const source = createClaudeTranscript({
+    appendMessages: (...args) => {
+      if (args[2] === "metadata" && args[0].uuid === "u1") atFirstRow(path)
+      return stream.appendMessages(...args)
+    },
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => warnings.push(warning),
+  })
+  return { path, source, warnings }
+}
+
+const appendedRow = `${JSON.stringify(user("u3", "u2", "appended"))}\n`
+
+// The first index pass sees the times move with no growth, as a stat inside another process's
+// append does; the append completes during the next pass, which must answer.
+test("a read whose transcript's times move without growth while it indexes reads again and answers", async () => {
+  let passes = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    if (passes === 1) moveTimes(path)
+    if (passes === 2) appendFileSync(path, appendedRow)
+  })
+  const read = await source.read()
+  expect(read).toBeDefined()
+  expect([...(read?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
+  expect(passes).toBe(2)
+  expect(warnings).toEqual([])
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }, { tag: "u3" }])
+  expect(warnings).toEqual([])
+})
+
+test("a read whose transcript's times keep moving without growth is refused at the bound, with a warning", async () => {
+  let passes = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    moveTimes(path)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
+  expect(warnings[0]).toContain("in 12 reads, 10 ms apart")
+  expect(passes).toBe(12)
+})
+
+test("a body read whose snapshot's times move without growth while it runs answers once the append completes", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  let appended: Promise<void> | undefined
+  try {
+    const answer = await read.withMessageBodies(async () => {
+      moveTimes(path)
+      // The writer completes its append 30 ms on, well inside the 110 ms of re-checks.
+      appended = delay(30).then(() => appendFileSync(path, appendedRow))
+      return "bodies"
+    })
+    expect(answer).toBe("bodies")
+  } finally {
+    await appended
+  }
+  expect(warnings).toEqual([])
 })
 
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {

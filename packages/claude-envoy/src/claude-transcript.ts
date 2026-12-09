@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
@@ -164,6 +165,13 @@ function parseRow(line: string): JsonObject | undefined {
   return undefined
 }
 
+/** The file changed in place during a read, as a rewrite or an append in progress does. */
+class TranscriptChanged extends Error {
+  constructor(message = "the transcript changed during indexing") {
+    super(message)
+  }
+}
+
 async function refreshIndex<Row>(
   path: string,
   cached: JsonlIndex<Row> | undefined,
@@ -178,7 +186,7 @@ async function refreshIndex<Row>(
     if (cached !== undefined && sameFile(stamp, cached.stamp)) {
       if (sameSizeAndTimes(stamp, cached.stamp)) {
         if (await stillCurrent(path, cached, file)) return cached
-        throw new Error("the transcript changed during indexing")
+        throw new TranscriptChanged()
       }
       if (stamp.size > cached.stamp.size && (await matchesAnchors(file, cached.anchors))) {
         previous = cached
@@ -220,7 +228,7 @@ async function refreshIndex<Row>(
     }
     const version = { anchors, stamp }
     if (offset !== stamp.size || !(await stillCurrent(path, version, file, previous))) {
-      throw new Error("the transcript changed during indexing")
+      throw new TranscriptChanged()
     }
     // Readers take their own message metadata before an await; no reader keeps this map.
     const rows = previous?.rows
@@ -229,6 +237,53 @@ async function refreshIndex<Row>(
     return { ...version, complete, leaf, rows }
   } finally {
     await file.close()
+  }
+}
+
+/** A stat can land inside another process's append: Linux moves a file's modification and change
+ * times when a write starts and grows its size as the write copies its bytes, so for that moment
+ * an append looks like a rewrite in place. The moment usually lasts microseconds; the longest one
+ * a probe measured on Linux 6.18, with another process appending, was about 83 ms. So a read that
+ * finds the file changed reads again, REREAD_PAUSE_MS apart, up to CHANGE_READS times: 110 ms of
+ * pauses, past that longest window and well inside the 2 s a replay waits
+ * (AGENT_STREAM_REPLAY_TIMEOUT_MS in @legion/contracts). A file that stays changed in place past
+ * them is refused, as a rewrite is. */
+const REREAD_PAUSE_MS = 10
+const CHANGE_READS = 12
+
+/** `refreshIndex`, read again while it finds the file changed in place. A failed pass leaves
+ * `cached` as it was, so each pass starts from the same index. */
+async function refreshIndexAcrossAppends<Row>(
+  path: string,
+  cached: JsonlIndex<Row> | undefined,
+  describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
+): Promise<JsonlIndex<Row>> {
+  for (let reads = 1; ; reads += 1) {
+    try {
+      return await refreshIndex(path, cached, describe)
+    } catch (error) {
+      if (!(error instanceof TranscriptChanged)) throw error
+      if (reads === CHANGE_READS) {
+        throw new TranscriptChanged(
+          `the transcript changed during indexing in ${CHANGE_READS} reads, ${REREAD_PAUSE_MS} ms apart`,
+        )
+      }
+    }
+    await delay(REREAD_PAUSE_MS)
+  }
+}
+
+/** `stillCurrent`, asked again from a fresh stat while it answers no, before a snapshot is called
+ * stale. A rewrite, a shorter file or anchors that no longer match stay so through every ask. */
+async function currentAcrossAppends(
+  path: string,
+  version: FileVersion,
+  file?: FileHandle,
+): Promise<boolean> {
+  for (let reads = 1; ; reads += 1) {
+    if (await stillCurrent(path, version, file)) return true
+    if (reads === CHANGE_READS) return false
+    await delay(REREAD_PAUSE_MS)
   }
 }
 
@@ -826,7 +881,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     }
     seenTranscript = true
     if (writing === undefined && pending.size > 0) void flush()
-    const snapshot = await refreshIndex(source, native, (data, range, body) =>
+    const snapshot = await refreshIndexAcrossAppends(source, native, (data, range, body) =>
       describeNativeRow(data, range, body, options),
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") path = undefined
@@ -836,7 +891,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     native = snapshot
     const inFlight = writing
     try {
-      identities = await refreshIndex(index, identities, describeIdentity)
+      identities = await refreshIndexAcrossAppends(index, identities, describeIdentity)
     } catch (error) {
       // Old transcripts may have no annotations. A failure reading a known file is not that.
       const failure = error as NodeJS.ErrnoException
@@ -866,15 +921,15 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
           try {
             if (
               !sameFile(await file.stat(), snapshot.stamp) ||
-              !(await stillCurrent(source, snapshot, file))
+              !(await currentAcrossAppends(source, snapshot, file))
             ) {
               return rejectSnapshot()
             }
             const result = await use(indexedBodies(file, options))
-            if (annotations !== undefined && !(await stillCurrent(index, annotations))) {
+            if (annotations !== undefined && !(await currentAcrossAppends(index, annotations))) {
               return undefined
             }
-            return (await stillCurrent(source, snapshot, file)) ? result : rejectSnapshot()
+            return (await currentAcrossAppends(source, snapshot, file)) ? result : rejectSnapshot()
           } finally {
             await file.close()
           }
