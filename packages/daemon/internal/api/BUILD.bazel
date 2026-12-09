@@ -56,6 +56,7 @@ go_library(
         "contract_20261205161145_production-checks.go",
         "contract_20261206024004_workspace-merged-heads.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
+        "contract_20261207092854_plan-stored-file.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contracts.go",
         "controller.go",
@@ -134,8 +135,8 @@ go_library(
 )
 
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go, whose go list reads the
-# source of every package they import. It runs in
+# package, the workflow and intake from their source with the host go in the checkout
+# (testcheckout), whose go list reads the source of every package they import. It runs in
 # api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
 # data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
@@ -377,6 +378,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -385,11 +387,8 @@ go_test(
     ],
 )
 
-# The shape gate in main's merge order: the two shape tests, linked with the contract entries'
-# order in a manual stamped run (bazel test --stamp
-# --workspace_status_command=bazel/go/contract-order-status.sh, in a clone that holds main's
-# history; that script's header says what it needs). No workflow runs this target: daemon-go's step
-# "Test the shape gate in main's merge order" runs the two tests with go test.
+# The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked
+# with the contract entries' order, which that unit stamps (--stamp, bazel/go/contract-order-status.sh).
 # Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
 # keep
 go_test_part(
@@ -406,8 +405,7 @@ go_test_part(
 )
 
 # The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data, as a part apart from api_test. No workflow runs this target: daemon-go's step "Test the Go
-# daemon" runs the census with go test, with the rest of internal/api, in the leg that runs it.
+# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -417,7 +415,7 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
-    # Its test runs the host go, with the runner's module cache.
+    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -454,6 +452,18 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",
+    ],
+)
+
+# worker-image's contract_order step reads version.go to detect pre-cutover heads
+# (//.github/ci/jobs:worker-image_steps).
+# keep
+exports_files(
+    [
+        "version.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )
 
