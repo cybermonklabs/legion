@@ -18,9 +18,10 @@ import (
 
 // fakeReads is mergebot.GitHubReads over a GitHub the test sets: each pull request as GitHub holds
 // it, each merge group's runs, each run's failed-target files and each pull request's change at its
-// head. It records each read it answers (asked), and a read of a pull request, a run or a change
-// it does not hold fails the test. Where hold is set, each read sends what it reads on arrived and
-// waits until hold is closed or its context ends.
+// head. It records each read it answers (asked). An unconfigured pull request or change fails the
+// test. Unconfigured run and failed-target reads return empty results; removal reads return no
+// event. Where hold is set, each read sends what it reads on arrived and waits until hold is
+// closed or its context ends.
 type fakeReads struct {
 	t        *testing.T
 	mu       sync.Mutex

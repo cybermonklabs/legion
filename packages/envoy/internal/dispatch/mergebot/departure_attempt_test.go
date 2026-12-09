@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,6 +99,15 @@ func TestObservedDepartureWithUnboundRunHasNoInventedCause(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: gh, Now: func() time.Time { return botPassAt }}
 			evaluate(t, pool, bot)
 			bot.Step(t.Context())
+			var runLookups []string
+			for _, read := range gh.reads() {
+				if strings.HasPrefix(read, "runs ") {
+					runLookups = append(runLookups, read)
+				}
+			}
+			if !slices.Equal(runLookups, []string{"runs g"}) {
+				t.Fatalf("run lookups = %v; want exactly [runs g]", runLookups)
+			}
 			outcomes, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 			if err != nil || len(outcomes) != 1 || outcomes[0].Kind != mergebot.OutcomeLeftOther || outcomes[0].Run != 0 || outcomes[0].Test != "" || !outcomes[0].At.Equal(gone) {
 				t.Fatalf("proved exit acquired an unbound cause: %+v, %v", outcomes, err)
