@@ -23,6 +23,10 @@
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent.
 
+- Session reducer declarations live in the interface's `sessionReducers` map.
+  The first copy registers each id with the host; later factories and same-interface bundles register it no more and read through that exact object.
+  Keep managers and reducer state in the host: each read supplies its own session manager, and no declaration closes over an extension instance.
+
 - Any change to the shape of `EnvoyPluginInterface`, or to what either side reads from it, bumps `ENVOY_PLUGIN_INTERFACE_VERSION`, and `packages/daemon/internal/daemon/promptreferences_omp_test.go`, which spells the number, changes in the same commit.
 
 - Renaming `ENVOY_PLUGIN_INTERFACE_KEY`, `LEGION_PLUGIN_LOADED_KEY` or `LEGACY_LEGION_LOADED_KEY` is a daemon change too:

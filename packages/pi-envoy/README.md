@@ -372,6 +372,11 @@ the plugin's own notices, by what it says, since Oh My Pi hands `message_end` a 
 message `message_start` was handed.
 
 On a host with `registerSessionReducer`, the extension declares its historical readers synchronously at factory load.
+The first copy registers each reducer id once per process and shares its registered object through interface version 9 in `@legion/pi-shared`.
+Later factory bindings and same-interface plugin copies, including independent bundles, register no duplicate reducers or carry rules and read through those canonical objects on their own session managers.
+The first owner's module hashes and the host's reducer digest rules stay in force.
+A copy that finds another interface version declares nothing, leaving the first publisher and the existing warn-once behavior intact.
+This does not mark a later copy as reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
 Handled attempts, command receipts, held notices, replay topics and sparse consumer follows have no new expiry.
@@ -399,6 +404,29 @@ The stream's own restore at the session's start reads none of those entries.
 The start still loads them first where another reducer's declared bound cannot answer its read, such as a live turn's tag first handled more than 72 hours before the resume record.
 The host package remains external to the bundle so the fence has one constructor.
 Older hosts run the same reducers over full history and keep their existing carry behavior.
+
+`extensions/session-reducer-copies-omp.test.ts` runs two independently bundled copies of both real plugins on a reducer-capable Oh My Pi, then repeats with hard-linked bundles.
+It forwards and counts actual host registrations, checks for load errors, seeds nonempty role and phase-stall records in the real session, and compares both copies' host reads and canonical-object identities.
+The source hard-link case in `extensions/session-answers-omp.test.ts` also remains a whole-file check.
+Run the focused copy check from the repository root with the frozen-host fixture's environment:
+
+```sh
+bun test --preload @legion/test-fixtures/row-deadline --timeout 375000 packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts
+```
+
+For the source control, prepare a private source-bound assembled tree and a new evidence path under `/legion/scratch/tmp`, outside that tree.
+With `LEGION_TEST_OMP`, `LEGION_TEST_OMP_SOURCE_SHA` and `LEGION_TEST_OMP_SHA256` from the frozen host fixture, run:
+
+```sh
+bun packages/pi-envoy/test/session-reducer-copies-control.ts <private-tree> <new-evidence-directory>
+```
+
+The helper removes only the shared registration guard, runs the same whole test file, restores the exact source bytes even on failure, and reruns it.
+It accepts the control only when both cases fail on the actual host's refusal of the second `pi-envoy.role-record` owner, then both restored cases pass.
+It records each arm's exact command, exit, stdout, stderr, bundle hashes, read/registration reports and host binary hash.
+Its before/arm/after inventories cover regular source files in the three plugin packages, plus `bun.lock`, `package.json` and `biome.json`.
+It leaves the host and every existing test unchanged.
+It does not replace `extensions/resume-real-host-omp.test.ts` or the source-copy case in `extensions/session-answers-omp.test.ts`.
 
 ## A `task` subagent
 

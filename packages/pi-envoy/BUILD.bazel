@@ -31,7 +31,7 @@ _TEST_DATA = _PACK_DATA + [
 
 # Job pi-envoy: the package's test script (`bun run test`), with
 # LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
-# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
+# Docker. The *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
 # passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
 # NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the

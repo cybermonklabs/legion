@@ -7352,7 +7352,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               // The local SessionManager exposes the optional reducer/history APIs. Older hosts
               // have no partial history; their full branch uses the same Stop entry reader.
               if (manager.readReducer !== undefined) {
-                last = manager.readReducer(SESSION_REDUCERS.answers, {
+                last = readReducer(manager, SESSION_REDUCERS.answers, {
                   messages: [],
                   position: false,
                 }).withdrawn;

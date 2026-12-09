@@ -41,6 +41,7 @@ function instance(sessionID: string, claims: string[]): LegionRoleClaimInstance 
 /** The object a build at `version` of this module would have created, published from `from`. */
 function foreignInterface(version: number, from: string): EnvoyPluginInterface {
   return {
+    sessionReducers: new Map(),
     version,
     publishers: [from],
     roleClaim: {
@@ -209,11 +210,13 @@ describe("the Envoy plugin interface", () => {
 
   // Version 8: the claims' task values, which the Envoy entry publishes and the Legion entry's
   // claim takes, and the mark the Legion entry's take keeps while a task's turn is pending.
-  test("is version 8, carrying the task values' one taker and the task-turn mark", () => {
-    expect(ENVOY_PLUGIN_INTERFACE_VERSION).toBe(8);
+  // Version 9 also carries the canonical reducer declarations that same-interface copies join.
+  test("is version 9, carrying shared reducer declarations, the task values' one taker and the task-turn mark", () => {
+    expect(ENVOY_PLUGIN_INTERFACE_VERSION).toBe(9);
     const published = publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js");
     const iface = envoyPluginInterface();
     expect(published).toBe(iface);
+    expect(iface.sessionReducers).toEqual(new Map());
     expect(iface.taskValues.taker).toBeUndefined();
     expect(iface.taskTurnPending).toBeUndefined();
 

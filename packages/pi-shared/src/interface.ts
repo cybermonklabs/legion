@@ -1,6 +1,7 @@
 import type { RelayTaskValue } from "@legion/envoy-client/relay-frame";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { SessionUserTurns } from "./injected-user-turns";
+import type { AnySessionReducer } from "./pi-types";
 import type { LegionRoleClaimBridge } from "./role-claim-bridge";
 
 /**
@@ -16,12 +17,12 @@ import type { LegionRoleClaimBridge } from "./role-claim-bridge";
  * version; both plugins release from the same commit, and the daemon's boot gate
  * (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose versions differ.
  *
- * The object holds process-wide state only — arrays, a map, a record holder — and never a function
+ * The object holds process-wide state only — arrays, maps, a record holder — and never a function
  * bound to one extension instance: Oh My Pi re-binds every extension factory for each in-process
  * `task` subagent, so a per-instance callback stored here would be the last instance's, not the
  * pane's (docs/solutions/envoy/heartbeat-role-reassertion-and-regain-hooks.md).
  */
-export const ENVOY_PLUGIN_INTERFACE_VERSION = 8;
+export const ENVOY_PLUGIN_INTERFACE_VERSION = 9;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
 /** Set by the Legion entry's factory to `{ from: import.meta.url, envoyInterface: <version> }`;
  * the daemon's boot gate reads it from `globalThis` to prove the Legion plugin loaded. */
@@ -60,6 +61,12 @@ export interface EnvoyPluginInterface {
   readonly version: number;
   /** `import.meta.url` of each Envoy entry that published, in publish order; empty until one does. */
   readonly publishers: string[];
+  /**
+   * The first copy's registered reducer objects, shared by id across both plugins' bundles.
+   * These are process-wide declarations, not readers bound to an extension instance or session:
+   * each read still supplies its own session manager. Later copies register nothing for these ids.
+   */
+  readonly sessionReducers: Map<string, AnySessionReducer>;
   /** The role-claim bridge: Envoy's bound instances, the sessions Legion drives, the regain hook. */
   readonly roleClaim: LegionRoleClaimBridge;
   /** The user turns Envoy sent into each session, which both entries match user messages against. */
@@ -134,6 +141,7 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
   const created: EnvoyPluginInterface = {
     version: ENVOY_PLUGIN_INTERFACE_VERSION,
     publishers: [],
+    sessionReducers: new Map(),
     roleClaim: {
       instances: [],
       managedSessions: new Set(),

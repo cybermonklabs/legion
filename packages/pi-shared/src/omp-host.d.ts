@@ -21,17 +21,21 @@ declare module "@oh-my-pi/pi-coding-agent" {
         /** Present on the local SessionManager, not on a cross-thread peer's manager handle
          *  (`session/agent-session-handle.ts`, `thread/peer-agent-session.ts` of Oh My Pi). */
         getBranch?(): readonly unknown[];
-        /** Local reducer-capable SessionManager (`session/session-manager.ts`). Each query is
-         *  synchronous and can throw SessionHistoryNotLoadedError, including after admission. */
-        readonly readReducer?: <State, Answer, Query>(
-          reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
-          query: Query,
-          now?: number
-        ) => Answer;
         /** Local reducer-capable manager's history status and pure prefix load. */
         isHistoryLoaded?(): boolean;
         loadHistory?(reason?: string): Promise<void>;
-      };
+      } & (
+        | { readonly readReducer?: undefined }
+        | {
+            /** Only a local manager exposes reducers and its fenced entry accessor. */
+            getEntries(): readonly unknown[];
+            readonly readReducer: <State, Answer, Query>(
+              reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
+              query: Query,
+              now?: number
+            ) => Answer;
+          }
+      );
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       /** The current model; undefined when the session has none selected. */

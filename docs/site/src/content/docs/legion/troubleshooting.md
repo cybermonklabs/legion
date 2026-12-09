@@ -1614,7 +1614,18 @@ On such a daemon, an update round or a message wake can take the author of the c
 
 - `JJ_USER` and `JJ_EMAIL` rank above every jj configuration file, and only `--config` and `--config-file` on the command line rank above them.
 
-So a role sets no `user.name`, no `user.email`, none of the overlay's three templates and no `trailer.*` key in any jj or git scope.
+By default, a role sets no `user.name`, no `user.email`, none of the overlay's three templates and no `trailer.*` key in any jj or git scope.
+An approved task can require an external upstream contribution to omit the private session and role trailers.
+For that task, use ordinary `jj describe` with the command-local setting `--config 'templates.commit_trailers=""'` and the complete clean message.
+Do not change persistent configuration or the author identity.
+Duplicate and revert have their own description templates, so clean each resulting commit, not only the final commit.
+Check each contribution commit's complete message before publication:
+
+```sh
+jj log -r <commit> --no-graph -T description
+```
+
+Continue to push through the normal wrapped `jj` command so the author and leak checks still run.
 
 ## A pod does not come up
 

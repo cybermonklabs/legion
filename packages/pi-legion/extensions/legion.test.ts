@@ -1343,6 +1343,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const foreignInterface = (version: number, from: string): EnvoyPluginInterface => ({
       version,
       publishers: [from],
+      sessionReducers: new Map(),
       roleClaim: {
         instances: [],
         managedSessions: new Set(),
