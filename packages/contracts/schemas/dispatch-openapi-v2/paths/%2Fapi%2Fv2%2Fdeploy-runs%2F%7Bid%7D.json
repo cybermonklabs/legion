@@ -1,0 +1,93 @@
+{
+  "get": {
+    "description": "One run of the deployment's deploy repository, by its GitHub run id, with the jobs it ran, by start, each with its result and timings. The repository is the deployment's own (GET /api/v2/settings/delivery), so the path names no project. 400 RUN_ID_INPUT for an id that is not a positive integer, 404 DEPLOY_RUN_NOT_FOUND for a run of the deploy repository Dispatch holds no record of, 404 DELIVERY_NOT_CONFIGURED without the delivery settings.",
+    "operationId": "getApiV2DeployRunsById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DeliveryRunDetail"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELIVERY_NOT_CONFIGURED": 404,
+      "DEPLOY_RUN_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "RUN_ID_INPUT": 400,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}
