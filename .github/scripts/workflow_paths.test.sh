@@ -2,7 +2,8 @@
 # Tests for `workflow_paths.py`, the path model the three path checks import: a path glob as a
 # regex (picomatch's `**`, `*`, `?` and `[...]`, with `{` and `}` as literal characters), a GitHub
 # `paths` list where the last match wins and `!` negates, a workflow's events, the patterns the
-# model refuses to read rather than guess, and the walk of the repository's files.
+# model refuses to read rather than guess, the repeated-key loader (UniqueKeyLoader), and the
+# walk of the repository's files.
 #
 # Only what the model does. What each checker makes of it — its verdicts, its reading of a
 # workflow — stays in that checker's own suite:
@@ -58,6 +59,14 @@ print(" ".join(str(name) for name in wp.events(yaml.safe_load(sys.argv[1]))))' "
 unread() { py 'print(" ".join(wp.unread_patterns(sys.argv[1:])))' "$@"; }
 
 walked() { py 'print(" ".join(sorted(wp.walk())))'; }
+
+unique_load() {
+  py 'import json, yaml
+try:
+    print(json.dumps(yaml.load(sys.argv[1], Loader=wp.UniqueKeyLoader), sort_keys=True))
+except yaml.YAMLError as error:
+    print("refused:", " ".join(str(error).split()))' "$1"
+}
 
 echo "case: ** spans directories, * and ? stay inside one"
 check "**/ matches no directory at all" "$(matches '**/Dockerfile' 'Dockerfile')"
@@ -138,6 +147,42 @@ check "the patterns it does read are kept" \
   "$(is "$(unread 'packages/app/**' 'docker/*' 'v[0-9].yaml' '!docs/**')" '')"
 check "and it names each refused pattern of a list" \
   "$(is "$(unread 'packages/app/**' 'package.json?' 'docker/}')" 'package.json? docker/}')"
+
+echo "case: UniqueKeyLoader refuses a key written again as an alias of it, as js-yaml does"
+# PyYAML composes an alias to the very node its anchor composed, so a key repeated through an alias
+# of it is one node twice in its mapping, and that node carries its anchor's line alone. js-yaml
+# 4.1.0 refuses it as a duplicated mapping key, in a block mapping and in a flow one, and so where
+# the alias names a key anchored in another mapping or a value that repeats a plain key; each
+# refusal names the line the repeat is written on. The controls are documents js-yaml 4.1.0 reads:
+# an alias as a value, an anchored key aliased only as a value, and a merge key whose mapping a key
+# written beside it overrides.
+check "a key written twice is refused, naming the line of each copy" \
+  "$(is "$(unique_load $'app: [a]\nsite: [b]\napp: [c]\n')" \
+    "refused: the mapping key 'app' of line 3 is the key of line 1 again: js-yaml and GitHub's workflow parser refuse a repeated key, where yaml.safe_load keeps the last copy and reports nothing")"
+check "a key written again as an alias of it is refused, naming the alias's line and the alias" \
+  "$(is "$(unique_load $'site: [b]\n&name app: [a]\n*name : [c]\n')" \
+    "refused: the mapping key 'app' of line 3, written as the alias *name, is the key of line 2 again: js-yaml and GitHub's workflow parser refuse a repeated key, where yaml.safe_load keeps the last copy and reports nothing")"
+check "and so in a flow mapping" \
+  "$(contains "$(unique_load '{ &name app: [a], *name : [c] }')" "^refused: the mapping key 'app' of line 1, written as the alias \*name, is the key of line 1 again: ")"
+check "an alias of a key anchored in another mapping, beside the plain key, is refused on the alias's line" \
+  "$(contains "$(unique_load $'a:\n  x: 1\n  &k app: [x]\nb:\n  app: [y]\n  *k : [z]\n')" "^refused: the mapping key 'app' of line 6, written as the alias \*k, is the key of line 5 again: ")"
+check "an alias of a value that repeats a plain key is refused on the alias's line" \
+  "$(contains "$(unique_load $'anchor: &k app\napp: [y]\n*k : [z]\n')" "^refused: the mapping key 'app' of line 3, written as the alias \*k, is the key of line 2 again: ")"
+check "an alias of a key anchored in another mapping, alone in its own, is read" \
+  "$(is "$(unique_load $'a:\n  x: 1\n  &k app: [x]\nb:\n  *k : [z]\n')" '{"a": {"app": ["x"], "x": 1}, "b": {"app": ["z"]}}')"
+check "an alias as a value is read" \
+  "$(is "$(unique_load $'shared: &shared [go.work]\napp:\n  - *shared\n  - mod/**\n')" \
+    '{"app": [["go.work"], "mod/**"], "shared": ["go.work"]}')"
+check "an anchored key aliased only as a value is read" \
+  "$(is "$(unique_load $'site: [b]\n&name app: [a]\nother: [*name]\n')" \
+    '{"app": ["a"], "other": ["app"], "site": ["b"]}')"
+check "a merge key whose mapping a written key overrides is read" \
+  "$(is "$(unique_load $'base: &base\n  app: a\n  site: b\nover:\n  <<: *base\n  app: c\n')" \
+    '{"base": {"app": "a", "site": "b"}, "over": {"app": "c", "site": "b"}}')"
+check "two merge keys written as such are read, as js-yaml reads them" \
+  "$(is "$(unique_load $'site: [b]\n<<: {a: 1}\n<<: {b: 2}\n')" '{"a": 1, "b": 2, "site": ["b"]}')"
+check "and so is an anchored merge key no alias names" \
+  "$(is "$(unique_load $'site: [b]\n&merge <<: {}\n')" '{"site": ["b"]}')"
 
 echo "case: walk() lists every file of the tree, version control and dependencies apart"
 root="$work/tree"
