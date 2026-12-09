@@ -446,8 +446,8 @@ test("a broadcast reaches sessions the listener's list has dropped while their r
 
 // LEGION-446. The browser drops a same-tick double press itself, so the repeat here is the one a
 // proxy or a flaky connection makes: the same request, the same key, the same human.
-// The full lane runs this row. On the pull-request lane, `keyed-send.e2e.ts`'s broadcast whose
-// answer is lost checks the same repeat from the browser itself: one key, one delivery each.
+// On the pull-request lane, `keyed-send.e2e.ts`'s broadcast whose answer is lost checks the same
+// repeat from the browser itself: one key, one delivery each.
 test("a second identical send of one composition is answered the original broadcast, so every agent hears it once", async ({
   browser,
 }) => {

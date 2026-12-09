@@ -28,8 +28,8 @@ async function post(page: Page): Promise<Record<string, unknown>> {
   return (await response).request().postDataJSON() as Record<string, unknown>;
 }
 
-// The full lane runs this row. On the pull-request lane, `mention-composer.e2e.ts`'s explicit
-// role mention row checks the stripped `/btw` token and its one `btw` delivery.
+// On the pull-request lane, `mention-composer.e2e.ts`'s explicit role mention row checks the
+// stripped `/btw` token and its one `btw` delivery.
 test("/btw with a surviving mention strips its token and sends one comment-level mode", async ({
   browser,
 }) => {
