@@ -1363,7 +1363,31 @@ The driver's test cleanup stops only its owned process groups, waits for their e
 An unexpected early exit, SIGKILL escalation, missing database-drop marker or output write failure is `UNKNOWN`.
 A provider gate's completion is never evidence that PostgreSQL was disposed of.
 The terminal summary runs after process, database, provider-output and temporary-directory cleanup.
-If the terminal evidence cannot be persisted, it is invalidated rather than left as a consumable `PASS` or `CAUGHT`.
+
+On a terminal write, sync or close error, the driver renames `evidence.jsonl` to `evidence.jsonl.incomplete`.
+If the rename fails, it tries to remove the file.
+If both operations fail, the driver panics and exits `2`.
+The file may still hold a complete passing head or caught-control summary.
+Reject that file regardless of its summary.
+Head acceptance requires raw driver exit `0`.
+A caught control requires raw exit `1`.
+Record the raw driver's exit status, not a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+
+`TestRereadEvidenceRejectsUninvalidatableTerminal` drives the real evidence writer in child test processes.
+It covers the passing head and both exact control failure sets:
+
+- Normal runs retain complete 73-row records with raw exit `0` for head and `1` for caught controls.
+- A terminal write failure leaves no `evidence.jsonl` and a summary-free 72-row `evidence.jsonl.incomplete`.
+- A close error with refused rename and remove operations leaves a complete readable candidate, but raw exit `2` prevents acceptance.
+
+Run the test alone from the candidate's `packages/envoy`:
+
+```sh
+GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=rereadprocess ./cmd/cipherd -run '^TestRereadEvidenceRejectsUninvalidatableTerminal$' -count=1 -v -timeout=5m
+```
+
+This test does not prove a full process, ticker or control result.
 
 `PASS` means that row observed its fact; `FAIL` means its assertion failed; `UNKNOWN` means a prerequisite or completion could not be judged.
 Missing rows become `UNKNOWN`, and a package-only pass or a skipped root is no result.

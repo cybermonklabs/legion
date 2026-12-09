@@ -141,11 +141,17 @@ func (e *rereadEvidence) finish(t *testing.T) {
 	if err == nil {
 		err = e.file.Sync()
 	}
+	e.finishFile(t, err)
+}
+
+func (e *rereadEvidence) finishFile(t *testing.T, err error) {
+	t.Helper()
 	if closeErr := e.file.Close(); err != nil || closeErr != nil {
-		// A failed terminal write/close must not leave a consumable PASS or CAUGHT.
+		// Invalidate the file if possible. A filesystem that refuses both attempts
+		// requires panic's native exit 2, never the accepted caught-control exit 1.
 		if renameErr := os.Rename(e.file.Name(), e.file.Name()+".incomplete"); renameErr != nil {
 			if removeErr := os.Remove(e.file.Name()); removeErr != nil {
-				t.Error("UNKNOWN: cannot invalidate unpersisted terminal reread evidence")
+				panic("UNKNOWN: cannot invalidate unpersisted terminal reread evidence")
 			}
 		}
 		t.Error("UNKNOWN: cannot persist terminal reread evidence")
