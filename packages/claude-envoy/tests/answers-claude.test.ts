@@ -386,6 +386,7 @@ function streamSession(
 ): {
   readonly turn: (text: string) => Promise<void>
   readonly end: () => Promise<void>
+  readonly idle: () => Promise<void>
   readonly resultCount: () => number
   readonly completedAfter: (before: number) => Promise<void>
 } {
@@ -422,6 +423,7 @@ function streamSession(
   /** Each turn's `result` line, parsed: Claude Code orders its keys as it likes. */
   const results: Record<string, unknown>[] = []
   let waiting: (() => void) | undefined
+  let bridgeBusy = false
   const reading = (async () => {
     const decoder = new TextDecoder()
     let buffered = ""
@@ -438,6 +440,8 @@ function streamSession(
           continue
         }
         if (typeof parsed === "object" && parsed !== null && "type" in parsed) {
+          if (parsed.type === "agent_start") bridgeBusy = true
+          if (parsed.type === "agent_end") bridgeBusy = false
           if (parsed.type === (bridge ? "prompt_result" : "result")) {
             results.push(parsed as Record<string, unknown>)
             waiting?.()
@@ -448,7 +452,16 @@ function streamSession(
   })()
   const stderr = new Response(run.stderr).text()
   const output = async () => `stdout:\n${lines.join("\n")}\nstderr: ${await stderr}`
+  const idle = async () => {
+    if (!bridge) throw new Error("idle reads the bridge's agent_start/agent_end frames")
+    await until("the bridge's current turn to end", () => {
+      if (run.exitCode !== null)
+        throw new Error(`the bridge exited ${run.exitCode} before becoming idle`)
+      return bridgeBusy ? undefined : true
+    })
+  }
   return {
+    idle,
     resultCount: () => results.length,
     async completedAfter(before) {
       await until("Claude's result after the unsolicited Send turn", () =>
@@ -456,6 +469,8 @@ function streamSession(
       )
     },
     async turn(text) {
+      // An inbox delivery can own an unsolicited bridge turn. Its take is not its end.
+      if (bridge) await idle()
       const id = randomUUID()
       const ownResult = () =>
         results.find((result) =>
@@ -493,6 +508,17 @@ function streamSession(
       run.stdin.end()
       const exitCode = await run.exited
       await reading
+      // main's bridge gives Claude Code three seconds after EOF, then SIGTERMs a process
+      // whose mod keeps it alive. Accept only that documented idle shutdown, not a killed turn.
+      if (
+        bridge &&
+        !bridgeBusy &&
+        exitCode === 143 &&
+        (await stderr).includes(
+          "Claude Code is still running 3s after its input ended: sending SIGTERM to Claude Code",
+        )
+      )
+        return
       if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${await output()}`)
     },
   }
@@ -654,10 +680,13 @@ async function terminalRowTake(setup: ClaudeSetup, messageId: string) {
   })
 }
 
-async function modConnected(setup: RealClaudeSetup) {
+/** The mod of the process started after the Dispatch request `from` (a route read's index): a
+ *  registration an earlier process of the same session made says nothing of this one's mod. */
+async function modConnected(setup: RealClaudeSetup, from = 0) {
   await until("the actual mod's delivery-capability registration", () =>
     setup.routes.requests.find(
       (request) =>
+        request.index > from &&
         request.path === "/v1/interests/subscribe" &&
         Array.isArray(request.body["capabilities"]) &&
         request.body["capabilities"].includes("btw"),
@@ -694,24 +723,16 @@ async function startSubagent(
     return [{ type: "text", text: "Done." }]
   }
   await host.turn(`${SUBAGENT_PROMPT} ${label}`)
-  const request = setup.standin.messages
-    .slice(from)
-    .find(
-      (seen) =>
-        carries(seen, `${ASSIGNMENT} ${label}`) && !carries(seen, `${SUBAGENT_PROMPT} ${label}`),
-    )
-  if (request === undefined) {
-    const seen = setup.standin.messages.slice(from).map((entry) => ({
-      index: entry.index,
-      messages: Array.isArray(entry.body["messages"])
-        ? entry.body["messages"].slice(-3)
-        : entry.body,
-    }))
-    throw new Error(
-      `the real Agent tool started no subagent for ${label}; called=${called}; requests=${JSON.stringify(seen)}`,
-    )
-  }
-  return request
+  // Claude Code may launch Agent asynchronously. The parent's result does not prove that
+  // SubagentStart has run: wait for the real subagent's own provider request.
+  return until(`the real Agent tool's SubagentStart provider payload for ${label}`, () =>
+    setup.standin.messages
+      .slice(from)
+      .find(
+        (seen) =>
+          carries(seen, `${ASSIGNMENT} ${label}`) && !carries(seen, `${SUBAGENT_PROMPT} ${label}`),
+      ),
+  )
 }
 
 test.skipIf(skipped)(
@@ -749,21 +770,25 @@ test.skipIf(skipped)(
       carries(request, "Resume reference barrier.")
         ? held.promise
         : [{ type: "text", text: "Noted." }]
+    const registered = setup.routes.requests.length
     const host = streamSession(setup, ["--resume", setup.session])
     const turn = host.turn("Resume reference barrier.")
     const reference = await until("the first resumed provider payload", () =>
       setup.standin.messages.find((request) => carries(request, "Resume reference barrier.")),
     )
     expect(relay.released).toEqual([])
-    await modConnected(setup)
+    await modConnected(setup, registered)
     await sendFrame.release()
     await cardFrame.release()
-    const transcript = await transcriptOf(setup)
+    // The mod stores each as a row of the running turn, and its take record is the terminal row;
+    // Claude Code writes such a row to the transcript only once the turn goes on past the held
+    // reply, so the reply is released at the take record and the transcript is read after it.
     const written = await terminalRowTake(setup, send.id)
+    held.resolve([{ type: "text", text: "The parent can read its rows." }])
+    const transcript = await transcriptOf(setup)
     const sendRow = await claudeUserTake(transcript, send.body)
     expect(sendRow["uuid"]).toBe(written.row)
     await claudeUserTake(transcript, card.body)
-    held.resolve([{ type: "text", text: "The parent can read its rows." }])
     await turn
     setup.standin.respond = undefined
     const after = await startSubagent(setup, host, "AFTER-TERMINAL-ROWS")
@@ -893,6 +918,9 @@ test.skipIf(skipped)(
           request.body["command_outcome"] === "ran",
       ),
     )
+    // The final command reply can precede the parent turn's final native transcript write.
+    // A BTW must run against an idle parent for this whole-file non-mutation assertion.
+    await host.idle()
     const beforeBtw = await readFile(transcript, "utf8")
     await relay.hold(btw, "btw").release()
     await until("the BTW side answer posted to Dispatch", () =>

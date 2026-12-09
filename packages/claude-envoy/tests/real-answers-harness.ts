@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { renderSessionAnswers, SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import {
   deleteRelayCapturingStreams,
   deliveryFor,
@@ -225,9 +226,15 @@ export function newestReference(body: Record<string, unknown>): string {
   const last = candidates.at(-1)
   if (last === undefined)
     throw new Error(`provider payload carries no reference list: ${JSON.stringify(body)}`)
+  // Claude merges additionalContext with host context in one block. Stop only at the observed
+  // host-owned boundaries, never at an expected item's words (which could hide an extra item).
   return (
-    last.slice(last.lastIndexOf(SESSION_ANSWERS_MARKER)).split("</system-reminder>")[0]?.trim() ??
-    ""
+    last
+      .slice(last.lastIndexOf(SESSION_ANSWERS_MARKER))
+      .split(
+        /<\/system-reminder>|\n<dispatch-first-skill>|\nDispatch authored-ask summary:|\n\n# Environment\n|\n\nThe following deferred tools are now available|\n\n<total_tokens>|\n\nToday's date is /,
+      )[0]
+      ?.trim() ?? ""
   )
 }
 
@@ -240,12 +247,27 @@ export function expectReference(
   options: { readonly now?: number; readonly total?: number; readonly asOf?: string } = {},
 ): void {
   const list = newestReference(body)
-  const kept = items.filter((item) => item.kind !== "message" || !excluded.has(item.id))
-  const expected = renderSessionAnswers(kept, {
+  const renderOptions = {
     now: options.now ?? Date.now(),
-    total: (options.total ?? items.length) - (items.length - kept.length),
+    total: options.total ?? items.length,
     asOf: options.asOf,
-  }).text
+  }
+  const baseline = renderSessionAnswers(items, renderOptions)
+  let expected = baseline.text
+  if (expected === undefined) throw new Error(`${label}: main's expected list is empty`)
+  // Subtract only blocks main printed. Re-rendering the remaining source could promote an
+  // older item across main's cap and change its left-out line, neither of which R1 permits.
+  for (const identity of baseline.shown) {
+    if (identity.kind !== "message" || !excluded.has(identity.id)) continue
+    const item = items.find((item) => item.kind === identity.kind && item.id === identity.id)
+    if (item === undefined) throw new Error(`no source for shown ${identity.id}`)
+    const block = renderSessionAnswers([item], { ...renderOptions, total: 1 }).text
+    if (block === undefined) throw new Error(`no rendered block for shown ${identity.id}`)
+    const paragraph = block.slice(SESSION_ANSWERS_MARKER.length)
+    if (!expected.includes(paragraph))
+      throw new Error(`main's list has no complete block for ${identity.id}`)
+    expected = expected.replace(paragraph, "")
+  }
   recordReferenceEvidence("lists", {
     kind: "list-comparison",
     label,
@@ -254,12 +276,10 @@ export function expectReference(
     actual: list,
     options,
   })
-  expect(expected, `${label}: the expected list is nonempty`).toBeDefined()
-  // Claude can wrap hook context in host-owned lines; the list itself must stay word for word.
   expect(
     list,
-    `${label}: newest provider-visible list differs from the only-id exclusion`,
-  ).toContain(expected as string)
+    `${label}: newest provider-visible list differs from main minus the excluded ids`,
+  ).toBe(expected)
   for (const item of items) {
     if (item.kind === "message" && excluded.has(item.id)) {
       expect(list, `${label}: pre-take leak of message ${item.id}\n${list}`).not.toContain(
@@ -315,7 +335,9 @@ export function referenceRoutes(
     register(message: PersonMessage, mode: "steer" | "aside" = "steer") {
       accepts.set(message.id, { body: message.body, mode })
     },
-    async respond(request: Request): Promise<Response> {
+    // As in Dispatch, every successful keyed write must echo its Idempotency-Key; otherwise
+    // the client refuses an accept's response and delivers a card instead of the person's turn.
+    respond: keyedLayer(async (request: Request): Promise<Response> => {
       const url = new URL(request.url)
       const raw =
         request.method === "GET" || request.method === "DELETE" ? "" : await request.text()
@@ -375,7 +397,7 @@ export function referenceRoutes(
         topics: [],
         ...deliveryFor(url.pathname, body, id),
       })
-    },
+    }),
   }
   cleanup.push(async () => {
     for (const held of heldAccepts.values()) held.resolve()

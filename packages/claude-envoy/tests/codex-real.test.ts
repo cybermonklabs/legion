@@ -11,7 +11,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -28,6 +28,7 @@ import {
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
 import { transcriptEvents } from "../src/codex/codex-transcript"
+import { readTakenMessages } from "../src/taken-messages"
 import {
   type Cleanup,
   expectReference,
@@ -181,11 +182,9 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       )
       if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
     } else {
-      // A local marketplace can install the released package without rebuilding its dist/.
-      const manifest = join(market, ".agents", "plugins", "marketplace.json")
-      const document = JSON.parse(readFileSync(manifest, "utf8"))
-      document.plugins[0].source.path = released
-      writeFileSync(manifest, JSON.stringify(document))
+      // Codex resolves local sources inside the marketplace. Stage the unmodified release
+      // there, rather than an absolute source path its marketplace lookup does not admit.
+      cpSync(released, join(market, "plugins", "codex-envoy"), { recursive: true })
     }
     for (const argv of [
       ["plugin", "marketplace", "add", market],
@@ -218,6 +217,13 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     "SessionStart records the session; a waiting message reaches the running turn at its next tool call",
     async () => {
       const before = requests.length
+      // Hold the first provider reply until the inbox is populated. A four-second command
+      // alone is not a barrier: a loaded host can discover SessionStart's record after it ran.
+      const admitted = Promise.withResolvers<void>()
+      respond = async (body) => {
+        await admitted.promise
+        return answer(body.input ?? [])
+      }
       const exec = Bun.spawn(
         [
           codex as string,
@@ -228,18 +234,24 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         ],
         { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
       )
+      cleanup.push(async () => {
+        admitted.resolve()
+        exec.kill()
+        await exec.exited
+      })
       // The record lands under the codex process, the hook's parent.
-      const deadline = Date.now() + WAIT_MS
-      let record = await processRecord(exec.pid)
-      while (record === undefined && Date.now() < deadline) {
-        await Bun.sleep(100)
-        record = await processRecord(exec.pid)
-      }
+      const record = await until("the real Codex process's SessionStart record", async () => {
+        if (exec.exitCode !== null)
+          throw new Error(`Codex exited ${exec.exitCode} before its SessionStart record`)
+        return processRecord(exec.pid)
+      })
       expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
       if (record === undefined) return
       expect(record.transcript_path).toContain(record.session_id)
+      await until("the provider request held before the first tool call", () => requests[before])
       const inbox = codexInboxDirectory(pluginData, record.session_id)
       const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+      admitted.resolve()
       expect(await exec.exited).toBe(0)
       expect(await takenBy(inbox, name)).toBe("hook")
       const turn = requests.slice(before)
@@ -814,6 +826,12 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         .find((event) => event.kind === "user" && event.text.includes(swept.body)),
     )
     expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe("server")
+    // The real follower polls every 500 ms. Seeing the native user row here can precede its
+    // poll; do not kill that writer before it has observed and persisted both actual takes.
+    await until("the real transcript follower's durable idle and sweep take records", async () => {
+      const taken = await readTakenMessages(pluginData, setup.session, new Set([idle.id, swept.id]))
+      return taken.has(idle.id) && taken.has(swept.id) ? true : undefined
+    })
     child.kill()
     await child.exited
     respond = undefined
