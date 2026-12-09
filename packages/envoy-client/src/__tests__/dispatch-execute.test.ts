@@ -1909,7 +1909,10 @@ describe("executeDispatchTool", () => {
       posted: false,
       withdrawn_at: withdrawnAt,
     });
-    expect(withdrawn.result.text).not.toContain("Replied");
+    expect(withdrawn.result.text).toBe(
+      `A Stop withdrew message ${parent} before Dispatch took this reply, so Dispatch posted ` +
+        "nothing. Wait for their next message rather than answering this one."
+    );
 
     const standing = await replyTo({});
     expect(standing.calls).toHaveLength(1);
