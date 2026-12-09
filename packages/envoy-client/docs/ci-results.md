@@ -26,9 +26,11 @@ characters of `observed` (`SPEC_CHECK_OBSERVED_MAX`), so the command sends at mo
 longer text goes as its first 500 characters (`SPEC_CHECK_OBSERVED_START`), a line that says the
 middle was cut (`SPEC_CHECK_OBSERVED_CUT_NOTE`) and its last characters
 (`SPEC_CHECK_OBSERVED_END`), since a test's output names the test at its start and says why it
-failed at its end, and a test log of any size still writes its result. A NUL, which Dispatch
-cannot store, goes as U+FFFD, and so does each byte of a file that is not UTF-8. It prints the
-stored result as JSON and exits 0. A write that landed with its answer lost prints
+failed at its end, and a test log of any size still writes its result.
+A NUL, which Dispatch cannot store, goes as U+FFFD.
+The command refuses a file that is not UTF-8 before it sends the write.
+It prints the stored result as JSON and exits 0.
+A write that landed with its answer lost prints
 `{"landed_without_answer":"<code>"}` and exits 0: the result is stored, and that includes a 201
 that names the request's key back, as Dispatch's does, whose JSON is not a stored result
 (`ANSWER_LOST`), and a `409 KEY_COMMITTED` that names it back. Dispatch's keyed layer names the

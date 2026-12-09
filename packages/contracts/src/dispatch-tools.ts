@@ -2917,10 +2917,11 @@ export const dispatchToolSpecs = [
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
       "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
       "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
-      "gives no reason, such as a pass at a commit it could not place. A head is one commit, so " +
-      "pull requests at one commit are one head, and <h> can be less than <n>. A pass stands " +
-      "only where each head reads yes. One line for each head follows, `  - #<number> at " +
-      "<commit> (<when Dispatch learned it>): <state>`, the time as `Dispatch read it <time>` " +
+      "gives no reason, such as a pass at a commit it could not place. A head is one commit of " +
+      "one repository, so pull requests at that commit in that repository are one head, and <h> " +
+      "can be less than <n>. A pass stands " +
+      "only where each head reads yes. One line for each compared pull request follows, " +
+      "`  - #<number> at <commit> (<when Dispatch learned it>): <state>`, the time as `Dispatch read it <time>` " +
       "or `GitHub updated it <time>`, or no time where Dispatch names none, and the state as " +
       "`yes, from <roles>. Pass <id> decides it.`; `no, as fail <id> counts " +
       "there.`; `no, as it holds no result.`; `not known, as pass <id> and fail <id> count at " +
