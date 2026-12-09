@@ -156,7 +156,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-checks-test-faults
-  job: model-plan-workflow / model-plan-workflow
+  job: model-plan-workflow / model-plan-workflow-tests
 claim: Every test of the faults test module passes, with each property-breaking fault tested there breaking its named property by fixed actions in the unreduced and reduced model.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
@@ -1372,7 +1372,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-merge
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task merged.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1397,7 +1397,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-return-after-attestation
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a failed attestation returned its task.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1422,7 +1422,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-fix
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a fix after a failed CI check pushed a commit.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1447,7 +1447,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-fix-no-commit
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a fix ended with no commit.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1472,7 +1472,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-stale-pass
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a later write made a pass stale.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1497,7 +1497,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-sub-report
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a sub-owner reported its task passed.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1522,7 +1522,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-add-part
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a sub-owner added a part after a return.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1547,7 +1547,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-stop-and-restart
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the owner stopped a task and a later version started it again.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1572,7 +1572,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-version
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run reaches an accepted later version with a nonempty plan change in the plan workflow's main module.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1597,7 +1597,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-restarted-done
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a restarted task became done.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1622,7 +1622,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-close
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the issue closed.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1647,7 +1647,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-notice-failed
-  job: model-plan-workflow / model-plan-workflow-witnesses-1
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which Legion told a started task's agent that a task it needs failed its attestation.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1672,7 +1672,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-take-head
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which an agent took an attested head that Legion told it.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1697,7 +1697,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-agent-wait
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a ready step waited while its agent did another step.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1722,7 +1722,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-retro
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a merger and its retro started.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1747,7 +1747,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-merge-refused
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which GitHub refused a merge and the task returned.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1772,7 +1772,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-defect
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a defect waited after the last step.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1797,7 +1797,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-next-change
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the next change took a waiting defect.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1822,7 +1822,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-stop-no-return
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a failed step had no step to return to, its task stopped and its owner was told.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1847,7 +1847,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-early-start
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task started before a task that it needs was attested.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1872,7 +1872,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-joined-return
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a group of several steps returned once after every report.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1897,7 +1897,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-substitute
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state of the approved text in which a fresh agent took an attesting step whose agent wrote part of the change.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1922,7 +1922,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-confirm
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state of the approved text in which a stale pass ran again.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1947,7 +1947,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-late-defect
-  job: model-plan-workflow / model-plan-workflow-witnesses-2
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state of the approved text in which a later failure of a done task became a defect.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1972,7 +1972,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-cancellation
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the issue closed by itself after the explicit cancellation of a task, which keeps the owner's reason and a pushed archival tag that reaches its head.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -1997,7 +1997,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-disposition-refused
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which Legion refused a later version and told its owner, while a task's written work had no merge and no disposition that accounts for it.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2022,7 +2022,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-qualified-need
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task with a need on a task of another issue of its composition started.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2047,7 +2047,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-composition-refused
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which Legion refused a candidate composition as a whole.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2072,7 +2072,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-handover
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which an acknowledged handover moved the management of a workflow to a new holder.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2097,7 +2097,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-subset-claim
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task of a subset claim, granted to its claimant, became done.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2122,7 +2122,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-canonical-admission
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which Legion refused a queued start of a unit that already runs, and one execution of that unit runs.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2147,7 +2147,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-child-boundary
-  job: model-plan-workflow / model-plan-workflow-witnesses-3
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a boundary of a task waits for an ordinary child whose work is not ready.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2172,7 +2172,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-ready-before-verification
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task that needs a child's work started once that work was ready, while an agreed check of the child had no pass.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2197,7 +2197,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-legacy-scoped
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which, beside a legacy wait on the whole parent, a task that the wait did not hold started.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2222,7 +2222,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-canonical-part
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a part under a sub-owner started as a task of its canonical sub-workflow.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2247,7 +2247,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-manual-close
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a person closed the issue by hand.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2272,7 +2272,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-session-replacement
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which an agent's session was lost and a fresh agent took its steps.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2297,7 +2297,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-canonicalize
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a release converted the workflow to its canonical form.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2322,7 +2322,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-owner-only
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which the issue of the owner-only experiment, whose one step is its owner's implementation, closed.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2347,7 +2347,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-transfer
-  job: model-plan-workflow / model-plan-workflow-witnesses-4
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a task's original work went, by its explicit transfer, to the workflow that the transfer names.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2372,7 +2372,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-interruption-recovery
-  job: model-plan-workflow / model-plan-workflow-witnesses-5
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which an owner's accepted later version selects a valid route for a previously diagnosed and noticed interrupted unit, which remains present and open.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
@@ -2397,7 +2397,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-defect-notice
-  job: model-plan-workflow / model-plan-workflow-witnesses-5
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a role reported a defect and the owner of its issue holds that defect's own notice.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.
@@ -2422,7 +2422,7 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-own-defect-recovery
-  job: model-plan-workflow / model-plan-workflow-witnesses-5
+  job: model-plan-workflow / model-plan-workflow-witnesses
 claim: A simulator or TLC run of the main module of the plan workflow reaches a state in which a role defect waited on its own task's interruption until an owner's later version repaired the route, and then its repair merged and its issue closed automatically.
 procedure_text:
   - Run this check only in CI, since TLC needs Java.

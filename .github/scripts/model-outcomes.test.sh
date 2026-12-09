@@ -197,11 +197,75 @@ check "exits 1" "$(is "$status" 1)"
 check "names the check and both ids" \
   "$(contains "$out" "check fixture-a of .dispatch/spec has the selector 'fixture fixture-b', which names another check id")"
 
+witness_checks=$(list "$(models plan-workflow pw-a pw-b pw-c pw-d)")
+
+echo "case: passing, with --checks: the listed checks' lines in the job's order, and each skipped check step outside the list passed over"
+root=$(fixture checks-list "$witness_checks")
+run_script "$root" '{"setup-go":{"outcome":"success","conclusion":"success","outputs":{}},
+  "check-pw-a":{"outcome":"success","conclusion":"success","outputs":{}},
+  "check-pw-c":{"outcome":"skipped","conclusion":"skipped","outputs":{}},
+  "check-pw-b":{"outcome":"failure","conclusion":"failure","outputs":{}},
+  "check-pw-d":{"outcome":"skipped","conclusion":"skipped","outputs":{}}}' \
+  plan-workflow 'caller / job' --checks 'pw-b pw-a'
+check "exits 0, holding no check outside the list to a step" "$(is "$status" 0)"
+check "writes one line for each listed check, in the order the job ran their steps" \
+  "$(is "$(outcomes)" "$(joined pw-a=success pw-b=failure)")"
+check "passes over a skipped step outside the list, naming it" \
+  "$(contains "$out" '^model-outcomes: passed over step check-pw-c (skipped): its check id is not among the checks of the job caller / job, model plan-workflow, checks pw-b pw-a$')"
+check "passes over each skipped step outside the list" "$(contains "$out" '^model-outcomes: passed over step check-pw-d (skipped)')"
+
+echo "case: with --checks, a check step outside the list that ran fails, naming it, after the output is written"
+root=$(fixture checks-ran-outside "$witness_checks")
+run_script "$root" '{"check-pw-a":{"outcome":"success","conclusion":"success","outputs":{}},
+  "check-pw-c":{"outcome":"skipped","conclusion":"skipped","outputs":{}},
+  "check-pw-d":{"outcome":"success","conclusion":"success","outputs":{}}}' \
+  plan-workflow 'caller / job' --checks 'pw-a'
+check "exits 1" "$(is "$status" 1)"
+check "names the step and says the leg's list does not hold it" \
+  "$(contains "$out" "::error title=Model outcomes::step check-pw-d ran (success), and the leg's list of checks, pw-a, does not hold its check id pw-d")"
+check "still writes the listed check's line, and no line for the step outside the list" "$(is "$(outcomes)" pw-a=success)"
+check "does not pass that step over" "$(is "$(contains "$out" 'passed over step check-pw-d')" false)"
+
+echo "case: with --checks, a listed check whose step was skipped keeps skipped as its outcome"
+root=$(fixture checks-skipped "$witness_checks")
+run_script "$root" '{"check-pw-a":{"outcome":"skipped","conclusion":"skipped","outputs":{}},
+  "check-pw-b":{"outcome":"success","conclusion":"success","outputs":{}},
+  "check-pw-c":{"outcome":"skipped","conclusion":"skipped","outputs":{}}}' \
+  plan-workflow 'caller / job' --checks 'pw-a pw-b'
+check "exits 0" "$(is "$status" 0)"
+check "writes skipped for the listed check whose step did not run" "$(is "$(outcomes)" "$(joined pw-a=skipped pw-b=success)")"
+
+echo "case: --checks refuses, with exit 2 and nothing written, a list it cannot hold to the job"
+root=$(fixture checks-refusals "$witness_checks")
+steps='{"check-pw-a":{"outcome":"success","conclusion":"success","outputs":{}},
+  "check-pw-e":{"outcome":"success","conclusion":"success","outputs":{}}}'
+run_script "$root" "$steps" plan-workflow 'caller / job' --checks 'pw-a pw-x'
+check "exits 2 for a listed id that no step of the job is" "$(is "$status" 2)"
+check "names that id" "$(contains "$out" '::error title=Model outcomes not listed::--checks lists pw-x, which no step of the job is')"
+check "writes nothing for it" "$(is "$output" "")"
+run_script "$root" "$steps" plan-workflow 'caller / job' --checks 'pw-a pw-e'
+check "exits 2 for a listed id that no check of the job is" "$(is "$status" 2)"
+check "names that id" "$(contains "$out" '::error title=Model outcomes not listed::--checks lists pw-e, which no check of .dispatch/spec for the job caller / job, model plan-workflow is')"
+check "writes nothing for it" "$(is "$output" "")"
+for args in "--leg pw" "--suffix -a"; do
+  read -r -a extra <<<"$args"
+  run_script "$root" "$steps" plan-workflow 'caller / job' --checks pw-a "${extra[@]}"
+  check "exits 2 for --checks with $args" "$(is "$status" 2)"
+  check "writes nothing for --checks with $args" "$(is "$output" "")"
+done
+run_script "$root" "$steps" plan-workflow 'caller / job' --checks pw-a --checks pw-a
+check "exits 2 for --checks given twice" "$(is "$status" 2)"
+for list in '' ' ' 'pw-a pw-a' 'pw-a pw=b'; do
+  run_script "$root" "$steps" plan-workflow 'caller / job' --checks "$list"
+  check "exits 2 for the list '$list'" "$(is "$status" 2)"
+  check "writes nothing for the list '$list'" "$(is "$output" "")"
+done
+
 echo "case: a call the script cannot judge exits 2 and writes nothing"
 root=$(fixture refusals "$fast_checks")
 steps='{"check-fixture-typechecks":{"outcome":"success","conclusion":"success","outputs":{}}}'
 for args in "" "fixture" "fixture j extra" "fixture j --leg" "fixture j --leg a --leg b" "fixture j --suffix -a --suffix -b" \
-  "fixture j --leg a=b" "fixture j --other x" "Fixture j" "-x j"; do
+  "fixture j --leg a=b" "fixture j --other x" "Fixture j" "-x j" "fixture j --checks"; do
   read -r -a argv <<<"$args"
   run_script "$root" "$steps" "${argv[@]}"
   check "exits 2 for the arguments '$args'" "$(is "$status" 2)"
@@ -241,4 +305,4 @@ printf '{}\n' > "$root/checks.json"
 run_script "$root" "$steps" fixture 'model-fixture / model-fixture'
 check "exits 2 when spec-check lists no array" "$(is "$status" 2)"
 
-summary "model-outcomes.sh writes one outcome line for each check step of the job, and of the leg with --leg, with the suffix --suffix gives, passes over a skipped step of no check, fails after writing them where a step that ran is no check or a check has no step, and refuses a call it cannot judge"
+summary "model-outcomes.sh writes one outcome line for each check step of the job, and of the leg with --leg, with the suffix --suffix gives, or of the checks --checks lists, passes over a skipped step of no check and a skipped step outside the list, fails after writing them where a step that ran is no check, is outside the list or a check has no step, and refuses a call it cannot judge"

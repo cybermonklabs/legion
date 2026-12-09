@@ -14,29 +14,29 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 The approved source targets root spec v47 under child spec v40, Verification v36 and plan v64.
 It exports 33 properties and 43 witness predicates; their proof and CI/declaration synchronization are separate from source declarations.
 The job structure and counts below are the CI's after the v40/v36 property and witness mapping, not a passing result.
-The fast check is nine jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks`, `approved` and `gen`, the ordinary jobs `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and `model-plan-workflow-witnesses-1` to `model-plan-workflow-witnesses-5`, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases.
+The fast check is five jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks-typecheck`, `checks-test`, `approved` and `gen`, `model-plan-workflow-tests` and `model-plan-workflow-composition-tests` with the legs `workflow` and `faults`, `model-plan-workflow-witnesses` with a leg for each of eleven witness groups, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases.
 The approved-source procedure typechecks every main module, runs the model tests, checks all 33 properties, reaches all 43 witnesses, and tests and typechecks the generators.
 Every hold must include `noLostWork`, `externalInterruption` and the independent `defectNotice`; an old 32-property result proves no 33-property conjunction.
-`model-plan-workflow-tests` runs `workflow_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt` and `faults_v44_test.qnt`, including the disposition, composition, interruption and noticed-owner repair cases.
-The first two witness jobs run twelve witnesses each, the next two eight each, and the fifth runs `didInterruptionRecovery`, `didDefectNotice` and `didOwnDefectRecovery`.
+`model-plan-workflow-tests` runs `workflow_test.qnt` and `faults_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt` and `faults_v44_test.qnt`, one test module to a leg, including the disposition, composition, interruption and noticed-owner repair cases.
+The eleven witness legs run three or four witnesses each, grouped by measured time.
 Each of the fifteen existing generated fixture facades now declares all 33 properties, and its CI hold names the added property too.
 `gen/texts.ts write` writes those modules, and each module's init fails every run, with Quint's status error, where Legion admits no setup of the fixture's name or more than one.
 The fifteen generated fixture facades include `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 `composition-interruption-defect`, `composition-interruption-defect-route` and `composition-interruption-own-defect` are whole-model/fixed-test setups, not additional generated facades or fixture legs.
-The fast simulator, fixture and witness calls use seed 0x6542, 2,000 samples and 30 steps.
-Only the five witness jobs install pinned Java and Apalache and start the shared server.
+The fast simulator, fixture and witness calls use seed 0x6542, 2,000 samples and 30 steps, but the witness call of `didOwnDefectRecovery` runs 50 steps.
+Only the witness legs install pinned Java and Apalache and start the shared server.
 Where a witness's sampler finishes with `ok`, or with a `violation` whose trace has the status `ok`, TLC checks the same invariant; a `violation` with no trace fails with no TLC run.
-The limits are provisionally 6 minutes for the `checks` leg, the `approved` leg, `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and each fixture leg, 5 for the `gen` leg and 10 for each witness job.
+Each leg's limit is the larger of its earlier one and twice its measured checker steps plus its setup: 8 minutes for `checks-typecheck`, 10 for each `workflow` leg and each witness leg, 5 for `gen`, and 6 for `checks-test`, `approved`, each `faults` leg and each fixture leg.
 The final-head layout has no hosted measurement: a run at that head measures each job, whose checker steps must end within 5 minutes.
-The times of one earlier run, which [`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives, cover only the first six check runs, at an earlier layout.
+The times of run 48338379992 at `379df9f8`, which [`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives, set the legs; four witnesses, three fault test modules and the corpus test have no time yet.
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production executions; their measured results, plans, traces and commits remain historical evidence in the model's README.
 
-Bazel selects the fast check through the one unit `model-plan-workflow/model-plan-workflow`, which each of the nine jobs writes the same way, with `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
+Bazel selects the fast check through the one unit `model-plan-workflow/model-plan-workflow`, which each of the five jobs writes the same way, with `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 The public filegroup `//tests/models:plan-workflow` holds the whole model directory.
 The Bun targets declare that filegroup, including their non-source reads of the model README, corpus README and source plans, committed Quint plans and generator fixtures.
 The steps target adds the tool installs, frozen Bun install inputs, report wrapper and upload, ci-ok reporting and shared model result reporting.
-The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all nine jobs where it reaches a target of the unit.
+The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all five jobs where it reaches a target of the unit.
 
 The deep run keeps 21 approved-only parts: the setups (`deep.qnt` and `family_1232_approved.qnt`), each of the 16 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, and the simulator (`sim_deep.qnt`).
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.

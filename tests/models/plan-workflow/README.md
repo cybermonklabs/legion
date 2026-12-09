@@ -35,7 +35,7 @@ No approved-text command expects lost work.
 Only the `disposition-required` guard-off control expects the retained-domain loss.
 Historical commands below are not current procedures.
 
-The existing `model-plan-workflow` caller, job ids, inputs and result-reporting interface remain.
+The existing `model-plan-workflow` caller, inputs and result-reporting interface remain.
 Each checker is an ordinary CI step, with its own declaration under `.dispatch/spec/plan-workflow.yaml`.
 Each step reports through `.github/scripts/model-outcomes.sh` and `.github/actions/dispatch-results`.
 The script reads Quint's JSON `status`, because exit 1 alone does not distinguish a violation from an error.
@@ -44,10 +44,9 @@ A witness requires `violation` of its negation, with a trace of at least one sta
 A witness with simulator `ok`, or with a `violation` whose trace has the status `ok`, uses the same-invariant TLC fallback; a `violation` with no trace, where the module's init admits no state, fails with no TLC run.
 Errors are failures, not counterexamples.
 
-The CI's first four witness jobs retain forty witnesses, split 12/12/8/8.
-Its fifth job checks `didInterruptionRecovery`, `didDefectNotice` and `didOwnDefectRecovery`.
+The CI's witness job `model-plan-workflow-witnesses` runs the 43 witnesses in eleven legs of three or four, grouped by measured time.
 All 43 have independent reachability calls, each with its own declaration.
-The added job `model-plan-workflow-composition-tests` runs both v44 test modules at seed `0x6542`, one sample.
+`model-plan-workflow-composition-tests` runs each v44 test module in a leg of its own at seed `0x6542`, one sample.
 The fixture matrix `model-plan-workflow-fixtures` runs fifteen disposition/composition setups separately.
 A generated `fixture_<name_with_underscores>_approved.qnt` selects exactly its named Setup, including that Setup's bounds.
 It binds `REDUCE_ALL`, no fault, and witness flags; `REDUCE_ALL` reduces only a Setup that reduces, and composition-subset's runs every interleaving.
@@ -102,25 +101,26 @@ A failed conjunction preserves its counterexample, but certifies none of the oth
 The job/leg and declaration counts in the following inventory describe the CI after the v40/v36 mapping update.
 It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
-There are nine fast job definitions and 89 fast check declarations.
-The main job has three legs, `checks`, `approved` and `gen`.
-The other jobs are `model-plan-workflow-tests`, `model-plan-workflow-composition-tests`, five witness jobs and `model-plan-workflow-fixtures`.
+There are five fast job definitions and 89 fast check declarations.
+The main job has four legs, `checks-typecheck`, `checks-test`, `approved` and `gen`.
+The other jobs are `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, two legs each, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
 The fixture job has fifteen matrix legs.
 All share `BAZEL_UNIT: model-plan-workflow/model-plan-workflow`.
 Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 
-| Fast job or leg | Check declarations | Provisional minutes |
+| Fast job or leg | Check declarations | Minutes |
 | --- | --- | --- |
-| Main `checks` | Seven `plan-workflow-checks-typecheck-*` checks and three `plan-workflow-checks-test-*` checks. | 6 |
+| Main `checks-typecheck` | Seven `plan-workflow-checks-typecheck-*` checks. | 8 |
+| Main `checks-test` | `plan-workflow-checks-test-faults-deep`, `plan-workflow-checks-test-corpus-infra1232-normal`. | 6 |
 | Main `approved` | `plan-workflow-approved-hold`. | 6 |
 | Main `gen` | `plan-workflow-gen-test`, `plan-workflow-gen-typecheck`. | 5 |
-| `model-plan-workflow-tests` | `plan-workflow-checks-test-workflow`. | 6 |
-| `model-plan-workflow-composition-tests` | `plan-workflow-composition-test-workflow`, `plan-workflow-composition-test-faults`. | 6 |
-| Five witness jobs | Forty-three `plan-workflow-witnesses-<hyphenated-name>` checks, split 12/12/8/8/3. | 10 each |
+| `model-plan-workflow-tests` `workflow` and `faults` | `plan-workflow-checks-test-workflow`; `plan-workflow-checks-test-faults`. | 10; 6 |
+| `model-plan-workflow-composition-tests` `workflow` and `faults` | `plan-workflow-composition-test-workflow`; `plan-workflow-composition-test-faults`. | 10; 6 |
+| Eleven witness legs | Forty-three `plan-workflow-witnesses-<hyphenated-name>` checks, three or four to a leg. | 10 each |
 | Fifteen fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`. | 6 each |
 
-These limits await final-head runner measurements.
-They do not establish the required five-minute fast bound.
+Each limit is the larger of the earlier one and twice the leg's checker steps, as run 48338379992 at `379df9f8` measured them, plus its setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times).
+A leg whose checker steps have no measured time keeps its earlier limit, and no measurement yet establishes the required five-minute fast bound.
 The former 35-fast/24-deep/59-total declaration counts are configuration history only.
 
 ### The deep run's parts
@@ -183,9 +183,9 @@ The deep simulator installs no Java and has no TLC fallback.
 Each step ID is `check-<check id>` before its matrix suffix.
 Fixture reporting uses `--leg plan-workflow-fixtures --suffix '-<fixture>'`.
 Deep reporting scopes the leg to `plan-workflow-<kind>` before appending its text, shard or corpus suffix.
-The main matrix scopes each result to `--leg plan-workflow-<leg>`.
+The main matrix scopes each result to `--leg plan-workflow-<leg>`, and the legs of the test jobs to the prefix of their one module's check.
+Each witness leg passes its group's check ids as `--checks`, since all witness ids share one prefix.
 No checker step from another leg becomes an expected result of that leg.
-The witnesses `plan-workflow-witnesses-did-interruption-recovery`, `plan-workflow-witnesses-did-defect-notice` and `plan-workflow-witnesses-did-own-defect-recovery` report from `model-plan-workflow / model-plan-workflow-witnesses-5`.
 The three added fixture suffixes are `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 `composition-interruption-defect` is in `FIXTURES`, not a sixteenth generated facade or CI fixture leg.
 The new `composition-interruption-defect-route` and `composition-interruption-own-defect` are likewise whole-model/fixed-test setups, not additional generated facades.
@@ -2250,7 +2250,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 87 fast and 22 deep declarations, nine fast jobs, fifteen fixture legs and 41 witness calls. No completed full-batch result is recorded. |
+| Current CI configuration | 89 fast and 22 deep declarations, five fast jobs, fifteen fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 
