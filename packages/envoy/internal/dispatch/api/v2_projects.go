@@ -52,9 +52,9 @@ var (
 
 // projectDefaultAssigneeText is what the routes that read or write a project's default assignee
 // say of it.
-const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created with no " +
-	"assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue " +
-	"nobody holds reaches"
+const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
+	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
+	"and who a question without an explicit recipient on an unassigned issue reaches"
 
 // architectureSourceText is what the routes answering architecture sources say of the row.
 const architectureSourceText = "components how many components the project holds from it"
