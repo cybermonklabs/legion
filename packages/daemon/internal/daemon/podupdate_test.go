@@ -515,9 +515,11 @@ func (r *podUpdateRig) worker() context.Context {
 }
 
 // tick is one orphan sweep: the claims as the store holds them now, put to the sweep.
+// It reads the list through the rig's own store, so a test that traces the supervisor's store
+// sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
+	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // otherPodIssue is an issue of the project beside a path's own: its live claim's locator is one
@@ -169,36 +167,7 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		rig.answerControllersRound(keptRoles...)
 		trace := &claimsTrace{}
 		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
-		sweep := func() {
-			claims, err := rig.st.EveryClaimOfProject(rig.ctx, rig.sup.project)
-			if err != nil {
-				t.Fatalf("read the claims for the sweep: %v", err)
-			}
-			rig.s.reconcilePodUpdates(rig.ctx, claims)
-		}
-		// As roundEndsKept holds the round: sweep until neither role records it, the first poll
-		// sweeping nothing so a decision the last sweep posted lands (podUpdateRig.awaitSwept), and
-		// the pod replaced neither through a process nor by issue.
-		for _, role := range keptRoles {
-			landing := true
-			testwait.Eventually(t, fmt.Sprintf("%s: the round to end over a workspace that holds an unpushed commit", role), func() bool {
-				if rig.claimOf(role).UpdateRound == "" {
-					return true
-				}
-				if landing {
-					landing = false
-					return false
-				}
-				sweep()
-				return rig.claimOf(role).UpdateRound == ""
-			})
-		}
-		if calls := rig.replacements(); len(calls) != 0 {
-			t.Fatalf("the pod was replaced through a process %+v, want no replacement", calls)
-		}
-		if asked := rig.byIssueAsks(); len(asked) != 0 {
-			t.Fatalf("the pod was replaced by issue %+v, want no replacement", asked)
-		}
+		rig.roundEndsKept("over a workspace that holds an unpushed commit", keptRoles...)
 		requireOneIssueReads(t, "the kept pod", podUpdateIssue, claimsReads(t, trace.since(0)), true)
 	})
 	t.Run("the podless wait notice", func(t *testing.T) {
