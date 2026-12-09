@@ -43,7 +43,8 @@ type observedBucketWrite struct {
 	revision  uint64
 }
 
-// bucketWriteProbe counts calls at entry, including attempts the bucket refuses.
+// bucketWriteProbe counts each call once its inner call returns, except nats.ErrInvalidKey,
+// which nats.go answers before sending anything. Sent attempts the bucket refuses still count.
 // It can hold an answer only after the real bucket has committed the write.
 type bucketWriteProbe struct {
 	nats.KeyValue
@@ -54,11 +55,13 @@ type bucketWriteProbe struct {
 }
 
 func (p *bucketWriteProbe) write(kind, key string, value []byte, call func() (uint64, error)) (uint64, error) {
-	p.writes.Add(1)
 	if kind == "Update" && p.beforeUpdate != nil {
 		p.beforeUpdate(key)
 	}
 	revision, err := call()
+	if !errors.Is(err, nats.ErrInvalidKey) {
+		p.writes.Add(1)
+	}
 	if bus.IsCASConflict(err) {
 		p.conflicts.Add(1)
 	}
@@ -487,6 +490,71 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			r.requireCounts(t, before, row.path, sent)
 		})
 	}
+	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
+		r := newProductionCounterRig(t)
+		productionCounterSamples(t, r.met, true)
+		if r.interestWrites.KeyValue == nil {
+			t.Fatal("the interest bucket wrapper was not installed, so refused deletes cannot be observed")
+		}
+		keys := []string{testnats.RawOnlyKey(bus.InterestBucket, "o"), "ses:bad"}
+		for _, key := range keys {
+			value, err := json.Marshal(store.Interest{
+				SessionID: key, MachineID: "earlier",
+				Topics: []string{"notifications.team.counter"}, UpdatedAt: r.stamp.Now().UnixMilli(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if key == "ses:bad" {
+				// nats.go refuses this key, but NATS accepts its subject, so a direct publish
+				// can leave a row that the reaper's wrapped Delete must refuse locally.
+				if _, err := r.client.JS().Publish("$KV."+bus.InterestBucket+"."+key, value); err != nil {
+					t.Fatalf("publish the interest outside nats.go's key alphabet: %v", err)
+				}
+			} else if _, err := r.interests.Put(key, value); err != nil {
+				t.Fatalf("store the interest past the listener's delete bound on the raw handle: %v", err)
+			}
+		}
+		testwait.Eventually(t, "both locally undeletable interests to reach the reaper's copy", func() bool {
+			for _, key := range keys {
+				if _, ok := r.harness.registry.Cached(key); !ok {
+					return false
+				}
+			}
+			return true
+		})
+		r.stamp.Advance(store.InterestReapAllowance(store.StoppedInterestRetention) + time.Millisecond)
+		before := productionCounterSamples(t, r.met, false)
+		r.resetWrites()
+		judged := make(map[string]bool, len(keys))
+		sweep, err := r.harness.registry.Reap(func(id string) (bool, error) {
+			judged[id] = true
+			return false, nil
+		}, interestLastWrite(r.harness.registry), store.InterestReapGrace)
+		if err != nil || sweep != (store.InterestSweep{}) {
+			t.Fatalf("reap locally refused deletes = %+v, %v; want both interests skipped", sweep, err)
+		}
+		for _, key := range keys {
+			if !judged[key] {
+				t.Errorf("the reaper did not judge the %d-byte interest key; want both refused deletes exercised", len(key))
+			}
+		}
+		remaining, err := r.interests.Keys()
+		if err != nil {
+			t.Fatalf("list interests after refused deletes: %v", err)
+		}
+		slices.Sort(remaining)
+		slices.Sort(keys)
+		if !slices.Equal(remaining, keys) {
+			t.Errorf("interests after refused deletes = %v; want both stored keys unchanged", remaining)
+		}
+		for name, probe := range map[string]*bucketWriteProbe{"interest": r.interestWrites, "known": r.knownWrites, "session": r.sessionWrites} {
+			if got := probe.writes.Load(); got != 0 {
+				t.Errorf("%s bucket sent %d writes while reaping locally refused deletes; want 0", name, got)
+			}
+		}
+		r.requireCounts(t, before, "", 0)
+	})
 	for field := range productionCounterNames {
 		if !covered[field] {
 			t.Errorf("production counter %s has no exercised path", field)

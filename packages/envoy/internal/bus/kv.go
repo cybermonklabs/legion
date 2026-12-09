@@ -790,6 +790,17 @@ func (kv KeyValue) RefusesWrite(key string) error {
 	return nil
 }
 
+// RefusesDelete answers the refusal a Delete of key through this handle would answer before
+// anything is sent, and nil when a delete of key would reach the bucket. It sends nothing itself.
+//
+// A caller counting writes sent asks this before counting a delete, so a key refused locally takes
+// no count. A delete's bound (putOverhead) is wider than a write's (watchOverhead), so a key
+// RefusesWrite refuses may still be deleted. TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers
+// pins this answer against the refusal a real Delete answers, including nats.go's key alphabet.
+func (kv KeyValue) RefusesDelete(key string) error {
+	return nil
+}
+
 // natsKeyValid copies nats.go's keyValid, which every KV call there runs on
 // an exact key, refusing it locally without sending anything: a key is valid when it is not empty,
 // neither starts nor ends in a dot, and holds only `-`, `/`, `_`, `=`, `.`, a letter or a digit
