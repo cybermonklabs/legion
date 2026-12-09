@@ -57,11 +57,13 @@ func answerChainsHome(engineDir string) string {
 }
 
 // answerWithChains reads the asking agent's whole overlay list afresh for each question, through
-// the answer's starter, in one Oh My Pi run (answerchains.Read). It hands ParseFallbackChains both
-// configured objects in their key order: retry.fallbackChains and the complete raw merged
-// modelRoles. Go neither normalizes roles nor expands chains. The answering Oh My Pi normalizes
-// the roles and gives each assigned role without its own chain the default chain. Keeping both
-// orders also preserves which chain wins when two keys match the refused model equally.
+// the answer's starter, in one Oh My Pi run (answerchains.Read) under answerChainsHome and in a
+// working directory of its own under the engine's work directory (answer.WorkDirectory), both of
+// dir, the engine's directory. It hands ParseFallbackChains both configured objects in their key
+// order: retry.fallbackChains and the complete raw merged modelRoles. Go neither normalizes roles
+// nor expands chains. The answering Oh My Pi normalizes the roles and gives each assigned role
+// without its own chain the default chain. Keeping both orders also preserves which chain wins
+// when two keys match the refused model equally.
 func (w *workflowRuntime) answerWithChains(cfg config.Config, rt runtime.Runtime, st *store.Store, dir string, environ []string, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) func(context.Context, answer.Request) (answer.Reply, error) {
 	getenv := func(name string) string {
 		value, _ := envValue(environ, name)
@@ -70,7 +72,7 @@ func (w *workflowRuntime) answerWithChains(cfg config.Config, rt runtime.Runtime
 	resolver := answerchains.Resolver{
 		Operator: answerOperatorOverlays(cfg), RoleFiles: cfg.RoleConfigFiles,
 		Arms: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
-		Read: answerchains.Read(cfg.OmpInvocation, getenv, answerChainsHome(dir), w.answers.start),
+		Read: answerchains.Read(cfg.OmpInvocation, getenv, answerChainsHome(dir), answer.WorkDirectory(dir), w.answers.start),
 		Log:  w.log,
 	}
 	resolver.Launch, _ = rt.(runtime.LaunchOverlayReader)

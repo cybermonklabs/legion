@@ -443,8 +443,11 @@ func TestTheAskingAgentsChainReadUsesTheAnswersStarterExactlyOnce(t *testing.T) 
 	if files, _ := envValue(cmd.Env, "PI_CONFIG_FILES"); files != own {
 		t.Errorf("starter's PI_CONFIG_FILES = %q, want %q", files, own)
 	}
-	if home, _ := envValue(cmd.Env, "HOME"); home != answerChainsHome(r.dir) || cmd.Dir != "/" {
-		t.Errorf("starter's HOME = %q and directory = %q, want %q and /", home, cmd.Dir, answerChainsHome(r.dir))
+	if home, _ := envValue(cmd.Env, "HOME"); home != answerChainsHome(r.dir) {
+		t.Errorf("starter's HOME = %q, want %q", home, answerChainsHome(r.dir))
+	}
+	if work := answer.WorkDirectory(r.dir); filepath.Dir(cmd.Dir) != work || !strings.HasPrefix(filepath.Base(cmd.Dir), "answer-") {
+		t.Errorf("starter's directory = %q, want an answer-* directory directly under the engine's work directory %s", cmd.Dir, work)
 	}
 }
 

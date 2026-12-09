@@ -8,10 +8,11 @@
 // chain.
 //
 // The read runs through the starter the answer engine runs Oh My Pi with (on Kubernetes, the
-// answer runner), with the daemon's PATH, TMPDIR and LANG alone and a HOME of the engine's own
-// (Read): Oh My Pi run with the daemon's whole environment, or under the daemon's HOME, reads the
-// daemon's own overlays and profile (`$HOME/.omp/agent/config.yml`), which are not the asking
-// agent's.
+// answer runner), with the daemon's PATH and LANG alone, a HOME of the engine's own, and a
+// working directory of its own under the engine's work directory, which holds its TMPDIR and is
+// removed when the read ends (Read): Oh My Pi run with the daemon's whole environment, or under
+// the daemon's HOME, reads the daemon's own overlays and profile (`$HOME/.omp/agent/config.yml`),
+// which are not the asking agent's.
 package answerchains
 
 import (
@@ -66,17 +67,12 @@ type Settings struct {
 // (answer.ReadHostOMP).
 const readTimeout = 30 * time.Second
 
-// readDir is the working directory of the read. Oh My Pi reads the settings of the project its
-// working directory holds (`.omp/config.yml` there), and the daemon's own working directory is no
-// asking agent's, so the read runs in the root directory, where no project's settings are, and which
-// exists in the answer runner's container as in the daemon's.
-const readDir = "/"
-
 // passed are the daemon's variables the read hands Oh My Pi, as answer.ReadHostOMP hands its
-// `--version` run, less HOME, which is the read's own (Read). Oh My Pi reads its settings from more
-// of them (PI_CONFIG_FILES, OMP_PROFILE, PI_CODING_AGENT_DIR, and the default profile under HOME),
-// and the daemon's values of those are its own, not the asking agent's.
-var passed = []string{"PATH", "TMPDIR", "LANG"}
+// `--version` run, less HOME, which is the read's own, and TMPDIR, which lies in the read's own
+// working directory (Read). Oh My Pi reads its settings from more of them (PI_CONFIG_FILES,
+// OMP_PROFILE, PI_CODING_AGENT_DIR, and the default profile under HOME), and the daemon's values
+// of those are its own, not the asking agent's.
+var passed = []string{"PATH", "LANG"}
 
 // Overlays is the PI_CONFIG_FILES list a launch gives a role, in the launch's own order: operator,
 // the operator's overlays (runtime.tmux.pi_config_files, or the PI_CONFIG_FILES of
@@ -92,11 +88,11 @@ func Overlays(operator, own []string, variants []runtime.Variant) []string {
 // Read is the read of the chains a Resolver runs: the Oh My Pi a pane's launch runs, found as
 // answer.ReadHostOMP finds it (omplaunch.ResolveInvocation over invocation, the configured
 // omp_invocation, and getenv, the daemon's environment), runs `config list --json` (readArgs)
-// through start, under a bound of its own, with PATH, TMPDIR and LANG from getenv, HOME set to
-// home, PI_CONFIG_FILES set to overlays, nothing else, and the root directory as its working
-// directory (readDir). It answers the two settings of what that one run printed
-// (printedSettings): the chains as Oh My Pi wrote them, never through a Go map, so
-// their members keep Oh My Pi's own order, and the model roles of the same composition.
+// through start, under a bound of its own, in a working directory of its own under work, with
+// PATH and LANG from getenv, HOME set to home, PI_CONFIG_FILES set to overlays, TMPDIR set to the
+// `tmp` directory of its working directory, and nothing else. It answers the two settings of what
+// that one run printed (printedSettings): the chains as Oh My Pi wrote them, never through a Go
+// map, so their members keep Oh My Pi's own order, and the model roles of the same composition.
 //
 // home is a directory of the engine's own, never getenv's HOME: Oh My Pi reads the default
 // profile's settings under its HOME (`.omp/agent/config.yml`), and the daemon user's are not the
@@ -105,16 +101,30 @@ func Overlays(operator, own []string, variants []runtime.Variant) []string {
 // My Pi keeps its natives and its agent database under it. An empty or relative home is refused
 // here, when Read is built: every call of the func it answers then refuses it, and starts nothing.
 //
+// work is the engine's work directory (answer.WorkDirectory), in which each read makes its working
+// directory as the engine makes an answer's, and which on Kubernetes therefore sits on the
+// runner's shared volume too. Each read makes it (0700) where it is missing, before the start. The
+// read removes its working directory once its run has ended, as the engine removes an answer's.
+// An empty or relative work is refused here, as home is.
+//
 // The invocation and the variables are read once, here, so a read starts one process and starts
 // it through start alone: a mise invocation's resolution runs mise itself.
 //
-// It refuses, with the reason: a home that is not absolute; a start that is nil; an invocation that
-// resolves to no Oh My Pi; a home it cannot make; a run that never reached an exit of its own (its
-// bound or ctx ended it, or it did not start); a non-zero exit, with Oh My Pi's last `error:` line;
-// and output that is not the listing printedSettings reads.
-func Read(invocation string, getenv func(string) string, home string, start procgroup.Starter) func(ctx context.Context, overlays []string) (Settings, error) {
-	if !filepath.IsAbs(home) {
-		refused := fmt.Errorf("answerchains: the read's home %q is no absolute directory", home)
+// It refuses, with the reason: a home or work that is not absolute; a start that is nil; an
+// invocation that resolves to no Oh My Pi; a home, work, working directory or TMPDIR it cannot
+// make; a run that never reached an exit of its own (its bound or ctx ended it, or it did not
+// start); a non-zero exit, with Oh My Pi's last `error:` line; output that is not the listing
+// printedSettings reads; and a working directory it cannot remove, which it names, answering no
+// settings even where the run answered them.
+func Read(invocation string, getenv func(string) string, home, work string, start procgroup.Starter) func(ctx context.Context, overlays []string) (Settings, error) {
+	var refused error
+	switch {
+	case !filepath.IsAbs(home):
+		refused = fmt.Errorf("answerchains: the read's home %q is no absolute directory", home)
+	case !filepath.IsAbs(work):
+		refused = fmt.Errorf("answerchains: the engine's work directory %q is no absolute directory", work)
+	}
+	if refused != nil {
 		return func(context.Context, []string) (Settings, error) { return Settings{}, refused }
 	}
 	fragment, resolveErr := omplaunch.ResolveInvocation(invocation, getenv)
@@ -124,7 +134,7 @@ func Read(invocation string, getenv func(string) string, home string, start proc
 			environ = append(environ, name+"="+value)
 		}
 	}
-	return func(ctx context.Context, overlays []string) (Settings, error) {
+	return func(ctx context.Context, overlays []string) (settings Settings, err error) {
 		switch {
 		case start == nil:
 			return Settings{}, errors.New("answerchains: the read names no start")
@@ -134,12 +144,38 @@ func Read(invocation string, getenv func(string) string, home string, start proc
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return Settings{}, fmt.Errorf("answerchains: make the read's home: %w", err)
 		}
+		if err := os.MkdirAll(work, 0o700); err != nil {
+			return Settings{}, fmt.Errorf("answerchains: make the engine's work directory: %w", err)
+		}
+		// dir is the read's working directory, made as the engine makes an answer's
+		// (answer's Engine.workDir): a new empty directory named answer-* directly under work. Oh
+		// My Pi reads the settings of the project its working directory holds (`.omp/config.yml`
+		// there), and the daemon's own working directory is no asking agent's; dir is empty and
+		// outside the engine's home, so, as for an answer's, no such settings lie in it or above
+		// it. The answer runner takes such a directory for an answer's: it hands the command
+		// `<dir>/tmp` as TMPDIR and removes dir when the command ends. A daemon that runs no
+		// runner (tmux, or the memory scope) does neither, so the read makes `<dir>/tmp` itself
+		// and hands it as TMPDIR, the path the runner sets too, and removes dir once the run has
+		// ended, where the runner has most often removed it already.
+		dir, err := os.MkdirTemp(work, "answer-")
+		if err != nil {
+			return Settings{}, fmt.Errorf("answerchains: make the read's working directory: %w", err)
+		}
+		defer func() {
+			if removeErr := os.RemoveAll(dir); removeErr != nil {
+				settings, err = Settings{}, errors.Join(err, fmt.Errorf("answerchains: remove the read's working directory %s: %w", dir, removeErr))
+			}
+		}()
+		tmp := filepath.Join(dir, "tmp")
+		if err := os.Mkdir(tmp, 0o700); err != nil {
+			return Settings{}, fmt.Errorf("answerchains: make the read's TMPDIR: %w", err)
+		}
 		list := strings.Join(overlays, ":")
 		ctx, cancel := context.WithTimeout(ctx, readTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "exec "+fragment+" "+readArgs)
-		cmd.Dir = readDir
-		cmd.Env = append(slices.Clip(environ), "PI_CONFIG_FILES="+list)
+		cmd.Dir = dir
+		cmd.Env = append(slices.Clip(environ), "PI_CONFIG_FILES="+list, "TMPDIR="+tmp)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		killed := procgroup.Configure(cmd)

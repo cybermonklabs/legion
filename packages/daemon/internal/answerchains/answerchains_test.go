@@ -56,11 +56,12 @@ func writeOverlay(t *testing.T, dir, name, body string) string {
 }
 
 // fixture is one test's pinned Oh My Pi, env, what the daemon's getenv answers (the binary as
-// LEGION_OMP_PATH, and no HOME), and home, the read's home: a directory of the test's own, with the
-// binary's natives linked into it.
+// LEGION_OMP_PATH, and no HOME), home, the read's home: a directory of the test's own, with the
+// binary's natives linked into it, and work, the engine's work directory the read is given: a path
+// under a directory of the test's own, which the read makes.
 type fixture struct {
-	omp, home string
-	env       map[string]string
+	omp, home, work string
+	env             map[string]string
 }
 
 func newFixture(t *testing.T) fixture {
@@ -68,7 +69,7 @@ func newFixture(t *testing.T) fixture {
 	omp := testbin.OMP(t)
 	home := t.TempDir()
 	testbin.OMPHome(t, omp, home)
-	return fixture{omp: omp, home: home, env: map[string]string{
+	return fixture{omp: omp, home: home, work: filepath.Join(t.TempDir(), "engine", "work"), env: map[string]string{
 		"LEGION_OMP_PATH": omp, "PATH": "/usr/local/bin:/usr/bin:/bin", "TMPDIR": t.TempDir(), "LANG": "C.UTF-8",
 	}}
 }
@@ -80,7 +81,7 @@ func (f fixture) getenv(name string) string { return f.env[name] }
 func (f fixture) resolver(log *testlog.Buffer, operator []string, roleFiles map[claim.Role][]string) answerchains.Resolver {
 	return answerchains.Resolver{
 		Operator: operator, RoleFiles: roleFiles,
-		Read: answerchains.Read("", f.getenv, f.home, procgroup.NoReaper),
+		Read: answerchains.Read("", f.getenv, f.home, f.work, procgroup.NoReaper),
 		Log:  slog.New(slog.NewJSONHandler(log, nil)),
 	}
 }
@@ -145,8 +146,9 @@ func (f fixture) refusal(t *testing.T, list []string) string {
 	return ""
 }
 
-// minimal is the environment the read runs with: PATH, TMPDIR and LANG from getenv, and HOME set
-// to home.
+// minimal is the environment of the test's own runs of the pinned Oh My Pi beside the read: PATH,
+// TMPDIR and LANG from getenv, and HOME set to home. The read runs with the same, less the
+// daemon's TMPDIR: its TMPDIR is the `tmp` directory of its own working directory.
 func minimal(getenv func(string) string, home string) []string {
 	env := []string{"HOME=" + home}
 	for _, name := range []string{"PATH", "TMPDIR", "LANG"} {
@@ -629,7 +631,7 @@ func TestTheReadTakesNoneOfTheDaemonsOwnSettings(t *testing.T) {
 	var log testlog.Buffer
 	r := answerchains.Resolver{
 		RoleFiles: map[claim.Role][]string{claim.RoleImplementer: {own}},
-		Read:      answerchains.Read("", os.Getenv, home, procgroup.NoReaper),
+		Read:      answerchains.Read("", os.Getenv, home, t.TempDir(), procgroup.NoReaper),
 		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
 	}
 	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
@@ -666,7 +668,7 @@ func TestTheDaemonsHomeDoesNotReachTheRead(t *testing.T) {
 	var log testlog.Buffer
 	r := answerchains.Resolver{
 		RoleFiles: map[claim.Role][]string{claim.RoleImplementer: {without}, claim.RolePlanner: {with}},
-		Read:      answerchains.Read("", getenv, f.home, procgroup.NoReaper),
+		Read:      answerchains.Read("", getenv, f.home, f.work, procgroup.NoReaper),
 		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
 	}
 
@@ -710,10 +712,11 @@ func TestTheReadTakesNoProjectSettingsFromTheDaemonsWorkingDirectory(t *testing.
 }
 
 // (4) The read starts through the starter it is given and no other way: one Chains call starts
-// exactly one command through it, `/bin/sh -c "exec <fragment> config list --json"` in the root
-// directory, whose environment is PI_CONFIG_FILES, HOME the home Read is given, the daemon's PATH,
-// TMPDIR and LANG, and nothing else getenv would answer, its HOME included. That one command
-// answers both the chains and the model roles of the list.
+// exactly one command through it, `/bin/sh -c "exec <fragment> config list --json"` in an
+// answer-* directory directly under the work directory Read is given, whose environment is
+// PI_CONFIG_FILES, HOME the home Read is given, the daemon's PATH and LANG, TMPDIR the `tmp`
+// directory of that working directory, and nothing else getenv would answer, its HOME and TMPDIR
+// included. That one command answers both the chains and the model roles of the list.
 func TestTheReadStartsOneCommandThroughTheStarterItIsGiven(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -737,7 +740,7 @@ func TestTheReadStartsOneCommandThroughTheStarterItIsGiven(t *testing.T) {
 	var log testlog.Buffer
 	r := answerchains.Resolver{
 		RoleFiles: map[claim.Role][]string{claim.RoleImplementer: {own}},
-		Read:      answerchains.Read("", getenv, f.home, record),
+		Read:      answerchains.Read("", getenv, f.home, f.work, record),
 		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
 	}
 
@@ -755,12 +758,59 @@ func TestTheReadStartsOneCommandThroughTheStarterItIsGiven(t *testing.T) {
 	if want := []string{"/bin/sh", "-c", "exec " + fragment + " config list --json"}; cmd.Path != "/bin/sh" || !slices.Equal(cmd.Args, want) {
 		t.Errorf("the read started %s %q, want /bin/sh %q", cmd.Path, cmd.Args, want)
 	}
-	if cmd.Dir != "/" {
-		t.Errorf("the read ran in %q, want the root directory", cmd.Dir)
+	if filepath.Dir(cmd.Dir) != f.work || !strings.HasPrefix(filepath.Base(cmd.Dir), "answer-") {
+		t.Errorf("the read ran in %q, want an answer-* directory directly under the work directory %s", cmd.Dir, f.work)
 	}
-	want := []string{"HOME=" + f.home, "LANG=C.UTF-8", "PATH=" + f.env["PATH"], "PI_CONFIG_FILES=" + own, "TMPDIR=" + f.env["TMPDIR"]}
+	want := []string{"HOME=" + f.home, "LANG=C.UTF-8", "PATH=" + f.env["PATH"], "PI_CONFIG_FILES=" + own, "TMPDIR=" + filepath.Join(cmd.Dir, "tmp")}
 	if env := slices.Sorted(slices.Values(cmd.Env)); !slices.Equal(env, want) {
 		t.Errorf("the read ran under %q, want %q", env, want)
+	}
+}
+
+// The read keeps its temporary files in a working directory of its own and removes it: the TMPDIR
+// the started command is handed lies inside the command's working directory, which no longer
+// exists once Chains has returned, leaving the work directory Read is given with no entry, and the
+// read still answers what Oh My Pi prints for the list.
+func TestTheReadKeepsItsTemporaryFilesInItsOwnDirectoryAndRemovesIt(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	own := writeOverlay(t, t.TempDir(), "implementer.yml", chainOverlay("default", "anthropic/claude-opus-5-5", "openai/gpt-5")+"modelRoles:\n  default: openai/gpt-5\n")
+	var started []*exec.Cmd
+	record := func(cmd *exec.Cmd) (func(), error) {
+		started = append(started, cmd)
+		return procgroup.NoReaper(cmd)
+	}
+	var log testlog.Buffer
+	r := answerchains.Resolver{
+		RoleFiles: map[claim.Role][]string{claim.RoleImplementer: {own}},
+		Read:      answerchains.Read("", f.getenv, f.home, f.work, record),
+		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
+	}
+
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
+	if len(started) != 1 {
+		t.Fatalf("one Chains call started %d commands through its starter, want one", len(started))
+	}
+	cmd := started[0]
+	var tmp string
+	for _, pair := range cmd.Env {
+		if value, ok := strings.CutPrefix(pair, "TMPDIR="); ok {
+			tmp = value
+		}
+	}
+	if !filepath.IsAbs(cmd.Dir) || !strings.HasPrefix(tmp, cmd.Dir+string(filepath.Separator)) {
+		t.Errorf("the read ran in %q with the TMPDIR %q, want a TMPDIR inside its working directory", cmd.Dir, tmp)
+	}
+	if _, err := os.Stat(cmd.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the read's working directory %s after Chains returned: %v; want it removed", cmd.Dir, err)
+	}
+	if entries, err := os.ReadDir(f.work); err != nil || len(entries) != 0 {
+		t.Errorf("the work directory %s after Chains returned holds %v (%v); want no entry", f.work, entries, err)
+	}
+	requireChains(t, got.FallbackChains, f.printed(t, []string{own}), "default")
+	requireRoles(t, got.ModelRoles, f.printedRoles(t, []string{own}))
+	if lines := logLines(t, &log); len(lines) != 0 {
+		t.Errorf("the log took %v, want nothing", lines)
 	}
 }
 
@@ -882,7 +932,7 @@ func TestReadRefusesOutputThatIsNoChainsObject(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := map[string]string{"LEGION_OMP_PATH": standIn, "PATH": "/usr/bin:/bin"}
-		return answerchains.Read("", func(name string) string { return env[name] }, t.TempDir(), procgroup.NoReaper)(testwait.Context(t), nil)
+		return answerchains.Read("", func(name string) string { return env[name] }, t.TempDir(), t.TempDir(), procgroup.NoReaper)(testwait.Context(t), nil)
 	}
 	t.Run("a valid listing", func(t *testing.T) {
 		t.Parallel()
@@ -937,7 +987,7 @@ func TestReadMakesItsHomeAndRefusesOneThatIsNotAbsolute(t *testing.T) {
 	getenv := func(name string) string { return env[name] }
 
 	for _, home := range []string{"", "engine/home"} {
-		value, err := answerchains.Read("", getenv, home, procgroup.NoReaper)(testwait.Context(t), nil)
+		value, err := answerchains.Read("", getenv, home, filepath.Join(dir, "engine", "work"), procgroup.NoReaper)(testwait.Context(t), nil)
 		if err == nil || !strings.Contains(err.Error(), "is no absolute directory") {
 			t.Errorf("Read under the home %q = %s, %v; want a refusal of the home", home, value.FallbackChains, err)
 		}
@@ -947,7 +997,7 @@ func TestReadMakesItsHomeAndRefusesOneThatIsNotAbsolute(t *testing.T) {
 	}
 
 	home := filepath.Join(dir, "engine", "home")
-	value, err := answerchains.Read("", getenv, home, procgroup.NoReaper)(testwait.Context(t), nil)
+	value, err := answerchains.Read("", getenv, home, filepath.Join(dir, "engine", "work"), procgroup.NoReaper)(testwait.Context(t), nil)
 	if want := `{"` + home + `":[]}`; err != nil || string(value.FallbackChains) != want {
 		t.Fatalf("Read = %s, %v; want %s, Oh My Pi run under the home it is given", value.FallbackChains, err, want)
 	}

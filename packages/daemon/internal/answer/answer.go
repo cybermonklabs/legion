@@ -416,7 +416,7 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("answer: answers has no answer_seconds, model_calls or output_tokens bound")
 	}
 	e := &Engine{
-		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: filepath.Join(cfg.Dir, "work"), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
+		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: WorkDirectory(cfg.Dir), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
 		answers: cfg.Answers, environ: cfg.Environ, start: cfg.Start, log: cfg.Log, running: map[string]*answering{},
 	}
 	if e.log == nil {
@@ -438,6 +438,10 @@ func New(cfg Config) (*Engine, error) {
 	}
 	return e, nil
 }
+
+// WorkDirectory is the work directory of the engine whose directory is dir (Config.Dir), in which
+// the engine makes each answer's working directory (Engine.workDir).
+func WorkDirectory(dir string) string { return filepath.Join(dir, "work") }
 
 // agentDir is Oh My Pi's agent directory under the engine's home, which holds the routes and the
 // settings.
