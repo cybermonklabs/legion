@@ -2,6 +2,7 @@
  *  items each page shows, runs once approved, and waits on again where another person changed an
  *  item */
 import {
+  createAsk,
   createIssue,
   createProject,
   createProjectDocument,
@@ -17,6 +18,7 @@ import {
   boxHint,
   closePanel,
   conversationBox,
+  expectRecordedPlanRowsNamed,
   newestRun,
   openBar,
   openBarOver,
@@ -480,5 +482,50 @@ test("a priority change of an issue that works at its parent's priority shows th
     await expect(now).toContainText(parent.key);
     await expect(now).not.toContainText("No priority");
     await expect(priority.getByTestId("going-plan-next")).toContainText("P2");
+  });
+});
+
+// SLOW(>=2s): a real waiting plan, with a scripted proposal so this checks the page's labels
+// rather than the writing model's choice of tools.
+test("Rewrite and Define approval rows name their distinct irreversible work", async ({
+  browser,
+}) => {
+  modelsLane();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keep column order" });
+  const ask = await createAsk(issue.key, {
+    question: "Should the node preserve column order when the index is rebuilt?",
+    options: [{ label: "Preserve" }, { label: "Reorder" }],
+    urgency: "med",
+  });
+  const words = `Request a Rewrite and define node in the ask on ${issue.key}`;
+  await scriptChat({
+    default: prose("The two requests need your approval."),
+    runs: [
+      {
+        turns: [
+          proposePlan("Request a Rewrite and a private definition.", [
+            { tool: "dispatch_rewrite_ask", arguments: { ask: ask.id } },
+            {
+              tool: "dispatch_define_words",
+              arguments: { ask_id: ask.id, words: ["node"] },
+            },
+          ]),
+        ],
+        words,
+      },
+    ],
+  });
+  await withAlice(browser, async (page) => {
+    await openBarOver(page, "/");
+    await askTheAgent(page, words);
+    await planWaits(page);
+    const rows = planRows(planCard(page));
+    await expect(rows).toHaveCount(2);
+    try {
+      await expectRecordedPlanRowsNamed(rows.nth(0), rows.nth(1));
+    } finally {
+      await planCard(page).getByTestId("going-plan-reject").click();
+    }
   });
 });

@@ -156,3 +156,23 @@ export async function approveAndFinish(page: Page): Promise<void> {
   await conversationBox(page).press("Enter");
   await expect(newestRun(page)).toHaveAttribute("data-state", "done", { timeout: RUN_STEPS_MS });
 }
+
+/** A person must be able to distinguish the two irreversible records in their approval and
+ *  result rows. A generic "Make a change" names neither the Rewrite request nor the definition. */
+export async function expectRecordedPlanRowsNamed(
+  rewrite: Locator,
+  define: Locator
+): Promise<void> {
+  await expect(rewrite).toContainText(/\brewrite\b/i);
+  await expect(define).toContainText(/\bdefinitions?\b/i);
+  const rewriteTick = rewrite.getByRole("checkbox", { name: /\brewrite\b/i });
+  const defineTick = define.getByRole("checkbox", { name: /\bdefinitions?\b/i });
+  await expect(rewriteTick).toBeChecked();
+  await expect(defineTick).toBeChecked();
+  expect(await rewriteTick.getAttribute("aria-label")).not.toBe(
+    await defineTick.getAttribute("aria-label")
+  );
+  await defineTick.uncheck();
+  await expect(defineTick).not.toBeChecked();
+  await expect(rewriteTick).toBeChecked();
+}
