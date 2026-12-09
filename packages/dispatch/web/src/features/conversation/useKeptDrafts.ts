@@ -710,6 +710,17 @@ export function useKeptDrafts({
     if (unsentName === undefined || (holdsSend && !refusedElsewhere)) return;
     unsent.write(unsentName, keepsUnsent ? { body, replacement } : undefined);
   }, [body, holdsSend, keepsUnsent, refusedElsewhere, replacement, unsent, unsentName]);
+  // CONTROL ONLY, never pushed: as the phone's comment sheet closes its Thread, the inline Reply
+  // forgets its unsent draft, so the reopened thread's Reply opens empty.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a throwaway control's unmount alone
+  useEffect(
+    () => () => {
+      if (inline && unsentName !== undefined && window.matchMedia("(max-width: 761px)").matches) {
+        unsent.write(unsentName, undefined);
+      }
+    },
+    []
+  );
   // A refusal lives at the address its send went to, or the one the reader has carried it to
   // since (`sameAddress`; the own moves below). A host can move the composer to another while it
   // holds one - another row or thread, a Reply on a message - and from there neither Send nor
