@@ -1,0 +1,164 @@
+{
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "answers": {
+      "items": {
+        "$ref": "#/components/schemas/StepAnswer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "end_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "experiment": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "fix_check": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "step",
+        "retro",
+        "merge"
+      ],
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "rating": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "rating_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "report": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "result": {
+      "enum": [
+        "",
+        "passed",
+        "failed",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "returned_to": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "role": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "set_model": {
+      "type": "string"
+    },
+    "start_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "step": {
+      "type": "integer"
+    },
+    "task": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "variant": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue",
+    "task",
+    "step",
+    "kind",
+    "role",
+    "type",
+    "agent",
+    "session",
+    "model",
+    "set_model",
+    "answers",
+    "generation",
+    "attempt",
+    "started_at",
+    "ended_at",
+    "result",
+    "returned_to",
+    "report",
+    "rating",
+    "rating_reason",
+    "experiment",
+    "variant",
+    "start_commit",
+    "end_commit",
+    "fix_check"
+  ],
+  "type": "object"
+}
