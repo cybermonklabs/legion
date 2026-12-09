@@ -5,6 +5,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import ts from "typescript";
 import {
   type Declaration,
+  fileLinks,
   Modules,
   type ScanRequest,
   type ScanResult,
@@ -110,9 +111,19 @@ export function declarationsAt(
       let found = imported.get(path);
       if (found === undefined) {
         found = [];
-        for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
-          const dependency = modules.resolve(path, fileName);
+        const links = fileLinks(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
+        for (const name of [...links.modules, ...links.types]) {
+          const dependency = modules.resolve(path, name);
           if (dependency !== undefined && present.has(dependency)) found.push(dependency);
+        }
+        for (const name of links.paths) {
+          const target = posix.normalize(posix.join(posix.dirname(path), name));
+          for (const candidate of [target, `${target}.ts`, `${target}.tsx`, `${target}.d.ts`]) {
+            if (present.has(candidate)) {
+              found.push(candidate);
+              break;
+            }
+          }
         }
         imported.set(path, found);
       }

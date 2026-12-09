@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import {
   baseAt,
   COPIED,
@@ -16,6 +17,7 @@ import {
   widget,
   without,
 } from "./copy-fixture";
+import { declarationsAt } from "./declarations";
 import { fixtureSuite, write } from "./fixture";
 
 const suite = fixtureSuite("contracts-copy-history");
@@ -166,6 +168,48 @@ describe("copy history (T27)", () => {
     registerAt(root, `copies:\n  - ${copy(path, "fields/literal")}\n`);
     passes(check(root), "immutable JavaScript re-export seed");
   }, 120_000);
+
+  for (const link of ["namespace re-export", "reference directive"] as const) {
+    test(`reads immutable literal dependencies through a ${link} without live-source borrowing`, () => {
+      const path = "legacy/schema.ts";
+      const api = link === "namespace re-export" ? "legacy/api.ts" : "legacy/api.d.ts";
+      const interfaces = [
+        "interface Node { optional(): Node; nullable(): Node; describe(text: string): Node }",
+        "interface SchemaApi { string(): Node }",
+      ];
+      const root = treeWith(suite, "", {
+        [api]:
+          link === "namespace re-export"
+            ? `${interfaces.map((line) => `export ${line}`).join("\n")}\nexport declare const schema: SchemaApi;\n`
+            : `${interfaces.join("\n")}\n`,
+        ...(link === "namespace re-export"
+          ? {
+              "legacy/bridge.ts": 'export * as api from "./api";\n',
+            }
+          : {}),
+        [path]:
+          link === "namespace re-export"
+            ? 'import { api } from "./bridge";\nexport const fields = { wa: api.schema.string().optional() };\n'
+            : '/// <reference path="./api.d.ts" />\ndeclare const schema: SchemaApi;\nexport const fields = { wa: schema.string().optional() };\n',
+      });
+      baseAt(suite, root);
+      const commit = suite.git(root, "rev-parse", "HEAD").trim();
+      write(root, api, "this is not the immutable API;\n");
+      const restore = captureEnvironment(Object.keys(suite.environment));
+      try {
+        Object.assign(process.env, suite.environment);
+        const declarations = declarationsAt({ root, commit }, [path], []);
+        expect(declarations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ path, symbol: "fields/literal", members: ["wa"] }),
+          ])
+        );
+        expect(declarations.every((one) => one.path === path)).toBe(true);
+      } finally {
+        restore();
+      }
+    }, 120_000);
+  }
   for (const changed of ["none", "builder", "aliased literal"] as const) {
     test(`${changed === "none" ? "seeds an unchanged" : `refuses a changed ${changed} behind a`} builder call`, () => {
       const path = "legacy/caller.ts";

@@ -106,10 +106,9 @@ export interface ScanFailure {
 export interface ScanRequest {
   names: readonly string[];
   requirements: readonly (readonly string[])[];
-  /** The files whose declarations the scan reports; every file where undefined. Only a target's
-   * schema literals and builder calls get a type-checker visit of their own; every file is still
-   * parsed, and its zod objects and builders still read, for the modules, builders and literals a
-   * target imports, so a target's declarations are those a scan without targets reports for it. */
+  /** The files whose declarations the scan reports; every file where undefined. Every file is
+   * still parsed and visited in the same order, so filtering cannot change a shared literal's
+   * type-checker context or canonical identity. */
   targets?: readonly string[] | undefined;
 }
 
@@ -777,7 +776,10 @@ class FileReader {
         statement.name !== undefined
       ) {
         const id = this.lookup(statement.name.text, statement);
-        if (id !== undefined) this.scan.exports.set(statement.name.text, { local: id });
+        const name = hasModifier(statement, ts.SyntaxKind.DefaultKeyword)
+          ? "default"
+          : statement.name.text;
+        if (id !== undefined) this.scan.exports.set(name, { local: id });
       } else if (ts.isExportDeclaration(statement) && !statement.isTypeOnly) {
         const module =
           statement.moduleSpecifier !== undefined && ts.isStringLiteral(statement.moduleSpecifier)
@@ -898,7 +900,8 @@ class FileReader {
         at,
       };
     }
-    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return this.functionIr(e, depth);
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e))
+      return { ...this.functionIr(e, depth), at };
     return { k: "opaque", why: article(ts.SyntaxKind[e.kind]), at };
   }
 
@@ -1408,7 +1411,8 @@ class Evaluator {
 
   private exported(file: string, name: string, seen: Set<string>): Value {
     const key = `${file}\0${name}`;
-    if (seen.has(key)) return unknown(`${file} re-exports ${name} in a cycle`, true);
+    if (seen.has(key))
+      return unknown(`${file} exports no ${name} through its re-export cycle`, true);
     seen.add(key);
     const scan = this.files.get(file);
     if (scan === undefined) return unknown(`the scan reads no ${file}`, true);
@@ -1428,7 +1432,7 @@ class Evaluator {
     for (const star of scan.stars) {
       const from = this.modules.resolve(file, star);
       if (from === undefined) continue;
-      const value = this.exported(from, name, seen);
+      const value = this.exported(from, name, new Set(seen));
       if (!(value.t === "unknown" && value.why.includes(" exports no "))) return value;
     }
     return unknown(`${file} exports no ${name}`, true);
@@ -1804,7 +1808,7 @@ function namedModule(node: ts.Node): ts.Node | undefined {
 }
 
 /** The links of a file the first pass parsed, read from its whole tree. */
-function fileLinks(source: ts.SourceFile): FileLinks {
+export function fileLinks(source: ts.SourceFile): FileLinks {
   const modules = new Set<string>();
   const visit = (node: ts.Node) => {
     const named = namedModule(node);
@@ -2780,9 +2784,7 @@ function literalRuntimeInput(
 }
 
 /** Adds literal occurrences and combined caller occurrences, and marks proven runtime builders.
- * All results retain their own source sites; no projection invents a second source declaration.
- * Where `targets` is given, only a target's literals and calls are visited and added; every
- * file's zod objects, builders and literal sites are still read for what a target imports. */
+ * All results retain their own source sites; no projection invents a second source declaration. */
 function readRuntimeCandidates(
   root: string,
   typed: TypeReader,
@@ -2792,10 +2794,8 @@ function readRuntimeCandidates(
   fallback: Evaluator,
   objects: Map<Pending, Value>,
   pending: Pending[],
-  satisfies: (keys: string[]) => boolean,
-  targets?: ReadonlySet<string>
+  satisfies: (keys: string[]) => boolean
 ): void {
-  const reported = (file: string) => targets === undefined || targets.has(file);
   const templates = new Map<
     string,
     {
@@ -2845,8 +2845,6 @@ function readRuntimeCandidates(
         reportable.add(`${file}\0${site.candidate.decl.symbol}`);
     }
   }
-  // A literal of a file no target names is no occurrence and gets no visit of its own, but stays
-  // among the sites and known literals: a target's call may pass it from its import.
   const skipped = new Set<LiteralSite>();
   for (const [file, found] of sites) {
     for (const site of found) {
@@ -2860,17 +2858,17 @@ function readRuntimeCandidates(
           !reportable.has(`${file}\0${site.candidate.decl.symbol}`)
         )
           skipped.add(site);
-        else if (reported(file)) questions.add(file);
+        else questions.add(file);
       } else {
         site.candidate.decl.members = site.members.keys;
         site.candidate.decl.optionalMembers = site.members.optional;
         literals.set(key, site.candidate);
-        if (reported(file)) pending.push(site.candidate);
+        pending.push(site.candidate);
       }
     }
   }
-  // Every file's calls are evaluated, in file order, so the evaluator settles a binding that
-  // refers to itself as a scan without targets does; only a target's calls are asked about.
+  // Evaluate every file's calls in file order, including calls whose declarations the request
+  // will not report: shared literal and binding caches must settle identically before filtering.
   const calls = new Map<string, CallSite[]>();
   for (const [file, found] of callSites) {
     const relevant = found.filter((call) =>
@@ -2884,7 +2882,7 @@ function readRuntimeCandidates(
         );
       })
     );
-    if (relevant.length > 0 && reported(file)) calls.set(file, relevant);
+    if (relevant.length > 0) calls.set(file, relevant);
   }
   // Stage 1: resolve unknown constructions and discover every template before asking about
   // callers. fallback.ir reads the file while its inspection program is active.
@@ -3144,8 +3142,7 @@ export function scanTypeScript(
       typed,
       objects,
       pending,
-      satisfies,
-      targets
+      satisfies
     );
   }
   // An anonymous call that builds no zod object is no declaration, so only the confirmed ones

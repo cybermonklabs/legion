@@ -17,7 +17,9 @@ import {
 import { BASE_REF, type Base, baseRegister, baseText, readBase } from "./base";
 import type { Problem } from "./problems";
 
-const text = z.string().trim().min(1, "an empty value: write what it names");
+const text = z
+  .string()
+  .refine((value) => value.trim() !== "", "an empty value: write what it names");
 
 /** One case: its name, unique in its table, and its input and wanted answer, each of which a
  * table writes, JSON null included. */

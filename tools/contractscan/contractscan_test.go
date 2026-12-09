@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -285,6 +286,30 @@ func TestContractScanReadsEmbeddedTypesOfOtherPackages(t *testing.T) {
 	}, request{Requirements: [][]string{{}}})
 	if have, want := members(t, find(t, got, "m/b/b.go", "Copy")), []string{"a", "Context", "b"}; !slices.Equal(have, want) {
 		t.Fatalf("members %q, want %q", have, want)
+	}
+}
+
+func TestContractScanComparesJSONTagsAcrossBuildConstraints(t *testing.T) {
+	for _, different := range []bool{false, true} {
+		t.Run(fmt.Sprintf("different=%t", different), func(t *testing.T) {
+			tag := "a"
+			if different {
+				tag = "b"
+			}
+			got := scanTree(t, map[string]string{
+				"p/base_linux.go":   "//go:build linux\n\npackage p\ntype Base struct { A string `json:\"a\"` }\n",
+				"p/base_windows.go": "//go:build windows\n\npackage p\ntype Base struct {\n A string `json:\"" + tag + "\"`\n}\n",
+				"p/copy.go":         "package p\ntype Copy struct { Base }\n",
+			}, request{Names: []string{"Copy"}})
+			copy := find(t, got, "p/copy.go", "Copy")
+			if different {
+				if !strings.Contains(copy.Unresolved, "differently") {
+					t.Fatalf("different JSON tags: %+v, want unresolved build constraints", copy)
+				}
+			} else if have := members(t, copy); !slices.Equal(have, []string{"a"}) {
+				t.Fatalf("same JSON tags across layouts: %q, want a", have)
+			}
+		})
 	}
 }
 

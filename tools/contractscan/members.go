@@ -196,16 +196,16 @@ func (s *scanner) resolveType(e ast.Expr, ctx *fileCtx, scope *lexicalScope, dep
 // fromDecls is the type a package declares under one name. Files that build under different
 // constraints can each declare it; the scan reads it where every declaration says the same.
 func (s *scanner) fromDecls(decls []*typeDecl, args string, depth int) resolved {
-	first := s.fromSpec(decls[0], pushTypeParams(nil, decls[0].spec.TypeParams), args, depth)
+	firstType := canonicalType(decls[0].spec)
 	for _, other := range decls[1:] {
-		if canonicalType(other.spec) != canonicalType(decls[0].spec) {
+		if canonicalType(other.spec) != firstType {
 			return resolved{kind: kindUnknown, why: fmt.Sprintf("its package declares %s %d times, differently, under build constraints", decls[0].spec.Name.Name, len(decls))}
 		}
 	}
-	return first
+	return s.fromSpec(decls[0], pushTypeParams(nil, decls[0].spec.TypeParams), args, depth)
 }
 
-func canonicalType(spec *ast.TypeSpec) string { return types.ExprString(spec.Type) }
+func canonicalType(spec *ast.TypeSpec) string { return canonical(spec.Type) }
 
 // fromSpec is what a type declaration names: the struct it declares, or what the type it is
 // defined as or stands for names. A defined type is a type of its own, which encoding/json tells
@@ -467,7 +467,17 @@ func (l *loader) prefetch(files []*goFile) {
 func embedsSelector(file *ast.File) bool {
 	found := false
 	ast.Inspect(file, func(n ast.Node) bool {
-		if field, ok := n.(*ast.Field); ok && len(field.Names) == 0 {
+		if found {
+			return false
+		}
+		structure, ok := n.(*ast.StructType)
+		if !ok {
+			return true
+		}
+		for _, field := range structure.Fields.List {
+			if len(field.Names) != 0 {
+				continue
+			}
 			t := field.Type
 			if star, ok := t.(*ast.StarExpr); ok {
 				t = star.X
@@ -478,9 +488,12 @@ func embedsSelector(file *ast.File) bool {
 			case *ast.IndexListExpr:
 				t = g.X
 			}
-			_, found = t.(*ast.SelectorExpr)
+			if _, ok := t.(*ast.SelectorExpr); ok {
+				found = true
+				return false
+			}
 		}
-		return !found
+		return true
 	})
 	return found
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"reflect"
 	"testing"
 )
 
@@ -18,12 +17,6 @@ func canonicalDeclaration(t *testing.T, source string) string {
 // An alias has its target's type identity; a defined type has its own. Dropping the optional '='
 // position must not make those two declarations at the same path and symbol compare unchanged.
 func TestContractScanCanonicalPreservesAliasIdentity(t *testing.T) {
-	type Target struct{ X string }
-	type Alias = Target
-	type Defined Target
-	if reflect.TypeOf(Alias{}) == reflect.TypeOf(Defined{}) {
-		t.Fatal("encoding the alias and the definition as one type would hide their distinct Go identities")
-	}
 	alias := canonicalDeclaration(t, "type Target struct{ X string }\ntype Copy = Target\n")
 	defined := canonicalDeclaration(t, "type Target struct{ X string }\ntype Copy Target\n")
 	if alias == defined {
@@ -34,12 +27,6 @@ func TestContractScanCanonicalPreservesAliasIdentity(t *testing.T) {
 // Variadic expansion passes the elements, while the slice without '...' is one argument. The
 // optional ellipsis position is syntax, not a source-layout hint that the printer may drop.
 func TestContractScanCanonicalPreservesVariadicExpansion(t *testing.T) {
-	take := func(values ...any) int { return len(values) }
-	values := []any{1, 2}
-	spreadCount, singleCount := take(values...), take(values)
-	if spreadCount != 2 || singleCount != 1 {
-		t.Fatalf("Go argument counts: spread=%d single=%d, want 2 and 1", spreadCount, singleCount)
-	}
 	prefix := "func Take(values ...any) int { return len(values) }\n"
 	spread := canonicalDeclaration(t, prefix+"func Copy(values []any) int { return Take(values...) }\n")
 	single := canonicalDeclaration(t, prefix+"func Copy(values []any) int { return Take(values) }\n")

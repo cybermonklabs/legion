@@ -148,7 +148,7 @@ export function copyListProblems(
         `copy lists: sameoutput row ${row.row}: ${declaration.path}#${declaration.symbol} at ${JSON.stringify(declaration.at)}; ${metadata.file} names ${row.path}#${row.symbol}${row.lines === undefined ? "" : ` lines ${row.lines}`}`
       );
   }
-  let baseEntries: BaseEntry[] = [];
+  let baseEntries: BaseEntry[] | undefined;
   const base = readBase(root);
   try {
     if ("kind" in base)
@@ -173,7 +173,7 @@ export function copyListProblems(
       message: `unlisted ${rule} match of ${entry} schema ${schema}: ${declaration.path}#${declaration.symbol} at ${JSON.stringify(declaration.at)} (${declaration.category}, line ${declaration.line})${sameOutputFile(declaration.path) === undefined ? "" : "; no sameoutput metadata row names this old declaration"}`,
     });
   }
-  if (!("kind" in base)) {
+  if (!("kind" in base) && baseEntries !== undefined) {
     try {
       problems.push(...copyHistoryProblems(base, baseEntries, scan, copies));
     } catch (error) {

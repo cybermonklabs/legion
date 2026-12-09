@@ -150,6 +150,59 @@ describe("the canonical text of a declaration", () => {
   });
 });
 
+describe("schema factory resolution", () => {
+  test("keeps nested inline functions distinct from recursion", () => {
+    const found = scan(
+      {
+        "caller.ts": lines(
+          'import { z } from "zod";',
+          "export const Made = (() => (() => (() => z.object({ id: z.string() }))())())();"
+        ),
+      },
+      { names: ["Made"], ...ANY }
+    );
+    expect(
+      found.declarations.find((one) => one.path === "caller.ts" && one.symbol === "Made")?.category
+    ).toBe("ts-zod");
+  });
+
+  test("follows a named function exported as default", () => {
+    const found = scan(
+      {
+        "factory.ts": lines(
+          'import { z } from "zod";',
+          "export default function make() { return z.object({ id: z.string() }); }"
+        ),
+        "caller.ts": lines('import make from "./factory";', "export const Made = make();"),
+      },
+      { names: ["Made"], ...ANY }
+    );
+    expect(
+      found.declarations.find((one) => one.path === "caller.ts" && one.symbol === "Made")?.category
+    ).toBe("ts-zod");
+  });
+
+  test("searches sibling star exports after a shared module", () => {
+    const found = scan(
+      {
+        "common.ts": "export const other = 1;",
+        "left.ts": 'export * from "./common";',
+        "right.ts": lines('export * from "./common";', 'export * from "./implementation";'),
+        "implementation.ts": lines(
+          'import { z } from "zod";',
+          "export const Shape = z.object({ id: z.string() });"
+        ),
+        "index.ts": lines('export * from "./left";', 'export * from "./right";'),
+        "caller.ts": lines('import { Shape } from "./index";', "export const Made = Shape;"),
+      },
+      { names: ["Made"], ...ANY }
+    );
+    expect(
+      found.declarations.find((one) => one.path === "caller.ts" && one.symbol === "Made")?.category
+    ).toBe("ts-zod");
+  });
+});
+
 describe("the members of a zod object", () => {
   test("follow .extend, .merge, .pick, .omit and spreads of the file's zod objects", () => {
     const found = scan(
@@ -1532,6 +1585,46 @@ describe("runtime builders and schema literals", () => {
         failures: [],
       });
     }
+  });
+
+  test("reports for its targets the full-scan literal identity across compiler configurations", () => {
+    const options = {
+      target: "ES2022",
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      types: [],
+    };
+    const files = {
+      "a/tsconfig.json": JSON.stringify({
+        compilerOptions: { ...options, strictNullChecks: true },
+      }),
+      "b/tsconfig.json": JSON.stringify({
+        compilerOptions: { ...options, strictNullChecks: false },
+      }),
+      "a/shared.ts": lines(
+        'import { z } from "zod";',
+        "export function build(shape: z.ZodRawShape) { return z.object({ op: z.string(), ...shape }); }",
+        'type Key = undefined extends string ? "loose" : "strict";',
+        "declare const key: Key;",
+        "export const fields = { [key]: z.string() };"
+      ),
+      "b/caller.ts": lines(
+        'import { build, fields } from "../a/shared";',
+        "export const result = build(fields);"
+      ),
+    };
+    const request = { names: [], requirements: [[]] };
+    const full = scan(files, request, true);
+    expect(full.failures).toEqual([]);
+    const declarations = full.declarations.filter((one) => one.path === "b/caller.ts");
+    const call = declarations.find((one) => one.category === "ts-builder-call");
+    expect(call?.members).toEqual(["op", "strict"]);
+    expect(JSON.parse(call?.canonical ?? "{}").members).toEqual(["op", "strict"]);
+    expect(scan(files, { ...request, targets: ["b/caller.ts"] }, true)).toEqual({
+      files: full.files,
+      declarations,
+      failures: [],
+    });
   });
 
   test("counts a direct z.object shape once and keeps literal locators stable across line moves", () => {

@@ -129,6 +129,11 @@ describe("bun run contracts:check's case tables", () => {
           "its rule other-rule is not its file name",
         ],
         [
+          (root) => edit(root, TABLE, '"rule": "sign-rule"', '"rule": "sign-rule "'),
+          "is malformed",
+          "is not its file name",
+        ],
+        [
           (root) => edit(root, TABLE, '"source": ', '"note": "x", "source": '),
           "is malformed",
           "note",
@@ -256,6 +261,16 @@ describe("bun run contracts:check's case tables", () => {
         cases.map((found) => (found.name === "a long sign" ? { ...found, want: "ABD" } : found))
       );
       failsNaming(root, "rule sign-rule: case a long sign", "changed");
+    }, 120_000);
+
+    test("refuses a case renamed only by trailing whitespace", () => {
+      const root = suite.copy();
+      editCases(root, TABLE, (cases) =>
+        cases.map((found) =>
+          found.name === "a plain sign" ? { ...found, name: `${found.name} ` } : found
+        )
+      );
+      failsNaming(root, "rule sign-rule: case a plain sign", "origin/main");
     }, 120_000);
 
     test("passes on a case added to a table", () => {
