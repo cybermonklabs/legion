@@ -1195,6 +1195,7 @@ go_test(
         "issue_list_plan_test.go",
         "issue_p0_scope_test.go",
         "issue_page_test.go",
+        "issue_patch_application_name_test.go",
         "issue_progress_test.go",
         "issue_pull_request_test.go",
         "issue_read_batch_test.go",
