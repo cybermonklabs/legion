@@ -1138,12 +1138,20 @@ jitter spreads a
 single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
 that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
 in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
-waits in the second moves it later. The daemon logs both: the wake's own line when it runs,
-`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` its work
-started, read as the work starts rather than at the pacing's let-out, and the wakes that went
-ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a `turnLate` there is a turn,
-or the daemon's decision after it, that came more than one interval late. A `catch-up` names the
-same fields, its work starting when the outbox publishes it.
+waits in the second moves it later.
+The daemon logs both: the wake's own line when it runs, `supervise: wake ran`, names `dueAtJoin`, `passedBy`, `leftAhead` and `laterThanDue` for a recorded wait at the latest join.
+`dueAtJoin` is that join's due moment.
+`laterThanDue` measures how much later than that the work started, read as the work starts rather than at the pacing's let-out.
+`passedBy` counts wakes that went ahead after that join.
+`leftAhead` counts wakes ahead that gave their place up.
+For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+`joinedAt` and `turnsWaited` still describe the original join.
+
+A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
+A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
+It names `letOutAt` but no `joinedAt`, since its notice records no join.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where

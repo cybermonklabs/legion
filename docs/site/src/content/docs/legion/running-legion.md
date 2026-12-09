@@ -1152,14 +1152,19 @@ What each part is for:
   A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
   one stands; a restored first-queue position whose old reason cleared names none.
 
-  For a wake that waited, the line names the due moment it was given at its join (`dueAtJoin`), how much
-  later than that its work started (`laterThanDue`, read as the work starts rather than at the
-  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
-  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile. A `catch-up` names the
-  same wait fields, its work starting when the outbox publishes it. It names `letOutAt` but no
-  `joinedAt`, since its notice records no join. The line is a warning with
-  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
-  it.
+  For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
+  `laterThanDue` measures how much later than that the work started, read as the work starts rather than at the pacing's let-out.
+  `passedBy` counts wakes that went ahead after that join.
+  `leftAhead` counts wakes ahead that gave their place up.
+  For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+  A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+  `joinedAt` and `turnsWaited` still describe the original join.
+
+  A waiting launch an operator runs before its turn names a negative `laterThanDue`.
+  A `catch-up` that waited names the same wait fields, its work starting when the outbox publishes it.
+  It names `letOutAt` but no `joinedAt`, since its notice records no join.
+  The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
 
   The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any

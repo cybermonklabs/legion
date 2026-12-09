@@ -10669,14 +10669,23 @@ each issue's pod (every role of it alike) and the image probe's.
     A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
     The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
 
-  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's join to its let-out.
+  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's original join to its let-out.
     A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when one stands; a wake of the second queue names none.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
     A supervisor release also names `joinedAt`, the original join time.
     A restored launch also names `keptPlace`.
 
-    For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that the wake's work started, read from the daemon's clock as the work starts rather than at the pacing's let-out, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up.
+    For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
+    `laterThanDue` measures how much later than that the wake's work started.
+    The daemon reads its clock as the work starts rather than at the pacing's let-out.
+    Besides the jitter, `passedBy` and `leftAhead` explain the difference.
+    They count wakes that went ahead after that join and wakes ahead that gave their place up, respectively.
+    For a returned kept place, these four fields describe the wait at its return, not its original join.
+
+    A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
+    `joinedAt` and `turnsWaited` still describe the original join.
+
     A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
