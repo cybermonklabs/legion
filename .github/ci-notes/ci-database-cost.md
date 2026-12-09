@@ -8,7 +8,7 @@ Each wrapped job's `# why:` lines point here, and `.github/scripts/database_cost
 Every CI job that runs a database-using Go package (`envoy-go`, `envoy-go-race`, `envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `broker-multiprocess`, `dispatch-memory`, `dispatch-multiprocess`, `dispatch-two-builds`, `daemon-go`, `step-models-chain` and `pi-legion`) runs its Go test binaries through `.github/scripts/go-cpu-exec.py`.
 The wrapper writes one JSON row for each binary: its package's directory, its pid, its wall seconds, its user and system CPU seconds and, for a test binary whose environment names a Postgres server, that server's checkpoint counters before and after the binary.
 
-Under Bazel each job's tests run under `bazel test`, not `go test`, so a `GOFLAGS=-exec=...` entry reaches no test binary of theirs.
+`envoy-go`'s unit legs and `envoy-go-race-docs` run native `go test`, whose `GOFLAGS=-exec=...` entry sends each test binary through the wrapper (below); a step that runs its tests under `bazel test`, not `go test`, sends none through that entry.
 Each `.github/actions/bazel-test` step of such a job names `.github/scripts/go-cpu-exec.py` in its `go-cpu-exec` input, and Bazel runs every test of that step under it (`--run_under=<wrapper> --bazel`).
 In that form the wrapper writes a row for each `rules_go` test executable alone, naming the package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the readers read a Bazel run's rows as they read `go test`'s; a harness or a Bun test runs with no row.
 The rows go to `$RUNNER_TEMP/go-test-events/cpu/<id>.json` through `GO_CPU_DIR`.
@@ -34,12 +34,13 @@ Bazel 8.9.0 exposes no retry-attempt environment variable, so `attempt` is null 
 A reader joins an attempt through unambiguous BEP evidence and leaves an ambiguous join as a gap.
 The unique row id prevents live files and spans of targets in one Go package, shards, runs or attempts from overwriting one another.
 
-The same action still reads each Go test target's `test.log` post-run with `go tool test2json -p`, without `-t`.
+The same action still reads the `test.log` of each Go test result Bazel executed in this invocation post-run with `go tool test2json -t -p`, dropping each conversion-time `Time`, and none of a result it reused (.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence).
 For an unsharded, single-run, single-attempt target in one configuration, it writes `bazel-<unit>-<leg>-<package>-<target>.jsonl` at the top of `go-test-events/`, with package slashes replaced by hyphens, whether or not `go-cpu-exec` is set.
 `.github/scripts/bazel-go-test-events.py` reads every BEP-named result log and keeps it with its sibling outputs under `testlogs/<configuration>/<original path below testlogs/>` in `bazel-bep-<job>-<unit>-<leg>`.
 For shards, runs, retries or multiple configurations, its untimed event filename appends `--<configuration>`, the on-disk `run_*` and `shard_*` directory names in order, and `--attempt_<k>` for a retried target's BEP attempt.
 `docs/testing/the-cpu-time-of-each-test-binary.md` gives the exact layout and the helper's filename routine.
-This is an untimed record of what ran, not a live timeline.
+This is an untimed record of what ran, not a live timeline: it has no `Time`, each test keeps the `Elapsed` of its own result line, and the package terminal's `Elapsed` is the result's BEP attempt time.
+The leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each such file by its BEP result id, beside the leg's `targets.txt` and `bep.json`.
 Timeline readers follow the CPU row's `live` file, never timestamp a replay, infer missing times or count both files' events twice.
 A leg whose share of a unit holds no Go test target keeps no test events.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs write no nested row.
@@ -122,7 +123,7 @@ The other jobs that run the wrapper run neither, so their `cpu/` holds the rows 
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
-  The native `envoy-go` legs' step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran); the Bazel jobs' `*.jsonl` are the ones `bazel-test` writes for each target that ran.
+  The native `envoy-go` legs' step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran); the Bazel jobs' `*.jsonl` are the ones `bazel-test` writes for each Go result it executed, and their same check passes a job with none only where complete BEP evidence under `bazel/` shows Bazel reused every Go result (`.github/scripts/bazel-go-test-events.py#cache_evidence`).
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
@@ -145,7 +146,7 @@ cache runs its binary every time: the `go test -list .` that `database-skips.sh`
 Each wrapped job with a Postgres service, every job of the list above but `pi-legion`, whose one service is NATS, reads that service twice.
 "Read the service's counters before the tests" runs right before the job's first test step, and "Read the service's counters after the tests" right after its last, under `if: always()`, so a failed or cancelled job is read too.
 Both run `.github/scripts/pg-service-readings.py`, which reads the servers the job's variables name with the wrapper's own reader and the job's `pg-counters`, and writes each reading whole to `$RUNNER_TEMP/go-test-events/pg-service/before.json` or `after.json`.
-That directory is the readings' own, so no reader takes them for go test events (`*.jsonl` at the artifact's top), a wrapper row (`cpu/*.json`) or a span file (`database-cost/*.jsonl`), and "Check the job kept go test events" still fails a job that kept no `*.jsonl`.
+That directory is the readings' own, so no reader takes them for go test events (`*.jsonl` at the artifact's top), a wrapper row (`cpu/*.json`) or a span file (`database-cost/*.jsonl`), and "Check the job kept go test events" still fails a job that kept no `*.jsonl` and reused no Go result.
 Each such job's `_steps` target lists the script (`//.github/ci/jobs:<job>_steps`), so a change to it selects the jobs that run it.
 Variables that name one server give one line, and a server a test starts itself is named by no variable of the job, so neither reading holds it.
 In dispatch-memory the two steps name the service at the address its tests reach it at (`.github/scripts/postgres-service-address.sh`); in dispatch-two-builds they run only where the Go step runs and bound it alone, since the browser steps run on the harness's own Postgres.
@@ -212,9 +213,9 @@ Each planned Go target needs a `targetConfigured` event and, for a test unit, re
 
 - each result has a configuration, run, shard and attempt, a `testSummary` whose counts agree with the results, and a `test.log` in the leg's `testlogs/<configuration>/…` copy;
 
-- the canonical command line keeps `--nocache_test_results`, and the unit's Go tags and race setting;
+- the canonical command line keeps the unit's Go tags and race setting; `--config=ci` reuses a test result whose action inputs match, so each result's own provenance, below, says whether it ran;
 
-- a result with `cachedLocally`, a remote-cached execution or a summary with `totalNumCached` above 0 is cache-served, and a cached result is no fresh database measurement;
+- a result with `cachedLocally`, a remote-cached execution or a summary with `totalNumCached` above 0 is cache-served, and a cached result is no fresh database measurement; the wrapper does not run on a cache hit and the action converts no reused log, so the reader names no missing CPU row, live timeline or post-converted file for it;
 
 - a duplicate or conflicting BEP record, a result with no completion event, and an incomplete shard or attempt sequence are each a named gap.
 
@@ -232,7 +233,7 @@ For live events, the first event must lie between the attempt's start and the bi
 The terminal event must lie between the binary's end minus the existing `EPS` and `capture_end` plus one microsecond.
 Missing, non-finite or regressing capture bounds are gaps, including in older Bazel rows; no bound is reconstructed for them.
 A live event with no `Time`, a duplicated live record, a row with no live file, a live file with no row, a row that matches no BEP result or several, and live events outside the binary's window are each a named gap.
-The post-converted `bazel-<unit>-<leg>-<package>-<target>.jsonl` files carry no per-test time.
+The post-converted `bazel-<unit>-<leg>-<package>-<target>.jsonl` files carry no `Time`, and the reader takes no test or package time from their `Elapsed`.
 The reader names each through `.github/scripts/bazel-go-test-events.py#event_filename`, checks its package, its one terminal result against the BEP status and its test results against the live ones, and never reads it as a timeline or adds its events to the live counts.
 An unreached target, a cache-served one, a missing live Time, CPU row, counter reading, span or upload is a gap and never a zero or an empty package population.
 The invocation, kept-test and bar readers also use the producer's result identities and filename contract.

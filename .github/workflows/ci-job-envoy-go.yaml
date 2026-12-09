@@ -339,6 +339,7 @@ jobs:
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
@@ -515,6 +516,7 @@ jobs:
         timeout-minutes: 12
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
@@ -668,6 +670,7 @@ jobs:
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: skips
@@ -680,6 +683,9 @@ jobs:
         run: .github/scripts/pg-service-readings.py after
       # Count each reached backend-count test's passes on every store in the registry via
       # backend-count.sh --report over the canonical post-converted event files per (config, run).
+      # A result Bazel reused keeps an earlier run's test.log and has no events file, so only a
+      # result this run executed is counted (its `execution`, as the leg's test-results.jsonl
+      # records it), and a reused one is reported as reused.
       - name: Count the store-form rows on each backend
         run: |
           set -euo pipefail
@@ -708,14 +714,21 @@ jobs:
               print("backend-count: neither backend-count target ran on this change")
               raise SystemExit(0)
           events_dir = Path(sys.argv[2])
+          counted = 0
           with tempfile.TemporaryDirectory() as work:
               for index, group in enumerate(data["groups"]):
                   combined = Path(work) / f"backend-count-{index}.jsonl"
                   tests = []
                   with combined.open("wb") as sink:
                       for label, entries in sorted(group["labels"].items()):
+                          executed = [entry for entry in entries if entry["execution"] == "executed"]
+                          if not executed:
+                              reuse = ", ".join(sorted({entry["execution"] for entry in entries}))
+                              print(f"backend-count: {label} passed from Bazel's cache ({reuse}) and ran in no step "
+                                    "of this run, so its kept test.log, an earlier run's, is not counted")
+                              continue
                           tests.extend(TESTS_BY_LABEL[label])
-                          for entry in entries:
+                          for entry in executed:
                               event_file = events_dir / entry["event_file"]
                               if not event_file.is_file():
                                   raise SystemExit(
@@ -723,10 +736,15 @@ jobs:
                                       f"(config={group['configuration']}, run={group['run']})"
                                   )
                               sink.write(event_file.read_bytes())
+                  if not tests:
+                      continue
+                  counted += 1
                   subprocess.run(
                       ["packages/envoy/scripts/backend-count.sh", "--report", str(combined), "--", *tests],
                       check=True,
                   )
+          if not counted:
+              print("backend-count: no backend-count target ran in this run")
           PY
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
@@ -898,6 +916,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive
@@ -909,6 +928,7 @@ jobs:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive-plain

@@ -139,6 +139,10 @@ A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 
+`cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
+Callers must treat the migrations and their `Replaces` slices as read-only.
+The cache stores no database state, so tests still execute backfills and upgrades on their own database copies.
+
 `buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses six row triggers that write side tables that no listing request reads and `listCorpus.hold` does not check.
 The issue inserts that `seedOriginPastTheCap` and `seedValuesPastTheCap` make after the build fire the four of them on `issues`, and those triggers' functions look up only the side-table rows of the keys the inserts write.
 The build names each trigger it pauses and never runs `disable trigger user`, so the BEFORE triggers that compute columns the tests read (`issues_search` and `artifacts_ref_key`) stay on.

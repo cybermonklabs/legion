@@ -323,10 +323,8 @@ class Leg:
             self.gap('BEP configuration identity (Go tags/race) differs from the source unit')
         if self.call['command'] != 'test':
             return
-        cache = [word for word in self.options if word in ('--cache_test_results', '--nocache_test_results')
-                 or word.startswith('--cache_test_results=')]
-        if not cache or cache[-1] not in ('--nocache_test_results', '--cache_test_results=no', '--cache_test_results=false'):
-            self.gap('BEP does not retain --config=ci no-test-cache behavior')
+        # --config=ci reuses test results: each result's own cache provenance (validate_results),
+        # not the command line, says whether it is a fresh measurement.
         for flag in self.call['flags']:
             if '${{' in flag or not flag.startswith('--') or flag.startswith('--config='):
                 continue
@@ -494,6 +492,10 @@ class Evidence:
             key = result_key(row['identity'])
             if key[0] not in leg.go_targets:
                 continue
+            # A cache hit's log is an earlier run's, which the action converts to no file; its
+            # cache-served gap (validate_results) already names it.
+            if cache_served(leg.results[key], {}):
+                continue
             if self.source.producer is not None:
                 name = self.source.producer.event_filename(row, by_label[key[0]], leg.unit, str(leg.leg))
             else:
@@ -605,7 +607,9 @@ class Evidence:
             self.run.executions.append(execution)
         for leg in legs:
             for key in leg.results:
-                if key[0] in leg.go_targets and (leg.unit, leg.leg, *key) not in used:
+                # The wrapper does not run on a cache hit; its cache-served gap already names it.
+                if (key[0] in leg.go_targets and (leg.unit, leg.leg, *key) not in used
+                        and not cache_served(leg.results[key], {})):
                     leg.gap(f'{key}: missing CPU row and live timed events')
         bound = {row.get('live') for row in seen.values()}
         for path in (job.artifact / 'live').glob('*.jsonl'):

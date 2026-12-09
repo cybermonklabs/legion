@@ -1,12 +1,16 @@
 name: Check the job kept go test events
 description: >-
   The job fails when `$RUNNER_TEMP/go-test-events/` holds no top-level `*.jsonl` file
-  (docs/testing/which-tests-a-ci-job-ran.md).
+  (docs/testing/which-tests-a-ci-job-ran.md), unless the job's Bazel evidence under its `bazel/`
+  shows that Bazel reused every Go result of the job from its cache and executed none.
+  .github/actions/bazel-test converts only the results it executed, so such a job keeps no events;
+  `.github/scripts/bazel-go-test-events.py reused` passes only complete BEP evidence
+  (its cache_evidence, the one go_cpu_record.py reads), and names what is missing otherwise.
   "Upload the go test events" (.github/actions/go-test-events-upload) fails when it finds no file
   at all (`if-no-files-found: error`).
   Other records, such as CPU rows, database spans or service readings, can satisfy that upload
   check without preserving test2json events.
-  This step fails a job that kept no `*.jsonl`, so a run whose events were lost never reads as green.
+  This step fails a job that kept no `*.jsonl` and reused nothing, so a run whose events were lost never reads as green.
   The calling step goes right before the upload, under the upload's own `if:`, so it runs
   wherever the upload runs, on a failed or cancelled job too.
 
@@ -17,7 +21,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if ! compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null; then
-          echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"
-          exit 1
+        events="$RUNNER_TEMP/go-test-events"
+        if compgen -G "$events/*.jsonl" >/dev/null; then
+          exit 0
         fi
+        if [ -d "$events/bazel" ] && reused=$(python3 "$GITHUB_ACTION_PATH/../../scripts/bazel-go-test-events.py" reused "$events"); then
+          echo "this job kept no test2json events: Bazel reused all $reused of its Go results from its cache and executed none"
+          exit 0
+        fi
+        echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"
+        exit 1
