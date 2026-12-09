@@ -500,17 +500,7 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("omp models list: %v\n%s", err, out)
 			}
-			// Oh My Pi's logs are the names in want's logs directory that match omp.*.log, read from
-			// the directory rather than with filepath.Glob, whose pattern would hold want's path: a
-			// '\' or a '[' there would change what it matches.
-			entries, err := os.ReadDir(filepath.Join(want, "logs"))
-			var logs []string
-			for _, entry := range entries {
-				if matched, _ := filepath.Match("omp.*.log", entry.Name()); matched {
-					logs = append(logs, filepath.Join(want, "logs", entry.Name()))
-				}
-			}
-			if err != nil || len(logs) == 0 {
+			if logs, err := filepath.Glob(filepath.Join(want, "logs", "omp.*.log")); err != nil || len(logs) == 0 {
 				t.Errorf("logs under %s: %v, %v, want Oh My Pi's log there", want, logs, err)
 			}
 			for _, other := range others {
