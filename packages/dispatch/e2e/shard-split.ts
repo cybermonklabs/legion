@@ -74,8 +74,7 @@
  * collected them in (the sort is stable), and a tie between legs goes to the lower number - so
  * every leg of a run, each computing it on its own machine from the same checkout and the same
  * command but for `--shard`, computes the same placement, and each unit lands on exactly one leg.
- * That is what keeps a row from being run twice or by nobody, and
- * `e2e/__tests__/shard-split.test.ts` holds it against the real config and a fixture config.
+ * That is what keeps a row from being run twice or by nobody.
  *
  * Nothing here imports Playwright, so every function is callable from a plain Bun test.
  */

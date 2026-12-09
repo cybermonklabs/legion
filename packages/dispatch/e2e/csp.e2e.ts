@@ -14,8 +14,7 @@
  *  entry covers.
  *
  *  No row carries `@pr`, so the rows run on the full lane (the merge queue's run and the nightly)
- *  and not on the pull-request lane: that lane is at its budget of 150 real-stack rows, which
- *  `e2e/__tests__/pull-request-lane.test.ts` holds it to.
+ *  and not on the pull-request lane: that lane is at its budget of 150 real-stack rows.
  *
  *  @stack real the server sends each page its report-only policy, built from the page it serves,
  *  and counts on `/metrics` each report the browser sends to the policy's `report-uri`.

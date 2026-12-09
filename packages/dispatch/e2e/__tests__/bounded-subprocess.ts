@@ -900,8 +900,7 @@ for (const name of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 
-/** The directory a file's name in a cost line is read against, so a line names
- *  `e2e/__tests__/pull-request-lane.test.ts` and not an absolute path. */
+/** The directory a file's name in a cost line is read against. */
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
 interface Child {

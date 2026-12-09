@@ -14,8 +14,7 @@
 #
 # A role with no "=" reads <cgroup root>/<role>. -n 0, the default, never stops: the collector
 # holds the ssh open for the whole run and ends it itself. -c and -p point the reads at a
-# prepared tree, which is how sample.test.sh reads this script without a cgroup or a /proc of its
-# own. A file this VM cannot read is an "error" line of that reading, never a dropped reading,
+# prepared tree. A file this VM cannot read is an "error" line of that reading, never a dropped reading,
 # as cluster.sh's SAMPLE_SCRIPT reports one.
 set -u
 

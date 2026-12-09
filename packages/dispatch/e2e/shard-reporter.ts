@@ -59,8 +59,7 @@ function parallelModeOf(suite: Suite): ParallelMode {
  *  this places alone. Playwright's own split spreads those rows over the legs too, so placing
  *  them one by one cuts no group that must stay on one machine (e2e/shard-split.ts says why).
  *  Every project of this config is `fullyParallel` and no spec file sets a mode, so every row of
- *  it is its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that holds
- *  the other shapes. */
+ *  it is its own unit today. */
 function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   let insideParallel = false;
   let outermostSequential: Suite | undefined;
@@ -114,10 +113,7 @@ function projectOf(projectSuite: Suite): string {
 /** The row that `test`, of the file suite `fileSuite` in the project suite `projectSuite`, is
  *  placed as: its project, its file and its titles below the file joined by `titleSeparator`,
  *  which together key its time in the table, and whether it runs. `preprocess` places every row
- *  as this builds it, and keys the row's unit by the same project and file.
- *  e2e/__tests__/shard-split.test.ts holds these keys against the listing's through
- *  `fixtures/row-keys.reporter.ts`, which writes each row as this builds it, so what that test
- *  reads is what `preprocess` places by and no copy of it. */
+ *  as this builds it, and keys the row's unit by the same project and file. */
 export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Row {
   return {
     // A file suite's title is its path relative to the config's root, where a report names the

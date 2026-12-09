@@ -336,7 +336,7 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 
 // jsonCost is how many bytes encoding/json's Marshal writes, inside a string's quotes, for the
 // character starting at s[i], and that character's length in s: an invalid byte is written as
-// U+FFFD (3 bytes), U+2028 and U+2029 escaped (TestJSONPrefix holds it to Marshal).
+// U+FFFD (3 bytes), U+2028 and U+2029 escaped.
 func jsonCost(s string, i int) (cost, size int) {
 	if b := s[i]; b < utf8.RuneSelf {
 		switch {

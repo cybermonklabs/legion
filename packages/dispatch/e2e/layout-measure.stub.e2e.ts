@@ -662,7 +662,7 @@ const HOLD_MS = 1000;
 // the mark go: a wait that reads it returns after that moment, and one that ignored it would
 // return in its second poll, which reads the number final again, about `HOLD_MS` before it.
 //
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
+// Tagged `@pr`, as every stubbed row is (a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
 // given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
 // SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s.

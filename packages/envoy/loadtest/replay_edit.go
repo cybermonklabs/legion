@@ -32,7 +32,7 @@ import (
 // So every op planned here replaces a plain run of one line, a run Dispatch renders exactly as the
 // markdown writes it, outside every inline mark and inside one textblock (plainBytes), by plain
 // text that is never empty: Dispatch then holds the client's text with the find replaced, byte for
-// byte (replay_edit_bundle_test.go checks it over a bundle).
+// byte.
 
 // replayEditOp is one op of POST /api/v1/artifacts/{id}/edits: a replace of find by with, or an
 // insert of markdown after the top-level block holding the quote after.

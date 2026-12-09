@@ -31,13 +31,10 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
  *  needed because four callers start the same default listing with the same config path and the
  *  same empty environment, and nothing else in the command tells those four apart.
  *
- *  `extra` is where a caller names the projects or the grep whose selection it is reading -
- *  `e2e/__tests__/pull-request-lane.test.ts` lists the lane the shard job runs. It goes before
+ *  `extra` is where a caller names the projects or the grep whose selection it is reading. It goes before
  *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value.
  *
- *  `reporters` are loaded beside the JSON one, which stays first so stdout is still the listing:
- *  `e2e/__tests__/shard-split.test.ts` names `./e2e/shard-reporter.ts`, which decides what a
- *  `--shard` listing holds and is in the config's own list only, which a `--reporter` replaces. */
+ *  `reporters` are loaded beside the JSON one, which stays first so stdout is still the listing. */
 export async function listing(
   from: string,
   configPath: string,
@@ -70,10 +67,7 @@ export async function listing(
 }
 
 /** The `--project` arguments naming `projects` on such a command line, in the list's own order.
- *  The five readers of a listing that names its projects - this directory's `no-browser-rows`,
- *  `pull-request-lane`, `reading-walk` and `row-configurations` tests, and
- *  `e2e/tools/row-map.ts` - spell them through this rather than each its own way, and they spell
- *  them attached, which is the one spelling this suite writes: the option is variadic, so
+ *  The arguments are attached because the option is variadic, so
  *  `--project <name>` reads whatever follows it as a second name
  *  (`packages/dispatch/e2e/README.md`, "Projects"). */
 export function projectArguments(projects: readonly string[]): string[] {

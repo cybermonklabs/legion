@@ -207,8 +207,7 @@ describe("the fake's trees", () => {
 /*
  * `claim.ts` records the owner's written release of the reserve, so `decideAsk` keeps every ask.
  * The tests below read the facts the rule decides on, which `decideAsk` still reads from Dispatch
- * and prints: each root and whether it is listed. `reserve.test.ts` reads the rule over those
- * facts as it held before the release.
+ * and prints: each root and whether it is listed.
  */
 describe("decideAsk from version 3's cut", () => {
   test("reads both roots and whether each is listed, and keeps a listed tree and an unlisted one", async () => {

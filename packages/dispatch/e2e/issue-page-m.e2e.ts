@@ -591,7 +591,7 @@ const activityAgent = {
 // What the outline draws - an ask, answered or retracted - is not in it, and nothing the
 // history draws is a row of the outline.
 // The source's row carried `@pr`, and this copy does not: the pull-request lane holds its 150
-// real-stack rows (`e2e/__tests__/pull-request-lane.test.ts`), and `activity.e2e.ts` keeps its
+// real-stack rows, and `activity.e2e.ts` keeps its
 // own `@pr` row for today's page. The same holds for the three other copies that carried it.
 test("the history lists the events and the agents' threads the outline does not draw", async ({
   browser,

@@ -181,10 +181,8 @@ type pgLockSample struct {
 	Waits []pgLockObservation
 }
 
-// pgStatsDB is the Postgres these collectors read. It is an interface so the commands' own
-// behaviour -- the catalogue-driven choice of columns and of the reset call, the sampling, the
-// summaries and every file they write -- is tested without a server (pgstats_test.go), while the
-// one implementation below holds the SQL.
+// pgStatsDB is the Postgres these collectors read.
+// The one implementation below holds the SQL.
 type pgStatsDB interface {
 	database(ctx context.Context) (string, error)
 	serverVersion(ctx context.Context) (string, error)

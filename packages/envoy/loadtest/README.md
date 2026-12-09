@@ -99,7 +99,7 @@ same step before and after its change, and compares the two rows.
 | `replay_dump.go` | `loadgen replay-logical-dump` (a seed with every uuid and timestamp masked, for `cmp`) |
 | `replay_plan.go` | The replay request source's plan (`loadgen run -source replay`, The replay below): the pure plan of a bundle's window (transactions, issue sampling, each logged write's CLI requests, read actions) and `loadgen replay-plan` |
 | `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action |
-| `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below); `TestReplayEditsBundle` (with `LOADTEST_REPLAY_BUNDLE`) replays every edit `replay-plan` plans at rate 1 against a model of those rules |
+| `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below) |
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation) and `meta.json` `replay` |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
 | `zz_loadtest_pprof.go.txt` | The pprof listener a Dispatch tree without `cmd/dispatch/pprof.go` gets when `stack.sh` builds it from another commit |
@@ -1716,8 +1716,7 @@ document websocket, as the dashboard's editor does
   the seed's vocabulary, with no marks, into the text of a top-level paragraph, at a position
   inside the text (never at its start or end). It never edits the document's first paragraph,
   which in a seeded spec is the `Revision token rN` line that the event generator's edits replace,
-  nor a paragraph with more than one text run. The edit stays in the Proof schema
-  (`TestEditParagraphStaysInsideTheProofSchema`).
+  nor a paragraph with more than one text run. The edit stays in the Proof schema.
 - Every 50th update of an editor inserts, in place of the word, a space and a marker
   `lge<n>x`, with n in 12 digits: 16 bytes, unique in the step, inserted as one string, so the
   update's bytes hold it whole.
@@ -2352,10 +2351,7 @@ mapped to its local one in `public.loadtest_replay_ids` as it goes, so a killed 
   document whose needed run does not fit gets the longest run that does, and its versions out of
   reach flip sign or are raised as before. In the 2026-10-26 bundle the bound changes no
   document's run.
-  `TestRequestBodiesBundle` (with `LOADTEST_REPLAY_BUNDLE=<bundle dir>`, like
-  `TestPlanHistoryBundle`) plans every body the seed sends and every one `replay-plan` plans at
-  rate 1, fails on a body or a planned document version over 1 MiB, and logs the largest body of
-  each kind. Largest in the 2026-10-26 bundle: a padding edit of 623,266 bytes (a 623,138-byte
+  Largest in the 2026-10-26 bundle: a padding edit of 623,266 bytes (a 623,138-byte
   version change), a restore of 637,584 bytes, a replay upload of 665,020 bytes.
 - **Comments.** Every open thread in creation order, and every resolved thread a window event
   refers to (created, then resolved). The other resolved threads are not recreated. A comment
@@ -2552,12 +2548,10 @@ in log order before the window, and so is the client's copy of each document, so
 upload and quote is fixed before anything is sent. At send time only the ids of the objects the
 run creates, the events cursor (`last_seq`) and an ask's `edited_at` come from responses, and the
 roster is the bundle's session ids then `ses-replay-<n>`. Two runs of one bundle, flags and rng seed
-against one build send the same requests, action by action, whatever the timing
-(`TestReplayDeterministic`); another rng
+against one build send the same requests, action by action, whatever the timing. Another rng
 seed sends other content. They end with the same anchors and versions when Dispatch takes the
 writes to each document in log order and none fails, so each document's writes are sent in plan
-order (Sending, below): `TestReplayDeterministic` starts each document's writes in reverse, against
-a fake Dispatch with random delays, and checks that both runs apply them in log order. A write that
+order (Sending, below). A write that
 fails (`writes.failed`) can still change what the later writes to its document store, or make them
 fail. `replay.end_state` records what the run left (The record, below), so two runs can be compared.
 
