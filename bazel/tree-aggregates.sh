@@ -19,7 +19,8 @@
 #   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
-# A package added under such a directory is missing from its lists until this script runs again.
+# A package added under such a directory is missing from its lists until this script runs again,
+# and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
 # queries.
 #
@@ -53,22 +54,29 @@ TREES=(
   packages/envoy
   packages/envoy-client
   packages/envoy/cmd
+  packages/envoy/cmd/dispatch
+  packages/envoy/infra
   packages/envoy/internal/cipher/proxyrules
   packages/envoy/internal/cipher/secretstore
   packages/envoy/internal/dispatch
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
+  packages/envoy/internal/fold
+  packages/envoy/modelreplay/fixturelock
   packages/pi-envoy
   packages/pi-legion
   packages/pi-shared
   packages/proof-editor
   patches
+  scripts
   skills
+  tests/models
+  tools
 )
 
-# The directories whose Go packages some target walks whole, each a Bazel package: packages/envoy,
-# whose go_tree the docs site's build (//docs/site:build) and the tests of internal/dispatch/api
-# (//packages/envoy/internal/dispatch/api:api_test) hold.
+# The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
+# packages/envoy, for lint's boundary step (//.github/ci/jobs:lint_boundary_steps), the docs site's
+# build (//docs/site:build), and the tests of internal/dispatch/api.
 GO_TREES=(
   packages/envoy
 )
