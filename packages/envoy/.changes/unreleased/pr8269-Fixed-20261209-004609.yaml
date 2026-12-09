@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Connection-bound request forms wait before sending and retry a reconnect refusal only when no request was sent. The request is sent once after the connection returns.
+time: 2026-12-09T00:46:09Z
+custom:
+    Issue: pr8269
