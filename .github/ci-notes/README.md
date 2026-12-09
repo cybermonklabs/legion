@@ -32,4 +32,5 @@ The same job runs `.github/scripts/workflow_paths.test.sh` only for the YAML loa
 YAML requires unique mapping keys and treats an alias as another occurrence of its node ([YAML 1.2.2, representation graph](https://yaml.org/spec/1.2.2/#321-representation-graph)); a written key may override a merged key ([YAML merge type](https://yaml.org/type/merge.html)).
 The loader excludes merge-tagged keys from raw-text comparison, so it accepts two written merge keys; that acceptance is not a subject of the harness.
 The published workflow-parser probe results are summarized with rule 4 in `.github/scripts/check-workflow-files.sh`.
-The two boundary harnesses have Bazel targets in `.github/scripts/BUILD.bazel` (`workflow_paths_test` and `check_workflow_files_test`) and run through `.github/scripts/harness-pool.sh` in `.github/workflows/ci-job-test.yaml`.
+The two boundary harnesses have Bazel targets of their own, `.github/scripts/BUILD.bazel#workflow_paths_test` and `.github/scripts/BUILD.bazel#check_workflow_files_test`.
+The test job runs both through the harness pool, `.github/scripts/harness-pool.sh`, which `.github/workflows/ci-job-test.yaml` calls.
