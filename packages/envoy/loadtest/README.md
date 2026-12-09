@@ -4171,10 +4171,12 @@ and `TestTheAccessReportReadsTheStacksLines` hold its reading of a line to both 
 `TestTheAnswerSkeletonNamesEachDifference` holds the skeleton comparison to
 `skeleton-production.json` and `skeleton-stack.json`, and
 `TestTheV1SameComparisonNamesEachDifferentBody` the c-v1-same comparison, a version's author
-changed between the two reads its negative control. In `internal/dispatch/api`, which holds the
-route table, `TestTheIssueReadsWorkloadNamesEveryRouteOfR1` holds the workload to the inventory
-of R1's routes, and `TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's
-forms to its declared query.
+changed between the two reads its negative control, which names both bodies that hold that
+version different: the issue read's and its project's document list's. In
+`internal/dispatch/api`, which holds the route table, `TestTheIssueReadsWorkloadNamesEveryRouteOfR1`
+holds the workload to the inventory of R1's routes, and
+`TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's forms to its declared
+query.
 
 `TestTheLiveStatesIndexTheRequirementsCoverageReads` drives real HTTP uploads, stored CRDT
 histories, the document-index duty and coverage reads for live states matching no version and

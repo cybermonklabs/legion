@@ -113,9 +113,10 @@ func splitCSV(value string) []string {
 // TestTheV1SameListNamesEveryV1IssueAndDocumentRead holds the inventory of R4's class (check
 // c-v1-same): every /api/v1 GET route whose pattern holds an issue {key} or reads an artifact
 // (/artifacts) must be named in testdata/v1-same-routes.txt, either with its comparison variants
-// (with and without Dispatch-Trees: 1, at a cut by readEntry.AsOf, and for version routes its
-// JSON, download and blocks=true forms of newest and older versions of documents and files) or
-// explicitly excluded with a reason.
+// (with and without Dispatch-Trees: 1, at a cut by readEntry.AsOf, for version routes its
+// JSON, download and blocks=true forms of newest and older versions of documents and files, and
+// for the project document list its plain and unlinked=true forms) or explicitly excluded with a
+// reason.
 func TestTheV1SameListNamesEveryV1IssueAndDocumentRead(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
@@ -195,6 +196,13 @@ func TestTheV1SameListNamesEveryV1IssueAndDocumentRead(t *testing.T) {
 			for _, kind := range wantKinds {
 				if !slices.Contains(entry.kinds, kind) {
 					t.Errorf("version route %s in %s lacks kind %q in kinds=%v", name, v1SameRoutesPath, kind, entry.kinds)
+				}
+			}
+		}
+		if route.Pattern == "/api/v1/projects/{key}/artifacts" {
+			for _, form := range []string{"plain", "unlinked"} {
+				if !slices.Contains(entry.forms, form) {
+					t.Errorf("the project document list %s in %s lacks form %q in forms=%v", name, v1SameRoutesPath, form, entry.forms)
 				}
 			}
 		}

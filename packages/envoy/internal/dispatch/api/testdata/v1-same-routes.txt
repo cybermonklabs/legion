@@ -12,11 +12,13 @@
 #   as_of    answers = route.Read.AsOf is asOfAnswers (read at a cut and compared on its answer);
 #            refuses = any other readEntry.AsOf kind (read at a cut too, where both builds must answer
 #            the same 400 AS_OF_NOT_SERVED, byte for byte).
-#   forms    plain = default query; blocks = with ?blocks=true; json = version JSON; download = with ?download=true.
+#   forms    plain = default query; blocks = with ?blocks=true; json = version JSON; download = with ?download=true;
+#            unlinked = with ?unlinked=true (the project document list alone).
 #   versions (version routes only) newest = latest version; older = a version older than latest.
 #   kinds    (version routes only) doc = markdown document; file = binary file (agent conversations hold files only).
 #
-# Sorted by pattern. Task 6 reads every included entry of this file for every compared issue.
+# Sorted by pattern. Task 6 reads every included entry of this file for every compared issue, and
+# GET /api/v1/projects/{key}/artifacts for every seeded project.
 GET /api/v1/agents/{session_id}/artifacts | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/agents/{session_id}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number} | trees=0,1 | as_of=refuses | forms=json,download,blocks | versions=newest,older | kinds=file
@@ -64,7 +66,7 @@ GET /api/v1/issues/{key}/steps | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/subscribers | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/summary | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/me/documents/{id}/read | trees=0,1 | as_of=refuses | forms=plain
-GET /api/v1/projects/{key}/artifacts | trees=0,1 | as_of=answers | forms=plain
+GET /api/v1/projects/{key}/artifacts | trees=0,1 | as_of=answers | forms=plain,unlinked
 GET /api/v1/projects/{key}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/projects/{key}/artifacts/{slug}/blocks | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/projects/{key}/artifacts/{slug}/summary | trees=0,1 | as_of=refuses | forms=plain
