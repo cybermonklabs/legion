@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add the issue-pod Quint model for disruption permits and stop policies, pause stops, update
+  rounds and capacity waits, launch binding, hung-pod recovery, launcher test services, and
+  mounted-key content drift. The model includes named regressions, reaching witnesses and
+  planted decision faults. This change does not change the daemon's production behaviour.
+time: 2026-12-06T19:03:41Z
+custom:
+    Issue: issue-pod-model

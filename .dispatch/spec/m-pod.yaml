@@ -1,0 +1,1178 @@
+---
+type: requirement
+id: issue-pod-disruptions-follow-their-policy
+kind: property
+text:
+  - Each pod or process stop follows its disruption policy and has a permit for its target.
+  - Pause stops, update rounds, room waits, launcher binding and hang recovery keep the work and bounds required by the issue pod protocol.
+  - Launcher test services survive a role replacement, and mounted-key content changes drain a pod without opening a round.
+---
+type: check
+id: pod-model-no-voluntary-stop-without-the-permit
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod noVoluntaryStopWithoutThePermit
+  job: formal-models
+claim: The pod model holds noVoluntaryStopWithoutThePermit.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-each-stop-follows-its-row
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod eachStopFollowsItsRow
+  job: formal-models
+claim: The pod model holds eachStopFollowsItsRow.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-pause-stop-held-by-running-work
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod pauseStopHeldByRunningWork
+  job: formal-models
+claim: The pod model holds pauseStopHeldByRunningWork.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-pause-stop-at-its-bound
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod pauseStopAtItsBound
+  job: formal-models
+claim: The pod model holds pauseStopAtItsBound.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-pause-cause-names-its-pause
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod pauseCauseNamesItsPause
+  job: formal-models
+claim: The pod model holds pauseCauseNamesItsPause.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-stop-keeps-its-first-ask
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aStopKeepsItsFirstAsk
+  job: formal-models
+claim: The pod model holds aStopKeepsItsFirstAsk.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-resume-cancels-aheld-pause-stop
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod resumeCancelsAHeldPauseStop
+  job: formal-models
+claim: The pod model holds resumeCancelsAHeldPauseStop.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-requested-stops-read-no-disk
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod requestedStopsReadNoDisk
+  job: formal-models
+claim: The pod model holds requestedStopsReadNoDisk.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-no-round-opens-while-apod-waits-for-room
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod noRoundOpensWhileAPodWaitsForRoom
+  job: formal-models
+claim: The pod model holds noRoundOpensWhileAPodWaitsForRoom.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-round-at-its-end-is-withdrawn-while-apod-waits
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aRoundAtItsEndIsWithdrawnWhileAPodWaits
+  job: formal-models
+claim: The pod model holds aRoundAtItsEndIsWithdrawnWhileAPodWaits.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-the-wait-for-room-ends-at-three-hours
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod theWaitForRoomEndsAtThreeHours
+  job: formal-models
+claim: The pod model holds theWaitForRoomEndsAtThreeHours.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-room-holds-are-durable-uncharged-and-exclude-pause
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod roomHoldsAreDurableUnchargedAndExcludePause
+  job: formal-models
+claim: The pod model holds roomHoldsAreDurableUnchargedAndExcludePause.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-withdrawn-round-cannot-affect-the-next
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aWithdrawnRoundCannotAffectTheNext
+  job: formal-models
+claim: The pod model holds aWithdrawnRoundCannotAffectTheNext.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-rounds-end-sends-its-held-task
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aRoundsEndSendsItsHeldTask
+  job: formal-models
+claim: The pod model holds aRoundsEndSendsItsHeldTask.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-round-ends-at-the-end-its-ask-named
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aRoundEndsAtTheEndItsAskNamed
+  job: formal-models
+claim: The pod model holds aRoundEndsAtTheEndItsAskNamed.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-legacy-rounds-keep-todays-grace-reading
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod legacyRoundsKeepTodaysGraceReading
+  job: formal-models
+claim: The pod model holds legacyRoundsKeepTodaysGraceReading.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-rounds-read-work-and-keep-dirty-disks
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod roundsReadWorkAndKeepDirtyDisks
+  job: formal-models
+claim: The pod model holds roundsReadWorkAndKeepDirtyDisks.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-new-turn-voids-the-workspace-read
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aNewTurnVoidsTheWorkspaceRead
+  job: formal-models
+claim: The pod model holds aNewTurnVoidsTheWorkspaceRead.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-replacement-is-recorded-before-it-acts
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aReplacementIsRecordedBeforeItActs
+  job: formal-models
+claim: The pod model holds aReplacementIsRecordedBeforeItActs.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-launch-keeps-the-ready-pod-its-sandbox-made
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aLaunchKeepsTheReadyPodItsSandboxMade
+  job: formal-models
+claim: The pod model holds aLaunchKeepsTheReadyPodItsSandboxMade.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-launch-waits-uncharged-for-its-sibling
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aLaunchWaitsUnchargedForItsSibling
+  job: formal-models
+claim: The pod model holds aLaunchWaitsUnchargedForItsSibling.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-held-launch-tells-once-at-thirty-minutes
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aHeldLaunchTellsOnceAtThirtyMinutes
+  job: formal-models
+claim: The pod model holds aHeldLaunchTellsOnceAtThirtyMinutes.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-failed-binding-read-leaves-the-pod
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aFailedBindingReadLeavesThePod
+  job: formal-models
+claim: The pod model holds aFailedBindingReadLeavesThePod.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-hung-pod-is-replaced-after-five-minutes
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aHungPodIsReplacedAfterFiveMinutes
+  job: formal-models
+claim: The pod model holds aHungPodIsReplacedAfterFiveMinutes.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-hang-records-what-it-destroys
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aHangRecordsWhatItDestroys
+  job: formal-models
+claim: The pod model holds aHangRecordsWhatItDestroys.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-second-hang-suspends
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aSecondHangSuspends
+  job: formal-models
+claim: The pod model holds aSecondHangSuspends.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-hung-recovery-keeps-each-session
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod hungRecoveryKeepsEachSession
+  job: formal-models
+claim: The pod model holds hungRecoveryKeepsEachSession.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-newer-hello-closes-before-it-binds
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aNewerHelloClosesBeforeItBinds
+  job: formal-models
+claim: The pod model holds aNewerHelloClosesBeforeItBinds.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-same-generation-hello-is-refused
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aSameGenerationHelloIsRefused
+  job: formal-models
+claim: The pod model holds aSameGenerationHelloIsRefused.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-test-services-outlive-aroles-replacement
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod testServicesOutliveARolesReplacement
+  job: formal-models
+claim: The pod model holds testServicesOutliveARolesReplacement.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-test-natsrestarts-within-ten-seconds
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod testNATSRestartsWithinTenSeconds
+  job: formal-models
+claim: The pod model holds testNATSRestartsWithinTenSeconds.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-test-binaries-take-turns-on-one-server
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod testBinariesTakeTurnsOnOneServer
+  job: formal-models
+claim: The pod model holds testBinariesTakeTurnsOnOneServer.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-test-service-environment-names-its-launcher
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod testServiceEnvironmentNamesItsLauncher
+  job: formal-models
+claim: The pod model holds testServiceEnvironmentNamesItsLauncher.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-changed-key-is-drift
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aChangedKeyIsDrift
+  job: formal-models
+claim: The pod model holds aChangedKeyIsDrift.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-content-drift-drains-without-opening-around
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod contentDriftDrainsWithoutOpeningARound
+  job: formal-models
+claim: The pod model holds contentDriftDrainsWithoutOpeningARound.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-stale-completion-is-refused-before-its-body
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aStaleCompletionIsRefusedBeforeItsBody
+  job: formal-models
+claim: The pod model holds aStaleCompletionIsRefusedBeforeItsBody.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-every-gate-decision-and-stop-is-recorded
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod everyGateDecisionAndStopIsRecorded
+  job: formal-models
+claim: The pod model holds everyGateDecisionAndStopIsRecorded.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-idle-policy-keeps-its-refusals
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod idlePolicyKeepsItsRefusals
+  job: formal-models
+claim: The pod model holds idlePolicyKeepsItsRefusals.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - The mapped decision fault violates this rule.
+---
+type: check
+id: pod-model-a-permitted-stop-runs
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aPermittedStopRuns
+  job: formal-models
+claim: The pod model reaches aPermittedStopRuns.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-direct-stop-ignores-running-work
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aDirectStopIgnoresRunningWork
+  job: formal-models
+claim: The pod model reaches aDirectStopIgnoresRunningWork.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-pause-waits-for-asubagent
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aPauseWaitsForASubagent
+  job: formal-models
+claim: The pod model reaches aPauseWaitsForASubagent.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-pause-waits-for-abackground-job
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aPauseWaitsForABackgroundJob
+  job: formal-models
+claim: The pod model reaches aPauseWaitsForABackgroundJob.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-pause-bound-owes-alaunch
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aPauseBoundOwesALaunch
+  job: formal-models
+claim: The pod model reaches aPauseBoundOwesALaunch.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-the-next-turn-ends-apause-wait
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod theNextTurnEndsAPauseWait
+  job: formal-models
+claim: The pod model reaches theNextTurnEndsAPauseWait.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-paused-process-names-pause-three
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aPausedProcessNamesPauseThree
+  job: formal-models
+claim: The pod model reaches aPausedProcessNamesPauseThree.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-restart-keeps-the-stop-ask
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aRestartKeepsTheStopAsk
+  job: formal-models
+claim: The pod model reaches aRestartKeepsTheStopAsk.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-resume-drops-the-stop
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aResumeDropsTheStop
+  job: formal-models
+claim: The pod model reaches aResumeDropsTheStop.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-leave-stops-without-adisk-read
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aLeaveStopsWithoutADiskRead
+  job: formal-models
+claim: The pod model reaches aLeaveStopsWithoutADiskRead.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-room-prevents-an-opening
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod roomPreventsAnOpening
+  job: formal-models
+claim: The pod model reaches roomPreventsAnOpening.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-room-withdraws-around
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod roomWithdrawsARound
+  job: formal-models
+claim: The pod model reaches roomWithdrawsARound.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-room-bound-allows-an-opening
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod roomBoundAllowsAnOpening
+  job: formal-models
+claim: The pod model reaches roomBoundAllowsAnOpening.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-pause-excludes-room-time
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aPauseExcludesRoomTime
+  job: formal-models
+claim: The pod model reaches aPauseExcludesRoomTime.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-fresh-round-ignores-old-messages
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aFreshRoundIgnoresOldMessages
+  job: formal-models
+claim: The pod model reaches aFreshRoundIgnoresOldMessages.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-withdrawn-rounds-task-is-sent
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aWithdrawnRoundsTaskIsSent
+  job: formal-models
+claim: The pod model reaches aWithdrawnRoundsTaskIsSent.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-shorter-grace-keeps-the-named-end
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aShorterGraceKeepsTheNamedEnd
+  job: formal-models
+claim: The pod model reaches aShorterGraceKeepsTheNamedEnd.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-legacy-round-reads-the-new-grace
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aLegacyRoundReadsTheNewGrace
+  job: formal-models
+claim: The pod model reaches aLegacyRoundReadsTheNewGrace.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-dirty-round-disk-is-kept
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aDirtyRoundDiskIsKept
+  job: formal-models
+claim: The pod model reaches aDirtyRoundDiskIsKept.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-turn-after-the-read-keeps-the-pod
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aTurnAfterTheReadKeepsThePod
+  job: formal-models
+claim: The pod model reaches aTurnAfterTheReadKeepsThePod.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-recorded-suspension-finishes-after-restart
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aRecordedSuspensionFinishesAfterRestart
+  job: formal-models
+claim: The pod model reaches aRecordedSuspensionFinishesAfterRestart.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-remade-pod-is-kept-before-hello
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aRemadePodIsKeptBeforeHello
+  job: formal-models
+claim: The pod model reaches aRemadePodIsKeptBeforeHello.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-sibling-holds-alaunch
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aSiblingHoldsALaunch
+  job: formal-models
+claim: The pod model reaches aSiblingHoldsALaunch.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-launch-tells-once-after-thirty-minutes
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aLaunchTellsOnceAfterThirtyMinutes
+  job: formal-models
+claim: The pod model reaches aLaunchTellsOnceAfterThirtyMinutes.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-binding-read-error-keeps-the-pod
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aBindingReadErrorKeepsThePod
+  job: formal-models
+claim: The pod model reaches aBindingReadErrorKeepsThePod.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-hung-pod-is-replaced
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aHungPodIsReplaced
+  job: formal-models
+claim: The pod model reaches aHungPodIsReplaced.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-failed-comment-keeps-the-diagnostic-record
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aFailedCommentKeepsTheDiagnosticRecord
+  job: formal-models
+claim: The pod model reaches aFailedCommentKeepsTheDiagnosticRecord.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-second-hang-suspends-every-role
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aSecondHangSuspendsEveryRole
+  job: formal-models
+claim: The pod model reaches aSecondHangSuspendsEveryRole.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-hung-replacement-keeps-both-sessions
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aHungReplacementKeepsBothSessions
+  job: formal-models
+claim: The pod model reaches aHungReplacementKeepsBothSessions.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-new-hello-displaces-the-old-connection
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aNewHelloDisplacesTheOldConnection
+  job: formal-models
+claim: The pod model reaches aNewHelloDisplacesTheOldConnection.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-duplicate-hello-is-refused
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aDuplicateHelloIsRefused
+  job: formal-models
+claim: The pod model reaches aDuplicateHelloIsRefused.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-both-test-services-survive-arole
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod bothTestServicesSurviveARole
+  job: formal-models
+claim: The pod model reaches bothTestServicesSurviveARole.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-killed-natsis-serving-again
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aKilledNATSIsServingAgain
+  job: formal-models
+claim: The pod model reaches aKilledNATSIsServingAgain.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-second-binary-waits-for-the-lock
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aSecondBinaryWaitsForTheLock
+  job: formal-models
+claim: The pod model reaches aSecondBinaryWaitsForTheLock.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-launcher-gives-its-service-addresses
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aLauncherGivesItsServiceAddresses
+  job: formal-models
+claim: The pod model reaches aLauncherGivesItsServiceAddresses.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-changed-mounted-key-drifts
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aChangedMountedKeyDrifts
+  job: formal-models
+claim: The pod model reaches aChangedMountedKeyDrifts.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-changed-keys-open-no-round-and-cost-one-read-each
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod changedKeysOpenNoRoundAndCostOneReadEach
+  job: formal-models
+claim: The pod model reaches changedKeysOpenNoRoundAndCostOneReadEach.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-an-old-contract-body-is-stale
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod anOldContractBodyIsStale
+  job: formal-models
+claim: The pod model reaches anOldContractBodyIsStale.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-decision-has-its-log-and-ended-process
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aDecisionHasItsLogAndEndedProcess
+  job: formal-models
+claim: The pod model reaches aDecisionHasItsLogAndEndedProcess.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.
+---
+type: check
+id: pod-model-a-missing-pod-is-not-released
+serves: issue-pod-disruptions-follow-their-policy
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-pod aMissingPodIsNotReleased
+  job: formal-models
+claim: The pod model reaches aMissingPodIsNotReleased.
+procedure_text:
+  - Run this selector through the model runner at the continuous integration depth.
+failing_example:
+  - No execution reaches the required case.

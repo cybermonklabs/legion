@@ -249,6 +249,664 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "m-pod",
+      "kind": "quint",
+      "protocol": "The issue pod protocol: disruption permits and stop rows, pause stops, update rounds and capacity waits, launch binding, hung recovery, launcher test services and mounted-key drift.",
+      "owner": "INFRA-6266",
+      "dir": "tests/models/issue-pod",
+      "code": [
+        "packages/daemon/internal/api/claims.go",
+        "packages/daemon/internal/api/handoff.go",
+        "packages/daemon/internal/claim/sessionwork.go",
+        "packages/daemon/internal/daemon/idle.go",
+        "packages/daemon/internal/daemon/outbox.go",
+        "packages/daemon/internal/daemon/pause.go",
+        "packages/daemon/internal/daemon/podupdate.go",
+        "packages/daemon/internal/daemon/podupdate_limits.go",
+        "packages/daemon/internal/daemon/podkeep.go",
+        "packages/daemon/internal/daemon/podreplace.go",
+        "packages/daemon/internal/launcher",
+        "packages/daemon/internal/runtime/runtime.go",
+        "packages/daemon/internal/runtime/sandbox",
+        "packages/daemon/internal/store/claims.go",
+        "packages/daemon/internal/store/pause_stops.go",
+        "packages/daemon/internal/store/tree_lifecycle.go",
+        "packages/daemon/internal/stream",
+        "packages/daemon/internal/supervise/machine.go",
+        "packages/daemon/internal/supervise/suspend.go",
+        "packages/daemon/internal/supervise/plugin.go",
+        "packages/daemon/internal/supervise/table.go",
+        "packages/daemon/internal/supervise/writefirst.go",
+        "packages/daemon/internal/workflow/adopt.go",
+        "packages/daemon/internal/workflow/check.go",
+        "packages/daemon/internal/workflow/idle.go",
+        "packages/daemon/internal/workflow/linger.go",
+        "packages/daemon/internal/workflow/plan_stop.go"
+      ],
+      "quint": {
+        "main": "ci.qnt",
+        "module": "pod_ci",
+        "tests": ["tests.qnt"]
+      },
+      "properties": [
+        {
+          "name": "noVoluntaryStopWithoutThePermit",
+          "kind": "hold"
+        },
+        {
+          "name": "eachStopFollowsItsRow",
+          "kind": "hold"
+        },
+        {
+          "name": "pauseStopHeldByRunningWork",
+          "kind": "hold"
+        },
+        {
+          "name": "pauseStopAtItsBound",
+          "kind": "hold"
+        },
+        {
+          "name": "pauseCauseNamesItsPause",
+          "kind": "hold"
+        },
+        {
+          "name": "aStopKeepsItsFirstAsk",
+          "kind": "hold"
+        },
+        {
+          "name": "resumeCancelsAHeldPauseStop",
+          "kind": "hold"
+        },
+        {
+          "name": "requestedStopsReadNoDisk",
+          "kind": "hold"
+        },
+        {
+          "name": "noRoundOpensWhileAPodWaitsForRoom",
+          "kind": "hold"
+        },
+        {
+          "name": "aRoundAtItsEndIsWithdrawnWhileAPodWaits",
+          "kind": "hold"
+        },
+        {
+          "name": "theWaitForRoomEndsAtThreeHours",
+          "kind": "hold"
+        },
+        {
+          "name": "roomHoldsAreDurableUnchargedAndExcludePause",
+          "kind": "hold"
+        },
+        {
+          "name": "aWithdrawnRoundCannotAffectTheNext",
+          "kind": "hold"
+        },
+        {
+          "name": "aRoundsEndSendsItsHeldTask",
+          "kind": "hold"
+        },
+        {
+          "name": "aRoundEndsAtTheEndItsAskNamed",
+          "kind": "hold"
+        },
+        {
+          "name": "legacyRoundsKeepTodaysGraceReading",
+          "kind": "hold"
+        },
+        {
+          "name": "roundsReadWorkAndKeepDirtyDisks",
+          "kind": "hold"
+        },
+        {
+          "name": "aNewTurnVoidsTheWorkspaceRead",
+          "kind": "hold"
+        },
+        {
+          "name": "aReplacementIsRecordedBeforeItActs",
+          "kind": "hold"
+        },
+        {
+          "name": "aLaunchKeepsTheReadyPodItsSandboxMade",
+          "kind": "hold"
+        },
+        {
+          "name": "aLaunchWaitsUnchargedForItsSibling",
+          "kind": "hold"
+        },
+        {
+          "name": "aHeldLaunchTellsOnceAtThirtyMinutes",
+          "kind": "hold"
+        },
+        {
+          "name": "aFailedBindingReadLeavesThePod",
+          "kind": "hold"
+        },
+        {
+          "name": "aHungPodIsReplacedAfterFiveMinutes",
+          "kind": "hold"
+        },
+        {
+          "name": "aHangRecordsWhatItDestroys",
+          "kind": "hold"
+        },
+        {
+          "name": "aSecondHangSuspends",
+          "kind": "hold"
+        },
+        {
+          "name": "hungRecoveryKeepsEachSession",
+          "kind": "hold"
+        },
+        {
+          "name": "aNewerHelloClosesBeforeItBinds",
+          "kind": "hold"
+        },
+        {
+          "name": "aSameGenerationHelloIsRefused",
+          "kind": "hold"
+        },
+        {
+          "name": "testServicesOutliveARolesReplacement",
+          "kind": "hold"
+        },
+        {
+          "name": "testNATSRestartsWithinTenSeconds",
+          "kind": "hold"
+        },
+        {
+          "name": "testBinariesTakeTurnsOnOneServer",
+          "kind": "hold"
+        },
+        {
+          "name": "testServiceEnvironmentNamesItsLauncher",
+          "kind": "hold"
+        },
+        {
+          "name": "aChangedKeyIsDrift",
+          "kind": "hold"
+        },
+        {
+          "name": "contentDriftDrainsWithoutOpeningARound",
+          "kind": "hold"
+        },
+        {
+          "name": "aStaleCompletionIsRefusedBeforeItsBody",
+          "kind": "hold"
+        },
+        {
+          "name": "everyGateDecisionAndStopIsRecorded",
+          "kind": "hold"
+        },
+        {
+          "name": "idlePolicyKeepsItsRefusals",
+          "kind": "hold"
+        },
+        {
+          "name": "aPermittedStopRuns",
+          "kind": "witness"
+        },
+        {
+          "name": "aDirectStopIgnoresRunningWork",
+          "kind": "witness"
+        },
+        {
+          "name": "aPauseWaitsForASubagent",
+          "kind": "witness"
+        },
+        {
+          "name": "aPauseWaitsForABackgroundJob",
+          "kind": "witness"
+        },
+        {
+          "name": "aPauseBoundOwesALaunch",
+          "kind": "witness"
+        },
+        {
+          "name": "theNextTurnEndsAPauseWait",
+          "kind": "witness"
+        },
+        {
+          "name": "aPausedProcessNamesPauseThree",
+          "kind": "witness"
+        },
+        {
+          "name": "aRestartKeepsTheStopAsk",
+          "kind": "witness"
+        },
+        {
+          "name": "aResumeDropsTheStop",
+          "kind": "witness"
+        },
+        {
+          "name": "aLeaveStopsWithoutADiskRead",
+          "kind": "witness"
+        },
+        {
+          "name": "roomPreventsAnOpening",
+          "kind": "witness"
+        },
+        {
+          "name": "roomWithdrawsARound",
+          "kind": "witness"
+        },
+        {
+          "name": "roomBoundAllowsAnOpening",
+          "kind": "witness"
+        },
+        {
+          "name": "aPauseExcludesRoomTime",
+          "kind": "witness"
+        },
+        {
+          "name": "aFreshRoundIgnoresOldMessages",
+          "kind": "witness"
+        },
+        {
+          "name": "aWithdrawnRoundsTaskIsSent",
+          "kind": "witness"
+        },
+        {
+          "name": "aShorterGraceKeepsTheNamedEnd",
+          "kind": "witness"
+        },
+        {
+          "name": "aLegacyRoundReadsTheNewGrace",
+          "kind": "witness"
+        },
+        {
+          "name": "aDirtyRoundDiskIsKept",
+          "kind": "witness"
+        },
+        {
+          "name": "aTurnAfterTheReadKeepsThePod",
+          "kind": "witness"
+        },
+        {
+          "name": "aRecordedSuspensionFinishesAfterRestart",
+          "kind": "witness"
+        },
+        {
+          "name": "aRemadePodIsKeptBeforeHello",
+          "kind": "witness"
+        },
+        {
+          "name": "aSiblingHoldsALaunch",
+          "kind": "witness"
+        },
+        {
+          "name": "aLaunchTellsOnceAfterThirtyMinutes",
+          "kind": "witness"
+        },
+        {
+          "name": "aBindingReadErrorKeepsThePod",
+          "kind": "witness"
+        },
+        {
+          "name": "aHungPodIsReplaced",
+          "kind": "witness"
+        },
+        {
+          "name": "aFailedCommentKeepsTheDiagnosticRecord",
+          "kind": "witness"
+        },
+        {
+          "name": "aSecondHangSuspendsEveryRole",
+          "kind": "witness"
+        },
+        {
+          "name": "aHungReplacementKeepsBothSessions",
+          "kind": "witness"
+        },
+        {
+          "name": "aNewHelloDisplacesTheOldConnection",
+          "kind": "witness"
+        },
+        {
+          "name": "aDuplicateHelloIsRefused",
+          "kind": "witness"
+        },
+        {
+          "name": "bothTestServicesSurviveARole",
+          "kind": "witness"
+        },
+        {
+          "name": "aKilledNATSIsServingAgain",
+          "kind": "witness"
+        },
+        {
+          "name": "aSecondBinaryWaitsForTheLock",
+          "kind": "witness"
+        },
+        {
+          "name": "aLauncherGivesItsServiceAddresses",
+          "kind": "witness"
+        },
+        {
+          "name": "aChangedMountedKeyDrifts",
+          "kind": "witness"
+        },
+        {
+          "name": "changedKeysOpenNoRoundAndCostOneReadEach",
+          "kind": "witness"
+        },
+        {
+          "name": "anOldContractBodyIsStale",
+          "kind": "witness"
+        },
+        {
+          "name": "aDecisionHasItsLogAndEndedProcess",
+          "kind": "witness"
+        },
+        {
+          "name": "aMissingPodIsNotReleased",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "permit-bypass",
+          "patch": "tests/models/issue-pod/faults/permit-bypass.patch",
+          "violates": "noVoluntaryStopWithoutThePermit"
+        },
+        {
+          "name": "hold-direct-stop",
+          "patch": "tests/models/issue-pod/faults/hold-direct-stop.patch",
+          "violates": "eachStopFollowsItsRow"
+        },
+        {
+          "name": "idle-silence",
+          "patch": "tests/models/issue-pod/faults/idle-silence.patch",
+          "violates": "roundsReadWorkAndKeepDirtyDisks"
+        },
+        {
+          "name": "ignore-background",
+          "patch": "tests/models/issue-pod/faults/ignore-background.patch",
+          "violates": "pauseStopHeldByRunningWork"
+        },
+        {
+          "name": "cut-turn",
+          "patch": "tests/models/issue-pod/faults/cut-turn.patch",
+          "violates": "pauseStopHeldByRunningWork"
+        },
+        {
+          "name": "lose-pause-launch",
+          "patch": "tests/models/issue-pod/faults/lose-pause-launch.patch",
+          "violates": "pauseStopAtItsBound"
+        },
+        {
+          "name": "pause-cause",
+          "patch": "tests/models/issue-pod/faults/pause-cause.patch",
+          "violates": "pauseCauseNamesItsPause"
+        },
+        {
+          "name": "restart-stop-age",
+          "patch": "tests/models/issue-pod/faults/restart-stop-age.patch",
+          "violates": "aStopKeepsItsFirstAsk"
+        },
+        {
+          "name": "resume-keeps-stop",
+          "patch": "tests/models/issue-pod/faults/resume-keeps-stop.patch",
+          "violates": "resumeCancelsAHeldPauseStop"
+        },
+        {
+          "name": "stop-reads-disk",
+          "patch": "tests/models/issue-pod/faults/stop-reads-disk.patch",
+          "violates": "requestedStopsReadNoDisk"
+        },
+        {
+          "name": "ignore-room-open",
+          "patch": "tests/models/issue-pod/faults/ignore-room-open.patch",
+          "violates": "noRoundOpensWhileAPodWaitsForRoom"
+        },
+        {
+          "name": "ignore-room-end",
+          "patch": "tests/models/issue-pod/faults/ignore-room-end.patch",
+          "violates": "aRoundAtItsEndIsWithdrawnWhileAPodWaits"
+        },
+        {
+          "name": "room-forever",
+          "patch": "tests/models/issue-pod/faults/room-forever.patch",
+          "violates": "theWaitForRoomEndsAtThreeHours"
+        },
+        {
+          "name": "charge-room-hold",
+          "patch": "tests/models/issue-pod/faults/charge-room-hold.patch",
+          "violates": "roomHoldsAreDurableUnchargedAndExcludePause"
+        },
+        {
+          "name": "restart-room-age",
+          "patch": "tests/models/issue-pod/faults/restart-room-age.patch",
+          "violates": "roomHoldsAreDurableUnchargedAndExcludePause"
+        },
+        {
+          "name": "count-paused-room",
+          "patch": "tests/models/issue-pod/faults/count-paused-room.patch",
+          "violates": "roomHoldsAreDurableUnchargedAndExcludePause"
+        },
+        {
+          "name": "reuse-round-id",
+          "patch": "tests/models/issue-pod/faults/reuse-round-id.patch",
+          "violates": "aWithdrawnRoundCannotAffectTheNext"
+        },
+        {
+          "name": "old-answer-counts",
+          "patch": "tests/models/issue-pod/faults/old-answer-counts.patch",
+          "violates": "aWithdrawnRoundCannotAffectTheNext"
+        },
+        {
+          "name": "old-ask-publishes",
+          "patch": "tests/models/issue-pod/faults/old-ask-publishes.patch",
+          "violates": "aWithdrawnRoundCannotAffectTheNext"
+        },
+        {
+          "name": "old-end-clears",
+          "patch": "tests/models/issue-pod/faults/old-end-clears.patch",
+          "violates": "aWithdrawnRoundCannotAffectTheNext"
+        },
+        {
+          "name": "lose-held-task",
+          "patch": "tests/models/issue-pod/faults/lose-held-task.patch",
+          "violates": "aRoundsEndSendsItsHeldTask"
+        },
+        {
+          "name": "moving-round-end",
+          "patch": "tests/models/issue-pod/faults/moving-round-end.patch",
+          "violates": "aRoundEndsAtTheEndItsAskNamed"
+        },
+        {
+          "name": "wrong-ask-end",
+          "patch": "tests/models/issue-pod/faults/wrong-ask-end.patch",
+          "violates": "aRoundEndsAtTheEndItsAskNamed"
+        },
+        {
+          "name": "freeze-legacy",
+          "patch": "tests/models/issue-pod/faults/freeze-legacy.patch",
+          "violates": "legacyRoundsKeepTodaysGraceReading"
+        },
+        {
+          "name": "ignore-dirty-disk",
+          "patch": "tests/models/issue-pod/faults/ignore-dirty-disk.patch",
+          "violates": "roundsReadWorkAndKeepDirtyDisks"
+        },
+        {
+          "name": "ignore-new-turn",
+          "patch": "tests/models/issue-pod/faults/ignore-new-turn.patch",
+          "violates": "aNewTurnVoidsTheWorkspaceRead"
+        },
+        {
+          "name": "ignore-record-refusal",
+          "patch": "tests/models/issue-pod/faults/ignore-record-refusal.patch",
+          "violates": "aReplacementIsRecordedBeforeItActs"
+        },
+        {
+          "name": "replace-remade",
+          "patch": "tests/models/issue-pod/faults/replace-remade.patch",
+          "violates": "aLaunchKeepsTheReadyPodItsSandboxMade"
+        },
+        {
+          "name": "launch-over-sibling",
+          "patch": "tests/models/issue-pod/faults/launch-over-sibling.patch",
+          "violates": "aLaunchWaitsUnchargedForItsSibling"
+        },
+        {
+          "name": "charge-held-launch",
+          "patch": "tests/models/issue-pod/faults/charge-held-launch.patch",
+          "violates": "aLaunchWaitsUnchargedForItsSibling"
+        },
+        {
+          "name": "held-deadline",
+          "patch": "tests/models/issue-pod/faults/held-deadline.patch",
+          "violates": "aLaunchWaitsUnchargedForItsSibling"
+        },
+        {
+          "name": "repeat-launch-notice",
+          "patch": "tests/models/issue-pod/faults/repeat-launch-notice.patch",
+          "violates": "aHeldLaunchTellsOnceAtThirtyMinutes"
+        },
+        {
+          "name": "binding-error-is-success",
+          "patch": "tests/models/issue-pod/faults/binding-error-is-success.patch",
+          "violates": "aFailedBindingReadLeavesThePod"
+        },
+        {
+          "name": "hung-early",
+          "patch": "tests/models/issue-pod/faults/hung-early.patch",
+          "violates": "aHungPodIsReplacedAfterFiveMinutes"
+        },
+        {
+          "name": "missing-hang-record",
+          "patch": "tests/models/issue-pod/faults/missing-hang-record.patch",
+          "violates": "aHangRecordsWhatItDestroys"
+        },
+        {
+          "name": "hung-delete-grace",
+          "patch": "tests/models/issue-pod/faults/hung-delete-grace.patch",
+          "violates": "aHangRecordsWhatItDestroys"
+        },
+        {
+          "name": "second-hang-relaunch",
+          "patch": "tests/models/issue-pod/faults/second-hang-relaunch.patch",
+          "violates": "aSecondHangSuspends"
+        },
+        {
+          "name": "hung-forgets-session",
+          "patch": "tests/models/issue-pod/faults/hung-forgets-session.patch",
+          "violates": "hungRecoveryKeepsEachSession"
+        },
+        {
+          "name": "reject-new-hello",
+          "patch": "tests/models/issue-pod/faults/reject-new-hello.patch",
+          "violates": "aNewerHelloClosesBeforeItBinds"
+        },
+        {
+          "name": "hello-before-close",
+          "patch": "tests/models/issue-pod/faults/hello-before-close.patch",
+          "violates": "aNewerHelloClosesBeforeItBinds"
+        },
+        {
+          "name": "same-hello-binds",
+          "patch": "tests/models/issue-pod/faults/same-hello-binds.patch",
+          "violates": "aSameGenerationHelloIsRefused"
+        },
+        {
+          "name": "service-owned-by-role",
+          "patch": "tests/models/issue-pod/faults/service-owned-by-role.patch",
+          "violates": "testServicesOutliveARolesReplacement"
+        },
+        {
+          "name": "nats-no-restart",
+          "patch": "tests/models/issue-pod/faults/nats-no-restart.patch",
+          "violates": "testNATSRestartsWithinTenSeconds"
+        },
+        {
+          "name": "lock-clobber",
+          "patch": "tests/models/issue-pod/faults/lock-clobber.patch",
+          "violates": "testBinariesTakeTurnsOnOneServer"
+        },
+        {
+          "name": "service-env",
+          "patch": "tests/models/issue-pod/faults/service-env.patch",
+          "violates": "testServiceEnvironmentNamesItsLauncher"
+        },
+        {
+          "name": "ignore-key",
+          "patch": "tests/models/issue-pod/faults/ignore-key.patch",
+          "violates": "aChangedKeyIsDrift"
+        },
+        {
+          "name": "drift-no-annotation",
+          "patch": "tests/models/issue-pod/faults/drift-no-annotation.patch",
+          "violates": "aChangedKeyIsDrift"
+        },
+        {
+          "name": "digest-per-pod",
+          "patch": "tests/models/issue-pod/faults/digest-per-pod.patch",
+          "violates": "contentDriftDrainsWithoutOpeningARound"
+        },
+        {
+          "name": "content-opens-round",
+          "patch": "tests/models/issue-pod/faults/content-opens-round.patch",
+          "violates": "contentDriftDrainsWithoutOpeningARound"
+        },
+        {
+          "name": "decode-stale-first",
+          "patch": "tests/models/issue-pod/faults/decode-stale-first.patch",
+          "violates": "aStaleCompletionIsRefusedBeforeItsBody"
+        },
+        {
+          "name": "unlogged-decision",
+          "patch": "tests/models/issue-pod/faults/unlogged-decision.patch",
+          "violates": "everyGateDecisionAndStopIsRecorded"
+        },
+        {
+          "name": "idle-no-pod",
+          "patch": "tests/models/issue-pod/faults/idle-no-pod.patch",
+          "violates": "idlePolicyKeepsItsRefusals"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x626603",
+            "samples": 1000,
+            "steps": 12
+          },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "2G",
+            "timeout": "60s",
+            "timeouts": {
+              "hold": "150s",
+              "transpile": "90s"
+            }
+          }
+        },
+        "sim": {
+          "limit": "5m"
+        },
+        "deep": {
+          "simulate": {
+            "main": "deep.qnt",
+            "module": "pod_deep",
+            "samples": 10000,
+            "steps": 64
+          },
+          "exhaustive": {
+            "main": "deep.qnt",
+            "module": "pod_deep",
+            "workers": 1,
+            "heap": "4G",
+            "timeout": "120s",
+            "timeouts": {
+              "transpile": "90s"
+            }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }

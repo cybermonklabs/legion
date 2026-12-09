@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/claim/sessionwork.go
++++ b/packages/daemon/internal/claim/sessionwork.go
+@@ -42,7 +42,7 @@
+ func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
+ 	switch {
+ 	case reportedAt.IsZero() || reportedAt.Before(lastTurn):
+-		return WorkUnreported
++		return WorkSettled
+ 	case background:
+ 		return WorkRunning
+ 	default:

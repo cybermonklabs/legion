@@ -1,0 +1,7 @@
+--- a/tests/models/issue-pod/policy.qnt
++++ b/tests/models/issue-pod/policy.qnt
+@@ -2,3 +2,3 @@
+ module pod_policy {
+-  pure val FAULT = ""
++  pure val FAULT = "ignore-key"
+   pure val KINDS = Set("idle", "round", "pause", "leave", "look", "refresh", "launch", "orphan", "hung", "direct", "failure")
