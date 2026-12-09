@@ -572,7 +572,6 @@
 //packages/envoy/listenerwire:listenerwire_test
 //packages/envoy/listenfd:listenfd_test
 //packages/envoy/loadtest:cluster_test
-//packages/envoy/loadtest:common_test
 //packages/envoy/loadtest:loadtest_alone_test
 //packages/envoy/loadtest:loadtest_test
 //packages/envoy/loadtest:run_step_test
