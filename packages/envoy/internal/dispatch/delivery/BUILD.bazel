@@ -24,8 +24,10 @@ go_library(
         "groups.go",
         "held_durable.go",
         "held_durable_export.go",
+        "held_durable_takeover.go",
         "intake.go",
         "intake_delivery.go",
+        "intake_merge_group_cancel.go",
         "intake_tuning.go",
         "intakes.go",
         "jobs.go",
@@ -68,6 +70,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/specgraph",
@@ -152,13 +155,18 @@ go_test(
         "intake_head_write_test.go",
         "intake_hold_test.go",
         "intake_keyed_test.go",
+        "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
+        "intake_merge_group_cancel_test.go",
         "intake_push_test.go",
         "intake_reconnect_test.go",
         "intake_route_test.go",
         "intake_settings_first_read_test.go",
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
+        "intake_takeover_cutoff_test.go",
+        "intake_takeover_lost_test.go",
+        "intake_takeover_replay_test.go",
         "intake_takeover_resume_test.go",
         "intake_takeover_test.go",
         "intake_test.go",
@@ -246,6 +254,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
@@ -275,7 +284,7 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (the envoy-go-alone job), by
+# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
 # their prefix, so a row added later lands here.
 # keep
 go_test_part(

@@ -1,0 +1,76 @@
+{
+  "post": {
+    "description": "The attempt's session reserves a person's own direct Send or Aside as its user's turn; actor must name that session (403 ACCEPT_FORBIDDEN for another's attempt). A missing message or attempt, including an attempt outside 1..2147483647, is 404 MESSAGE_NOT_FOUND. Fresh acceptance requires a direct message to that session, on no issue and in no broadcast thread (409 ACCEPT_NOT_DIRECT), written by a person (409 ACCEPT_NOT_WRITTEN_BY_PERSON), not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as Send or Aside (409 ACCEPT_NOT_ASIDE_OR_STEER), on the latest attempt (409 ACCEPT_SUPERSEDED), with no earlier acceptance (409 ACCEPT_ALREADY_ACCEPTED), requested by a person (409 ACCEPT_NOT_REQUESTED_BY_PERSON) who is its author (409 ACCEPT_NOT_REQUESTED_BY_AUTHOR), not failed (409 ACCEPT_FAILED), within the last minute (409 ACCEPT_STALE). Without write_receipt, a repeat is 409 ACCEPT_ALREADY_ACCEPTED. With write_receipt=required, acceptance requests native-write evidence and a deadline only while unanswered; the same session's repeat answers 200 its existing acceptance without upgrading legacy metadata. Other write_receipt values are 400 MESSAGE_INPUT. Answers 200 the attempt and stored body, with answered=true for a stored reply, host failure or withdrawal. Acceptance leaves state and the send's claim alone and appends message.accepted. Recovery and positive native-write confirmation use the separate recover and written routes.",
+    "operationId": "postApiV1MessagesByIdDeliveriesByAttemptAccept",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "attempt",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "write_receipt",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "required"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/AcceptDeliveryInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AcceptedMessageDelivery"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-write-scope": "session"
+  }
+}

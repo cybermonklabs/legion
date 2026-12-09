@@ -10,8 +10,12 @@ name: CI job pi-shared
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and attempt-orders runs the transition
 # cover of the model packages/pi-shared/test/attempt-orders.ts holds.
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -34,46 +38,40 @@ on:
 
 jobs:
   pi-shared:
+    name: pi-shared-share
     if: inputs.job == 'pi-shared'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 11
     env:
       JOB_TIMEOUT_MINUTES: 11 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: pi-shared/pi-shared
+      BAZEL_TARGETS: >-
+        //packages/pi-shared:typecheck
+        //packages/pi-shared:bun_test
+        //packages/pi-shared:bun_test_jj_attribution
+        //.github/ci/jobs:pi-shared_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - name: Typecheck pi-shared
-        run: bun run typecheck
-        working-directory: packages/pi-shared
       # src/jj-attribution.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-jj
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: pi-shared
+      # The typecheck and the tests of packages/pi-shared, on Bazel's own Bun and install: the two
+      # commands of the package's `test` script, `test:main` and `test:jj` (jj-attribution.test.ts
+      # alone), are a lane each, and each holds the script to the two first.
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
-      # The wrapper records one bun test command per run. Run the two scripts separately and
-      # check that their order matches the package's test script.
-      - name: Test pi-shared
-        run: |
-          main=test:main
-          jj=test:jj
-          want="bun run $main && bun run $jj"
-          got=$(jq -r .scripts.test package.json)
-          if [ "$got" != "$want" ]; then
-            echo "::error::packages/pi-shared/package.json's test script is '$got', but this step runs '$want'." >&2
-            exit 1
-          fi
-          ../../.github/scripts/bun_test_run.py test bun run "$main"
-          ../../.github/scripts/bun_test_run.py jj-attribution bun run "$jj"
-        working-directory: packages/pi-shared
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+      - name: Run the reached pi-shared targets with Bazel
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: pi-shared
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pi-shared
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -83,68 +81,86 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # One shard of a host's attempt-order transition cover and of its seeded random orders a leg,
-  # each leg's test refusing a run with no shard; the shard counts and the timeout are
-  # .github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each.
+  # Six Claude, one Codex and nine Pi immutable order-shard targets, on 16 physical shares.
+  # The _steps target sorts first, so even a whole run gives each share only one host driver
+  # (the first share also checks the step inputs). The two passes keep distinct reports.
   attempt-orders:
     if: inputs.job == 'attempt-orders'
-    name: attempt-orders (${{ matrix.host }} ${{ matrix.shard }})
+    name: attempt-orders (share ${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
     strategy:
-      # One leg's failure leaves the others running, so each reports its own orders.
       fail-fast: false
       matrix:
-        include:
-          - { host: claude, package: claude-envoy, shard: 0/6 }
-          - { host: claude, package: claude-envoy, shard: 1/6 }
-          - { host: claude, package: claude-envoy, shard: 2/6 }
-          - { host: claude, package: claude-envoy, shard: 3/6 }
-          - { host: claude, package: claude-envoy, shard: 4/6 }
-          - { host: claude, package: claude-envoy, shard: 5/6 }
-          - { host: codex, package: claude-envoy, shard: 0/1 }
-          - { host: pi, package: pi-envoy, shard: 0/9 }
-          - { host: pi, package: pi-envoy, shard: 1/9 }
-          - { host: pi, package: pi-envoy, shard: 2/9 }
-          - { host: pi, package: pi-envoy, shard: 3/9 }
-          - { host: pi, package: pi-envoy, shard: 4/9 }
-          - { host: pi, package: pi-envoy, shard: 5/9 }
-          - { host: pi, package: pi-envoy, shard: 6/9 }
-          - { host: pi, package: pi-envoy, shard: 7/9 }
-          - { host: pi, package: pi-envoy, shard: 8/9 }
+        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['attempt-orders']['orders'] }}
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: attempt-orders/orders[16]
+      BAZEL_TARGETS: >-
+        //.github/ci/jobs:attempt-orders_steps
+        //packages/claude-envoy:bun_test_orders_claude_0
+        //packages/claude-envoy:bun_test_orders_claude_1
+        //packages/claude-envoy:bun_test_orders_claude_2
+        //packages/claude-envoy:bun_test_orders_claude_3
+        //packages/claude-envoy:bun_test_orders_claude_4
+        //packages/claude-envoy:bun_test_orders_claude_5
+        //packages/claude-envoy:bun_test_orders_codex_0
+        //packages/pi-envoy:bun_test_orders_pi_0
+        //packages/pi-envoy:bun_test_orders_pi_1
+        //packages/pi-envoy:bun_test_orders_pi_2
+        //packages/pi-envoy:bun_test_orders_pi_3
+        //packages/pi-envoy:bun_test_orders_pi_4
+        //packages/pi-envoy:bun_test_orders_pi_5
+        //packages/pi-envoy:bun_test_orders_pi_6
+        //packages/pi-envoy:bun_test_orders_pi_7
+        //packages/pi-envoy:bun_test_orders_pi_8
+      BAZEL_UNIT_2: attempt-orders/orders-new-seed[16]
+      BAZEL_TARGETS_2: >-
+        //.github/ci/jobs:attempt-orders_steps
+        //packages/claude-envoy:bun_test_orders_claude_0
+        //packages/claude-envoy:bun_test_orders_claude_1
+        //packages/claude-envoy:bun_test_orders_claude_2
+        //packages/claude-envoy:bun_test_orders_claude_3
+        //packages/claude-envoy:bun_test_orders_claude_4
+        //packages/claude-envoy:bun_test_orders_claude_5
+        //packages/claude-envoy:bun_test_orders_codex_0
+        //packages/pi-envoy:bun_test_orders_pi_0
+        //packages/pi-envoy:bun_test_orders_pi_1
+        //packages/pi-envoy:bun_test_orders_pi_2
+        //packages/pi-envoy:bun_test_orders_pi_3
+        //packages/pi-envoy:bun_test_orders_pi_4
+        //packages/pi-envoy:bun_test_orders_pi_5
+        //packages/pi-envoy:bun_test_orders_pi_6
+        //packages/pi-envoy:bun_test_orders_pi_7
+        //packages/pi-envoy:bun_test_orders_pi_8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      # The package's test:orders:<host> script runs its host's transition-cover file with the
-      # script's one guard; the file holds the leg's shard of the orders and prints its seed.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: attempt-orders
       - name: Test one shard of the attempt-order transition cover and seeded orders
-        run: ../../.github/scripts/bun_test_run.py orders bun run test:orders:${{ matrix.host }}
-        working-directory: packages/${{ matrix.package }}
-        env:
-          ATTEMPT_ORDERS_SHARD: ${{ matrix.shard }}
-          # One fixed seed, so a shard always holds the same seeded orders on every run.
-          ATTEMPT_ORDERS_SEED: "2471"
+        uses: ./.github/actions/bazel-test
+        with:
+          job: attempt-orders
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: orders
+          leg: ${{ matrix.leg }}
+          flags: --test_timeout=480 --test_env=ATTEMPT_ORDERS_SEED=2471
 
-      # The daily run also draws a new seed, printed, for the seeded orders alone: the cover is
-      # the same on every run, and the fixed seed's orders ran in the step above, failed or not.
+      # An uncached second pass draws and prints a fresh seed, even after the fixed pass failed.
+      # A distinct unit keeps the fixed seed's BEP, test log and JUnit report from being replaced.
       - name: Test one shard's seeded orders under a new seed on the daily run
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        run: ../../.github/scripts/bun_test_run.py orders-new-seed bun run test:orders:${{ matrix.host }}
-        working-directory: packages/${{ matrix.package }}
-        env:
-          ATTEMPT_ORDERS_SHARD: ${{ matrix.shard }}
-          ATTEMPT_ORDERS_SELECTION: random
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: attempt-orders
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: orders-new-seed
+          leg: ${{ matrix.leg }}
+          flags: --test_timeout=480 --test_env=ATTEMPT_ORDERS_SELECTION=random --nocache_test_results
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

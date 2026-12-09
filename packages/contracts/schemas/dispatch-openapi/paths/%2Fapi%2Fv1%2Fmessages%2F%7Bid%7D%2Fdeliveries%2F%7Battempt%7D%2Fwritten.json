@@ -1,0 +1,66 @@
+{
+  "post": {
+    "description": "The accepting session confirms positive native transcript evidence, independently of acceptance, queue success and the attempt's outcome. Answers 200 the attempt and stored body with write_receipt=written and written_at; repeats preserve the original timestamp. A stored reply, host failure or withdrawal remains authoritative and answers answered=true. A pending attempt keeps its state and claim for the delivery sender to settle; a late receipt may correct only an unresolved native-write outcome to sent, Dispatch's own expiry (write_receipt_expired_at) among them, and clears that expiry. A request without an Authorization header is 403 ACCEPT_FORBIDDEN before its body is read. A missing message or attempt, including an attempt outside 1..2147483647, is 404 MESSAGE_NOT_FOUND. Another session or an unaccepted attempt is 403 ACCEPT_FORBIDDEN.",
+    "operationId": "postApiV1MessagesByIdDeliveriesByAttemptWritten",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "attempt",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AcceptedMessageDelivery"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-write-scope": "session"
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "post": {
+    "description": "Read only the calling session's existing user-turn acceptance; never accept an unaccepted attempt. Answers 200 the attempt and stored body, including answered=true for a stored reply, host failure or withdrawal, without changing legacy receipt metadata. Freshness and latest-attempt checks do not apply to that existing acceptance. A missing message or attempt, including an attempt outside 1..2147483647, is 404 MESSAGE_NOT_FOUND. Another session's attempt is 403 ACCEPT_FORBIDDEN. No stored acceptance of this attempt by this session is 409 RECOVER_NO_ACCEPTANCE; another accepted attempt of this message is 409 ACCEPT_ALREADY_ACCEPTED. The acceptance's original eligibility checks still apply: 409 ACCEPT_NOT_DIRECT for an indirect message, ACCEPT_NOT_WRITTEN_BY_PERSON for a nonperson author, ACCEPT_WRITTEN_BY_AGENT for an agent acting for a person, ACCEPT_NOT_ASIDE_OR_STEER for another delivery mode. A server predating this endpoint returns 404 and writes nothing.",
+    "operationId": "postApiV1MessagesByIdDeliveriesByAttemptRecover",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "attempt",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AcceptedMessageDelivery"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-write-scope": "session"
+  }
+}
