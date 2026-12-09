@@ -18,10 +18,10 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, value := range []string{"dispatch://ACME-2", "dispatch://A1-123", "dispatch://ABCDEFGHIJ-9"} {
-		if err := validateAttributeValue("issue", attribute, value); err != nil {
+		if err := validateAttributeValue("plan_task", "issue", attribute, value); err != nil {
 			t.Errorf("canonical issue %q: %v", value, err)
 		}
-		if parsed, err := parseTypedAttributeValue("issue", attribute, value); err != nil || parsed != value {
+		if parsed, err := parseTypedAttributeValue("plan_task", "issue", attribute, value); err != nil || parsed != value {
 			t.Errorf("parse %q = %#v, %v", value, parsed, err)
 		}
 	}
@@ -35,10 +35,10 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 		"dispatch://ACME-2.", " dispatch://ACME-2", "dispatch://ACME-2 ", "see dispatch://ACME-2",
 		"dispatch://ACME-2 dispatch://ACME-3", "https://dispatch.example/issues/ACME-2",
 	} {
-		if err := validateAttributeValue("issue", attribute, value); err == nil {
+		if err := validateAttributeValue("plan_task", "issue", attribute, value); err == nil {
 			t.Errorf("accepted issue value %#v", value)
 		}
-		if _, err := parseTypedAttributeValue("issue", attribute, value); err == nil {
+		if _, err := parseTypedAttributeValue("plan_task", "issue", attribute, value); err == nil {
 			t.Errorf("parsed invalid issue value %#v", value)
 		}
 		if value, ok := value.(string); ok {
