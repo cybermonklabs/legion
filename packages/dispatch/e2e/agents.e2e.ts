@@ -18,6 +18,7 @@ import {
   postedBroadcasts,
   QUEUED,
   refuseBroadcasts,
+  seedAgents,
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
@@ -2438,6 +2439,134 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await expect(shownAgentRows(page)).toHaveCount(1);
     await expect(agentRow(page, onLongMachine.session_id)).toBeVisible();
     await assertPageFits(page);
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+// @pr: The first roster is selectable only in its answered groups, so a grouping read cannot move a row through a click.
+test("Agents first draw waits for grouping and keeps the first tick after it answers @pr", async ({
+  browser,
+}) => {
+  await seedAgents();
+  const context = await asUser(browser, "alice");
+  const held = Promise.withResolvers<void>();
+  let asked = false;
+  try {
+    await context.addInitScript(() => {
+      const history = new Set<string>();
+      Reflect.set(window, "__agentsGroupingHistory", history);
+      const observe = () => {
+        for (const row of document.querySelectorAll<HTMLElement>("[data-agent-row]")) {
+          history.add(`${row.dataset.agentRow}:${row.dataset.agentSection}`);
+        }
+      };
+      new MutationObserver(observe).observe(document, {
+        attributeFilter: ["data-agent-section"],
+        childList: true,
+        subtree: true,
+      });
+    });
+    const page = await context.newPage();
+    const frames = listFrames(page);
+    await page.route("**/api/v1/me/asks/by-session", async (route) => {
+      asked = true;
+      await held.promise;
+      await route.continue();
+    });
+    const answered = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/v1/me/asks/by-session"
+    );
+    await page.goto("/agents");
+    await expect.poll(() => asked, "the session-count read starts").toBe(true);
+    await expect
+      .poll(() =>
+        frames
+          .of("agents")
+          .some(
+            ({ frame, view }) =>
+              frame.type === "snapshot" && "all" in view && view.all === true && view.seen === true
+          )
+      )
+      .toBe(true);
+    // The real roster has reached the page. Let the browser paint it if the page permits it,
+    // while the grouping response remains held; no elapsed-time margin decides this check.
+    await page.evaluate(() => {
+      const painted = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
+      return painted.promise;
+    });
+    expect
+      .soft(await shownAgentRows(page).count(), "rows drawn before their grouping answered")
+      .toBe(0);
+
+    held.resolve();
+    expect((await answered).status()).toBe(200);
+    // Start the tick on the answer, not after a wait for the grouping heading to settle.
+    const mark = agentRow(page, sessionIds.planner).getByRole("checkbox", {
+      name: "Select Planner for broadcast",
+    });
+    await mark.check();
+    await expect(agentRow(page, sessionIds.planner)).toHaveAttribute(
+      "data-agent-section",
+      "needs-you"
+    );
+    await expect(agentRow(page, sessionIds.reviewer)).toHaveAttribute(
+      "data-agent-section",
+      "active"
+    );
+    await expect(mark).toBeChecked();
+    await expect(page.getByRole("region", { name: "Broadcast", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send to 1", exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        [...(Reflect.get(window, "__agentsGroupingHistory") as Set<string>)].sort()
+      ),
+      "each session's first draw and every draw before the first tick must name its answered group"
+    ).toEqual([`${sessionIds.planner}:needs-you`, `${sessionIds.reviewer}:active`].sort());
+  } finally {
+    held.resolve();
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+// @pr: A failed grouping count read must not turn the Agents list into a permanent loading screen.
+test("Agents first draw still lists sessions when the grouping count read fails @pr", async ({
+  browser,
+}) => {
+  await seedAgents();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/v1/me/asks/by-session", async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "INTERNAL_ERROR", error: "the grouping count read failed" }),
+      });
+    });
+    const failed = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/v1/me/asks/by-session"
+    );
+    await page.goto("/agents");
+    expect((await failed).status()).toBe(500);
+    // A gate that never releases after failure cannot satisfy these visible-row assertions,
+    // whether the query retries or fails immediately.
+    await expect(agentRow(page, sessionIds.planner)).toBeVisible();
+    await expect(agentRow(page, sessionIds.reviewer)).toBeVisible();
+    await expect(page.locator('[data-agent-section="needs-you"]')).toHaveCount(0);
+    for (const group of ["needs-you", "active", "idle", "quiet"]) {
+      await expect(page.getByTestId(`agents-group-name-${group}`)).toBeVisible();
+      await expect(page.getByTestId(`agents-group-count-${group}`)).toHaveCount(0);
+    }
+    const mark = agentRow(page, sessionIds.planner).getByRole("checkbox", {
+      name: "Select Planner for broadcast",
+    });
+    await mark.check();
+    await expect(mark).toBeChecked();
+    await expect(page.getByRole("region", { name: "Broadcast", exact: true })).toBeVisible();
   } finally {
     await context.close();
     await setLiveSessions([]);
