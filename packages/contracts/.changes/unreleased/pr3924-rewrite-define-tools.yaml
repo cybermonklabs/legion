@@ -5,3 +5,6 @@ body: |-
   belong to `personToolSpecs`, for approved command-bar plans rather than command-line writes.
   Define preserves the ask-or-document selection, numeric version, trimmed selection bounds
   and string-array input. The three GET tools retain private ownership and reader restrictions.
+  `DEFINE_SELECTIONS_MAX` (20) and `DEFINE_SELECTION_MAX` (500) are generated into Go as
+  `contracts.DefineSelectionsMax` and `contracts.DefineSelectionMax`, so the route and the tool
+  refuse at one number.

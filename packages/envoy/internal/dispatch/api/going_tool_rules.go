@@ -266,7 +266,7 @@ var goingToolRules = map[string]goingToolRule{
 				continue
 			}
 			count++
-			if count > defineSelectionsMax || (len(text) > defineSelectionMax && utf8.RuneCountInString(text) > defineSelectionMax) {
+			if count > contracts.DefineSelectionsMax || (len(text) > contracts.DefineSelectionMax && utf8.RuneCountInString(text) > contracts.DefineSelectionMax) {
 				return rule
 			}
 		}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -323,11 +324,11 @@ func TestRewriteAndDefineToolsPreserveModelFailures(t *testing.T) {
 // Unicode and trimming boundaries as the TypeScript contract, without adding another bound.
 func TestDefineWordsRuleKeepsTheRoutesTrimmedSelectionBounds(t *testing.T) {
 	t.Parallel()
-	selections := make([]any, 21)
+	selections := make([]any, contracts.DefineSelectionsMax+1)
 	for index := range selections {
 		selections[index] = "store"
 	}
-	blanks := make([]any, 25)
+	blanks := make([]any, contracts.DefineSelectionsMax+5)
 	for index := range blanks {
 		blanks[index] = " "
 	}
@@ -336,10 +337,10 @@ func TestDefineWordsRuleKeepsTheRoutesTrimmedSelectionBounds(t *testing.T) {
 		words   []any
 		allowed bool
 	}{
-		{[]any{"store"}, true}, {[]any{" ", " store "}, true}, {[]any{strings.Repeat("𐀀", 500)}, true},
+		{[]any{"store"}, true}, {[]any{" ", " store "}, true}, {[]any{strings.Repeat("𐀀", contracts.DefineSelectionMax)}, true},
 		{[]any{"\uFEFF"}, true}, {[]any{"\u0085"}, false},
-		{[]any{}, false}, {[]any{" "}, false}, {[]any{strings.Repeat("𐀀", 501)}, false},
-		{selections[:20], true}, {selections, false}, {blanks, true},
+		{[]any{}, false}, {[]any{" "}, false}, {[]any{strings.Repeat("𐀀", contracts.DefineSelectionMax+1)}, false},
+		{selections[:contracts.DefineSelectionsMax], true}, {selections, false}, {blanks, true},
 	} {
 		t.Run(fmt.Sprintf("%v", test.allowed)+fmt.Sprint(len(test.words)), func(t *testing.T) {
 			call := goingRuleCall{"ask_id": "0190c7d2-1111-7222-8333-444444444444", "words": test.words}

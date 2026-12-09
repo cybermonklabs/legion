@@ -15,6 +15,8 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
+  DEFINE_SELECTION_MAX,
+  DEFINE_SELECTIONS_MAX,
   DELETED_POST_DELIVERY_ERROR,
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
@@ -495,6 +497,16 @@ const KnownSessionsMax = ${KNOWN_SESSIONS_MAX}
 // lists. Generated from AGENT_ARTIFACTS_LIST_MAX in packages/contracts so the server's bound and
 // the tool that describes it are one number.
 const AgentArtifactsListMax = ${AGENT_ARTIFACTS_LIST_MAX}
+
+// DefineSelectionsMax is the most selections one POST /api/v1/definitions defines, counting the
+// entries of its words that are not blank once trimmed. Generated from DEFINE_SELECTIONS_MAX in
+// packages/contracts so the server's refusal and the dispatch_define_words tool's are one number.
+const DefineSelectionsMax = ${DEFINE_SELECTIONS_MAX}
+
+// DefineSelectionMax is the most runes one selection of a POST /api/v1/definitions holds once
+// trimmed. Generated from DEFINE_SELECTION_MAX in packages/contracts so the server's refusal and
+// the dispatch_define_words tool's are one number.
+const DefineSelectionMax = ${DEFINE_SELECTION_MAX}
 
 // ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
 // from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's

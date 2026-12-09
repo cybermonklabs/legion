@@ -6,7 +6,11 @@ import {
   MAX_BROADCAST_RECIPIENTS,
   REFERENCE_TARGETS_MAX,
 } from "./dispatch-api-constants";
-import { AGENT_ARTIFACTS_LIST_MAX } from "./dispatch-api-limits";
+import {
+  AGENT_ARTIFACTS_LIST_MAX,
+  DEFINE_SELECTION_MAX,
+  DEFINE_SELECTIONS_MAX,
+} from "./dispatch-api-limits";
 import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
 import { goTrimSpace } from "./go-blank";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
@@ -247,8 +251,7 @@ function dismissInboxProblem(input: Record<string, unknown>): string | undefined
   return names(input, "issue") && names(input, "artifact") ? INBOX_OWNER_RULE : undefined;
 }
 
-const DEFINE_RULE =
-  "Name exactly one of ask_id and document. words must contain 1 to 20 nonblank selections, each at most 500 characters after trimming. Blank selections are ignored.";
+const DEFINE_RULE = `Name exactly one of ask_id and document. words must contain 1 to ${DEFINE_SELECTIONS_MAX} nonblank selections, each at most ${DEFINE_SELECTION_MAX} characters after trimming. Blank selections are ignored.`;
 
 function defineProblem(input: Record<string, unknown>): string | undefined {
   const ask = typeof input["ask_id"] === "string" ? goTrimSpace(input["ask_id"]) : "";
@@ -261,7 +264,12 @@ function defineProblem(input: Record<string, unknown>): string | undefined {
     const text = goTrimSpace(word);
     if (text === "") continue;
     count += 1;
-    if (count > 20 || (text.length > 500 && [...text].length > 500)) return DEFINE_RULE;
+    if (
+      count > DEFINE_SELECTIONS_MAX ||
+      (text.length > DEFINE_SELECTION_MAX && [...text].length > DEFINE_SELECTION_MAX)
+    ) {
+      return DEFINE_RULE;
+    }
   }
   return count < 1 ? DEFINE_RULE : undefined;
 }
@@ -2817,7 +2825,7 @@ export const personToolSpecs = [
       words: z
         .array(z.string())
         .describe(
-          "The selected words. Blank selections are ignored. After trimming, 1 to 20 selections of at most 500 characters each."
+          `The selected words. Blank selections are ignored. After trimming, 1 to ${DEFINE_SELECTIONS_MAX} selections of at most ${DEFINE_SELECTION_MAX} characters each.`
         ),
     }),
     validation: crossFieldRules(DEFINE_RULE, defineProblem),

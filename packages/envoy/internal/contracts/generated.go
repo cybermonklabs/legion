@@ -163,6 +163,16 @@ const KnownSessionsMax = 100
 // the tool that describes it are one number.
 const AgentArtifactsListMax = 100
 
+// DefineSelectionsMax is the most selections one POST /api/v1/definitions defines, counting the
+// entries of its words that are not blank once trimmed. Generated from DEFINE_SELECTIONS_MAX in
+// packages/contracts so the server's refusal and the dispatch_define_words tool's are one number.
+const DefineSelectionsMax = 20
+
+// DefineSelectionMax is the most runes one selection of a POST /api/v1/definitions holds once
+// trimmed. Generated from DEFINE_SELECTION_MAX in packages/contracts so the server's refusal and
+// the dispatch_define_words tool's are one number.
+const DefineSelectionMax = 500
+
 // ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
 // from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's
 // batches are one number.

@@ -49,12 +49,6 @@ import (
 // whose events any signed-in caller reads. Each Define use is that person's question about those
 // words (store.RecordDefineUse), which the reader's words read (reader_words.go).
 
-// The bounds of a Define request: how many selections it names, and how long each may be.
-const (
-	defineSelectionsMax = 20
-	defineSelectionMax  = 500
-)
-
 // The states of a definition's side question (definitionAgent.State).
 const (
 	// definitionAgentNone is a definition that sent no side question: words in a document,
@@ -371,16 +365,16 @@ func defineWords(selected []string) ([]string, error) {
 		if word == "" {
 			continue
 		}
-		if utf8.RuneCountInString(word) > defineSelectionMax {
-			return nil, errorf(apicode.DefinitionInput, "each selection is at most %d characters", defineSelectionMax)
+		if utf8.RuneCountInString(word) > contracts.DefineSelectionMax {
+			return nil, errorf(apicode.DefinitionInput, "each selection is at most %d characters", contracts.DefineSelectionMax)
 		}
 		words = append(words, word)
 	}
 	switch {
 	case len(words) == 0:
 		return nil, errorf(apicode.DefinitionInput, "words names no words to define")
-	case len(words) > defineSelectionsMax:
-		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", defineSelectionsMax)
+	case len(words) > contracts.DefineSelectionsMax:
+		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", contracts.DefineSelectionsMax)
 	}
 	return words, nil
 }

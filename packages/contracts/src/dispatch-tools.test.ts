@@ -5,6 +5,8 @@ import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import document from "../schemas/dispatch-openapi.json";
 import {
+  DEFINE_SELECTION_MAX,
+  DEFINE_SELECTIONS_MAX,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
   MAX_ISSUE_ADVANCES,
@@ -403,9 +405,9 @@ describe("dispatchToolSpecs", () => {
       { document: ask_id, version: null, words: ["store"] },
       { ask_id: "\u0085", document: ask_id, words: ["store"] },
       { ask_id, words: ["\uFEFF"] },
-      { ask_id, words: [...Array(25).fill(" "), "  store  "] },
-      { ask_id, words: ["  " + "𐀀".repeat(500) + "  "] },
-      { ask_id, words: Array(20).fill("store") },
+      { ask_id, words: [...Array(DEFINE_SELECTIONS_MAX + 5).fill(" "), "  store  "] },
+      { ask_id, words: ["  " + "𐀀".repeat(DEFINE_SELECTION_MAX) + "  "] },
+      { ask_id, words: Array(DEFINE_SELECTIONS_MAX).fill("store") },
     ])
       expect(schema.safeParse(input).success).toBe(true);
     for (const input of [
@@ -415,8 +417,8 @@ describe("dispatchToolSpecs", () => {
       { ask_id, words: [" "] },
       { ask_id, words: ["\u0085"] },
       { ask_id: "\uFEFF", document: ask_id, words: ["store"] },
-      { ask_id, words: Array(21).fill("store") },
-      { ask_id, words: ["𐀀".repeat(501)] },
+      { ask_id, words: Array(DEFINE_SELECTIONS_MAX + 1).fill("store") },
+      { ask_id, words: ["𐀀".repeat(DEFINE_SELECTION_MAX + 1)] },
       { ask_id, words: "store" },
       { ask_id, words: [1] },
       { document: ask_id, words: ["store"], version: "1" },
