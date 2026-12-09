@@ -91,10 +91,6 @@ func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	return p
 }
 
-// searchBM25ReadParams is the numbering of the bm25 read itself (searchBM25ReadSQL): the words at
-// $1, the project or projects at $2, where searchProjectScope.of reads them, the conditions, the
-// three filters, the date window's end where it has one, and the acting credential last
-// (searchBM25ReadArguments).
 func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	p := searchBM25Params{words: 1, must: 3, status: 4, author: 5, since: 6, seen: 7}
 	if window == searchUntil {
@@ -394,8 +390,6 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	count := `(select count(*) from (select 1 from search_items s
    where ` + matches + searchBM25Filters(projects, kinds, p) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
-	// The page's hits the count did not count: those that fail the count's own predicate, its words
-	// and its conditions. Every hit already meets the search's filters and the reader's visibility.
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
                         and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)))`

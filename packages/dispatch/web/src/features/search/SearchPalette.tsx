@@ -1134,8 +1134,6 @@ function PaletteDialog({
             </p>
           ) : search.data?.total !== undefined &&
             (search.data.total > results.length || search.data.total_capped === true) ? (
-            // The bar lists one page of hits, so a query matching more says so rather than
-            // looking complete. A count that stopped at its cap reads as that cap and more.
             <p className={barNoteClassName}>
               Showing the best {results.length} of {search.data.total}
               {search.data.total_capped === true ? "+" : ""} matches

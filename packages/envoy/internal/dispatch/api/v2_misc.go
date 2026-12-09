@@ -237,8 +237,11 @@ func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
 	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
 	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
-	"items match: the items holding a word of q, counted up to %d, and the reachable hits that no word "+
-	"matched (total_capped says the word count stopped at its cap, so more match), and reachable, how many the pages can reach "+
+	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
+	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
+	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
+	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -294,8 +297,7 @@ type searchFiltersV2 struct {
 // record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
 	page[model.SearchResult]
-	Reachable int `json:"reachable"`
-	// TotalCapped says the page's total stopped at the count's cap (model.SearchResponse's).
+	Reachable   int                      `json:"reachable"`
 	TotalCapped bool                     `json:"total_capped,omitempty"`
 	TookMS      int64                    `json:"took_ms"`
 	Degraded    string                   `json:"degraded,omitempty"`

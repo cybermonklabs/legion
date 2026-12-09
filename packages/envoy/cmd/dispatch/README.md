@@ -6632,7 +6632,9 @@ One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_t
 Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
-The answer's `total` counts the items holding any word of the question and meeting its conditions, through the GIN index on `search_items.search` (`20261208053704_search_items_search`), up to `contracts.SearchTotalCap` (1,000), and adds the hits that hold no word of it and that the fused lists hold before the page is cut, so they are reachable:
+The answer's `total` counts, through the GIN index on `search_items.search` (`20261208053704_search_items_search`) and up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, or, where it ranks by no word (`the -ferry`), those that meet its conditions.
+A question with neither counts no item.
+The total adds the hits that count leaves out and that the fused lists hold before the page is cut, so they are reachable:
 an issue named by key alone, and a hit the meaning list alone found.
 Past the cap `total_capped` is true, and the total is the cap and those hits, so it may be more than 1,000, which `dispatch search` shows with a `+` (`1034+`).
 A search at a past time (`as_of`) runs statements of its own over the keyword table at its cut:
@@ -6649,9 +6651,7 @@ It has a path of its own because a build released before those members answers i
 `GET /api/v1/search` still reads all nine, so a page served by an earlier release that sends a filter there is still answered narrowed; what moved is the declared contract, and so every generated client, which offers the five on the results route alone.
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
-An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
-`ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
-The spec is read as the document arm reads that same document, through `search_document_text`, and a new version of it re-indexes its issue through `20261105145243`'s trigger on `artifact_versions`, as `0140`'s queues the issue's embedding.
+An issue's own vector carries the markdown of the latest version of its primary document (`20261105145242`), read as the document arm reads that same document, through `search_document_text`, and a new version of it re-indexes its issue through `20261105145243`'s trigger on `artifact_versions`, as `0140`'s queues the issue's embedding.
 An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
 `open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
 Live document text takes up to the 2 s settle delay to appear in search results.
@@ -6842,7 +6842,7 @@ It is the one thing the page a person searches from decides, so the bar can sear
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
-the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+the answer's `total` counts the matches as above, up to `contracts.SearchTotalCap` for a search of the present and with no cap for one at a past time, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
@@ -8842,7 +8842,7 @@ Each item below names a path with its method and identity, then its purpose.
   Full-text search over issue titles, latest document text, comments, asks, and messages;
   every match ranked on one list across the kinds by one score (above), with `<mark>` snippets and SPA `href`s.
   One page `{results, total, reachable, limit, offset, took_ms, search_id}`:
-  `limit` 1–50 (default 20), `offset` 0 or more (default 0), `total` every match, `reachable` the hits the pages can return (each leg's best 100).
+  `limit` 1–50 (default 20), `offset` 0 or more (default 0), `total` how many items match ([Search](#search) says what it counts), up to 1,000 with `total_capped` true where the count stopped there and with no cap at a past time, `reachable` the hits the pages can return (each leg's best 100).
   `search_id` is the id of the search's record, under which the command bar reports a hit the person opens ([Search](#search)); an answer of a build before the record carries none.
   `kind` is repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`) and ranks, counts and pages those kinds alone; with none named every kind is searched, and it is declared on the results route below ([Search](#search)).
   Every `ask` hit carries `ask`, where the ask stands when the search ran:

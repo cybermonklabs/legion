@@ -1,9 +1,11 @@
 kind: Changed
 body: |-
-  The search answer's `total_capped` (optional, true where the count of the items holding a word of
-  the query stopped at its cap, so `total`, that cap and the hits no word matched, is a floor) and
-  `SEARCH_TOTAL_CAP` (1,000, generated into Go as `contracts.SearchTotalCap`) are new, as is the
-  refusal `503 SEARCH_ITEMS_NOT_FILLED`, which a search of the present answers until the search
+  The search answer's `total_capped` (optional, true where the count of the items that match the
+  query stopped at its cap, so `total`, that cap and the reachable hits the count leaves out, is a
+  floor) and `SEARCH_TOTAL_CAP` (1,000, generated into Go as `contracts.SearchTotalCap`) are new.
+  The count is of the items that hold a word the query ranks by and meet its conditions, or, for a
+  query that ranks by no word (`the -ferry`), of the items that meet its conditions. The refusal
+  `503 SEARCH_ITEMS_NOT_FILLED` is new too, which a search of the present answers until the search
   table's fill has finished. `query.broadened` stays in the answer and is false in every one, since
   search no longer runs a second, broadened statement; clients built before still read it. The
   `dispatch_search` tool's description says how search ranks now: a query of plain words matches any

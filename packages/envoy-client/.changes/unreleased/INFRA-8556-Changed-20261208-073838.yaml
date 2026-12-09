@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `dispatch search` shows a count whose word count stopped at the server's cap with a `+`, as `1034+`, and says how many
+  `dispatch search` shows a count that stopped at the server's cap with a `+`, as `1034+`, and says how many
   of the matches its pages reach when the count is capped. The as-of field list no longer names
   the broadened query, which the answer no longer has.
 time: 2026-12-08T07:38:38Z

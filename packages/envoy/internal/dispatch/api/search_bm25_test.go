@@ -369,10 +369,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 // The title list reads the query as a name is written: the ranked words put through
 // store.SearchNameWords, the function that writes every name, so a query that writes a key, a
 // hyphenated or a dotted word, or two words apart at a space other than ASCII's, finds the name
-// that holds it (searchBM25ReadArguments). Read as written, `well-known controller` asked the name
-// `rname 1 well known controller` for the lexeme well-known, and the issue reached the body list
-// alone; read through an SQL copy of the dash, underscore and dot alone, `Alpha` and `Beta` apart
-// at an em space read as one word the name `alpha beta controller` does not hold.
+// that holds it (searchBM25ReadArguments).
 func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -388,10 +385,12 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		{"node.js runtime", nodeJS.Key},
 		// A distance digit that read as a ranked word asked the name for a 3 it does not hold.
 		{`"state of the art" - 3`, stateOfTheArt.Key},
-		// An em space and an ideographic space, which store.SearchNameWords reads as spaces. Only a
-		// server of ctype C tells them apart from an SQL copy of the dash, underscore and dot: its
-		// parser reads a byte past ASCII as a word's, so `Alpha<U+2003>Beta` is one lexeme there,
-		// where a UTF-8 server's parser splits at every space and reads the query as the name does.
+		// An em space and an ideographic space, which store.SearchNameWords reads as spaces. Only on
+		// a database whose ctype is C do these rows hold the title list to that reading: Postgres's
+		// parser there reads a character past ASCII as part of a word, so `Alpha<U+2003>Beta` is one
+		// lexeme, where on a database of another ctype it splits at either space as SearchNameWords
+		// does. A database of ctype C can still be encoded in UTF8, since its encoding is not its
+		// locale, as an issue pod's test database is.
 		{"Alpha\u2003Beta controller", alphaBeta.Key},
 		{"Alpha\u3000Beta controller", alphaBeta.Key},
 	} {

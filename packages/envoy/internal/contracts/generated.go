@@ -200,10 +200,13 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // `dispatch search` command's account of it cannot drift apart.
 const SearchKindDepth = 100
 
-// SearchTotalCap is how many items holding a word of the query GET /api/v1/search counts at most;
-// past it total_capped is true, and total is the cap and the reachable hits that hold no word of the
-// query, so it may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the
-// server's count and the `dispatch search` command's account of it cannot drift apart.
+// SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
+// the items that match the query under every narrowing of the search and the reader's visibility,
+// those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
+// no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
+// total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
+// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// and the `dispatch search` command's account of it cannot drift apart.
 const SearchTotalCap = 1000
 
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when

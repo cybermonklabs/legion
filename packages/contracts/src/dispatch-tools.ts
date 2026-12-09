@@ -1153,12 +1153,15 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
 export const SEARCH_KIND_DEPTH = 100;
 
 /**
- * How many items holding a word of the query `GET /api/v1/search` counts at most: past this many
- * `total_capped` is true, and `total` is this cap and the reachable hits that hold no word of the
- * query (an issue named by key, a meaning hit), so it may exceed the cap, which `dispatch search`
- * shows with a `+`, as `1034+`. A count reads each
- * match's row, and a reader past this many needs a narrower query, not a larger number. Generated
- * into Go as `contracts.SearchTotalCap`, where the server stops its count.
+ * How many items a search of the present (`GET /api/v1/search`) counts at most. It counts the items
+ * that match the query under every narrowing of the search and the reader's visibility: those that
+ * hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word
+ * (`the -ferry`), those that meet its conditions; a query with neither counts none. Past this many
+ * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
+ * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
+ * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
+ * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
+ * where the server stops its count.
  */
 export const SEARCH_TOTAL_CAP = 1000;
 
@@ -3197,7 +3200,7 @@ export const dispatchToolSpecs = [
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
-      `The answer names how many items match: those holding a word of the query counted up to ${SEARCH_TOTAL_CAP}, with the hits that no word matched added, and a + after it where the word count stopped at its cap; offset pages through the best ` +
+      `The answer names how many items match: those that hold a word the query ranks by and meet its conditions, or, for a query that ranks by no word (the -ferry), those that meet its conditions, counted up to ${SEARCH_TOTAL_CAP}, with the reachable hits that count leaves out added, and a + after it where the count stopped at its cap; offset pages through the best ` +
       `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
