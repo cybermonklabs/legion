@@ -4334,64 +4334,62 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 
 func TestHealthzConsumerLag(t *testing.T) {
 	t.Parallel()
-	natsURI := testnats.URL(t)
-	conn := testnats.Connect(t, natsURI)
-	defer conn.Close()
+	const consumer = "listener-healthz-consumer-lag"
+	client := setupTestNATS(t)
+	delivered := make(chan *natsgo.Msg, 1)
+	get := setupUnboundDurableFixture(t, client, consumer, func(msg *natsgo.Msg) {
+		delivered <- msg
+	})
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
 
-	// Create a bus client
-	client, err := bus.ConnectOwningStream([]string{natsURI})
+	info, err := client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("failed to create bus client: %v", err)
+		t.Fatalf("read the durable: %v", err)
 	}
-	defer bustest.Close(t, client)
+	config := info.Config
+	// No acknowledgement or redelivery may change the counters while /healthz reads them.
+	config.AckWait = testwait.Remaining(t, 0)
+	if _, err := client.JS().UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("keep the delivery unacknowledged until the test binary's deadline: %v", err)
+	}
+	if _, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", []byte(`{}`), natsgo.Context(ctx)); err != nil {
+		t.Fatalf("publish the message: %v", err)
+	}
+	testwait.Receive(t, "the durable to deliver the message without acknowledging it", delivered)
 
-	// Create a consumer
-	consumerName := "listener-test-machine"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
-	_, err = client.Subscribe(
-		"",
-		func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.BindStream(bus.Stream),
-		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
-		natsgo.Durable(consumerName),
-		natsgo.AckExplicit(),
-		natsgo.ManualAck(),
-	)
+	info, err = client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
+		t.Fatalf("read the durable after delivery: %v", err)
 	}
-	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
-
-	// Get consumer info to verify it exists and has the expected fields
-	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
-	if err != nil {
-		t.Fatalf("failed to get consumer info: %v", err)
+	if info.NumPending != 0 || info.NumAckPending != 1 {
+		t.Fatalf("the durable has %d pending and %d awaiting acknowledgement, want 0 and 1", info.NumPending, info.NumAckPending)
 	}
 
-	// Verify consumer info has the fields we need for /healthz
-	if consumerInfo == nil {
-		t.Fatal("expected consumer info, got nil")
+	code, body := get()
+	if code != http.StatusOK || body["status"] != "healthy" {
+		t.Fatalf("/healthz = %d %v, want 200 healthy", code, body)
 	}
-
-	// Simulate the /healthz handler response with consumer lag fields
-	response := map[string]interface{}{"status": "healthy"}
-	response["num_pending"] = consumerInfo.NumPending
-	response["num_ack_pending"] = consumerInfo.NumAckPending
-
-	// Verify the response contains the expected fields
-	if _, ok := response["num_pending"]; !ok {
-		t.Fatal("expected num_pending in response")
-	}
-	if _, ok := response["num_ack_pending"]; !ok {
-		t.Fatal("expected num_ack_pending in response")
-	}
-
-	// Verify the values are correct types
-	if response["num_pending"] != consumerInfo.NumPending {
-		t.Fatalf("expected num_pending %d, got %v", consumerInfo.NumPending, response["num_pending"])
-	}
-	if response["num_ack_pending"] != consumerInfo.NumAckPending {
-		t.Fatalf("expected num_ack_pending %d, got %v", consumerInfo.NumAckPending, response["num_ack_pending"])
+	for _, field := range []struct {
+		name string
+		want float64
+	}{
+		{"num_pending", float64(info.NumPending)},
+		{"num_ack_pending", float64(info.NumAckPending)},
+	} {
+		value, present := body[field.name]
+		if !present {
+			t.Errorf("/healthz has no %s: %v", field.name, body)
+			continue
+		}
+		got, ok := value.(float64)
+		if !ok {
+			t.Errorf("/healthz %s = %v (%T), want a JSON number", field.name, value, value)
+			continue
+		}
+		if got != field.want {
+			t.Errorf("/healthz %s = %v, want %v from the durable", field.name, got, field.want)
+		}
 	}
 }
 

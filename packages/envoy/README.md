@@ -139,6 +139,13 @@ Build tags hold the slow and live suites, which `go test ./...` does not build: 
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
 
+`cmd/listener`'s `TestHealthzConsumerLag` checks the real `/healthz` JSON counters against a real NATS consumer with no messages pending delivery and one awaiting acknowledgement.
+It needs no build tag; run it from `packages/envoy` with the race detector:
+
+```bash
+CGO_ENABLED=1 GOMAXPROCS=2 go test -p=1 -json -count=1 -race -timeout 30m -run '^TestHealthzConsumerLag$' ./cmd/listener
+```
+
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
