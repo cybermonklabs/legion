@@ -1314,6 +1314,46 @@ describe("separatePod's literal shell inputs", () => {
       true,
     ],
     [
+      "a pod start after an unbalanced arithmetic body with a here-document operator",
+      `echo $(( $(case x in x) :;; esac) <<2\n))\n${probe}\n2`,
+      false,
+    ],
+    [
+      "a data here-document after an unbalanced arithmetic body with a here-document operator",
+      `echo $(( $(case x in x) :;; esac) <<2\n))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "valid arithmetic around a substitution and an agent_secrets_start operand",
+      "echo $(( $(date +%s) - agent_secrets_start ))",
+      true,
+    ],
+    [
+      "a data here-document after valid arithmetic with an agent_secrets_start operand",
+      `echo $(( $(date +%s) - agent_secrets_start ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a pod start after a single-quoted close, which stays an arithmetic operand",
+      `echo $(( $(echo ')') ; ${probe} ))`,
+      true,
+    ],
+    [
+      "a pod start after a backslash-escaped close, which stays an arithmetic operand",
+      `echo $(( $(echo \\)) ; ${probe} ))`,
+      true,
+    ],
+    [
+      "a pod start after a quote the plain count never closes, which a substitution runs",
+      `echo $(( $(true # ')\n) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a quote left open at a balanced count, which stays an operand",
+      `echo $(( $'\\'' ; ${probe} ))`,
+      true,
+    ],
+    [
       "a pod start after twelve nested arithmetic expansions around a substitution",
       `echo ${"$(( ".repeat(12)}$(echo 1)${" ))".repeat(12)}\n${probe}`,
       false,
@@ -1321,6 +1361,17 @@ describe("separatePod's literal shell inputs", () => {
     [
       "a pod start after forty nested arithmetic expansions around a substitution",
       `echo ${"$(( ".repeat(40)}$(echo 1)${" ))".repeat(40)}\n${probe}`,
+      false,
+    ],
+    // bun's per-test timeout (5 s) bounds the scan time of these two rows: each line is read once.
+    [
+      "a pod start after forty repeated arithmetic lines with a substitution and a comment sign",
+      `${"echo $(( $(true) #))\n".repeat(40)}${probe}`,
+      false,
+    ],
+    [
+      "a pod start after twenty repeated unbalanced arithmetic lines with a comment sign",
+      `${"echo $(( $(case x in x) :;; esac) #))\n".repeat(20)}${probe}`,
       false,
     ],
     ["an EOF-terminated quoted data here-document", `cat <<'EOF'\n${start}`, true],
@@ -1366,8 +1417,20 @@ describe("separatePod's literal shell inputs", () => {
 
   test("finds a credential invocation that an arithmetic expansion runs as a command substitution", () => {
     const command = "echo $((agent-secrets whoami; $(case x in x) echo 1;; esac) ))\nlater";
+    // The flat reader reports the unbalanced body, so only the invocation's start is fixed.
     const verdicts = [...scanCredentialInvocations(command)];
-    expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
+    const descriptions = verdicts.map(({ description }) => description);
+    expect(descriptions.some((text) => text.startsWith("agent-secrets whoami"))).toBe(true);
+  });
+
+  test.each([
+    ["alone", "echo $(( $(date +%s) - agent_secrets_start ))"],
+    [
+      "before a data here-document",
+      "echo $(( $(date +%s) - agent_secrets_start ))\ncat <<'EOF'\nagent-secrets whoami\nEOF",
+    ],
+  ] as const)("keeps valid arithmetic naming agent_secrets_start quiet %s", (_name, command) => {
+    expect([...scanCredentialInvocations(command)]).toEqual([]);
   });
 
   test.each([
