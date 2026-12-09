@@ -770,23 +770,66 @@ export function listSelectionTabEdit(
   return joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
 }
 
-/** What the newline key does with the caret at the end of a list item's own line: it starts the
- *  next item of that list, with the item's indent and kind of marker. A numbered item counts on,
- *  and a task item, checked or not, is followed by an empty box. On an empty item it ends the
- *  list: the item's marker goes and no line is added. Undefined everywhere else, and after item
- *  999999999, the largest number CommonMark reads: there the newline is the browser's own. */
-export function listNewlineEdit(text: string, caret: number): SourceEdit | undefined {
+/** The newline key's edit of a box's text: `text` for `start`..`end`, and the caret's offset in
+ *  the new text. */
+interface NewlineEdit extends SourceEdit {
+  readonly caret: number;
+}
+
+/** Moves right by `shift` columns each later line, up to `end`, of the item whose marker `head`
+ *  reads that stands at or past the item's content column inside `quotes` quotes, by adding the
+ *  moves to `edits`. A line the item reads lazily, less indented, and a blank line stay. */
+function shiftLaterLines(
+  text: string,
+  head: ListMarker,
+  end: number,
+  shift: number,
+  quotes: number,
+  edits: SourceEdit[]
+): void {
+  // CommonMark puts the content of an item whose marker ends its line one column past the marker.
+  const bare = head.at + head.token.length + head.padding.length === head.end;
+  const content = head.indent + (bare ? head.token.length + 1 : head.width);
+  let at = text.indexOf("\n", head.end) + 1;
+  while (at > 0 && at < end) {
+    const newline = text.indexOf("\n", at);
+    const line = text.slice(at, newline === -1 ? text.length : newline);
+    const indent = indentation(line, quotes);
+    if (line.slice(indent.indentEnd).trim() !== "" && indent.indent >= content) {
+      const place = at + indent.indentEnd;
+      edits.push({ end: place, start: place, text: " ".repeat(shift) });
+    }
+    at = newline + 1;
+  }
+}
+
+/** What the newline key does with the caret at the end of a list item's own line, as the Proof
+ *  editor's Enter splits the item there: it starts the next item of that list, with the item's
+ *  indent and kind of marker, and the new item takes every later line the item held. A numbered
+ *  item counts on, and a task item, checked or not, is followed by an empty box. An item is
+ *  empty only when it holds nothing beyond its marker line: there the key ends the list, the
+ *  item's marker goes and no line is added. On a blank marker line, nothing after the marker but
+ *  maybe a task's box, of an item that holds more, the line keeps an empty item and the new item
+ *  takes the box as it is. Where the next number is wider, the item's later lines at or past its
+ *  content column move right by as much, so they stay in the new item. The caret ends at the end
+ *  of the new item's marker line. Undefined everywhere else, and after item 999999999, the
+ *  largest number CommonMark reads: there the newline is the browser's own. */
+export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
   if (candidate === undefined || caret !== candidate.end) return undefined;
-  const found = locateLine(text, start, candidate)?.found;
-  if (found === undefined) return undefined;
+  const located = locateLine(text, start, candidate);
+  if (located === undefined) return undefined;
+  const { found, original } = located;
   // The item starts before the probe `locateLine` may add, where both sources are one.
   const head = marker(text, found.item, found.quotes);
-  if (head === undefined) return undefined;
-  if (head.empty) return { end: head.end, start: start + head.prefixEnd, text: "" };
-  const words = text.slice(head.at + head.token.length + head.padding.length, head.end);
-  const box = /^\[[ xX]\]([ \t]+)/.exec(words);
+  const itemEnd = found.item.position?.end.offset;
+  if (head === undefined || itemEnd === undefined) return undefined;
+  const end = original(itemEnd);
+  if (head.empty && end <= head.end) {
+    const from = start + head.prefixEnd;
+    return { caret: from, end: head.end, start: from, text: "" };
+  }
   let token = head.token;
   if (found.list.ordered) {
     const next = Number(head.token.slice(0, -1)) + 1;
@@ -795,8 +838,21 @@ export function listNewlineEdit(text: string, caret: number): SourceEdit | undef
     if (next > 999_999_999) return undefined;
     token = `${next}${head.token.at(-1)}`;
   }
-  const item = `${token}${head.padding}${box === null ? "" : `[ ]${box[1]}`}`;
-  return { end: caret, start: caret, text: `\n${text.slice(start, head.at)}${item}` };
+  const words = head.at + head.token.length + head.padding.length;
+  // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
+  const split = head.empty ? words : caret;
+  // After a task with words, the new item gets an empty box.
+  const box = head.empty ? null : /^\[[ xX]\]([ \t]+)/.exec(text.slice(words, head.end));
+  // A bare marker gets the space after it that typing into the new item needs.
+  const padding = head.padding === "" ? " " : head.padding;
+  const item = `${token}${padding}${box === null ? "" : `[ ]${box[1]}`}`;
+  const line = `\n${text.slice(start, head.at)}${item}`;
+  const edits: SourceEdit[] = [{ end: split, start: split, text: line }];
+  const column = head.baseColumn + head.indent;
+  const shift = markerWidth(token, padding, column) - markerWidth(head.token, padding, column);
+  if (shift > 0) shiftLaterLines(text, head, end, shift, found.quotes, edits);
+  const joined = joinEdits(text, split, edits[edits.length - 1].end, edits);
+  return { caret: head.end + line.length, end: joined.end, start: split, text: joined.replacement };
 }
 
 /** Whether the list keys leave a press alone: one another key handler took, one of an input
@@ -870,7 +926,8 @@ export type NewlineKey = "Enter" | "Shift+Enter";
 /** The box's newline key in a list (`listNewlineEdit`). The host names its newline key and calls
  *  this once its own send keys and the reference picker have passed the press. Any other Enter,
  *  Shift+Enter in a box whose newline key is Enter included, keeps its own meaning. The browser
- *  owns both the edit and its undo history, so one undo takes back the one key. */
+ *  owns both the edit and its undo history: the key's whole edit is one native command, so one
+ *  undo takes back the one key. The caret then goes where the edit puts it. */
 export function textareaListNewline(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement,
@@ -898,6 +955,9 @@ export function textareaListNewline(
     field.setSelectionRange(selectionStart, selectionEnd);
     return false;
   }
+  // The browser leaves the caret after the inserted text, which can reach past the new item's
+  // marker line.
+  field.setSelectionRange(edit.caret, edit.caret);
   event.preventDefault();
   event.stopPropagation();
   return true;
