@@ -231,6 +231,8 @@ go_test(
         "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
+        "//packages/envoy/internal/dispatch/api:testdata/asof_corpus_derive.test.sql",  # keep
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/coverage_corpus.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],
@@ -305,5 +307,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
     ],
 )

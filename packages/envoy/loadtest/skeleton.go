@@ -470,7 +470,10 @@ func factsText(facts map[string]int) string {
 }
 
 // openAPISchemas are the response schemas of one build: its OpenAPI documents (the v1 and the
-// v2 document, packages/contracts/schemas/dispatch-openapi.json and dispatch-openapi-v2.json).
+// v2 document), each one JSON file the run stages, as `envoy-dispatch openapi --version N --out`
+// writes it. The repository commits neither as one file: it holds each as the entries of
+// packages/contracts/schemas/dispatch-openapi/ and dispatch-openapi-v2/, which openapifiles.Read
+// assembles.
 type openAPISchemas struct {
 	docs []map[string]any
 }

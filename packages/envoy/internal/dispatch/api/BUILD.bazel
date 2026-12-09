@@ -1757,6 +1757,8 @@ go_test(
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
+        # issue_reads_workload_test.go reads the issue-read run's committed workload file.
+        "//packages/envoy/loadtest:issue-reads-workload.json",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
@@ -2121,5 +2123,16 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/asof_corpus_derive.test.sql",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )

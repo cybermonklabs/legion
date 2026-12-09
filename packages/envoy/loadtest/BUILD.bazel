@@ -261,6 +261,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":loadtest_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -280,6 +282,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
@@ -342,6 +345,17 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "issue-reads-workload.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

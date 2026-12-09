@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // fixtureAnswer is one answer of skeleton-production.json or skeleton-stack.json: its status,
@@ -135,13 +138,23 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 		downloads []string
 	}
 	jsonFileLength := len(production["json_file"].Body)
-	deployed, err := readOpenAPISchemas([]string{filepath.Join("..", "..", "contracts", "schemas", "dispatch-openapi.json")})
+	// The deployed build's v1 document as the run stages it, one JSON file: the committed entries
+	// of packages/contracts/schemas/dispatch-openapi/, which openapifiles.Read assembles.
+	document, err := openapifiles.Read(filepath.Join("..", "..", "contracts", "schemas", "dispatch-openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(t.TempDir(), "deployed-openapi.json")
+	if err := os.WriteFile(staged, document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deployed, err := readOpenAPISchemas([]string{staged})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The base's schema: the deployed one whose text answer declares no asks.
 	var baseDoc map[string]any
-	if err := readJSONFile(filepath.Join("..", "..", "contracts", "schemas", "dispatch-openapi.json"), &baseDoc); err != nil {
+	if err := readJSONFile(staged, &baseDoc); err != nil {
 		t.Fatal(err)
 	}
 	delete(at(baseDoc, "components", "schemas", "ArtifactText", "properties").(map[string]any), "asks")

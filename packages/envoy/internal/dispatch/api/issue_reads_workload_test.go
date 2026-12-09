@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/envoy/loadtest/issue-reads-workload.json readIssueReadsWorkload (the path built runtime-relative ../../../loadtest: the issue-read run's committed workload, whose routes these tests hold to the route table)
-
 import (
 	"encoding/json"
 	"maps"
