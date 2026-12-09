@@ -678,12 +678,10 @@ func pendingID(p *Delivery) string {
 // A pending delivery whose task the worker has already taken refuses nothing: the turn took it
 // (confirmCarrying writes ConfirmedAt), so there is no task left to give and the delivery is only
 // the record of the turn in flight. Such a delivery is retired here and the newer task queued in
-// its place. Refusing it instead is what left three supervise rows of the live daemon answered
-// "a delivery is already pending" with nothing ever sent (dispatch://INFRA-1352, INFRA-1443,
-// INFRA-1519): the phase's own start was the newer task, and the worker that would have taken it
-// was holding a delivery it had finished with. The newer task is not sent into the running turn —
-// queue sends nothing, and sendPending hands a working claim nothing — so it goes at the next
-// point a turn may take it, once, and no turn is interrupted or started twice.
+// its place. Refusing it would leave the worker holding a delivery it had finished with instead
+// of the phase's next start. The newer task is not sent into the running turn: queue sends
+// nothing, and sendPending hands a working claim nothing. It goes at the next point a turn may
+// take it, once, and no turn is interrupted or started twice.
 //
 // A taken task retired so before its turn's result has come ends the credit its confirmation made
 // of the news of the approved design (Delivery.Carried, which goes with the row the claim store's
@@ -720,35 +718,28 @@ func pendingID(p *Delivery) string {
 // retirement.
 //
 // Five live untaken deliveries are also not refused. Two of them are replaceable. One is the task
-// a provider error took back, while the
-// ladder's wait stands for it and nothing works it. The next step of the ladder can be ten minutes
-// away and a run of errors has no end of its own, so a refusal would keep every newer task of the
-// claim behind a task the claim owes for as long as the provider keeps failing
-// (dispatch://INFRA-956 R2: a newer task replaces the owed one). The newer task takes its place:
-// it is work for this claim, queued since, and R2 has the newer of the two go. The other is the
-// daemon's own delivery of a relaunch's record (queueRelaunch) while no prompt of it waits on a
-// result: it holds no work of the claim's, only the sentence, and the newer task carries that same
-// sentence in front of itself while the record is untold (message), so nothing is lost and the
-// phase worker's resume task the ready queued is not held behind it. Once a prompt of it is
-// outstanding, its turn is the session's next, and the newer task waits for that turn to end as
-// behind any untaken task.
+// a provider error took back, while the ladder's wait stands for it and nothing works it. The
+// next step of the ladder can be ten minutes away and a run of errors has no end of its own, so a
+// refusal would keep every newer task waiting for as long as the provider keeps failing. The
+// newer task takes its place. The other is the daemon's own delivery of a relaunch's record
+// (queueRelaunch) while no prompt of it waits on a result: it holds no work of the claim's, only
+// the sentence, and the newer task carries that same sentence in front of itself while the
+// record is untold (message), so nothing is lost and the phase worker's resume task the ready
+// queued is not held behind it. Once a prompt of it is outstanding, its turn is the session's
+// next, and the newer task waits for that turn to end as behind any untaken task.
 //
 // The third is a tree's root architect's task of a run that a task of a newer entry supersedes
 // (supersedes): the pending task carries a run and an entry and is of an earlier run, or of the
 // same run at a lower entry, and the request carries a run and an entry of its own. Each task the
-// architect is given says what is true of its root (dispatch://INFRA-2614 R3), and the transition
-// that raised the newer entry wrote that entry's task (R4), so the older text is no longer what
-// the daemon owes. In the case that was measured, the older task told a re-admitted architect
-// that its tree was open at the generation the re-admission ended, that every child was still to
-// be filed and that no message was coming, while the tree's children ran. A refusal leaves the
-// older task to be sent at the next ready, so the architect's first turn goes to a run that is
-// over. So the newer task takes its place, and only while nothing of the older task is in the
-// agent's hands: no send of it in flight and no prompt of it waiting on a result, the condition
-// replaceable reads for the relaunch's record. Once a prompt of it is outstanding, its turn is the
-// session's next, and the newer task waits for that turn to end as behind any untaken task. The
-// start that carries the newer task does not send the older one first either (StartedBy): a task
-// held while its root had no architect to hear it would otherwise go at the very start whose own
-// task supersedes it.
+// architect is given says what is true of its root, and the transition that raised the newer
+// entry wrote that entry's task, so the older text is no longer what the daemon owes. A refusal
+// would send the older task at the next ready and spend the architect's first turn on stale
+// work. The newer task takes its place only while nothing of the older task is in the agent's
+// hands: no send of it in flight and no prompt of it waiting on a result, the condition
+// replaceable reads for the relaunch's record. An outstanding prompt can still start the
+// session's next turn, which must not confirm and retire a replacement unsent. The start that
+// carries the newer task installs it under the claim lock before a ready can send the older one
+// (StartedBy).
 //
 // That rule is the root architect's alone. A phase worker that holds a task of another run is
 // still refused and its start retried, which supervise's
@@ -756,12 +747,12 @@ func pendingID(p *Delivery) string {
 // the daemon's TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask (its case "another run")
 // starts with no entry, so supersedes answers false before it reads the role and that test pins
 // nothing of the scope. Which of a phase worker's two tasks of one plan task goes first is that
-// worker's model of its phase entries, and dispatch://INFRA-2614 changes the architect's rule,
-// not that model. Nor does the rule reach a root architect's task of no entry. A wake's task
-// (workflow's wakeRow) is one: it says why the architect's pod came back, which no entry's task
-// says, so a newer entry's task is refused behind it and the wake's task is sent first, as it was
-// before dispatch://INFRA-2614 (TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne), and
-// the entry's task is sent once the wake's turn has ended
+// worker's model of its phase entries; the root architect's rule does not change it. Nor does
+// the rule reach a root architect's task of no entry. A wake's task (workflow's wakeRow) is one:
+// it says why the architect's pod came back, which no entry's task says, so a newer entry's task
+// is refused behind it and the wake's task is sent first
+// (TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne). The entry's task is sent once
+// the wake's turn has ended
 // (TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds).
 //
 // The fourth, for every role, is a task of news of the approved design alone (Delivery.NewsOnly)
@@ -778,10 +769,10 @@ func pendingID(p *Delivery) string {
 // (Delivery.SupersededByPlanTask). A version that replaces a stopped task can leave the issue in
 // the same phase and run. The phase fence then keeps a held resume, which carries no entry,
 // although its plan task is gone. The newer entry's start takes its place while nothing of the
-// held task is in the agent's hands. StartedBy skips sending the old task first, so the next
-// ready sends the replacing task's start rather than the removed task's work. The daemon's start
-// asks the same question before it holds its task back for a failed or retired claim's kept task
-// (internal/daemon's keepsStartTask).
+// held task is in the agent's hands. StartedBy queues the replacing start under the claim lock,
+// so a ready before the outbox's later Handle cannot send the removed task's work. The daemon's
+// start asks the same comparison before it holds its task back for a failed or retired claim's
+// kept task (internal/daemon's keepsStartTask).
 //
 // What the older task named of a person's decisions is not lost with it: its retirement releases
 // them (the claim store's releaseKeptDecisions), so they are the tree's again, and the catch-up of
@@ -825,8 +816,8 @@ func pendingID(p *Delivery) string {
 // takes the ladder's wait with the claim's timers and every prompt's wait for a result with the
 // process (letGo), so the claim reaching here then holds no delivery at all.
 //
-// The task is as the store keeps it: a deliver's request comes through Handle, which gives every
-// event's text through the store's rule, and the daemon's own delivery of a relaunch's record
+// The task is as the store keeps it: Handle and StartedBy give a deliver request's text through
+// the store's rule before queue reads it, and the daemon's own delivery of a relaunch's record
 // (queueRelaunch) is written from the claim's record, which holds only text the store keeps. An
 // operator's task can hold a NUL, which the request holds as the stored delivery does and a
 // restart reads back. So the comparison with the pending task, the delivery written and the
@@ -1013,9 +1004,9 @@ func (m *Machine) given(request RequestDeliver) bool {
 // superseded by it, and neither is a task of no entry, a wake's task (workflow's wakeRow) among
 // them: queue refuses request behind it, unless it is one a newer task replaces whatever it
 // carries (replaceable, asked before this), and StartedBy sends it. A request of no entry
-// supersedes nothing. Two places read it, so each rule is decided once: queue, which retires p and
-// queues request in its place, and StartedBy, which does not send p first when the start's own
-// task is such a request.
+// supersedes nothing. Two places read it, so each rule is decided once: queue, which retires p
+// and queues request in its place, and StartedBy, which uses queue to install such a request
+// before a relaunch or ready can send p.
 //
 // It answers false while anything of p is in the agent's hands: a send of it in flight
 // (Machine.send), or a prompt of it still outstanding, acknowledged or held (awaitsResult). An

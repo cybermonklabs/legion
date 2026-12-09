@@ -218,6 +218,36 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 	}
 }
 
+// Ready can arrive after StartedBy but before the outbox hands over the start's task. The
+// replacing delivery, entry and handshake must already be stored before that ready can send.
+func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
+	h := newHarness(t)
+	h.launch()
+	h.must(removedTaskResume())
+	start := replacingStart()
+
+	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+		t.Fatalf("record the replacing start: %v", err)
+	}
+	if stored := h.store.load(testToken); stored.Pending == nil || stored.Pending.ID != start.ID ||
+		stored.Pending.PlanTask != start.PlanTask || stored.GivenEntry != start.Entry ||
+		stored.Handshake.Entry != start.Entry || stored.Handshake.Generation != start.Generation {
+		t.Fatalf("before ready the store holds %+v, want the replacing delivery, entry and handshake", stored)
+	}
+
+	h.relaunched()
+	h.must(start)
+
+	prompts := h.wantPrompts(1)
+	if prompts[0].DeliveryID != start.ID || !strings.HasSuffix(prompts[0].Message, replacingTask) ||
+		strings.Contains(prompts[0].Message, "Task: t-pr-b.") || strings.Contains(prompts[0].Message, "Open pull request B.") {
+		t.Fatalf("the fast ready sent %+v, want only t-mechanism's start %s and none of t-pr-b's work", prompts, start.ID)
+	}
+	if pending := h.pending(); pending.ID != start.ID || pending.PlanTask != start.PlanTask {
+		t.Fatalf("pending = %+v, want the replacing start kept after its later handover", pending)
+	}
+}
+
 // Only a higher entry's phase start of another named plan task in the same run replaces the
 // held task. In particular, changing a task's text alone gives it no replacement start.
 func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing.T) {
@@ -260,7 +290,14 @@ func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
 	if len(h.outstanding()) != 1 {
 		t.Fatal("the held task has no outstanding prompt")
 	}
-	err := h.handle(replacingStart())
+	start := replacingStart()
+	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+		t.Fatalf("record the replacing start: %v", err)
+	}
+	if p := h.pending(); p.ID != held.ID || len(h.outstanding()) != 1 {
+		t.Fatalf("after StartedBy pending = %+v with %v outstanding, want the original prompt's delivery kept", p, h.outstanding())
+	}
+	err := h.handle(start)
 	if !errors.Is(err, ErrDeliveryPending) {
 		t.Fatalf("the replacing start answered %v, want it to wait for the outstanding prompt", err)
 	}

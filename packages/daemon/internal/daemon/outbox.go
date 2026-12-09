@@ -4479,12 +4479,13 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 // given its own task, which takes the news task's place where the retry carries an entry, and so
 // the news with it (supervise's Machine.supersedes), and otherwise waits behind the news task until
 // a turn has taken it. A newer entry's start of another plan task in the same run is not held
-// back either (supervise.Delivery.SupersededByPlanTask): it must reach Machine.queue so the claim
-// holds that start instead of the removed task. start is the delivery the outbox already built,
-// the same one it gives StartedBy and hands the machine below.
+// back either (supervise.Delivery.SupersededByPlanTask). StartedBy can already have installed that
+// start through Machine.queue; a pending task with this start's id is its own delivery, not
+// earlier work to keep. It still reaches Handle to send it and settle the start's kept decisions.
+// start is the delivery the outbox already built, the same one it gives StartedBy and Handle.
 func keepsStartTask(held supervise.Claim, start *supervise.RequestDeliver) bool {
 	pending := held.Pending
-	return pending != nil && start != nil && start.Phase != "" &&
+	return pending != nil && start != nil && start.Phase != "" && pending.ID != start.ID &&
 		pending.StillWorked(start.Generation, start.Phase, held.State) && !pending.SupersededByPlanTask(*start)
 }
 

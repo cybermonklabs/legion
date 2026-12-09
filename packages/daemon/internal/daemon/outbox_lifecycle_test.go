@@ -1198,14 +1198,23 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 // which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
 // t-mechanism's start, and nothing of t-pr-b's.
 //
-// The fault it catches is the start held back because the claim keeps a task of the start's
-// phase and run (keepsStartTask) though that task names another plan task: the relaunch then sends
-// the removed task's text.
+// The task-first cases keep the launching-state assertions. The fast-ready cases register and
+// report ready inside beforeStartTask, after the retry launches but before Handle receives the
+// start's task. In either order only the replacing task may be sent, and its delivery is stored.
 func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
-		t.Run(string(state), func(t *testing.T) {
-			ctx := context.Background()
+	for _, tc := range []struct {
+		name            string
+		state           supervise.ClaimState
+		readyBeforeTask bool
+	}{
+		{"failed", supervise.StateFailed, false},
+		{"retired", supervise.StateRetired, false},
+		{"failed with ready before task handover", supervise.StateFailed, true},
+		{"retired with ready before task handover", supervise.StateRetired, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, state := context.Background(), tc.state
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress"}
@@ -1225,27 +1234,80 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
+			conn := fake.NewConn()
+			ready := func() {
+				t.Helper()
+				sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				generation := machine.Claim().Generation
+				for _, event := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+						CapabilityHash: []byte("capability"), PluginContract: sup.deps.PluginContract},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
+				} {
+					if err := machine.Handle(ctx, event); err != nil {
+						t.Fatalf("bring up the %s claim with %T: %v", state, event, err)
+					}
+					machine.Wait()
+				}
+				prompts := conn.Prompts()
+				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
+					!strings.HasSuffix(prompts[0].Message, replacing.Task) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
+					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
+				}
+				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)
+				if err != nil || !found || stored.Pending == nil || stored.Pending.ID != "outbox:93" ||
+					stored.Pending.PlanTask != replacing.PlanTask || stored.GivenEntry != replacing.Entry {
+					t.Fatalf("the stored %s claim = %+v (found %t, error %v), want the replacing start at entry %d",
+						state, stored, found, err, replacing.Entry)
+				}
+			}
+			handedOver := false
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{},
 				project: "legion", stateDir: t.TempDir(),
 				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 				},
 				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+				beforeStartTask: func(context.Context, record.OutboxRow, record.SuperviseRequest) {
+					handedOver = true
+					if got := machine.Claim(); got.State != supervise.StateLaunching || len(rt.CallsOf("Resume")) != 1 {
+						t.Fatalf("the %s claim before task handover = %s after %d resumes, want its session relaunched once",
+							state, got.State, len(rt.CallsOf("Resume")))
+					}
+					if tc.readyBeforeTask {
+						ready()
+					}
+				},
 			}
 
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("start the %s claim: %v", state, err)
 			}
 			machine.Wait()
+			if !handedOver {
+				t.Fatal("the start did not reach the task handover")
+			}
 
 			got := machine.Claim()
-			if got.State != supervise.StateLaunching || len(rt.CallsOf("Resume")) != 1 {
-				t.Fatalf("the %s claim after the start = %s after %d resumes, want its session relaunched once", state, got.State, len(rt.CallsOf("Resume")))
+			wantState := supervise.StateLaunching
+			if tc.readyBeforeTask {
+				wantState = supervise.StateReady
+			}
+			if got.State != wantState || len(rt.CallsOf("Resume")) != 1 {
+				t.Fatalf("the %s claim after the start = %s after %d resumes, want %s after one session relaunch",
+					state, got.State, len(rt.CallsOf("Resume")), wantState)
 			}
 			if got.Pending == nil || got.Pending.ID != "outbox:93" || got.Pending.PlanTask != replacing.PlanTask ||
 				got.Pending.Task != replacing.Task || got.Pending.Entry != replacing.Entry || got.GivenEntry != replacing.Entry {
 				t.Fatalf("the %s claim holds %+v given entry %d, want t-mechanism's start outbox:93 of entry %d in place of t-pr-b's kept task",
 					state, got.Pending, got.GivenEntry, replacing.Entry)
+			}
+			if !tc.readyBeforeTask {
+				ready()
+			}
+			if prompts := conn.Prompts(); len(prompts) != 1 {
+				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
 			}
 		})
 	}
