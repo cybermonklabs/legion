@@ -1,7 +1,13 @@
 import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 
-import { INTERACTIVE_READ, personWaitsOn, promoteFetchOutOf, readingAs } from "./read-purpose";
+import {
+  INTERACTIVE_READ,
+  openInteractiveScope,
+  personWaitsOn,
+  promoteFetchOutOf,
+  readingAs,
+} from "./read-purpose";
 
 /** What a read's Retry calls to read it again: its observer's `refetch`. */
 type Refetch<Answer> = (options: { cancelRefetch: boolean }) => Promise<Answer>;
@@ -15,8 +21,9 @@ export interface ReadRetries {
 }
 
 /** The Retries of reads a caller draws in one list, whose number can change (`useQueries`).
- *  A press promotes the fetch out of its key so the person's read waits for no background start.
- *  It joins that fetch rather than cancelling it, and names its read interactive itself.
+ *  A press opens its interactive scope and promotes the fetch out of its key so the person's
+ *  read waits for no background start. It joins that fetch rather than cancelling it, and names
+ *  its read interactive itself. The fetch holds the scope through its answer and dependent mounts.
  *  Promotion changes no query state, so a press redraws its caller itself.
  *  Only a fetch a person waits on makes a Retry busy. */
 export function useReadRetries(): ReadRetries {
@@ -25,6 +32,7 @@ export function useReadRetries(): ReadRetries {
   return useMemo(
     (): ReadRetries => ({
       retry: (queryKey, refetch) => {
+        openInteractiveScope(client);
         promoteFetchOutOf(client, queryKey);
         redraw((press) => press + 1);
         return readingAs(client, INTERACTIVE_READ, () => refetch({ cancelRefetch: false }));
@@ -57,7 +65,7 @@ export function useKeptReadError<TError>(
 
 /** The Retry of a query read, with the failure it last saw (`useKeptReadError`).
  *  Retry promotes the fetch it joins so the person's read waits for no background start.
- *  It names its own read interactive without relying on a window gesture watcher.
+ *  It opens its scope and names its own read interactive without a window gesture watcher.
  *  Only a fetch a person waits on makes Retry busy (`useReadRetries`).
  *  `retrying` reads the query's `isFetching` only when the caller reads it. TanStack draws a
  *  component again for a field only once a render has read it, so a page that draws no busy Retry

@@ -39,11 +39,14 @@
  *
  * The scopes. The page-load scope opens as the page loads (`main.tsx`), and a person's scope
  * opens at each press or key (`watchReadGestures`; a key typed into a field is no press) and at
- * each navigation (`useNavigationReadScope`). A scope takes every fetch with no purpose of its own
- * that starts while it is open, and closes once every read it took has settled - an answer, an
+ * each navigation (`useNavigationReadScope`); an explicit Retry opens one itself. A scope takes
+ * every fetch with no purpose of its own that starts while it is open. A fetch that explicitly
+ * reads for a person, or that a person's read promotes, joins the open scope too, including while
+ * the network holds it paused. It closes once every read it took has settled - an answer, an
  * error or a cancel - and no read has joined it for `READ_SCOPE_QUIET_MS`; it never opens again,
- * and an event's refresh never joins one (it says `background` itself). That rule holds because of
- * what React and TanStack do between a press, a navigation or an answer and the reads it mounts:
+ * and an automatic background read never joins one merely because it is open. That rule holds
+ * because of what React and TanStack do between a press, a navigation or an answer and the reads
+ * it mounts:
  *
  * - TanStack starts a mounted query's fetch as its observer subscribes, which `useQuery` does from
  *   a passive effect of the commit that mounted it, and calls the query function inside that
@@ -299,6 +302,7 @@ class ReadScope {
   readonly purpose: "initial" | "interactive";
   #open = true;
   #out = 0;
+  readonly #joined = new WeakSet<Promise<unknown>>();
   #holds = 0;
   #quiet: number | undefined;
 
@@ -311,9 +315,11 @@ class ReadScope {
     return this.#open;
   }
 
-  /** Takes `fetch`, a fetch that read this scope's purpose: the scope stays open until it settles,
-   *  however it ends, and a wait after. */
+  /** Takes `fetch` once: the scope stays open until it settles, however it ends, and a wait
+   *  after. Joining the same promise again changes nothing. */
   join(fetch: Promise<unknown>): void {
+    if (this.#joined.has(fetch)) return;
+    this.#joined.add(fetch);
     this.#out += 1;
     this.#disarm();
     const settled = () => {
@@ -424,6 +430,15 @@ export class ReadPurposes {
         this.#started?.add(event.query);
         intervalStarts?.set(event.query, this);
       }
+      if (event.action.type === "pause") {
+        // The retryer exists by its pause notice. An explicitly requested fetch joins now,
+        // before the scope can close while the network holds its first query-function call.
+        const fetch = fetchOut(event.query);
+        const purpose = undecidedMeta(event.query, read)?.read;
+        if (fetch !== undefined && (purpose === "initial" || purpose === "interactive")) {
+          this.#scope()?.join(fetch);
+        }
+      }
     });
   }
 
@@ -478,17 +493,19 @@ export class ReadPurposes {
   }
 
   /** Promotes the fetch of `query` out now when a person's read meets it.
+   *  It joins the open scope through settlement, even while the network holds it paused.
    *  A fetch paused before its function ran is marked if it names no purpose or says background.
    *  Its first call then decides its read as one already promoted.
    *  A fetch that has settled is left as it was. */
   promote(query: Query): void {
+    const fetch = fetchOut(query);
+    if (fetch === undefined) return;
+    this.#scope()?.join(fetch);
     const read = this.#reads.get(query);
     if (read !== undefined && isOut(query, read)) {
       read.promote();
       return;
     }
-    const fetch = fetchOut(query);
-    if (fetch === undefined) return;
     const purpose = undecidedMeta(query, read)?.read;
     if (purpose === undefined || purpose === "background") {
       this.#markOf(query, fetch).promoted = true;
@@ -569,6 +586,15 @@ export class ReadPurposes {
     };
   }
 
+  /** The scope open now: the page's first load takes precedence over a person's scope. */
+  #scope(): ReadScope | undefined {
+    return this.#pageLoad?.open === true
+      ? this.#pageLoad
+      : this.#interactive?.open === true
+        ? this.#interactive
+        : undefined;
+  }
+
   #readOf(query: Query | undefined): FetchRead {
     const fetch = query?.promise;
     const known = query === undefined ? undefined : this.#reads.get(query);
@@ -604,7 +630,7 @@ export class ReadPurposes {
     const declared = this.#declaredRead();
     let purpose: ReadPurpose;
     let origin: ReadOrigin = "targeted";
-    let scope: ReadScope | undefined;
+    const scope = this.#scope();
     if (meta?.read !== undefined) {
       purpose = meta.read;
       origin = meta.origin ?? "targeted";
@@ -614,12 +640,6 @@ export class ReadPurposes {
     } else if (meta?.fetchMore !== undefined) {
       purpose = "interactive";
     } else {
-      scope =
-        this.#pageLoad?.open === true
-          ? this.#pageLoad
-          : this.#interactive?.open === true
-            ? this.#interactive
-            : undefined;
       purpose = scope?.purpose ?? "background";
     }
     const promotion = new AbortController();
@@ -664,10 +684,13 @@ export class ReadPurposes {
         return !composing;
       },
     };
-    if (fetch !== undefined) scope?.join(fetch);
     // A background fetch a person's call started in passing, or one a person's read met before
     // its read was decided, is theirs from its first attempt.
     if (declared?.purpose === "interactive" || marked?.promoted === true) read.promote();
+    // Only a person's read holds the scope: an explicitly automatic background fetch does not.
+    if (fetch !== undefined && (purpose !== "background" || promotion.signal.aborted)) {
+      scope?.join(fetch);
+    }
     // Moved before its first attempt asks for a start, so that attempt waits as a targeted one. A
     // fetch promoted above stays as it is, since nothing moves a read a person's read has met.
     if (marked?.retargeted === true) read.retarget();
@@ -740,7 +763,8 @@ timeoutManager.setTimeoutProvider(backgroundIntervals);
  * (`ReadOwner.promoted`): its wait for the budget ends at once, and its attempts name
  * `interactive` from then on. It is for a person's press that joins that fetch rather than
  * starting one, and so runs no call of the client and mounts nothing, either of which would
- * promote it. A fetch the network paused as it started has no read yet.
+ * promote it. It joins the open scope until this fetch settles, including while the network
+ * holds it paused. A fetch the network paused as it started has no read yet.
  * It is marked when its metadata names no purpose or says background.
  * Its first call then decides its read as one already promoted.
  * A fetch that has settled is left as it was.
