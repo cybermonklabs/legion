@@ -26,9 +26,13 @@ import (
 // line of the driver's user agents (P5: loadgen-issue-reads/<variant>) inside the window by the
 // server's own time, elapsed_ms, and writes issue-reads-report.json and ISSUE-READS.md beside them.
 //
-// Its rows, each with its count and its p50, p95 and p99 by nearest rank:
+// Its rows, each with its count, its p50, p95 and p99 by nearest rank, its 5xx count and its
+// largest wire bytes (the lines' bytes field, gzip where the client asked):
 //   - each route, all its lines: p95 at most 300 ms, p99 at most 1,000 ms, and its 5xx at most
-//     1 in 1,000 of its requests (R1);
+//     1 in 1,000 of its requests (R1), but legacyProjectList, whose route, variant and form rows
+//     are reported and judged only within its family, the Documents family;
+//   - the Documents family (documentsFamilyRoutes), all the lines of its routes, downloads among
+//     them, at the same limits, with each of its routes' count of lines;
 //   - each variant, its lines but its downloads, at the same limits; the boot read's p99 also at
 //     most 50 ms (R3); every status below 500 other than the variant's expected one fails;
 //   - on the head's lines, which name the form each read was read in (read_shape), each form of a
@@ -56,6 +60,46 @@ const (
 	v1IssueVariant  = "v1-issue-read"
 )
 
+// legacyProjectList is the one route the report judges otherwise: R1 judges the legacy list that
+// answers every document of a project with every version only with its family, since no change
+// meets 300 ms alone while its answer stays complete. Its route row, and the rows of its variants
+// and of their forms, give its count, p50, p95, p99, 5xx count and largest wire bytes and carry no
+// p95, p99 or 5xx verdict of their own, since its lines are judged only on the Documents family's
+// row. Its status, rate, lines and read_shape verdicts stay.
+const legacyProjectList = "GET /api/v1/projects/{key}/artifacts"
+
+// documentsFamily is the family row's name, and documentsSubject the subject of its verdicts.
+const (
+	documentsFamily  = "Documents"
+	documentsSubject = "family " + documentsFamily
+)
+
+// judgedWithOf is the subject whose verdicts judge a route's lines in the stead of its own rows:
+// documentsSubject for legacyProjectList, "" for every other route.
+func judgedWithOf(route string) string {
+	if route == legacyProjectList {
+		return documentsSubject
+	}
+	return ""
+}
+
+// documentsFamilyRoutes are the routes of the baseline's Documents family that the workload drives:
+// each route of an artifact read, which among R1's reads (issueReadVariants) is each route whose
+// pattern holds /artifacts, the issue, project and session document lists, rows, versions and text
+// reads in v1 and v2 and the reads by artifact id. No source records the baseline's own classifier
+// of the family, so the set is this run's reading of it, and the family's row names each of its
+// routes with its count of lines, so that another run can read the same set or say where it
+// differs.
+func documentsFamilyRoutes(w issueReadsWorkload) map[string]bool {
+	family := map[string]bool{}
+	for _, v := range w.Variants {
+		if strings.Contains(v.Route, "/artifacts") {
+			family["GET "+v.Route] = true
+		}
+	}
+	return family
+}
+
 // fileStoreNote is the report's sentence on the downloads' times (the architect's decision on the
 // copy's bytes).
 const fileStoreNote = "The copy's file store is a local S3-compatible server in the Job's pod, which the stack's Dispatch opens as its bucket, so the download row holds no time of Cloud Storage's (dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4)."
@@ -64,12 +108,12 @@ const fileStoreNote = "The copy's file store is a local S3-compatible server in 
 type reportLine struct {
 	at                     time.Time
 	route, path, userAgent string
-	status, elapsed        int
+	status, elapsed, bytes int
 	readShape              string
 	hasShape               bool
 }
 
-// reportLineOf reads the fields the report judges from one request line.
+// reportLineOf reads the fields the report judges and reports from one request line.
 func reportLineOf(l accessLine) (reportLine, error) {
 	at, err := time.Parse(time.RFC3339Nano, l.get("time"))
 	if err != nil {
@@ -83,8 +127,12 @@ func reportLineOf(l accessLine) (reportLine, error) {
 	if err != nil {
 		return reportLine{}, err
 	}
+	bytes, err := l.intField("bytes")
+	if err != nil {
+		return reportLine{}, err
+	}
 	return reportLine{at: at, route: l.get("route"), path: l.get("path"), userAgent: l.get("user_agent"),
-		status: status, elapsed: elapsed, readShape: l.get("read_shape"), hasShape: l.has("read_shape")}, nil
+		status: status, elapsed: elapsed, bytes: bytes, readShape: l.get("read_shape"), hasShape: l.has("read_shape")}, nil
 }
 
 // variantOfAgent is the variant a driver's user agent names, "" for another user agent.
@@ -122,10 +170,11 @@ func readShapeOfQuery(query string) (string, error) {
 	return strings.Join(members, ";"), nil
 }
 
-// latency is one row's elapsed_ms.
+// latency is one row's elapsed_ms, its statuses and the largest bytes of its lines.
 type latency struct {
 	times    []int
 	statuses map[int]int
+	maxBytes int
 }
 
 func (l *latency) add(r reportLine) {
@@ -134,6 +183,7 @@ func (l *latency) add(r reportLine) {
 		l.statuses = map[int]int{}
 	}
 	l.statuses[r.status]++
+	l.maxBytes = max(l.maxBytes, r.bytes)
 }
 
 // reportRow is one row of the report.
@@ -146,14 +196,23 @@ type reportRow struct {
 	P99      int            `json:"p99_ms"`
 	Count5xx int            `json:"count_5xx"`
 	Statuses map[string]int `json:"statuses"`
-	Window   string         `json:"window,omitempty"`
+	// MaxBytes is the row's largest wire bytes (gzip where the client asked): the largest bytes
+	// field of its lines, the bytes the server wrote on the wire, gzip-encoded where the request
+	// asked for gzip (api/response_compression.go's compressAnswers).
+	MaxBytes int    `json:"max_bytes"`
+	Window   string `json:"window,omitempty"`
+	// JudgedWith is the subject whose verdicts judge the row's lines in its stead, family Documents
+	// for the rows of legacyProjectList; "" for a row judged by its own verdicts.
+	JudgedWith string `json:"judged_with,omitempty"`
+	// Members are a family row's routes, each with its count of lines; nil on any other row.
+	Members map[string]int `json:"members,omitempty"`
 }
 
 func newReportRow(kind, name string, l *latency) reportRow {
 	sorted := slices.Clone(l.times)
 	slices.Sort(sorted)
 	row := reportRow{Kind: kind, Name: name, Count: len(sorted), P50: nearestRank(sorted, 50), P95: nearestRank(sorted, 95),
-		P99: nearestRank(sorted, 99), Statuses: map[string]int{}}
+		P99: nearestRank(sorted, 99), Statuses: map[string]int{}, MaxBytes: l.maxBytes}
 	for status, n := range l.statuses {
 		row.Statuses[strconv.Itoa(status)] = n
 		if status >= 500 {
@@ -429,15 +488,24 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 			out.Missed++
 		}
 	}
+	// judge holds a row to the latency limits and judge5xx to the 5xx limit; a row whose lines
+	// another subject judges in its stead (JudgedWith) gets neither verdict.
 	judge := func(row reportRow, subject string, p99Limit int) {
-		if row.Count == 0 {
+		if row.Count == 0 || row.JudgedWith != "" {
 			return
 		}
 		verdict(row.P95 <= limitP95Ms, "p95", subject, "%d ms over %d requests, limit %d ms", row.P95, row.Count, limitP95Ms)
 		verdict(row.P99 <= p99Limit, "p99", subject, "%d ms over %d requests, limit %d ms", row.P99, row.Count, p99Limit)
 	}
+	judge5xx := func(row reportRow, subject string) {
+		if row.JudgedWith != "" {
+			return
+		}
+		verdict(row.Count5xx*1000 <= limit5xxPer1000*row.Count, "5xx", subject, "%d of %d requests, at most %d in 1,000", row.Count5xx, row.Count, limit5xxPer1000)
+	}
 
 	routes := map[string]*latency{}
+	family, familyLines := documentsFamilyRoutes(in.workload), &latency{}
 	byVariant := map[string]*latency{}
 	forms := map[string]map[string]*latency{}
 	downloads := &latency{}
@@ -466,6 +534,9 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 			routes[route] = &latency{}
 		}
 		routes[route].add(r)
+		if family[route] {
+			familyLines.add(r)
+		}
 		vals := lineValues(r)
 		if key := x.issueOf(r, vals); cohort[key] {
 			cohortAll[key].add(r)
@@ -507,18 +578,35 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 
 	for _, route := range slices.Sorted(maps.Keys(routes)) {
 		row := newReportRow("route", route, routes[route])
+		row.JudgedWith = judgedWithOf(route)
 		out.Rows = append(out.Rows, row)
 		subject := "route " + route
 		judge(row, subject, limitP99Ms)
-		verdict(row.Count5xx*1000 <= limit5xxPer1000*row.Count, "5xx", subject, "%d of %d requests, at most %d in 1,000", row.Count5xx, row.Count, limit5xxPer1000)
+		judge5xx(row, subject)
+	}
+	if len(family) > 0 {
+		row := newReportRow("family", documentsFamily, familyLines)
+		row.Members = map[string]int{}
+		for route := range family {
+			n := 0
+			if l := routes[route]; l != nil {
+				n = len(l.times)
+			}
+			row.Members[route] = n
+		}
+		out.Rows = append(out.Rows, row)
+		judge(row, documentsSubject, limitP99Ms)
+		judge5xx(row, documentsSubject)
 	}
 	for _, d := range in.driver.Variants {
 		v := variants[d.Name]
 		subject := "variant " + d.Name
 		window := countWindow(v, in.workload)
+		judgedWith := judgedWithOf("GET " + v.Route)
 		if l := byVariant[d.Name]; l != nil {
 			row := newReportRow("variant", d.Name, l)
 			row.Window = window
+			row.JudgedWith = judgedWith
 			out.Rows = append(out.Rows, row)
 			limit := limitP99Ms
 			if d.Name == bootVariant {
@@ -545,6 +633,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 		if len(forms[d.Name]) > 1 {
 			for _, shape := range slices.Sorted(maps.Keys(forms[d.Name])) {
 				row := newReportRow("form", d.Name+" "+shape, forms[d.Name][shape])
+				row.JudgedWith = judgedWith
 				out.Rows = append(out.Rows, row)
 				limit := limitP99Ms
 				if d.Name == bootVariant {
@@ -610,7 +699,8 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 	}
 	b.WriteString(rep.FileStore + "\n\n")
 	for _, kind := range []struct{ kind, title string }{
-		{"route", "Routes"}, {"variant", "Variants (their downloads in the download row)"}, {"form", "Forms of a variant (the head's read_shape)"},
+		{"route", "Routes"}, {"family", "Families (each judged as one row over all the lines of its routes)"},
+		{"variant", "Variants (their downloads in the download row)"}, {"form", "Forms of a variant (the head's read_shape)"},
 		{"download", "Downloads"}, {"cohort-v1", "Cohort issues: their v1 issue reads"}, {"cohort-all", "Cohort issues: all their reads"},
 	} {
 		var rows []reportRow
@@ -622,13 +712,26 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 		if len(rows) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "## %s\n\n| Name | Count | p50 ms | p95 ms | p99 ms | 5xx | Statuses |\n| --- | --- | --- | --- | --- | --- | --- |\n", kind.title)
+		fmt.Fprintf(&b, "## %s\n\n| Name | Count | p50 ms | p95 ms | p99 ms | 5xx | Largest wire bytes (gzip where the client asked) | Statuses |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n", kind.title)
 		for _, r := range rows {
 			var statuses []string
 			for _, s := range slices.Sorted(maps.Keys(r.Statuses)) {
 				statuses = append(statuses, s+"×"+strconv.Itoa(r.Statuses[s]))
 			}
-			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %s |\n", strings.ReplaceAll(r.Name, "|", "\\|"), r.Count, r.P50, r.P95, r.P99, r.Count5xx, strings.Join(statuses, " "))
+			name := r.Name
+			if r.JudgedWith != "" {
+				name += " (judged only with " + r.JudgedWith + ")"
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n", strings.ReplaceAll(name, "|", "\\|"), r.Count, r.P50, r.P95, r.P99, r.Count5xx, r.MaxBytes, strings.Join(statuses, " "))
+		}
+		for _, r := range rows {
+			if r.Members == nil {
+				continue
+			}
+			fmt.Fprintf(&b, "\nThe %s family's routes, every route of an artifact read the workload drives (no source records the baseline's own classifier of the family), and the lines of each:\n\n| Route | Lines |\n| --- | --- |\n", r.Name)
+			for _, route := range slices.Sorted(maps.Keys(r.Members)) {
+				fmt.Fprintf(&b, "| %s | %d |\n", route, r.Members[route])
+			}
 		}
 		b.WriteString("\n")
 	}

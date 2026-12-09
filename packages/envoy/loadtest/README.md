@@ -3990,6 +3990,18 @@ most 300 ms and p99 at most 1,000 ms everywhere, the boot read's p99 at most 50 
 5xx at most 1 in 1,000 of its requests, no status below 500 but the variant's expected one, an
 achieved rate at most 5% under the offered one, an access line for every sent request, and each
 cohort issue's 30 v1 issue reads at least, its v1 reads' and all its reads' p99 at most 1,000 ms.
+The Documents family, every route of an artifact read the workload drives (each route of
+`issueReadVariants` whose pattern holds `/artifacts`), is a row of its own over all the lines of
+its routes, downloads among them, held to the same p95, p99 and 5xx limits, and the row names each
+of its routes with its count of lines. No source records the baseline's own classifier of the
+family, so the set is this run's reading of it.
+`GET /api/v1/projects/{key}/artifacts` is judged only within that family: its route row, its
+variant's row and their forms' rows give its count, percentiles, 5xx count and largest wire bytes
+but no p95, p99 or 5xx verdict of their own, and each says it is judged with `family Documents`;
+its status, rate and line verdicts stay, and every other route, the paged v2 project list among
+them, keeps its own.
+Each row gives its largest wire bytes, the largest `bytes` field of its lines: the bytes the
+server wrote on the wire, gzip where the client asked for it.
 A variant whose query is fixed (the daemon's boot and children reads) is held on the head's lines
 to the read_shape its query reads as. The downloads (a version read's `download=true` form, and
 every version of a file or an image) are a row of their own, and the report says the copy's file

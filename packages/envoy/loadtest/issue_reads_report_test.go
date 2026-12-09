@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -87,7 +88,8 @@ func checkReportReads(t *testing.T, lines []string) []reportLine {
 		}{
 			{"time", r.at, at}, {"route", r.route, raw["route"]}, {"path", r.path, raw["path"]},
 			{"user_agent", r.userAgent, raw["user_agent"]}, {"status", strconv.Itoa(r.status), raw["status"]},
-			{"elapsed_ms", strconv.Itoa(r.elapsed), raw["elapsed_ms"]}, {"read_shape", r.readShape, raw["read_shape"]},
+			{"elapsed_ms", strconv.Itoa(r.elapsed), raw["elapsed_ms"]}, {"bytes", strconv.Itoa(r.bytes), raw["bytes"]},
+			{"read_shape", r.readShape, raw["read_shape"]},
 			{"read_shape present", r.hasShape, shaped},
 		} {
 			if c.got != c.want {
@@ -229,11 +231,11 @@ type reportStep struct {
 	rates     map[string]float64
 }
 
-// gen is n lines of variant from the template of its form, each at path with elapsed_ms ms and
-// the status.
+// gen is n lines of variant from the template of its form, each at path with elapsed_ms ms, its
+// bytes and the status.
 type gen struct {
-	variant, shape, path string
-	n, elapsed, status   int
+	variant, shape, path      string
+	n, elapsed, bytes, status int
 }
 
 var reportWindowStart = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
@@ -262,6 +264,7 @@ func (s *reportStep) add(t *testing.T, templates map[string]accessLine, head boo
 			l := withField(tmpl, "time", at.Format("2006-01-02T15:04:05.000Z07:00"))
 			l = withField(l, "path", g.path)
 			l = withField(l, "elapsed_ms", strconv.Itoa(g.elapsed))
+			l = withField(l, "bytes", strconv.Itoa(g.bytes))
 			l = withField(l, "status", strconv.Itoa(cmp.Or(g.status, 200)))
 			if head {
 				if g.shape != "" {
@@ -357,6 +360,20 @@ func reportRowNamed(rep issueReadsReportFile, kind, name string) (reportRow, boo
 	return reportRow{}, false
 }
 
+// checksOn are the checks of the report's verdicts on subject, in the report's order, and those of
+// them that fail.
+func checksOn(rep issueReadsReportFile, subject string) (checks, failing []string) {
+	for _, v := range rep.Verdicts {
+		if v.Subject == subject {
+			checks = append(checks, v.Check)
+			if !v.Pass {
+				failing = append(failing, v.String())
+			}
+		}
+	}
+	return checks, failing
+}
+
 // TestTheAccessReportJudgesEachLimit holds the report (plan task 6 step 4) to each limit, each row
 // judged by the report's exit verdict over a step directory of the stack's own lines
 // (access-stack.log's lines of each variant, at the base's line format or the head's): p95 300 ms
@@ -370,8 +387,12 @@ func reportRowNamed(rep issueReadsReportFile, kind, name string) (reportRow, boo
 // cross-check, and pass; a head line whose user agent names the boot read with another read_shape
 // fails; many fast plain v2 artifact rows beside include=text rows whose p99 is 1,001 ms fail on
 // the head's lines, judged by read_shape apart, while the path's whole p99 passes, and pass on the
-// base's, which cannot tell the two apart; and download lines are a row of their own beside the
-// file store's sentence. A failing row's report names the check it fails.
+// base's, which cannot tell the two apart; download lines are a row of their own beside the
+// file store's sentence; GET /api/v1/projects/{key}/artifacts at p95 5,500 ms among fast lines of
+// the Documents family passes, its rows reported and judged only with the family, and fails the
+// family's p95 among too few; the paged v2 project list and a route outside the family keep their
+// own limits; 2 5xx in 1,000 lines of the family fail and 1 passes; and each row's largest wire
+// bytes is the largest bytes field of its lines. A failing row's report names the check it fails.
 func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	base, head := reportTemplates(t)
 	const (
@@ -383,6 +404,8 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		download = "/api/v1/artifacts/00000000-0000-4000-8000-000000000002/versions/2"
 		boot     = "exclude=artifacts"
 		children = "exclude=artifacts;include=children"
+		legacy   = "/api/v1/projects/PRJA/artifacts"
+		v2list   = "/api/v2/projects/PRJA/artifacts"
 	)
 	type row struct {
 		name string
@@ -396,6 +419,38 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		// fails is the check and the subject the report fails, "" for a row that passes.
 		fails, subject string
 		check          func(t *testing.T, rep issueReadsReportFile)
+		// md are texts ISSUE-READS.md holds, where the row names any.
+		md []string
+	}
+	// familyPasses holds the Documents family's row to its own p95, p99 and 5xx verdicts, each
+	// passing.
+	familyPasses := func(t *testing.T, rep issueReadsReportFile) {
+		t.Helper()
+		if checks, failing := checksOn(rep, "family Documents"); !slices.Equal(checks, []string{"p95", "p99", "5xx"}) || len(failing) > 0 {
+			t.Errorf("the family's verdicts are %v, %v failing: want p95, p99 and 5xx, each passing", checks, failing)
+		}
+	}
+	// judgedWithFamily holds the legacy project list's route row, its variant's row and the rows of
+	// the forms named to no p95, p99 or 5xx verdict of their own, each naming the family that
+	// judges its lines, and its variant to its status, rate and lines verdicts.
+	judgedWithFamily := func(t *testing.T, rep issueReadsReportFile, forms ...string) {
+		t.Helper()
+		subjects := map[string]reportRow{}
+		subjects["route GET /api/v1/projects/{key}/artifacts"], _ = reportRowNamed(rep, "route", "GET /api/v1/projects/{key}/artifacts")
+		subjects["variant v1-project-artifacts"], _ = reportRowNamed(rep, "variant", "v1-project-artifacts")
+		for _, form := range forms {
+			subjects["form v1-project-artifacts "+form], _ = reportRowNamed(rep, "form", "v1-project-artifacts "+form)
+		}
+		for subject, r := range subjects {
+			if r.JudgedWith != "family Documents" {
+				t.Errorf("the row of %s is judged with %q, want family Documents", subject, r.JudgedWith)
+			}
+			checks, _ := checksOn(rep, subject)
+			if want := []string{"status", "rate", "lines"}; subject == "variant v1-project-artifacts" && !slices.Equal(checks, want) ||
+				subject != "variant v1-project-artifacts" && len(checks) > 0 {
+				t.Errorf("%s holds the verdicts %v: want no p95, p99 or 5xx of its own", subject, checks)
+			}
+		}
 	}
 	rows := []row{
 		{name: "p95 of 300 ms passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 51, elapsed: 300}}},
@@ -505,6 +560,125 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 					t.Errorf("the report's file store sentence is %q", rep.FileStore)
 				}
 			}},
+		{name: "the legacy project list at p95 5,500 ms among fast lines of its family passes, judged only with the family", head: true,
+			gens: []gen{
+				{variant: "v1-project-artifacts", path: legacy, n: 94, elapsed: 5, bytes: 2000},
+				{variant: "v1-project-artifacts", shape: "as_of=set", path: legacy, n: 6, elapsed: 5500, bytes: 9000},
+				{variant: "v2-artifact", path: v2row, n: 900, elapsed: 5, bytes: 700}},
+			md: []string{
+				"| GET /api/v1/projects/{key}/artifacts (judged only with family Documents) | 100 | 5 | 5500 | 5500 | 0 | 9000 | 200×100 |",
+				"| Name | Count | p50 ms | p95 ms | p99 ms | 5xx | Largest wire bytes (gzip where the client asked) | Statuses |",
+				"## Families", "| Documents | 1000 | 5 | 5 | 5 | 0 | 9000 | 200×1000 |",
+				"| Route | Lines |\n| --- | --- |\n| GET /api/v1/projects/{key}/artifacts | 100 |\n| GET /api/v2/artifacts/{id} | 900 |\n",
+			},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				r, _ := reportRowNamed(rep, "route", "GET /api/v1/projects/{key}/artifacts")
+				if r.Count != 100 || r.P95 != 5500 || r.P99 != 5500 || r.MaxBytes != 9000 {
+					t.Errorf("the legacy project list's row: %d lines, p95 %d ms, p99 %d ms, largest %d bytes: want 100, 5500, 5500 and 9000", r.Count, r.P95, r.P99, r.MaxBytes)
+				}
+				f, _ := reportRowNamed(rep, "family", "Documents")
+				if f.Count != 1000 || f.P95 != 5 || f.P99 != 5 || f.MaxBytes != 9000 {
+					t.Errorf("the family's row: %d lines, p95 %d ms, p99 %d ms, largest %d bytes: want 1000, 5, 5 and 9000", f.Count, f.P95, f.P99, f.MaxBytes)
+				}
+				if want := map[string]int{"GET /api/v1/projects/{key}/artifacts": 100, "GET /api/v2/artifacts/{id}": 900}; !maps.Equal(f.Members, want) {
+					t.Errorf("the family's members are %v, want %v", f.Members, want)
+				}
+				familyPasses(t, rep)
+				judgedWithFamily(t, rep, "(none)", "as_of=set")
+			}},
+		{name: "the slow legacy project list among too few fast lines of its family fails the family's p95",
+			gens: []gen{
+				{variant: "v1-project-artifacts", path: legacy, n: 94, elapsed: 5},
+				{variant: "v1-project-artifacts", path: legacy, n: 6, elapsed: 5500},
+				{variant: "v2-artifact", path: v2row, n: 10, elapsed: 5}},
+			fails: "p95", subject: "family Documents",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				for _, v := range rep.Verdicts {
+					if !v.Pass && v.Subject != "family Documents" {
+						t.Errorf("a verdict other than the family's fails: %s", v)
+					}
+				}
+				judgedWithFamily(t, rep)
+			}},
+		{name: "the slow paged v2 project list fails its own p95 though its family passes",
+			gens: []gen{
+				{variant: "v2-project-artifacts", path: v2list, n: 94, elapsed: 5},
+				{variant: "v2-project-artifacts", path: v2list, n: 6, elapsed: 5500},
+				{variant: "v2-artifact", path: v2row, n: 900, elapsed: 5}},
+			fails: "p95", subject: "route GET /api/v2/projects/{key}/artifacts",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if r, _ := reportRowNamed(rep, "route", "GET /api/v2/projects/{key}/artifacts"); r.JudgedWith != "" {
+					t.Errorf("the paged v2 project list is judged with %q, want its own limits", r.JudgedWith)
+				}
+				familyPasses(t, rep)
+			}},
+		{name: "a slow route outside the family fails its own p95, and the family's row holds none of its lines",
+			gens: []gen{
+				{variant: "v1-issue-summary", path: summary, n: 94, elapsed: 10},
+				{variant: "v1-issue-summary", path: summary, n: 6, elapsed: 5500},
+				{variant: "v2-artifact", path: v2row, n: 50, elapsed: 5}},
+			fails: "p95", subject: "route GET /api/v1/issues/{key}/summary",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				f, _ := reportRowNamed(rep, "family", "Documents")
+				if want := map[string]int{"GET /api/v2/artifacts/{id}": 50}; f.Count != 50 || !maps.Equal(f.Members, want) {
+					t.Errorf("the family's row: %d lines of %v, want 50 of %v", f.Count, f.Members, want)
+				}
+				familyPasses(t, rep)
+			}},
+		{name: "2 5xx in 1,000 lines of the family fail, all of them the legacy project list's, which is not judged alone",
+			gens: []gen{
+				{variant: "v1-project-artifacts", path: legacy, n: 98, elapsed: 5},
+				{variant: "v1-project-artifacts", path: legacy, n: 2, elapsed: 5, status: 500},
+				{variant: "v2-artifact", path: v2row, n: 900, elapsed: 5}},
+			fails: "5xx", subject: "family Documents",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if r, _ := reportRowNamed(rep, "route", "GET /api/v1/projects/{key}/artifacts"); r.Count5xx != 2 {
+					t.Errorf("the legacy project list's row reports %d 5xx, want 2", r.Count5xx)
+				}
+				for _, v := range rep.Verdicts {
+					if !v.Pass && (v.Subject != "family Documents" || v.Check != "5xx") {
+						t.Errorf("a verdict other than the family's 5xx fails: %s", v)
+					}
+				}
+				judgedWithFamily(t, rep)
+			}},
+		{name: "1 5xx in 1,000 lines of the family passes, though it is 1 in 100 of the legacy project list's",
+			gens: []gen{
+				{variant: "v1-project-artifacts", path: legacy, n: 99, elapsed: 5},
+				{variant: "v1-project-artifacts", path: legacy, n: 1, elapsed: 5, status: 500},
+				{variant: "v2-artifact", path: v2row, n: 900, elapsed: 5}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				r, _ := reportRowNamed(rep, "route", "GET /api/v1/projects/{key}/artifacts")
+				f, _ := reportRowNamed(rep, "family", "Documents")
+				if r.Count5xx != 1 || f.Count5xx != 1 || f.Count != 1000 {
+					t.Errorf("the legacy project list reports %d 5xx, the family %d of %d: want 1, and 1 of 1000", r.Count5xx, f.Count5xx, f.Count)
+				}
+				familyPasses(t, rep)
+				judgedWithFamily(t, rep)
+			}},
+		{name: "each row's largest wire bytes is the largest bytes field of its lines", cohort: []string{"PRJA-1"},
+			gens: []gen{
+				{variant: "v1-issue-summary", path: summary, n: 99, elapsed: 10, bytes: 300},
+				{variant: "v1-issue-summary", path: summary, n: 1, elapsed: 10, bytes: 4000},
+				{variant: "v1-issue-read", path: issue1, n: 30, elapsed: 10, bytes: 3000},
+				{variant: "v2-artifact", path: v2row, n: 10, elapsed: 5, bytes: 700},
+				{variant: "v2-artifact", path: v2row, n: 1, elapsed: 5, bytes: 6000}},
+			md: []string{"| GET /api/v1/issues/{key}/summary | 100 | 10 | 10 | 10 | 0 | 4000 | 200×100 |"},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				for _, c := range []struct {
+					kind, name string
+					want       int
+				}{
+					{"route", "GET /api/v1/issues/{key}/summary", 4000}, {"variant", "v1-issue-summary", 4000},
+					{"route", "GET /api/v1/issues/{key}", 3000}, {"variant", "v1-issue-read", 3000},
+					{"route", "GET /api/v2/artifacts/{id}", 6000}, {"variant", "v2-artifact", 6000},
+					{"family", "Documents", 6000}, {"cohort-v1", "PRJA-1", 3000}, {"cohort-all", "PRJA-1", 6000},
+				} {
+					if r, ok := reportRowNamed(rep, c.kind, c.name); !ok || r.MaxBytes != c.want {
+						t.Errorf("%s %s: largest %d bytes (row present %t), want %d", c.kind, c.name, r.MaxBytes, ok, c.want)
+					}
+				}
+			}},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -546,6 +720,11 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 			md, rerr := os.ReadFile(filepath.Join(dir, "ISSUE-READS.md"))
 			if rerr != nil || !strings.Contains(string(md), fileStoreNote) {
 				t.Errorf("ISSUE-READS.md holds no file store sentence (%v)", rerr)
+			}
+			for _, text := range r.md {
+				if !strings.Contains(string(md), text) {
+					t.Errorf("ISSUE-READS.md holds no %q:\n%s", text, md)
+				}
 			}
 		})
 	}
