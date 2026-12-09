@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Command fixtures reuse linked executables from the Go build cache across test processes while preserving their requested names, linker stamps, source overlays and module build information.
+  The native-receipt smoke starts its reader through the existing ordered early-build chain.
+  The existing agent-secrets and systemroots CI cache fills use the same Go build mode as their command-fixture callers.
+time: 2026-12-09T21:11:17Z
+custom:
+  Issue: pr8504
