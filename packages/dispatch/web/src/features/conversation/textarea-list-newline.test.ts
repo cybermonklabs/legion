@@ -202,6 +202,102 @@ for (const [before, after, caret, items] of [
   });
 }
 
+// A marker that ends its line before a blank line starts an empty item, which holds none of what
+// follows. So where blank lines follow an item's marker line and the item goes on after them, in a
+// later paragraph or a child list, the newline key puts the new item's marker line after the blank
+// lines, right before that content, and the new item holds it, as it does after the editor's Enter
+// at the same place. A wider number still moves the content right, and a task's new item still
+// gets an empty box. An item that ends at the blank line, and one that goes on before it, get the
+// new marker line right after their own line. The caret ends after the new item's marker.
+for (const [before, after, caret, items] of [
+  [
+    "1. One\n\n   More of one\n2. Two",
+    "1. One\n\n2. \n   More of one\n2. Two",
+    11,
+    [
+      ["One", null, 1, null],
+      ["More of one", null, 1, null],
+      ["Two", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n\n  - Kid\n- Two",
+    "- One\n\n- \n  - Kid\n- Two",
+    9,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Two", null, 1, null],
+    ],
+  ],
+  [
+    "9. Nine\n\n   More\n10. Ten",
+    "9. Nine\n\n10. \n    More\n10. Ten",
+    13,
+    [
+      ["Nine", null, 1, null],
+      ["More", null, 1, null],
+      ["Ten", null, 1, null],
+    ],
+  ],
+  [
+    "> - One\n>\n>   More\n> - Two",
+    "> - One\n>\n> - \n>   More\n> - Two",
+    14,
+    [
+      ["One", null, 1, null],
+      ["More", null, 1, null],
+      ["Two", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n\n\n  More\n- Two",
+    "- One\n\n\n- \n  More\n- Two",
+    10,
+    [
+      ["One", null, 1, null],
+      ["More", null, 1, null],
+      ["Two", null, 1, null],
+    ],
+  ],
+  [
+    "- [ ] One\n\n  More\n- [ ] Two",
+    "- [ ] One\n\n- [ ] \n  More\n- [ ] Two",
+    17,
+    [
+      ["One", null, 1, false],
+      ["More", null, 1, false],
+      ["Two", null, 1, false],
+    ],
+  ],
+  [
+    "- One\n\nAfter",
+    "- One\n- \n\nAfter",
+    8,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+    ],
+  ],
+  [
+    "- One\n  - Kid\n\n  More\n- Two",
+    "- One\n- \n  - Kid\n\n  More\n- Two",
+    8,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Two", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key puts the new item's marker line after the blank lines its item goes on after: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+  });
+}
+
 // On an empty item, one that holds nothing beyond its marker line, the newline key ends the list:
 // the item's marker goes, a task's box with it, and no line is added. A quote stays around the
 // line. A new empty item that Tab nested under its parent's words is a list item too, though

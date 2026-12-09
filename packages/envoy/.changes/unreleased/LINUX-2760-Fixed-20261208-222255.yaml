@@ -5,8 +5,9 @@ body: |-
   box. On an item with nothing in it, the newline key removes the marker and adds no line. On a
   blank marker line whose item still holds words or items below it, the key starts a new item
   there that takes them, as the document editor's Enter does. The new item takes the item's
-  later lines, including lines that continue its words without its indent, and keeps them when
-  the next number is wider. One undo restores the text before the key, including words just
+  later lines, including lines that continue its words without its indent and its content after
+  a blank line, and keeps them when the next number is wider. One undo restores the text before
+  the key, including words just
   typed. The newline key is Shift+Enter in the
   agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key

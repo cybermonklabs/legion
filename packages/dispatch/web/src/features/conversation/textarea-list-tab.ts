@@ -829,6 +829,23 @@ function shiftLaterLines(
   }
 }
 
+/** Where the newline key's new marker line goes in the item whose marker line ends at `lineEnd`
+ *  and which ends at `end` inside `quotes` quotes: right there, or, where blank lines follow that
+ *  line and the item goes on after them, at the end of the last blank line. A marker that ends
+ *  its line before a blank line starts an empty item, which would hold none of what follows. */
+function newItemPlace(text: string, lineEnd: number, end: number, quotes: number): number {
+  let place = lineEnd;
+  let at = text.indexOf("\n", lineEnd) + 1;
+  while (at > 0 && at < end) {
+    const newline = text.indexOf("\n", at);
+    const line = text.slice(at, newline === -1 ? text.length : newline);
+    if (line.slice(indentation(line, quotes).indentEnd).trim() !== "") return place;
+    place = newline;
+    at = newline + 1;
+  }
+  return lineEnd;
+}
+
 /** What the newline key does with the caret at the end of a list item's own line, as the Proof
  *  editor's Enter splits the item there: it starts the next item of that list, with the item's
  *  indent and kind of marker, and the new item takes every later line the item held, lazy ones
@@ -840,7 +857,9 @@ function shiftLaterLines(
  *  right after its marker line, which can fall out of the list after the new item's marker line,
  *  move to the item's content column inside its quotes. Where the next number is wider, they and
  *  the item's later lines at or past its content column move right by as much, so all of them
- *  stay in the new item. The caret ends at the end of the new item's marker line. Undefined
+ *  stay in the new item. Where blank lines follow the item's marker line and the item goes on
+ *  after them, the new item's marker line goes after them, right before that content
+ *  (`newItemPlace`). The caret ends at the end of the new item's marker line. Undefined
  *  everywhere else, and after item 999999999, the largest number CommonMark reads: there the
  *  newline is the browser's own. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
@@ -869,7 +888,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   }
   const words = head.at + head.token.length + head.padding.length;
   // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
-  const split = head.empty ? words : caret;
+  const split = head.empty ? words : newItemPlace(text, head.end, end, found.quotes);
   // After a task with words, the new item gets an empty box.
   const box = head.empty ? null : /^\[[ xX]\]([ \t]+)/.exec(text.slice(words, head.end));
   // A bare marker gets the space after it that typing into the new item needs.
@@ -881,7 +900,9 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const shift = markerWidth(token, padding, column) - head.width;
   shiftLaterLines(text, head, end, shift, found.quotes, edits);
   const joined = joinEdits(text, split, edits[edits.length - 1].end, edits);
-  return { caret: head.end + line.length, end: joined.end, start: split, text: joined.replacement };
+  // The caret ends at the end of the new marker line, after the box a blank marker line passes on.
+  const lineEnd = (head.empty ? head.end : split) + line.length;
+  return { caret: lineEnd, end: joined.end, start: split, text: joined.replacement };
 }
 
 /** Whether the list keys leave a press alone: one another key handler took, one of an input
