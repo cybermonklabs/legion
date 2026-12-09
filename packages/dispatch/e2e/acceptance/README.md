@@ -499,52 +499,6 @@ who has signed in, so the project may name her.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
 
-`e2e/acceptance/stored-file-versions.sh` runs the five standalone readers of
-`GET /api/v1/artifacts/{id}/versions/{n}` that decode a document version's JSON, each as its
-operator runs it, against a real Dispatch built from this checkout: the display-read census
-(`scripts/dispatch/display-read-census.ts`, `--fetch-only`, then `--check-no-stored-text`),
-`loadgen replay-fetch`, the approval eval's `replayCase` and `readVersion`
-(`e2e/acceptance/stored-file-versions-approval.ts` reads through them), the export library's
-`markdown` and `near-copy-replay.sh` (`packages/envoy/scripts`), and the coordination count
-(`docs/research/internet-of-cognition/coordination/count.py`). It builds `./cmd/dispatch` and
-`./loadtest` from the checkout's `packages/envoy`, boots that server through `lib-baseline.sh` on
-a database it creates on the server `LEGION_TEST_PG_DSN` names and drops on exit, and writes its
-fixture through the server's routes: four issues, one made with no spec, whose version 1 is a real
-empty version (`empty-markdown`); a Markdown version 2 of each spec through the edit route
-(`version-2`); and `data.json`, a file uploaded through the upload route, whose version 1 the
-version route answers as an attachment (`data-json`). Version 1 of the other three specs is the
-state a Markdown upload under a role document's name leaves the file it makes a document in,
-which no route of today's server can make, so the run writes it directly, one `UPDATE` of each
-row in its own database, and says so on its output: a JSON file shaped like a version's answer
-(`json-file`), the JSON file `{"markdown":"","number":1,"blocks":[]}` (`json-empty`) and a PDF's
-bytes (`bytes`). It reads every version back from the server before any reader runs, then prints
-one line per case, `PASS: <reader> <case>: <what>` or
-`FAIL: <reader> <case>: <what>: <what it found>`, and last
-`stored-file-versions: 29 cases, <m> failed`. It exits 1 when a case fails or the fixture does not
-hold, and 2 on a missing input.
-
-| Reader | Cases that refuse a stored file | Cases that must still read |
-| --- | --- | --- |
-| `census` | `json-file`, `json-empty`, `bytes`, `guard` | `empty-markdown`, `version-2` |
-| `replay` | `json-file`, `json-empty`, `bytes` | `empty-markdown`, `version-2` |
-| `approval` | `json-file`, `json-empty`, `bytes`, `data-json` | `empty-markdown`, `version-2` |
-| `export` | `json-file`, `json-empty`, `bytes`, `data-json`, `near-copy` | `empty-markdown`, `version-2`, `near-copy-empty` |
-| `count` | `json-file`, `json-empty`, `bytes` | `empty-markdown` |
-
-The census, `replay-fetch` and the count choose the versions they read by the document's kind, so
-`data.json`, a file, is a case of the two readers that read a version by its id alone. A control
-of one reader, which puts back only that reader's lines that refuse an attachment, fails that
-reader's cases of the middle column, and every other case still passes. No CI job runs the driver.
-From the repository root, in a checkout with `bun install` run:
-
-```bash
-LEGION_TEST_PG_DSN=postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable \
-  bash packages/dispatch/e2e/acceptance/stored-file-versions.sh
-```
-
-`EVIDENCE_DIR=<an empty directory>` keeps what each reader wrote and printed, and the server's
-log; unset, the run removes its files on exit.
-
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
@@ -569,10 +523,10 @@ clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when
 comes where the lines decided nothing yet.
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
-`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh`,
-`restore-redirects.sh` and `stored-file-versions.sh` source `lib-baseline.sh` beside it, and
-`lens-schema.sh` and `node-visibility-census.sh` source it through `lib-processes.sh`, which
-sources `lib-baseline.sh`, which sources `lib.sh`.
+`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
+`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
+which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
 `outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
@@ -720,3 +674,12 @@ e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-publi
 that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
 holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
 T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
+These two files and `e2e/__tests__/outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
+This includes the absent-target runs.
+`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
+Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
+Up to eight concurrent runs may share the host, so the need is eight times that peak.
+The file rounds that product up to a power-of-two number of MiB.
+The comment above each file's `memoryRoot` call gives its peak and its need.
+The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
+It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

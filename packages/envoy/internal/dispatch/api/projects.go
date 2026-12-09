@@ -26,7 +26,7 @@ import (
 const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order
-		from projects p` + projectOpenAsksJoin + `
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
 		order by p.key
 	`
 
@@ -195,14 +195,29 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	defer tx.Rollback(r.Context())
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
-		insert into projects as p (key, name, default_assignee) values ($1, $2, $3)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at,
-			`+deliveryrank.SettingColumn+`
+		insert into projects (key, name, default_assignee) values ($1, $2, $3)
+		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
 	`, input.Key, input.Name, projectDefault).Scan(
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
-		&created.DefaultAssignee, &created.CreatedAt, &created.RankOrder); err != nil {
+		&created.DefaultAssignee, &created.CreatedAt); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
+			return createdProject{}, false
+		}
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
+	// The project's row of project_rank_orders is inserted in the create's transaction, so a create
+	// whose row fails leaves no project and no event. The answer and project.created read the
+	// setting off the row the insert returns, through the one expression of it
+	// (deliveryrank.SettingColumn), not through a join: a statement's other parts read its one
+	// snapshot, which does not hold a row the statement inserts. The table has no foreign key, so a
+	// row stored by hand for a key no project held refuses the create.
+	if err := tx.QueryRow(r.Context(), `
+		insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
+		returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
+		if isUniqueViolation(err) {
+			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
 			return createdProject{}, false
 		}
 		s.writeHandlerError(w, r, err)
