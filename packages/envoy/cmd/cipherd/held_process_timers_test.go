@@ -51,9 +51,9 @@ func heldTimer(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		gate = s.receiverDB.armRead(asked.RequestID, name != "before_initial_snapshot")
 		defer gate.open()
 	}
-	var databaseBegan time.Time
-	if s.db.QueryRow(ctx, `select clock_timestamp()`).Scan(&databaseBegan) != nil {
-		t.Fatal("cannot observe authoritative database clock before held request")
+	var clock *heldClockSampler
+	if name == "judge_lapse" || name == "held_deadline" {
+		clock = heldStartClock(t, ctx, s.databaseURL, s.db)
 	}
 	began := time.Now()
 	read, endRead := heldStartRead(t, s.receiver, session, asked.RequestID, wait)
@@ -206,12 +206,23 @@ func heldTimer(t *testing.T, root, inputs, name string, e *heldEvidence) {
 	recordStarted()
 	answer := heldReceive(t, ctx, "actual held timer response", read)
 	heldRequireResponse(t, answer)
-	var databaseNow time.Time
-	if s.db.QueryRow(ctx, `select clock_timestamp()`).Scan(&databaseNow) != nil {
-		t.Fatal("cannot observe authoritative database clock after held response")
+	responseVerdict := "PASS"
+	var clockEvidence *heldClockEvidence
+	if clock != nil {
+		samples, unknown := clock.through(t, answer.At)
+		verdict, observed := heldJudgeClock(samples, unknown, clock.sameServer, began, answer.At, judgeUntil, name == "judge_lapse")
+		responseVerdict, clockEvidence = verdict, &observed
 	}
+	snapshots := heldResponseReads(t, s.receiverDB, asked.RequestID, began, answer)
+	final := snapshots[len(snapshots)-1]
 	stored := heldStoredRows(t, ctx, s.db, []string{asked.RequestID})[0]
-	responseOK := heldMatchesStored(answer, stored, s.receiver.public)
+	responseOK := heldMatchesStored(answer, stored, final.Status, s.receiver.public)
+	if judgeUntil != nil {
+		responseOK = responseOK && heldTimesEqual(stored.JudgeUntil, judgeUntil)
+		for _, snapshot := range snapshots {
+			responseOK = responseOK && heldTimesEqual(snapshot.Status.JudgeUntil, judgeUntil)
+		}
+	}
 	if ending {
 		bound := time.Second
 		if name == "lost" || name == "reconnected" {
@@ -223,22 +234,27 @@ func heldTimer(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		}
 		responseOK = responseOK && !answer.At.After(commitAt.Add(bound)) && answer.State == "cancelled"
 	} else if name == "judge_lapse" {
-		// The six-second DB hold crosses the first five-second fallback. Its
-		// original boundary, not the next ten-second fallback, must expose the page.
-		// Use the same one-second prompt-response bound and PostgreSQL's clock;
-		// a local timer or a locally advanced clock cannot declare the hold over.
-		responseOK = responseOK && judgeUntil != nil && !judgeUntil.After(databaseNow) &&
-			!databaseNow.After(judgeUntil.Add(time.Second)) &&
-			judgeUntil.After(databaseBegan.Add(5*time.Second)) && judgeUntil.Add(time.Second).Before(databaseBegan.Add(10*time.Second)) &&
-			!answer.JudgeDeciding && answer.ApproveURL != ""
+		// The final database bit with unchanged J proves the lower lapse boundary.
+		// The concurrent clock series bounds the complete-body endpoint H above.
+		responseOK = responseOK && judgeUntil != nil && !final.Status.Judging &&
+			answer.State == "pending" && !answer.JudgeDeciding && answer.ApproveURL != ""
+		if responseVerdict == "PASS" && (len(snapshots) < 3 || !snapshots[0].Status.Judging || !snapshots[1].Status.Judging) {
+			responseVerdict = "UNKNOWN"
+			clockEvidence.Unknown = "initial and first fallback Status snapshots did not both prove an active hold"
+		}
 	} else {
 		responseOK = responseOK && heldRetainsDeadline(answer, began, s.receiverDB.count(asked.RequestID)[0].At, wait)
 		if name == "held_deadline" {
-			responseOK = responseOK && answer.JudgeDeciding && judgeUntil != nil && judgeUntil.After(databaseNow)
+			responseOK = responseOK && answer.JudgeDeciding && final.Status.Judging && judgeUntil != nil
 		}
 	}
-	e.judge(t, prefix+"response", responseOK, map[string]any{"answer": answer, "database_before_request": databaseBegan,
-		"database_now": databaseNow, "judge_until_db": judgeUntil,
+	if !responseOK {
+		// A definite response/snapshot/stored invariant mismatch stays FAIL even
+		// if clock evidence is ambiguous; never compare a public bit to itself.
+		responseVerdict = "FAIL"
+	}
+	e.row(t, prefix+"response", responseVerdict, map[string]any{"answer": answer, "final_status_read": final,
+		"clock": clockEvidence, "judge_until_db": judgeUntil,
 		"client_elapsed_ms": answer.At.Sub(began).Milliseconds(), "ending_commit": commitAt})
 	rows := s.receiverDB.count(asked.RequestID)
 	cadenceOK, complete := true, true
@@ -341,7 +357,10 @@ func heldBlockedSecret(t *testing.T, root, inputs string, e *heldEvidence) {
 		"bound_at": bound, "released_at": releasedAt, "commit": commit.snapshot()})
 	stored := heldStoredRows(t, ctx, s.db, []string{asked.RequestID})[0]
 	heldRequireResponse(t, answer)
-	e.judge(t, "secret/http-complete", heldMatchesStored(answer, stored, s.receiver.public) && answer.State == "cancelled", answer)
+	snapshots := heldResponseReads(t, s.receiverDB, asked.RequestID, readStarted, answer)
+	final := snapshots[len(snapshots)-1]
+	e.judge(t, "secret/http-complete", heldMatchesStored(answer, stored, final.Status, s.receiver.public) && answer.State == "cancelled",
+		map[string]any{"answer": answer, "final_status_read": final})
 	heldReceive(t, ctx, "exact acknowledged SDK HTTP handler completion", gate.Done())
 	var worker map[string]any
 	heldAwait(t, ctx, "actual receiver's fan-out worker completion log", func() bool {

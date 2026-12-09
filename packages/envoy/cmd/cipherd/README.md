@@ -135,7 +135,12 @@ It runs the authenticated writer matrix against separate, receiver-pinned compil
 Its database-wire observer records actual request-row executions, committed notification payloads and pre-COMMIT visibility without a serving test API.
 Each writer has an attributable database observer; boot-sweep writers finish startup at a causal sweep gate before the measured held requests begin.
 No-change and rollback rows check the original held deadline, terminal rows check an immediate coherent response, and caller cancellation checks the receiver's existing cancellation metric and absence of later reads.
-The judge-lapse row uses PostgreSQL's clock to distinguish its prompt deadline response from the next fallback.
+Each complete GET is checked against its final successful actual Status snapshot, including the database judge bit and derived approval URL, rather than a later `now()` or the public bit itself.
+The wire observer retains only UUID, state, record ID, judge bit and exact judge deadline from the recognized Status result, including cached prepared and text/binary Bind formats.
+Stored atomicity comparisons keep stable request fields and audit/event counts, not a time-dependent recomputed judge bit.
+For lapse and active-hold timing, a separate direct read-only PostgreSQL sampler brackets the client's recorded complete-body endpoint with monotonic Go send/return readings and database values.
+It checks the staging server's identity and the clock series' ordering, microsecond precision and stated rate assumption; unresolved bounds are `UNKNOWN`.
+The original `answer.At`, not later inspection or a new clock query, must prove the one-second lapse grace and active hold, with conservative first/next fallback geometry and actual held-then-unheld snapshot bits.
 The receiver's secret-worker case holds an acknowledged operation at the existing AWS SDK HTTP stand while measuring the same one-second held-response bound.
 `packages/envoy/scripts/README.md`, “Actual-process held-read driver”, gives the separate build/run inputs, the complete row contract and the three private exact-candidate controls.
 The fake-clock scheduling tests remain unchanged; moving a local clock is not evidence that a database judge hold lapsed.

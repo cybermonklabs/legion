@@ -32,7 +32,6 @@ type heldStored struct {
 	Grant, Record, Approver, By, Detail *string
 	Lifetime                            int `json:"lifetime_seconds"`
 	DecidedAt, JudgeUntil               *time.Time
-	Judging                             bool `json:"judge_deciding"`
 	Audits, Events                      int
 }
 
@@ -40,7 +39,6 @@ func heldStoredRows(t *testing.T, ctx context.Context, db *pgx.Conn, ids []strin
 	t.Helper()
 	rows, err := db.Query(ctx, `select r.id::text, r.state, r.enrollment_id::text, g.id::text, r.record_id,
 		cr.approver, r.decided_by, r.decision_detail, r.lifetime_seconds, r.decided_at, r.judge_until,
-		coalesce(r.state='pending' and r.judge_until>now(),false),
 		(select count(*) from audit a where a.request_id=r.id),
 		(select count(*) from credential_request_events e where e.record_id=r.record_id)
 		from requests r left join grants g on g.request_id=r.id and g.revoked_at is null
@@ -53,7 +51,7 @@ func heldStoredRows(t *testing.T, ctx context.Context, db *pgx.Conn, ids []strin
 	for rows.Next() {
 		var row heldStored
 		if rows.Scan(&row.ID, &row.State, &row.Enrollment, &row.Grant, &row.Record, &row.Approver, &row.By, &row.Detail,
-			&row.Lifetime, &row.DecidedAt, &row.JudgeUntil, &row.Judging, &row.Audits, &row.Events) != nil {
+			&row.Lifetime, &row.DecidedAt, &row.JudgeUntil, &row.Audits, &row.Events) != nil {
 			t.Fatal("cannot decode independent request/audit/event snapshot")
 		}
 		result = append(result, row)
@@ -115,11 +113,12 @@ func heldRequireResponse(t *testing.T, answer heldAnswer) {
 	}
 }
 
-func heldMatchesStored(answer heldAnswer, row heldStored, public string) bool {
-	if !answer.Complete || answer.Status != http.StatusOK || answer.State != row.State ||
+func heldMatchesStored(answer heldAnswer, row heldStored, snapshot *heldStatusSnapshot, public string) bool {
+	if !heldMatchesStatus(answer, snapshot, public) || snapshot.ID != row.ID || answer.State != row.State ||
 		!reflect.DeepEqual(answer.GrantID, row.Grant) || !reflect.DeepEqual(answer.RecordID, row.Record) ||
 		!reflect.DeepEqual(answer.Approver, row.Approver) || answer.Lifetime != row.Lifetime ||
-		!heldTimesEqual(answer.DecidedAt, row.DecidedAt) || !reflect.DeepEqual(answer.Detail, row.Detail) || answer.JudgeDeciding != row.Judging {
+		!heldTimesEqual(answer.DecidedAt, row.DecidedAt) || !reflect.DeepEqual(answer.Detail, row.Detail) ||
+		!heldTimesEqual(snapshot.JudgeUntil, row.JudgeUntil) {
 		return false
 	}
 	if row.By == nil || row.DecidedAt == nil {
@@ -129,11 +128,7 @@ func heldMatchesStored(answer heldAnswer, row heldStored, public string) bool {
 	} else if answer.Decision == nil || answer.Decision.By != *row.By || !answer.Decision.At.Equal(*row.DecidedAt) {
 		return false
 	}
-	wantURL := ""
-	if row.State == "pending" && !row.Judging && row.Record != nil {
-		wantURL = public + "/approve/" + *row.Record
-	}
-	return answer.ApproveURL == wantURL
+	return true
 }
 
 func heldTimesEqual(a, b *time.Time) bool {
@@ -535,8 +530,9 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		for _, id := range ids {
 			if terminal {
 				answers[id] = immediate[id]
+				snapshots := heldResponseReads(t, s.receiverDB, id, starts[id], immediate[id])
 				woke = woke && !immediate[id].At.Before(starts[id]) && !immediate[id].At.After(starts[id].Add(time.Second)) &&
-					heldMatchesStored(immediate[id], before[priorIndex[id]], s.receiver.public)
+					heldMatchesStored(immediate[id], before[priorIndex[id]], snapshots[len(snapshots)-1].Status, s.receiver.public)
 				continue
 			}
 			// The independent LISTEN marker has drained the real commit. With no
@@ -563,12 +559,16 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		"terminal_immediate": terminal, "client_started_at": starts, "wait_seconds": wait, "answers": answers})
 	after := heldStoredRows(t, ctx, s.db, ids)
 	responseOK, budgetOK := true, true
+	finalReads := make(map[string]heldPGRead, len(ids))
 	if name == "broker_moved_reused_grant" {
 		responseOK = operation.State == "granted" && reusedGrant != nil && reflect.DeepEqual(operation.GrantID, reusedGrant)
 	}
 	for _, row := range after {
 		answer := answers[row.ID]
 		heldRequireResponse(t, answer)
+		snapshots := heldResponseReads(t, s.receiverDB, row.ID, starts[row.ID], answer)
+		final := snapshots[len(snapshots)-1]
+		finalReads[row.ID] = final
 		expectedState := before[priorIndex[row.ID]].State
 		switch name {
 		case "approve", "judge_approve":
@@ -582,7 +582,7 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		}
 		responseOK = responseOK && row.State == expectedState
 		if name == "judge_handover" {
-			responseOK = responseOK && !row.Judging && row.JudgeUntil == nil
+			responseOK = responseOK && !final.Status.Judging && row.JudgeUntil == nil
 		}
 		if strings.HasPrefix(name, "adoption_") || name == "handover_same_owner" || strings.HasPrefix(name, "resolved_person_pod_owner_") {
 			prior := before[priorIndex[row.ID]]
@@ -591,7 +591,7 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		if wantForbidden {
 			responseOK = responseOK && answer.Complete && answer.Status == http.StatusForbidden && answer.Code == "NOT_YOURS"
 		} else {
-			responseOK = responseOK && heldMatchesStored(answer, row, s.receiver.public)
+			responseOK = responseOK && heldMatchesStored(answer, row, final.Status, s.receiver.public)
 		}
 		rows := s.receiverDB.count(row.ID)
 		budgetOK = budgetOK && len(rows) <= wait/5+2
@@ -606,7 +606,8 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 			responseOK = responseOK && reflect.DeepEqual(prior, row)
 		}
 	}
-	e.judge(t, prefix+"response", responseOK, map[string]any{"answers": answers, "stored": after, "writer_status": operation.Status})
+	e.judge(t, prefix+"response", responseOK, map[string]any{"answers": answers, "stored": after,
+		"final_status_reads": finalReads, "writer_status": operation.Status})
 	e.judge(t, prefix+"budget", budgetOK, map[string]any{"wait_seconds": wait, "budget_per_id": wait/5 + 2, "request_row_statements": heldReadCounts(s.receiverDB, ids)})
 }
 
@@ -697,7 +698,10 @@ func heldUnknownJudge(t *testing.T, ctx context.Context, s *heldStack, process *
 		"wait_seconds": wait, "answer": answer, "applied_unknown_commit_observed": true})
 	after = heldStoredRows(t, ctx, s.db, ids)
 	heldRequireResponse(t, answer)
-	e.judge(t, prefix+"response", retainedDeadline && heldMatchesStored(answer, after[0], s.receiver.public), answer)
+	snapshots := heldResponseReads(t, s.receiverDB, ids[0], starts[ids[0]], answer)
+	final := snapshots[len(snapshots)-1]
+	e.judge(t, prefix+"response", retainedDeadline && heldTimesEqual(after[0].JudgeUntil, before[0].JudgeUntil) &&
+		heldMatchesStored(answer, after[0], final.Status, s.receiver.public), map[string]any{"answer": answer, "final_status_read": final})
 	rows, requestOnly := heldProofReadRows(t, s.receiverDB, ids[0])
 	e.judge(t, prefix+"budget", requestOnly && len(rows) <= wait/5+2, map[string]any{"request_rows": rows, "wait_seconds": wait, "budget": wait/5 + 2})
 }

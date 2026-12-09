@@ -41,12 +41,14 @@ var heldSecretReadRelation = regexp.MustCompile(`(?i)\bfrom\s+"?request_secrets"
 const heldBarrierChannel = "broker_held_process_barrier"
 
 type heldPGRead struct {
-	ID     string    `json:"request_id"`
-	PID    uint32    `json:"backend_pid"`
-	At     time.Time `json:"sent_at"`
-	Done   time.Time `json:"completed_at"`
-	Secret bool      `json:"secret_read"`
-	Failed bool      `json:"failed"`
+	ID              string              `json:"request_id"`
+	PID             uint32              `json:"backend_pid"`
+	At              time.Time           `json:"sent_at"`
+	Done            time.Time           `json:"completed_at"`
+	Secret          bool                `json:"secret_read"`
+	Failed          bool                `json:"failed"`
+	Status          *heldStatusSnapshot `json:"status_snapshot,omitempty"`
+	SnapshotUnknown string              `json:"snapshot_unknown,omitempty"`
 }
 
 type heldPGCommit struct {
@@ -125,15 +127,19 @@ type heldPGProxy struct {
 // request ID, and a simple Query classifies its own text.
 type heldPGClass struct {
 	read, secret, mutation, commit bool
-	sweep, pendingExpiry           bool
+	sweep, pendingExpiry, status   bool
 }
 
 type heldPGStatement struct {
 	heldPGClass
-	id        string
-	readEvent *heldPGRead
-	gate      *heldPGGate
-	rows      int
+	id              string
+	readEvent       *heldPGRead
+	gate            *heldPGGate
+	rows            int
+	resultFormats   []int16
+	statusRows      int
+	statusSnapshot  *heldStatusSnapshot
+	snapshotUnknown string
 }
 
 type heldPGConn struct {
@@ -622,20 +628,26 @@ func (c *heldPGConn) clientFrames() {
 		case 'B':
 			var message pgproto3.Bind
 			if message.Decode(payload) == nil {
-				id := ""
-				if len(message.Parameters) != 0 {
-					value := message.Parameters[0]
-					if len(value) == 16 {
-						if parsed, err := uuid.FromBytes(value); err == nil {
-							id = parsed.String()
-						}
-					} else if parsed, err := uuid.Parse(string(value)); err == nil {
-						id = parsed.String()
+				value := heldPGStatement{heldPGClass: c.prepared[message.PreparedStatement],
+					resultFormats: message.ResultFormatCodes}
+				if value.status {
+					var valid bool
+					value.id, valid = heldStatusBoundID(&message)
+					if !valid {
+						value.snapshotUnknown = "Status Bind does not have exactly one valid request UUID"
 					}
 				}
-				value := heldPGStatement{heldPGClass: c.prepared[message.PreparedStatement], id: id}
-				c.portals[message.DestinationPortal] = value
+				if value.id == "" && len(message.Parameters) != 0 {
+					// Preserve lenient request attribution even when strict Status
+					// validation fails; that execution must not disappear from count.
+					format := int16(0)
+					if len(message.Parameters[0]) == 16 {
+						format = 1
+					}
+					value.id, _ = heldPGUUID(message.Parameters[0], format)
+				}
 				sweep = value.sweep
+				c.portals[message.DestinationPortal] = value
 			}
 		case 'E':
 			var message pgproto3.Execute
@@ -647,6 +659,8 @@ func (c *heldPGConn) clientFrames() {
 			var message pgproto3.Query
 			if message.Decode(payload) == nil {
 				value := heldPGStatement{heldPGClass: heldClassify(message.String)}
+				// Simple queries have no bound UUID or Bind result-format contract.
+				value.status = false
 				statement = &value
 				sweep = value.sweep
 			}
@@ -663,7 +677,8 @@ func (c *heldPGConn) clientFrames() {
 		}
 		if statement != nil {
 			if statement.read || statement.secret {
-				read := &heldPGRead{ID: statement.id, PID: pid, At: time.Now(), Secret: statement.secret}
+				read := &heldPGRead{ID: statement.id, PID: pid, At: time.Now(), Secret: statement.secret,
+					SnapshotUnknown: statement.snapshotUnknown}
 				c.mu.Lock()
 				statement.readEvent = read
 				c.mu.Unlock()
@@ -705,7 +720,8 @@ func heldClassify(sql string) heldPGClass {
 		sweep:         strings.Contains(lower, "lease_expires_at <= now() and not enrollment_lease_live(lease_expires_at)"),
 		mutation:      strings.Contains(lower, "update requests") || strings.Contains(lower, "insert into audit") || strings.Contains(lower, "update enrollments"),
 		commit:        lower == "commit",
-		pendingExpiry: strings.Contains(text, "where state='pending' and pending_expires_at < $1")}
+		pendingExpiry: strings.Contains(text, "where state='pending' and pending_expires_at < $1"),
+		status:        heldIsStatusQuery(sql)}
 }
 
 func (c *heldPGConn) serverFrames() {
@@ -735,6 +751,12 @@ func (c *heldPGConn) serverFrames() {
 			c.pid = binary.BigEndian.Uint32(payload[:4])
 		}
 		var statement *heldPGStatement
+		if kind == 'D' && len(c.pending) != 0 {
+			current := c.pending[0]
+			if current.status {
+				current.observeStatus(payload)
+			}
+		}
 		if (kind == 'C' || kind == 'E') && len(c.pending) != 0 {
 			statement = c.pending[0]
 			c.pending = c.pending[1:]
@@ -784,6 +806,18 @@ func (c *heldPGConn) serverFrames() {
 			if read := statement.readEvent; read != nil {
 				c.proxy.mu.Lock()
 				read.Done, read.Failed = time.Now(), kind == 'E'
+				if statement.status && kind == 'C' {
+					if statement.statusRows == 1 && statement.snapshotUnknown == "" && string(payload) == "SELECT 1\x00" {
+						// Assign once, with this execution's completion, before
+						// forwarding CommandComplete to the broker.
+						read.Status = statement.statusSnapshot
+					} else {
+						read.SnapshotUnknown = statement.snapshotUnknown
+						if read.SnapshotUnknown == "" {
+							read.SnapshotUnknown = "Status execution did not return exactly one complete row"
+						}
+					}
+				}
 				c.proxy.mu.Unlock()
 				if gate := c.proxy.claim(statement.id, false, true); gate != nil {
 					gate.block(c.proxy.ctx, pid)
@@ -867,6 +901,8 @@ func (c *heldNotificationCapture) drain(t *testing.T, ctx context.Context, db *p
 	}
 }
 
+// These waits retain the scenario's cancellation and shorter deadline. testwait's
+// Receive/Until take the binary deadline, not a caller context.
 func heldAwait(t *testing.T, ctx context.Context, what string, ready func() bool) {
 	t.Helper()
 	tick := time.NewTicker(10 * time.Millisecond)

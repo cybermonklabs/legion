@@ -613,10 +613,12 @@ func heldSend(client *http.Client, request *http.Request) heldAnswer {
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(response.Body)
-	answer := heldAnswer{Status: response.StatusCode, At: time.Now()}
-	if err == nil && (response.StatusCode == http.StatusNoContent && len(raw) == 0 || json.Unmarshal(raw, &answer) == nil) {
-		answer.Complete = true
-	}
+	completed := time.Now() // H: complete body, before decoding or evidence I/O.
+	answer := heldAnswer{}
+	complete := err == nil && (response.StatusCode == http.StatusNoContent && len(raw) == 0 || json.Unmarshal(raw, &answer) == nil)
+	// Response JSON cannot replace observer-owned metadata or strip H's
+	// monotonic reading. Never UTC/serialize H before classifying it.
+	answer.Status, answer.Complete, answer.At = response.StatusCode, complete, completed
 	return answer
 }
 
