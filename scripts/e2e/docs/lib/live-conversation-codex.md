@@ -7,10 +7,15 @@ It writes the `additionalContext` the hook printed into the rollout as a develop
 Every row whose sender is a delivery comes from the plugin itself: an Envoy card goes through the listener (`POST /v1/messages/send`) and a person's message through Dispatch (`POST /api/v1/agents/<id>/messages`, as the live view's Send makes it), and the plugin hands each to `codex queue` while the session is idle, or to its inbox for the hook while a turn runs.
 No provenance record and no frame is written by hand.
 
-A turn opens with a `task_started` line, and nothing the plugin does shows that its follower read that line, so `openTurn` sends an Envoy card after it.
-A card that lands in the session's inbox says the follower read the turn's start; one that `codex queue` takes instead is an ordinary queued delivery, and a new turn opens, at most five times.
-`hookTurn` then sends a person's message, waits for it in the inbox, writes a tool call, runs the hook, writes its context and the call's output, and ends the turn.
-For each delivery it keeps, without its words, what the plugin recorded: `sent/<sha256>.json` for a queued text, with the run's start and whose message it was, or `contexts/<sha256>.json` for a hook context, and for a queued user message its client id and the time that version-7 id names.
+A turn opens with a `task_started` line, and nothing the plugin does shows that its follower read that line, so `inTurn` sends an Envoy card after it.
+A card that lands in the session's inbox says the follower read the turn's start; one that `codex queue` takes instead is an ordinary queued delivery, that turn ends, and a new one opens, at most five times.
+`inTurn` runs its step inside the turn and then writes the turn's `task_complete` line, whether the step returned or threw, so a step that fails leaves no turn running for a later card to wait behind.
+The plugin writes one delivery into the inbox behind another, and a write settles only when a hook takes it, so a person's message reaches the inbox only once a hook took the card before it.
+So `hookTurn` makes two tool calls in the one turn.
+It sends a person's message while the card waits, writes the first tool call, runs the hook, which takes the card, and writes the context the hook printed and the call's output.
+Once the person's message waits in the inbox, it writes the second tool call, runs the hook, which takes that message, and writes that context and that call's output.
+Each context is a developer item of its own, in the order the hook printed them: the card's row is the first item of the first context, and the person's row the first item of the second.
+For each delivery the driver keeps, without its words, what the plugin recorded: `sent/<sha256>.json` for a queued text, with the run's start and whose message it was, or the `contexts/<sha256>.json` of the one context that carried it, and for a queued user message its client id and the time that version-7 id names.
 
 `codexHistoryScenario` writes the c-codex-frames rollout (`packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl`) but its three entries a delivery makes, then a queued Envoy card, a queued person's message, and a hook turn's card and person's message with a typed Dispatch item header.
 Its cases are each event row of the fixture, with the id, sender and words of `conversation-kinds.frames.json`, and each delivery's row: a card under its sender with its message as its words, and a person's message as the person's row with its Dispatch tag.

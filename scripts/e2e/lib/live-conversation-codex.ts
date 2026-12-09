@@ -308,17 +308,27 @@ async function postToolUse(step: CodexStep, input: Fields): Promise<string[]> {
   return contexts;
 }
 
+/** Ends the open turn `turnId`, after which the plugin queues whatever still waits in its inbox. */
+async function endTurn(step: CodexStep, turnId: string): Promise<void> {
+  await appendRollout(step.codex, [
+    rolloutLine("event_msg", { type: "task_complete", turn_id: turnId, last_agent_message: null }),
+  ]);
+}
+
 /**
- * Opens a turn and makes the plugin's follower read past its start, which nothing else the
- * plugin does shows: an Envoy card `probe` sent then lands in the session's inbox for the turn's
- * hook. Where it lands in `codex queue` instead, the follower had not read the turn's start, the
- * card is an ordinary queued delivery, and a new turn is opened. Answers the open turn's id and
- * the card, and each card that was queued on the way.
+ * Opens a turn, runs `during` inside it with the turn's id, and ends the turn once `during`
+ * returned or threw, so a step that fails leaves no turn running for a later delivery to wait
+ * behind. Nothing else the plugin does shows that its follower read the turn's start, so an Envoy
+ * card `probe` is sent first: one that lands in the session's inbox for the turn's hook says the
+ * follower read it. One that `codex queue` takes instead is an ordinary queued delivery: that turn
+ * ends too, and a new one opens. Answers what `during` answered, the card that waited in the inbox
+ * when it started, and each card queued on the way.
  */
-async function openTurn(
+async function inTurn<T>(
   step: CodexStep,
-  probe: string
-): Promise<{ turnId: string; card: CodexDelivery; queued: CodexDelivery[] }> {
+  probe: string,
+  during: (turnId: string) => Promise<T>
+): Promise<{ result: T; card: CodexDelivery; queued: CodexDelivery[] }> {
   const queued: CodexDelivery[] = [];
   for (let attempt = 1; attempt <= 5; attempt++) {
     const turnId = randomUUID();
@@ -330,77 +340,59 @@ async function openTurn(
         started_at: Math.floor(Date.now() / 1000),
       }),
     ]);
-    const after = (await step.journal.read()).length;
-    const message = `${probe}: an Envoy card for the running turn (try ${attempt}).`;
-    const eventId = await sendEnvoy(step, message);
-    const landed = await waitFor(
-      "the Envoy card in the session's inbox or in its queue",
-      async () => {
-        if ((await waitingWords(step.codex)).some((words) => words.includes(message))) {
-          return "inbox";
-        }
-        const rows = await step.journal.read();
-        return rows.some((row) => {
-          const item = userMessageOf(row);
-          return row.line > after && item !== undefined && itemWords(item).includes(message);
-        })
-          ? "queue"
-          : undefined;
-      },
-      60000,
-      step.signal
-    );
-    if (landed === "inbox") {
-      return {
-        turnId,
-        card: { path: "hook", sender: "envoy", words: message, eventId, line: 0, record: [] },
-        queued,
-      };
+    try {
+      const after = (await step.journal.read()).length;
+      const message = `${probe}: an Envoy card for the running turn (try ${attempt}).`;
+      const eventId = await sendEnvoy(step, message);
+      const landed = await waitFor(
+        "the Envoy card in the session's inbox or in its queue",
+        async () => {
+          if ((await waitingWords(step.codex)).some((words) => words.includes(message))) {
+            return "inbox";
+          }
+          const rows = await step.journal.read();
+          return rows.some((row) => {
+            const item = userMessageOf(row);
+            return row.line > after && item !== undefined && itemWords(item).includes(message);
+          })
+            ? "queue"
+            : undefined;
+        },
+        60000,
+        step.signal
+      );
+      if (landed === "inbox") {
+        const card: CodexDelivery = {
+          path: "hook",
+          sender: "envoy",
+          words: message,
+          eventId,
+          line: 0,
+          record: [],
+        };
+        return { result: await during(turnId), card, queued };
+      }
+      queued.push({
+        ...(await queuedRow(step, after, message, "the card queued before the turn")),
+        sender: "envoy",
+        words: message,
+        eventId,
+      });
+    } finally {
+      await endTurn(step, turnId);
     }
-    queued.push({
-      ...(await queuedRow(step, after, message, "the card queued before the turn")),
-      sender: "envoy",
-      words: message,
-      eventId,
-    });
   }
   throw new Error("The plugin's follower never read a turn's start before its card arrived");
 }
 
-/** Ends the open turn `turnId`, after which the plugin queues whatever still waits in its inbox. */
-async function endTurn(step: CodexStep, turnId: string): Promise<void> {
-  await appendRollout(step.codex, [
-    rolloutLine("event_msg", { type: "task_complete", turn_id: turnId, last_agent_message: null }),
-  ]);
-}
-
-/**
- * Two messages the session takes inside a running turn, by the plugin's `PostToolUse` hook: an
- * Envoy card (`probe`, `openTurn`), then a person's message `send` makes while the turn runs.
- * Once both wait in the inbox, the turn makes one tool call, the hook takes both into the context
- * Codex hands the model, written into the rollout as Codex writes a hook's context, and the turn
- * ends. Answers the context's entry id, whose items the rows are, both deliveries, and each card
- * queued on the way.
- */
-export async function hookTurn(
+/** One tool call of the running turn `turnId` and the plugin's `PostToolUse` hooks after it, as
+ *  Codex writes them: the call, the one context the hooks printed, as a developer item of kind
+ *  `hooks.additional_context` word for word, and the call's output. Answers the context's entry id
+ *  and its text. */
+async function hookCall(
   step: CodexStep,
-  probe: string,
-  send: () => Promise<StoredSend>
-): Promise<{
-  payloadId: string;
-  card: CodexDelivery;
-  person: CodexDelivery;
-  stored: StoredSend;
-  queued: CodexDelivery[];
-}> {
-  const { turnId, card, queued } = await openTurn(step, probe);
-  const stored = await send();
-  await waitFor(
-    "the person's message in the session's inbox",
-    async () => ((await waitingWords(step.codex)).includes(stored.body) ? true : undefined),
-    60000,
-    step.signal
-  );
+  turnId: string
+): Promise<{ payloadId: string; context: string }> {
   const callId = `call-conversation-${randomUUID()}`;
   await appendRollout(step.codex, [
     rolloutLine("response_item", {
@@ -441,28 +433,81 @@ export async function hookTurn(
     }),
     rolloutLine("response_item", { type: "function_call_output", call_id: callId, output: "" }),
   ]);
-  await endTurn(step, turnId);
+  return { payloadId, context };
+}
+
+/** The rollout row of the hook context `taken`, and what the plugin kept of that one context's
+ *  text (`contexts/<sha256>.json`). */
+async function hookContext(
+  step: CodexStep,
+  taken: { payloadId: string; context: string },
+  what: string
+): Promise<{ line: number; record: Fields[] }> {
   const row = await waitFor(
-    "the hook's context in the rollout",
-    async () => (await step.journal.read()).find((row) => payloadIdOf(row) === payloadId),
+    `the hook's context of ${what} in the rollout`,
+    async () => (await step.journal.read()).find((row) => payloadIdOf(row) === taken.payloadId),
     30000,
     step.signal
   );
   const record = await inboxRecord(
-    join(inboxOf(step.codex), "contexts", `${digest(context)}.json`)
+    join(inboxOf(step.codex), "contexts", `${digest(taken.context)}.json`)
   );
+  return { line: row.line, record };
+}
+
+/** A delivery the `PostToolUse` hook took into a running turn, with the entry id of the context
+ *  that carried it, whose first item is its row (`hookEvents`, codex-transcript.ts). */
+type HookDelivery = CodexDelivery & { contextId: string };
+
+/**
+ * Two messages the session takes inside one running turn, each by its own `PostToolUse` hook: an
+ * Envoy card (`probe`, `inTurn`), then a person's message `send` makes while the card waits. The
+ * plugin writes one delivery behind another, and its write into the inbox settles only when the
+ * hook takes it (`queued`, envoy-channel-server.ts; `deliver`, codex-delivery.ts), so the person's
+ * message reaches the inbox only once a hook took the card. So the turn's first tool call takes
+ * the card, and its second, made once the person's message waits, takes that message. Each
+ * context is written into the rollout as Codex writes a hook's context, in that order. Answers
+ * both deliveries, each with its own context's entry id, row and record, and each card queued on
+ * the way.
+ */
+export async function hookTurn(
+  step: CodexStep,
+  probe: string,
+  send: () => Promise<StoredSend>
+): Promise<{
+  card: HookDelivery;
+  person: HookDelivery;
+  stored: StoredSend;
+  queued: CodexDelivery[];
+}> {
+  const {
+    result: taken,
+    card,
+    queued,
+  } = await inTurn(step, probe, async (turnId) => {
+    const stored = await send();
+    const cardCall = await hookCall(step, turnId);
+    await waitFor(
+      "the person's message in the session's inbox",
+      async () => ((await waitingWords(step.codex)).includes(stored.body) ? true : undefined),
+      60000,
+      step.signal
+    );
+    return { stored, cardCall, personCall: await hookCall(step, turnId) };
+  });
+  const cardContext = await hookContext(step, taken.cardCall, "the Envoy card");
+  const personContext = await hookContext(step, taken.personCall, "the person's message");
   return {
-    payloadId,
-    card: { ...card, line: row.line, record },
+    card: { ...card, ...cardContext, contextId: taken.cardCall.payloadId },
     person: {
       path: "hook",
       sender: "person",
-      words: stored.body,
-      dispatchMessageId: stored.id,
-      line: row.line,
-      record,
+      words: taken.stored.body,
+      dispatchMessageId: taken.stored.id,
+      ...personContext,
+      contextId: taken.personCall.payloadId,
     },
-    stored,
+    stored: taken.stored,
     queued,
   };
 }
@@ -546,11 +591,11 @@ async function fixtureEvents(): Promise<{ id: string; source: string; body: stri
  * c-codex-history: a Codex session whose event rows of each kind, and rows of each delivery the
  * plugin makes, are older than the replay window, opened only after them. The fixture's entries
  * are written as Codex writes them; each delivery is made through the plugin itself: an Envoy card
- * and a person's message by `codex queue`, and both inside a running turn by its `PostToolUse`
- * hook. More drawable rows than the replay keeps messages follow, then the view opens, each row
- * must be absent from the opening replay, and pressing "Load earlier turns" must draw each once
- * under its sender with its exact words, live and after a reload. A baseline host answers no
- * history, so each row is an omission there.
+ * and a person's message by `codex queue`, and both inside one running turn, each by its own call
+ * of the `PostToolUse` hook. More drawable rows than the replay keeps messages follow, then the
+ * view opens, each row must be absent from the opening replay, and pressing "Load earlier turns"
+ * must draw each once under its sender with its exact words, live and after a reload. A baseline
+ * host answers no history, so each row is an omission there.
  */
 export async function codexHistoryScenario(
   view: ConversationPage,
@@ -632,7 +677,7 @@ export async function codexHistoryScenario(
       );
     }
     cases.push(
-      cardCase("hook's Envoy card", hookOperation, `e:${taken.payloadId}:0`, taken.card),
+      cardCase("hook's Envoy card", hookOperation, `e:${taken.card.contextId}:0`, taken.card),
       personCase("hook's person's message", hookOperation, taken.stored, taken.person.line)
     );
   });
@@ -653,13 +698,19 @@ export async function codexHistoryScenario(
     )
   );
   // The view opens once the follower has read every padding row: a turn opened after them is read
-  // only after them (`openTurn`), and its card is queued at its end.
+  // only after them (`inTurn`), and its card is queued at its end.
   const barrierOperation = "the follower's read past the padding";
   await attempt(barrierOperation, async () => {
-    const { turnId, card, queued } = await openTurn(step, `CONVERSATION-CODEX-HISTORY-READ-${tag}`);
+    const {
+      result: after,
+      card,
+      queued,
+    } = await inTurn(
+      step,
+      `CONVERSATION-CODEX-HISTORY-READ-${tag}`,
+      async () => (await journal.read()).length
+    );
     deliveries.push(...queued);
-    const after = (await journal.read()).length;
-    await endTurn(step, turnId);
     deliveries.push({
       ...card,
       ...(await queuedRow(step, after, card.words, "the read probe's card")),
