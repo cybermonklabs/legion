@@ -179,7 +179,10 @@ export function publishStamp(root: string, stamp: Stamp): string {
 const DIGEST = /^[a-f0-9]{64}$/;
 const DECIMAL = /^\d+$/;
 
-function object(value: unknown): value is Record<string, unknown> {
+/** A parsed JSON object whose values readStamp has yet to check, under the keys `T` names. */
+type Unchecked<T> = { [K in keyof T]?: unknown };
+
+function object<T>(value: unknown): value is Unchecked<T> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -197,23 +200,23 @@ export function readStamp(root: string): Stamp | undefined {
     return undefined;
   }
   if (
-    !object(stamp) ||
+    !object<Stamp>(stamp) ||
     stamp.version !== 2 ||
     typeof stamp.written_at_ns !== "string" ||
     !DECIMAL.test(stamp.written_at_ns) ||
-    !object(stamp.files) ||
-    !object(stamp.listings) ||
+    !object<Stamp["files"]>(stamp.files) ||
+    !object<Stamp["listings"]>(stamp.listings) ||
     typeof stamp.inventory_sha256 !== "string"
   ) {
     return undefined;
   }
   for (const record of Object.values(stamp.files)) {
     if (
-      !object(record) ||
+      !object<FileRecord>(record) ||
       typeof record.size !== "number" ||
       !Number.isSafeInteger(record.size) ||
       record.size < 0 ||
-      !["mtimeNs", "ctimeNs", "ino"].every(
+      !(["mtimeNs", "ctimeNs", "ino"] as const).every(
         (key) => typeof record[key] === "string" && DECIMAL.test(record[key])
       ) ||
       typeof record.sha256 !== "string" ||
@@ -224,7 +227,7 @@ export function readStamp(root: string): Stamp | undefined {
   }
   for (const record of Object.values(stamp.listings)) {
     if (
-      !object(record) ||
+      !object<Stamp["listings"][string]>(record) ||
       typeof record.recursive !== "boolean" ||
       typeof record.sha256 !== "string" ||
       !DIGEST.test(record.sha256) ||
@@ -236,8 +239,8 @@ export function readStamp(root: string): Stamp | undefined {
       return undefined;
     }
   }
-  if (stamp.inventory_sha256 !== inventoryDigest(stamp as unknown as Stamp)) return undefined;
-  return stamp as unknown as Stamp;
+  if (stamp.inventory_sha256 !== inventoryDigest(stamp as Stamp)) return undefined;
+  return stamp as Stamp;
 }
 
 /** Whether the file a record names still holds what the stamp read: a file whose key (size,

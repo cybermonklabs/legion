@@ -115,6 +115,7 @@ filegroup(
         "scripts/sameoutput/**",
     ]) + [
         "scripts/contracts-ajv.test.ts",
+        "//packages/test-fixtures:contracts_fixture_tests",
         "//scripts:contracts_fixture_tests",
     ],
     visibility = ["//visibility:public"],

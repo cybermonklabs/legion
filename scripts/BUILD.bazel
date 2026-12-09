@@ -26,6 +26,18 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
+# scripts/contracts/ as the worker image's build context keeps it, its test files among it and
+# none of the testdata the root .dockerignore drops: the files its `COPY scripts/contracts` reads
+# (//packages/daemon:worker_image).
+filegroup(
+    name = "contracts_context_files",
+    srcs = glob(
+        ["contracts/**"],
+        exclude = ["**/testdata/**"],
+    ),
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 bun_test(
     name = "bun_test_contracts_command",
     timeout = "long",

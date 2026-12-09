@@ -45,6 +45,14 @@ filegroup(
     visibility = ["//packages/envoy/contracttest:__pkg__"],
 )
 
+# A reader the fixture register (packages/contracts/scripts/testdata/register) names, which the
+# tests that check that register look for through //packages/contracts:fixture_sources.
+filegroup(
+    name = "contracts_fixture_tests",
+    srcs = ["src/contracts.test.ts"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

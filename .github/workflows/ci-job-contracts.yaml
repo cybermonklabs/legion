@@ -118,6 +118,7 @@ jobs:
       - name: Check, generate and test the root contracts command
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: contracts
           changes: ${{ inputs.ci-ok-changes }}
           unit: check
@@ -129,6 +130,7 @@ jobs:
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['gotypes'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: contracts
           changes: ${{ inputs.ci-ok-changes }}
           unit: gotypes

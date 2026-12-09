@@ -53,6 +53,9 @@ step_test(
         # workspace manifest the install stage copies.
         "//:bun_install_inputs",
         "//:contracts_generation_inputs",
+        # contracts/replay/: with contracts/register/, which the generation inputs hold, the whole
+        # contracts/ directory the build copies.
+        "//:contracts_replay_recordings",
         "//:go.work",
         "//:go.work.sum",
         "//packages/cipher-client:tree",
@@ -64,6 +67,8 @@ step_test(
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
         "//scripts:assemble-third-party-notices.sh",
+        # scripts/contracts/, its test files among it.
+        "//scripts:contracts_context_files",
         "//scripts:daemon-contract.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:pi-plugin-prepack.sh",
