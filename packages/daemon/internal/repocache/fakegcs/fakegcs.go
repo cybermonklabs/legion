@@ -19,8 +19,7 @@
 // with no go.sum of this module to read.
 //
 // What it answers is what Cloud Storage and IAM answer, in the fields and the JSON types a client
-// reads, as the fixtures in testdata hold them (testdata/README.md says where each came from). What
-// it checks, as they do:
+// reads. What it checks, as they do:
 //
 //   - An object is visible to a list, a metadata read and a download only once its upload
 //     completed: its bytes go to a temporary file, which is renamed into place once the last byte
@@ -65,7 +64,7 @@ import (
 )
 
 // DefaultEmail is the service account a double answers as when Options names none: a placeholder
-// in the shape of a Google service account's address, the one testdata/metadata-email.txt holds.
+// in the shape of a Google service account's address.
 const DefaultEmail = "legion-cache@example-project.iam.gserviceaccount.com"
 
 // objectsDir and uploadsDir are the double's two directories under Options.Root: the files of the
@@ -280,8 +279,8 @@ func nextFault(seen *int, faults *[]fault) int {
 	return 0
 }
 
-// RefuseSigning makes signBlob answer IAM's refusal (testdata/iam-sign-403.json's shape) while on
-// is true, as IAM answers a caller that may not sign as the account.
+// RefuseSigning makes signBlob answer IAM's refusal while on is true, as IAM answers a caller
+// that may not sign as the account.
 func (s *Server) RefuseSigning(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

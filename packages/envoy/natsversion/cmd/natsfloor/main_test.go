@@ -9,9 +9,9 @@ import (
 )
 
 // natsfloor answers each version with natsversion.Refusal's verdict, one line each and in the
-// order given, names the floor's releases on -releases, and refuses to run on nothing. Which
-// versions the floor takes is natsversion's own test (TestRefusalNamesEveryServerThatCanSkipAFilter);
-// this one holds the command to answering with that rule and in the shape its callers read.
+// order given, and refuses to run on nothing. Which versions the floor takes is natsversion's own
+// test (TestRefusalNamesEveryServerThatCanSkipAFilter); this one holds the command to answering
+// with that rule and in the shape its callers read.
 func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -25,11 +25,6 @@ func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	want := "taken\t2.15.1\nrefused\tv2.10.22\t" + refusal.Error() + "\n"
 	if stdout.String() != want {
 		t.Errorf("natsfloor 2.15.1 v2.10.22 printed %q, want %q", stdout.String(), want)
-	}
-
-	stdout.Reset()
-	if code := run([]string{"-releases"}, &stdout, &stderr); code != 0 || stdout.String() != natsversion.FixedReleases+"\n" {
-		t.Errorf("natsfloor -releases = %d, %q; want 0, %q", code, stdout.String(), natsversion.FixedReleases+"\n")
 	}
 
 	stdout.Reset()

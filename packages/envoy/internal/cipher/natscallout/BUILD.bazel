@@ -71,9 +71,6 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
-    data = [
-        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
-    ],
     embed = [":natscallout"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

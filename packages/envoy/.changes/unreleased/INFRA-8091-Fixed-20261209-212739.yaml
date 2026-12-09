@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Go commands run by Envoy's tests and test helpers, including infrastructure tests, now use `testgo.Output` to stream Go's stderr as it is written while stdout stays the returned data.
+  Removed tests whose only subject was test tooling and their unused helpers and fixtures.
+  `dev-broker.sh` and `dev-stack.sh` now build with `GOTOOLCHAIN=auto` instead of the fixed `go1.27.3` toolchain.
+  The broker and agent-secrets builds used by cipherd tests, including their test-time-unit variants, and the dev-airlock-stands test build no longer pin `GOTOOLCHAIN` to `go1.27.3`.
+time: 2026-12-09T21:27:39Z
+custom:
+    Issue: INFRA-8091

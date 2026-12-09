@@ -26,9 +26,9 @@ import (
 )
 
 // Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line
-// fakeRoot builds instead of the tests, as the tests of internal/cmdtest and of the daemon's
-// internal/claudebridge run their stand-ins. One binary serves every fake, so no test builds a
-// program, and the cobra fake links the cobra the test binary links.
+// fakeRoot builds instead of the tests, as the daemon's internal/claudebridge tests run their
+// stand-ins. One binary serves every fake, so no test builds a program, and the cobra fake links
+// the cobra the test binary links.
 const (
 	// fakeEnv names the fake a run of this binary is: noDefect, the command line Conformance
 	// passes, or one of the defects below, each that same command line with one fault put in.

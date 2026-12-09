@@ -5,7 +5,6 @@
 // nats-server the listener would refuse.
 //
 //	natsfloor VERSION...  one line per version: "taken\tVERSION" or "refused\tVERSION\tREASON"
-//	natsfloor -releases   natsversion.FixedReleases, the releases every refusal names
 //
 // It exits 0 once it has answered, whatever the answers, so a caller reads the answer and not the
 // exit, and 2 when it is given nothing to answer.
@@ -24,12 +23,8 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && args[0] == "-releases" {
-		fmt.Fprintln(stdout, natsversion.FixedReleases)
-		return 0
-	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: natsfloor VERSION... | natsfloor -releases")
+		fmt.Fprintln(stderr, "usage: natsfloor VERSION...")
 		return 2
 	}
 	for _, version := range args {

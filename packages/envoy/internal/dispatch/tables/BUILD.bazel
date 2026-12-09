@@ -22,9 +22,6 @@ go_test(
         "order_test.go",
         "tables_test.go",
     ],
-    # The sole-user lint-packages fixtures went with the deleted cases of inventory_test.go, so
-    # this target reads no testdata of its own: an empty `glob(["testdata/**"])` fails the
-    # package under Bazel's default allow_empty = False.
     data = [
         # The tests of the repository (-dispatch-root) read the module notes, walk packages/envoy
         # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
