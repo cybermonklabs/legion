@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Moved claudebridge shutdown and child-budget timing bounds onto
+  `programbound.Margin` and closed caller stdout descriptors on setup failure
+  in `startClaudeBridge`.
+time: 2026-12-09T09:59:57Z
+custom:
+  Issue: pr8407
