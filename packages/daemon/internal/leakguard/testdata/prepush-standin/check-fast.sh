@@ -10,14 +10,13 @@
 # a directory the test names on the push.
 #
 # Each run first writes the sentinel PREPUSH_STANDIN_LOG/sentinel, which a push the step must not
-# check leaves absent. It then writes, in a directory of its own, its arguments ($0 first) and its
-# environment, each entry ended by a NUL byte, its working directory, the directory its own file is
-# in, read through every link to it (source: the worktree the check came from, whichever way it
-# was run), the commit that worktree holds (head), what its HEAD names (ref, HEAD for a detached
-# one) and the common git directory of the repository it is a worktree of (common), and its
-# process: its pid, its process group and its session, the fifth and sixth fields of its /proc
-# stat. It then appends that directory to PREPUSH_STANDIN_LOG/runs, one line a run, in the order
-# the runs came.
+# check leaves absent. It then writes, in a directory of its own, its environment, each entry ended
+# by a NUL byte, its working directory, the directory its own file is in, read through every link
+# to it (source: the worktree the check came from, whichever way it was run), the commit that
+# worktree holds (head), what its HEAD names (ref, HEAD for a detached one) and the common git
+# directory of the repository it is a worktree of (common), and its process: its pid, its process
+# group and its session, the fifth and sixth fields of its /proc stat. It then appends that
+# directory to PREPUSH_STANDIN_LOG/runs, one line a run, in the order the runs came.
 #
 # Then, for a tree that holds:
 #   - PUSHLOCAL, it makes a repository whose every remote is local, the bare repository that
@@ -41,7 +40,6 @@
 set -u
 : >"$PREPUSH_STANDIN_LOG/sentinel"
 run=$(mktemp -d "$PREPUSH_STANDIN_LOG/run.XXXXXX") || exit 97
-printf '%s\0' "$0" "$@" >"$run/args"
 env -0 >"$run/env"
 if [ -n "${LEGION_LINT_INPUTS_DIR:-}" ]; then
   cp "$LEGION_LINT_INPUTS_DIR/schema1-fixture" "$run/lint-inputs" || exit 95

@@ -63,46 +63,23 @@ func readPrepushRepositories(value *yaml.Node, key string) (*[]string, error) {
 // space and no control character. A github.com URL is one leakguard.RepoFromURL reads an owner and
 // a name from, since the push step matches such a URL by that owner and name and nothing else; a
 // github.com URL it reads none from would match no push. Any other is git's URL of a host with a
-// path: `<scheme>://<authority>/<path>` of any scheme but `file`, whose URL is a path on the pod,
-// or git's `[<user>@]<host>:<path>`, whose ":" comes before any "/" (as git tells it from a
-// local path), each with a host and a path that are not empty. A local path is none: a push to
-// one never reaches the push step, which runs after the leak check cleared it as local.
+// path, as leakguard.SplitRemoteURL cuts it: `<scheme>://<authority>/<path>` of an RFC 3986 scheme
+// (urlScheme) but `file`, whose URL is a path on the pod, or git's `[<user>@]<host>:<path>`,
+// whose ":" comes before any "/" (as git tells it from a local path), each with a host and a path
+// that are not empty. A local path is none: a push to one never reaches the push step, which runs
+// after the leak check cleared it as local.
 func prepushURL(entry string) bool {
 	if entry == "" || strings.IndexFunc(entry, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return false
 	}
-	host, path, ok := urlHostAndPath(entry)
-	if !ok || host == "" || strings.Trim(path, "/") == "" {
+	scheme, host, path, ok := leakguard.SplitRemoteURL(entry)
+	if !ok || (scheme != "" && (!urlScheme.MatchString(scheme) || strings.EqualFold(scheme, "file"))) || host == "" || strings.Trim(path, "/") == "" {
 		return false
 	}
 	if portless, _, _ := strings.Cut(host, ":"); strings.EqualFold(portless, "github.com") {
 		return leakguard.RepoFromURL(entry) != ""
 	}
 	return true
-}
-
-// urlHostAndPath is the host and the path of a URL in either of git's network forms, the host
-// without the user before its last "@" (a port stays on it), and whether entry is one of them. A
-// URL's authority ends at the first "/", "?" or "#", as git's and curl's end it, and one that ends
-// at a "?" or a "#" names no path.
-func urlHostAndPath(entry string) (host, path string, ok bool) {
-	var authority string
-	if scheme, rest, found := strings.Cut(entry, "://"); found {
-		end := strings.IndexAny(rest, "/?#")
-		if !urlScheme.MatchString(scheme) || strings.EqualFold(scheme, "file") || end < 0 || rest[end] != '/' {
-			return "", "", false
-		}
-		authority, path = rest[:end], rest[end+1:]
-	} else {
-		authority, path, found = strings.Cut(entry, ":")
-		if !found || strings.Contains(authority, "/") {
-			return "", "", false
-		}
-	}
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		authority = authority[at+1:]
-	}
-	return authority, path, true
 }
 
 // settlePrepushRepositories is `prepush_repositories` settled: the list the file names, the empty

@@ -24,14 +24,12 @@ import (
 //
 // Each daemon runs the git it was given under fixtureenv.Isolated of a home of its own, so the
 // upload-pack and receive-pack it starts read no configuration but the repository's. Its standard
-// error, git's account of a refused request, goes to Log. It stops when the test ends: the
-// listener closes, and each daemon still running after ten seconds is killed with its process
-// group.
+// error, git's account of a refused request, goes to git-daemon.log beside Root. It stops when
+// the test ends: the listener closes, and each daemon still running after ten seconds is killed
+// with its process group.
 type GitDaemon struct {
 	// Root is the directory whose bare repositories the daemon serves.
 	Root string
-	// Log is the file every daemon's standard error goes to.
-	Log string
 
 	address string
 	git     string
@@ -49,7 +47,6 @@ func ServeGitDaemon(tb testing.TB, git string) *GitDaemon {
 	dir := tb.TempDir()
 	d := &GitDaemon{
 		Root:    filepath.Join(dir, "served"),
-		Log:     filepath.Join(dir, "git-daemon.log"),
 		git:     git,
 		env:     fixtureenv.Isolated(filepath.Join(dir, "home")),
 		running: map[*exec.Cmd]bool{},
@@ -57,7 +54,7 @@ func ServeGitDaemon(tb testing.TB, git string) *GitDaemon {
 	if err := os.Mkdir(d.Root, 0o700); err != nil {
 		tb.Fatal(err)
 	}
-	log, err := os.OpenFile(d.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	log, err := os.OpenFile(filepath.Join(dir, "git-daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		tb.Fatal(err)
 	}

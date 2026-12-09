@@ -6,9 +6,9 @@
 # standard input as git gave them and three arguments: $1 the remote's name, $2 the URL, and $3 the
 # remote-tracking ref of the destination's default branch, empty for none. It is git's pre-push
 # pattern (githooks(5), git's pre-push.sample): once on each pushed commit it runs that commit's own
-# direct check, `bazel/prepush.sh <commit> <ref>` (.github/ci-notes/ci.md, "The direct local
-# consumer"), which it reads out of the commit with git, and it prints one line for each commit:
-# pass, FAIL, or why it was not checked or is incomplete.
+# direct check, `bazel/prepush.sh <commit> <ref>` (.github/ci-notes/ci.md, "The local consumer of
+# the required-target quality plan"), which it reads out of the commit with git, and it prints one
+# line for each commit: pass, FAIL, or why it was not checked or is incomplete.
 #
 # Its statuses: 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and
 # the bound let the push go on; 1 for a FAIL, with one line below the checks' own output that names

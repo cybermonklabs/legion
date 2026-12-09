@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -40,12 +41,15 @@ exit ` + strconv.Itoa(prepushStandInStatus) + `
 
 // prepushLegion is a `legion` built with legionLinkFlags and the push step's two paths moved, as
 // only a build moves them (-ldflags -X): the script it execs to script, and the trusted list it
-// reads to list. The exec replaces the process, so the command runs as a process of its own.
+// reads to list. The exec replaces the process, so the command runs as a process of its own. The
+// build runs in the checkout's directory of this package, as legionBuild's does (testcheckout).
 func prepushLegion(t *testing.T, script, list string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "legion")
 	ldflags := legionLinkFlags() + " -X main.prepushCheckPath=" + script + " -X main.prepushRepositoriesFile=" + list
-	if out, err := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
+	build.Dir = testcheckout.Dir(t)
+	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	return binary

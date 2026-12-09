@@ -109,16 +109,43 @@ go_test(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",  # keep
         # The push step harness's commits hold the head's bazel/prepush.sh, setup-bazel bootstrap,
         # tool rows and Bun repository rule. It builds the head's bazel-cache and bazel-shards
-        # from the tools module (prepush_step_test.go: prepushConsumerFiles, prepushNativeHeadFiles,
-        # prepushReader and prepushShards).
+        # from the tools module, and the head's legion from the daemon module, in the go.work
+        # that holds both and envoy (prepush_step_test.go: prepushConsumerFiles,
+        # prepushNativeHeadFiles, prepushTool and buildKit), so each tree is data and a change to
+        # any of them runs this test again.
         "//:.github/ci-tools.yaml",  # keep
         "//.github/actions/setup-bazel:all_files",  # keep
         "//.github/scripts:all_files",  # keep
+        "//:go.work",  # keep
+        "//:go.work.sum",  # keep
         "//bazel:all_files",  # keep
         "//bazel/bun:all_files",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/envoy:tree",  # keep
         "//tools:tree",  # keep
     ],
     embed = [":leakguard"],
+    # The push step harness's native cases serve the Bazel that bazelisk keeps under BAZELISK_HOME
+    # (fixturegit.PinnedBazel), where .github/actions/setup-bazel puts it on a runner.
+    env_inherit = ["BAZELISK_HOME"],  # keep
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache: the push step harness builds the head's legion, bazel-cache and
+    # bazel-shards there.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools), that Go SDK, and the Bun the harness's
+    # native cases install with (prepushNative), each first on PATH.
+    tools = [
+        "bun",
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
@@ -131,12 +158,14 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/sandbox",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
     ] + select({

@@ -101,7 +101,7 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 }
 
 // leakCheckRowVersion is the version of the first leak-check row of the manifest, among its tools
-// and then its pins, decoded as fixturegit's readJJPin decodes a row.
+// and then its pins, decoded as fixturegit's readRow decodes a row.
 func leakCheckRowVersion(manifest []byte) (string, error) {
 	var rows struct {
 		Tools, Pins []struct{ Name, Version string }
