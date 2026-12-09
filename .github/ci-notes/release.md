@@ -277,6 +277,20 @@ This release's own changelog entries, as in pi_envoy_build and for the reasons g
 there: the fragments this release's own commits first added, and the `notes` line
 fold-notes prints says whether there were any.
 
+## How pi_legion_build's manifest gets its contract number
+
+The committed manifest declares no contract number: the pack writes the one of this tree
+(scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
+manifest, as it writes the version.
+
+## Why pi_legion_build points the manifest at the publishing repository
+
+As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
+gives: npm refuses a publish with provenance whose repository.url is not the publishing
+repository's, case for case, and the publish job packs nothing of its own. The committed
+manifest keeps today's repository; this writes whichever one the job runs in, and this job's
+tree is discarded.
+
 ## What claude_envoy_build packs and why it builds the plugin first
 
 The Claude Code plugin, @sjawhar/claude-envoy, built and published as the two Oh My Pi plugins
