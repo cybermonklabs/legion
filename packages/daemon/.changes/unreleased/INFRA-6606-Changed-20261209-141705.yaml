@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The push step, `/opt/legion/githooks/prepush-check`, now runs each pushed commit's own
+  `bazel/prepush.sh <commit> <ref>`, read out of that commit, once on each pushed commit, in place
+  of `mise run --at <commit> … check:fast`, under the same 215-second work bound and 240-second
+  total bound. That script checks the commit in a private worktree through the Bazel targets CI
+  runs for it. The verdict is the script's exit status alone: 0 a pass, 1 a FAIL, which refuses
+  the push, and any other status incomplete, which lets the push go on; a commit whose tree holds
+  no `bazel/prepush.sh` is incomplete. After it kills the work's session, the step reads each
+  commit's native failure records before it removes anything, so a check that failed before a
+  kill still refuses the push.
+time: 2026-12-09T14:17:05Z
+custom:
+    Issue: INFRA-6606
