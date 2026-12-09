@@ -480,6 +480,14 @@ Read-only acts share one seeded issue but create a fresh browser context and pag
 Acts that seed extra records, post replies or replace the live-session registry keep their own seed.
 The untimed request inventories, absence checks and functional rows run in `e2e/issue-page-first-load-reads.e2e.ts`, in the ordinary `chromium` and `iphone` projects.
 Those rows use 1440×900 and 390×844 respectively, and check every moved read against one settled load of each of the seven views.
+
+The held-post Reply rows forbid reads caused by the press, not independent history refreshes.
+`act-read-attribution` retains every recorded GET, its timer provenance and its classification.
+A path that the history read earlier is not proof that a later request is independent.
+The proof must establish the schedule before Reply, compare it with a no-Reply window, and reject a Reply-triggered restart of the same query.
+Unknown provenance fails the row.
+The page's timers and first-load request accounting stay unchanged.
+
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.

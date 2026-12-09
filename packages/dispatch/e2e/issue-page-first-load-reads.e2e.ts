@@ -17,7 +17,7 @@ import { gotoIssue } from "./issue-page";
 import { blockNode, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { reviewFlag } from "./issue-page-q";
-import { openRail } from "./rail";
+import { modKey } from "./keyboard-palette";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -67,7 +67,6 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     "r-cites",
   ].map(statement);
   const allTasks = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"].map(task);
-  const allChecks = ["c1", "c2", "c3", "c4", "c5", "c6"].map(check);
   const allDecisions = seed.decisions.map(decision);
   const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
   const cited = `${root}/artifact/${seed.documents.cited}`;
@@ -468,7 +467,7 @@ test("a link to a Plan task reads no whole results @phone", async ({ page }) => 
   );
 });
 
-// SLOW(>=2s): keeps one SPA/query cache while visiting Settings and returning through the project.
+// SLOW(>=2s): keeps one SPA/query cache while visiting Settings and returning through Recents.
 test("after new-page narrowed answers, today's page sends its defaults and draws its unchanged rows @phone", async ({
   page,
 }) => {
@@ -483,10 +482,15 @@ test("after new-page narrowed answers, today's page sends its defaults and draws
   await page.keyboard.press("g");
   await page.keyboard.press("s");
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
-  await openRail(page);
-  await page.locator('a[href="/projects/LAY"]').first().click();
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  const recent = page
+    .getByRole("dialog", { name: "Search", exact: true })
+    .locator(`[id="search-option-recent-/issues/${seed.key}"]`);
+  await expect(recent).toHaveCount(1);
+  await expect(recent).toBeVisible();
   traffic.reset();
-  await page.locator(`a[href="/issues/${seed.key}"]`).first().click();
+  await recent.click();
+  await expect(page).toHaveURL(`/issues/${seed.key}`);
   await expect(page.locator("[data-issue-page]")).toHaveCount(0);
   await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toBeVisible();
   await expectLoadSettled(traffic);

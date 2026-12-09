@@ -582,18 +582,22 @@ function DrawnText({
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
-      if (route !== undefined && issueOfRoute(route) === undefined) {
+      if (
+        route !== undefined &&
+        issueOfRoute(route) === undefined &&
+        !anchor.hasAttribute(ROW_CHIP)
+      ) {
         anchor.setAttribute(ROW_CHIP, "");
       }
       // A deleted post's line is in the deleted line's italic, as a link to it is (`RefLink`).
       if (rowNames.deleted.has(reference)) {
-        anchor.classList.add("italic");
-        anchor.setAttribute(POST_DELETED, "");
+        if (!anchor.classList.contains("italic")) anchor.classList.add("italic");
+        if (!anchor.hasAttribute(POST_DELETED)) anchor.setAttribute(POST_DELETED, "");
       } else if (anchor.hasAttribute(POST_DELETED)) {
         anchor.classList.remove("italic");
         anchor.removeAttribute(POST_DELETED);
       }
-      if (tabStops) anchor.removeAttribute("tabindex");
+      if (tabStops && anchor.hasAttribute("tabindex")) anchor.removeAttribute("tabindex");
     }
   }, [issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);

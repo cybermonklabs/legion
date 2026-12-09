@@ -1,0 +1,243 @@
+import { expect, test } from "bun:test";
+
+import { attributeActGets, installScheduledReadTracker } from "../act-read-attribution";
+
+const STEPS = "/api/v1/issues/CORE-1/steps";
+const DELAYS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
+
+/** Like the timing instrument's isolated page: native callbacks and microtask boundaries are
+ *  delivered by the test, never by sleeping or changing the browser proof's clock. */
+function isolatedPage() {
+  let now = 0;
+  let nextHandle = 1;
+  let recording = false;
+  const requests: string[] = [];
+  const callbacks = new Map<number, () => void>();
+  const microtasks: (() => void)[] = [];
+  const scope = {
+    location: { href: "https://dispatch.example/issues/CORE-1" },
+    performance: { now: () => now },
+    queueMicrotask: (callback: () => void) => microtasks.push(callback),
+    setTimeout: (callback: () => void) => {
+      const handle = nextHandle++;
+      callbacks.set(handle, callback);
+      return handle;
+    },
+    clearTimeout: (handle: number) => callbacks.delete(handle),
+    fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+      const address =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      const url = new URL(address, "https://dispatch.example");
+      if (recording && method === "GET") requests.push(`${url.pathname}${url.search}`);
+      return Promise.resolve(new Response("{}"));
+    },
+  } as unknown as Window & typeof globalThis;
+  installScheduledReadTracker(scope);
+  const instrument = scope.__dispatchScheduledReads;
+  if (instrument === undefined) throw new Error("The read tracker was not installed");
+  const endTurn = () => {
+    for (const callback of microtasks.splice(0)) callback();
+  };
+  const read = () => {
+    void scope.fetch(STEPS);
+  };
+  read();
+  return {
+    scope,
+    read,
+    endTurn,
+    schedule: (delays: readonly number[] = DELAYS) =>
+      delays.map((delay) => scope.setTimeout(read, delay)),
+    begin: (at = 1_000) => {
+      now = at;
+      instrument.markActStart();
+      recording = true;
+    },
+    fire: (handle: number, at = 2_000) => {
+      const callback = callbacks.get(handle);
+      if (callback === undefined) throw new Error(`Timer ${handle} is not pending`);
+      callbacks.delete(handle);
+      now = at;
+      callback();
+      endTurn();
+    },
+    snapshot: instrument.read,
+    result: () => attributeActGets(requests, [STEPS], instrument.read(), STEPS),
+  };
+}
+
+test("a complete pre-act catch-up callback group proves an independent steps read", () => {
+  const page = isolatedPage();
+  const handles = page.schedule();
+  const deadline = page.scope.setTimeout(() => {}, 30_000);
+  page.endTurn();
+  page.begin();
+  // Clearing a request deadline is unrelated to the intact catch-up producer.
+  page.scope.clearTimeout(deadline);
+  page.fire(handles[0]);
+  const result = page.result();
+  expect(result.actCaused).toEqual([]);
+  expect(result.unknown).toEqual([]);
+  expect(result.independentlyScheduled).toMatchObject([
+    { path: STEPS, producer: "history-catch-up" },
+  ]);
+});
+
+test("an unrelated old timer on the same previously read URL remains unknown", () => {
+  const page = isolatedPage();
+  const handle = page.scope.setTimeout(page.read, 2_000);
+  page.endTurn();
+  page.begin();
+  page.fire(handle);
+  const result = page.result();
+  expect(result.independentlyScheduled).toEqual([]);
+  expect(result.unknown).toMatchObject([{ path: STEPS }]);
+});
+
+test("the six delays with different callbacks do not identify the catch-up producer", () => {
+  const page = isolatedPage();
+  const handles = DELAYS.map((delay) => page.scope.setTimeout(() => page.read(), delay));
+  page.endTurn();
+  page.begin();
+  page.fire(handles[0]);
+  expect(page.snapshot().establishedGroupIds).toEqual([]);
+  expect(page.result().unknown).toHaveLength(1);
+});
+
+test("a callback group split across scheduling turns is not established", () => {
+  const page = isolatedPage();
+  const first = page.scope.setTimeout(page.read, DELAYS[0]);
+  page.endTurn();
+  page.schedule(DELAYS.slice(1));
+  page.endTurn();
+  page.begin();
+  page.fire(first);
+  expect(page.snapshot().groups).toHaveLength(2);
+  expect(page.snapshot().establishedGroupIds).toEqual([]);
+  expect(page.result().unknown).toHaveLength(1);
+});
+
+test.each([
+  ["missing timer", DELAYS.slice(0, -1)],
+  ["extra timer", [...DELAYS, 400_000]],
+  ["wrong delay", [2_000, 5_001, ...DELAYS.slice(2)]],
+] as const)("a group with a %s is not the exact catch-up producer", (_name, delays) => {
+  const page = isolatedPage();
+  const handles = page.schedule(delays);
+  page.endTurn();
+  page.begin();
+  page.fire(handles[0]);
+  expect(page.snapshot().establishedGroupIds).toEqual([]);
+  expect(page.result().unknown).toHaveLength(1);
+});
+
+test("a group cleared before Reply is not established", () => {
+  const page = isolatedPage();
+  const handles = page.schedule();
+  page.endTurn();
+  page.scope.clearTimeout(handles[1]);
+  page.begin();
+  page.fire(handles[0]);
+  expect(page.snapshot().establishedGroupIds).toEqual([]);
+  expect(page.result().unknown).toHaveLength(1);
+});
+
+test("a group cleared after Reply but before its fetch is unknown", () => {
+  const page = isolatedPage();
+  const handles = page.schedule();
+  page.endTurn();
+  page.begin();
+  page.scope.clearTimeout(handles[1]);
+  page.fire(handles[0]);
+  expect(page.snapshot().establishedGroupIds).toHaveLength(1);
+  expect(page.result().independentlyScheduled).toEqual([]);
+  expect(page.result().unknown).toHaveLength(1);
+});
+
+test("closing the group after its fetch does not erase already-recorded independence", () => {
+  const page = isolatedPage();
+  const handles = page.schedule();
+  page.endTurn();
+  page.begin();
+  page.fire(handles[0]);
+  // A phone Reply may close Details and clear the remaining catch-up timers afterwards.
+  page.scope.clearTimeout(handles[1]);
+  expect(page.result().independentlyScheduled).toHaveLength(1);
+  expect(page.result().unknown).toEqual([]);
+});
+
+test("a post-act restart of the same endpoint fails despite an established old group", () => {
+  const page = isolatedPage();
+  page.schedule();
+  page.endTurn();
+  page.begin();
+  const restarted = page.schedule();
+  page.endTurn();
+  page.fire(restarted[0], 3_000);
+  const result = page.result();
+  expect(result.independentlyScheduled).toEqual([]);
+  expect(result.actCaused).toMatchObject([{ path: STEPS }]);
+  expect(result.actCausedRestarts).toHaveLength(1);
+  expect(result.unknown).toEqual([]);
+});
+
+test("a coalesced post-act restart fails even before it sends a new GET", () => {
+  const page = isolatedPage();
+  page.schedule();
+  page.endTurn();
+  page.begin();
+  page.schedule();
+  page.endTurn();
+  const result = page.result();
+  expect(result.actCaused).toEqual([]);
+  expect(result.actCausedRestarts).toHaveLength(1);
+});
+
+test("a direct same-endpoint read is retained beside an independent timer read", () => {
+  const page = isolatedPage();
+  const handles = page.schedule();
+  page.endTurn();
+  page.begin();
+  page.fire(handles[0]);
+  page.read();
+  const result = page.result();
+  expect(result.independentlyScheduled).toHaveLength(1);
+  expect(result.actCaused).toMatchObject([{ path: STEPS, timerId: null }]);
+  expect(result.unknown).toEqual([]);
+  expect(page.snapshot().fetches.filter((entry) => entry.duringAct)).toHaveLength(2);
+});
+
+test("a network GET without a matching fetch producer remains unknown", () => {
+  const page = isolatedPage();
+  page.schedule();
+  page.endTurn();
+  page.begin();
+  // An XHR or any other untracked transport has no matching synchronous producer record.
+  expect(attributeActGets([STEPS], [STEPS], page.snapshot(), STEPS).unknown).toHaveLength(1);
+});
+
+test("an established callback cannot excuse a different endpoint", () => {
+  const page = isolatedPage();
+  const other = "/api/v1/issues/CORE-1/handoffs/bodies?ids=one";
+  const readOther = () => {
+    void page.scope.fetch(other);
+  };
+  const handles = DELAYS.map((delay) => page.scope.setTimeout(readOther, delay));
+  page.endTurn();
+  page.begin();
+  page.fire(handles[0]);
+  const result = attributeActGets([other], [STEPS, other], page.snapshot(), STEPS);
+  expect(result.independentlyScheduled).toEqual([]);
+  expect(result.unknown).toMatchObject([{ path: other }]);
+});
+
+test("a group still being scheduled at the act boundary is not established", () => {
+  const page = isolatedPage();
+  const handles = page.schedule();
+  page.begin();
+  page.endTurn();
+  page.fire(handles[0]);
+  expect(page.snapshot().establishedGroupIds).toEqual([]);
+  expect(page.result().unknown).toHaveLength(1);
+});

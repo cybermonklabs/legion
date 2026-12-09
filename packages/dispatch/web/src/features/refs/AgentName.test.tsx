@@ -1047,3 +1047,77 @@ test("on the new issue page a title reader names a session from the page's named
     listAgents.mockRestore();
   }
 });
+
+test("a settled session stays not-running during another batch and live titles still update", async () => {
+  const firstEnded = "first-ended-session";
+  const secondEnded = "second-ended-session";
+  const thirdLive = "third-live-session";
+  const pendingSecond = Promise.withResolvers<Agent[]>();
+  const listAgents = spyOn(api, "listAgents").mockImplementation((filter) => {
+    const ids = filter?.id ?? [];
+    if (ids.includes(secondEnded)) return pendingSecond.promise;
+    if (ids.includes(thirdLive)) return Promise.resolve([listed(thirdLive, "Fresh runner")]);
+    return Promise.resolve([]);
+  });
+  const client = newClient();
+  const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  function TitleReader(): ReactNode {
+    const text = useAgentText();
+    return <p data-testid="live-title">{text.sessionText(thirdLive, undefined)}</p>;
+  }
+  const page = (shown: readonly string[]) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider drawer={drawer}>
+          {shown.map((id) => (
+            <AgentName key={id} sessionId={id} storedTitle={undefined} />
+          ))}
+          <TitleReader />
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page([firstEnded]));
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, firstEnded).getAttribute("data-agent-state")).toBe(
+        "not-running"
+      )
+    );
+    const states: (string | null)[] = [];
+    const observer = new MutationObserver(() => {
+      states.push(agentNode(view.container, firstEnded).getAttribute("data-agent-state"));
+    });
+    observer.observe(agentNode(view.container, firstEnded), {
+      attributeFilter: ["data-agent-state"],
+      attributes: true,
+    });
+    try {
+      view.rerender(page([firstEnded, secondEnded]));
+      await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+      // While the second batch is pending, the first settled agent stays not-running.
+      expect(agentNode(view.container, firstEnded).getAttribute("data-agent-state")).toBe(
+        "not-running"
+      );
+      await act(async () => pendingSecond.resolve([]));
+      await waitFor(() =>
+        expect(agentNode(view.container, secondEnded).getAttribute("data-agent-state")).toBe(
+          "not-running"
+        )
+      );
+      expect(states).toEqual([]);
+
+      // A batch returning a live session still updates title readers.
+      view.rerender(page([firstEnded, secondEnded, thirdLive]));
+      await waitFor(() => expect(view.getByTestId("live-title")).toHaveTextContent("Fresh runner"));
+      expect(agentNode(view.container, thirdLive).getAttribute("data-agent-state")).toBe("running");
+    } finally {
+      observer.disconnect();
+    }
+  } finally {
+    view.unmount();
+    pendingSecond.resolve([]);
+    client.clear();
+    listAgents.mockRestore();
+  }
+});

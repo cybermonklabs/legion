@@ -12,7 +12,7 @@ import {
 } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { artifactQueryOptions, whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -41,7 +41,12 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
-import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
+import {
+  artifactQueryOptions,
+  DocumentPane,
+  PaneFrame,
+  useSettledOnDocument,
+} from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";

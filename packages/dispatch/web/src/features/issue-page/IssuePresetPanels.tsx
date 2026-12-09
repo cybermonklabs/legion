@@ -2,9 +2,9 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { artifactQueryOptions } from "../inbox/PaneDocument";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
 import { retryRead } from "./details-error";

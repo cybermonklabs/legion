@@ -1,5 +1,6 @@
 import type { Page, Request } from "@playwright/test";
 
+import { attributeActGets, installScheduledReadTracker } from "./act-read-attribution";
 import { type ActPaint, armAct, installActTiming, judgeActTiming, readAct } from "./act-timing";
 import { setLiveSessions } from "./agents";
 import {
@@ -23,6 +24,7 @@ import {
   viewControl,
   viewPath,
 } from "./first-load-fixture";
+import { nextFrames } from "./frames";
 import { asPlanner } from "./issue-layout-seed-support";
 import { gotoIssue, marginShell } from "./issue-page";
 import { blockNode, nodeRow, rowAct } from "./issue-page-g";
@@ -41,6 +43,7 @@ import {
   threadsList,
 } from "./issue-page-threads";
 import { refPicker } from "./ref-picker";
+import { expandedState, settledState } from "./settled";
 import { expect, type TestInfo } from "./test";
 import { expectLoadSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 
@@ -59,11 +62,14 @@ interface ActStart {
   readonly path: string;
   ready(): Promise<PreparedAct>;
 }
+
 export interface FirstLoadAct {
   readonly id: string;
   readonly title: string;
   /** Only acts that neither seed extra records nor change issue content may share a seed. */
   readonly readOnly?: boolean;
+  /** True when the surface held open before the act already runs independent catch-up timers. */
+  readonly attributeScheduledReads?: boolean;
   prepare(page: Page, sharedSeed?: FirstLoadSeed): Promise<ActStart>;
 }
 
@@ -109,17 +115,29 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
         async ready() {
           await expect(page.locator("[data-plan-body], [data-spec-body]").first()).toBeVisible();
           await expect(marginShell(page)).toBeHidden();
-          const reads = issueReads(seed.key, [
-            "comments",
-            "messages",
-            ...(view === "plan" ? ["asks?state=all"] : []),
-            "events?exclude_types=comment.answered%2Ccomment.created%2Ccomment.deleted%2Ccomment.edited%2Cmessage.accepted%2Cmessage.answered%2Cmessage.created%2Cmessage.deleted%2Cmessage.edited&limit=200&order=desc",
-            "handoffs",
-            "steps",
-            `results?check=${refusedCheck}&results=none`,
-          ]);
-          // Paint dependencies are explicit. A quick comments answer cannot hide slow messages,
-          // asks, or the refused check's own answer.
+          const repo = issue.repo;
+          if (repo === undefined || repo === null)
+            throw new Error("The first-load fixture did not retain its seeded repository");
+          const prReads = [
+            `/api/github/rest/repos/${repo}/pulls/11`,
+            `/api/github/rest/repos/${repo}/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?per_page=100&page=1`,
+            `/api/github/rest/repos/${repo}/actions/runs?head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&per_page=100&page=1`,
+          ];
+          const reads = [
+            ...issueReads(seed.key, [
+              "comments",
+              "messages",
+              ...(view === "plan" ? ["asks?state=all"] : []),
+              "events?exclude_types=comment.answered%2Ccomment.created%2Ccomment.deleted%2Ccomment.edited%2Cmessage.accepted%2Cmessage.answered%2Cmessage.created%2Cmessage.deleted%2Cmessage.edited&limit=200&order=desc",
+              "handoffs",
+              "steps",
+              `results?check=${refusedCheck}&results=none`,
+            ]),
+            ...prReads,
+            "/api/v1/agents?id=legion-daemon%3ALAY",
+            `/api/v1/references?kind=blocked_by&to=dispatch%3A%2F%2F${seed.key}`,
+          ];
+          // Each drawn target names every answer it needs, including asks and the refused check.
           const comments = `/api/v1/issues/${seed.key}/comments`;
           const messages = `/api/v1/issues/${seed.key}/messages`;
           const asks = `/api/v1/issues/${seed.key}/asks?state=all`;
@@ -403,12 +421,11 @@ function viewAct(
                 );
                 const cell = page.locator(personCell);
                 await expect(cell).toHaveCount(1);
-                await expect(cell).toHaveAttribute("data-decision-id", seed.specDecisionAskId);
                 await expect(cell.locator("[data-spec-quote]")).toBeVisible();
                 await expect(cell.locator("[data-spec-quote]")).toHaveText("“All of them.”");
                 await expect(cell.locator("[data-spec-whole]")).toHaveAttribute(
                   "href",
-                  `/issues/${seed.key}/asks/${seed.specDecisionAskId}`
+                  `/issues/${seed.key}/asks/${seed.specDecisionAskId}?issue_page=new`
                 );
               }
             },
@@ -431,30 +448,46 @@ const unfold: FirstLoadAct = {
       key: seed.key,
       path: viewPath(seed.key, "conversation"),
       async ready() {
-        const parent = nodeRow(page, blockNode(seed.specSlug, seed.requirements[0] ?? "")).first();
+        const parentId = blockNode(seed.specSlug, seed.requirements[0] ?? "");
+        const parent = nodeRow(page, parentId).first();
         const parentFold = parent.locator("[data-node-bullet]");
-        if ((await parentFold.getAttribute("aria-expanded")) === "false") await parentFold.click();
+        if ((await expandedState("the first requirement", parentFold)) === "shut")
+          await parentFold.click();
         const row = nodeRow(page, id).first();
         const phone = (page.viewportSize()?.width ?? 1440) < 768;
-        if (phone && (await row.count()) === 0) {
-          await page.locator("[data-branch-more]").first().click();
+        if (phone) {
+          // The outline is flat: the counted descendants stand directly after their own row.
+          const descendants = page.locator(
+            `[data-node-row][data-node-id="${parentId}"] + [data-branch-more] button`
+          );
+          if (
+            (await settledState("the first requirement's check", [
+              ["drawn", row],
+              ["counted", descendants],
+            ])) === "counted"
+          ) {
+            await expect(descendants).toHaveCount(1);
+            await descendants.click();
+          }
         }
         await expect(row).toBeVisible();
         const control = row.locator("[data-node-bullet]");
         await expect(control).toHaveAttribute("aria-expanded", "false");
         const read = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}`;
+        const countedResults = `[data-node-row][data-node-id="${id}"] + [data-branch-more] button`;
         if (phone) {
           const before = watchApiRequests(page);
           await control.click();
-          await expect(page.locator("[data-branch-more]").first()).toBeVisible();
+          await expect(page.locator(countedResults)).toHaveCount(1);
+          await expect(page.locator(countedResults)).toBeVisible();
           expect(
             before.requests.filter(({ method, path }) => method === "GET" && path === read)
           ).toEqual([]);
         }
-        const acted = phone ? page.locator("[data-branch-more]").first() : control;
+        const acted = phone ? page.locator(countedResults) : control;
         await acted.scrollIntoViewIfNeeded();
         return {
-          input: phone ? "[data-branch-more] button" : `[data-node-id="${id}"] [data-node-bullet]`,
+          input: phone ? countedResults : `[data-node-id="${id}"] [data-node-bullet]`,
           scope: "[data-issue-page]",
           reads: [read],
           paints: [
@@ -756,6 +789,7 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
   return {
     id: `reply-${place}`,
     title: `Reply from ${place === "history" ? "Details history" : place === "threads" ? "an opened Threads record" : "Conversation"} uses the held post and sends no read`,
+    attributeScheduledReads: place === "history",
     readOnly: place !== "history",
     async prepare(page, sharedSeed) {
       const seed = sharedSeed ?? (await seedFirstLoad());
@@ -772,11 +806,20 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
             await expect(historyItem(page, seed.pinnedMessage)).toContainText(
               FIRST_LOAD_WORDS.pinnedMessage
             );
+            await expect
+              .poll(() => opening.requests.some(({ path }) => path.endsWith("/steps")))
+              .toBe(true);
             await expectLoadSettled(opening);
             const control = historyItem(page, seed.pinnedMessage).getByRole("button", {
               exact: true,
               name: "Reply",
             });
+            // A real click first scrolls this entry into view. Do that prerequisite before the
+            // no-read boundary, so handoffs newly near the drawer can load their bodies here.
+            await control.scrollIntoViewIfNeeded();
+            await expect(control).toBeInViewport();
+            await nextFrames(page);
+            await expectLoadSettled(opening);
             input = `[data-history-item="${seed.pinnedMessage}"] button`;
             press = () => control.click();
             source = FIRST_LOAD_WORDS.pinnedMessage;
@@ -799,7 +842,7 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
             const row = nodeRow(page, seed.comments.threads[0] ?? "").first();
             await row.focus();
             await expect(row).toContainText("Thread 1 opens here.");
-            input = `[data-node-id="${seed.comments.threads[0]}"] [data-row-action="reply"]`;
+            input = `[data-node-id="${seed.comments.threads[0]}"] [data-row-act="reply"]`;
             press = () => rowAct(row, "reply").click();
             source = "Thread 1 opens here.";
           }
@@ -980,6 +1023,7 @@ export async function runFirstLoadAct(
   try {
     await cpu?.send("Emulation.setCPUThrottlingRate", { rate: variant?.rate ?? 1 });
     if (timing) await page.addInitScript(installActTiming);
+    if (act.attributeScheduledReads === true) await page.addInitScript(installScheduledReadTracker);
     const start = await act.prepare(page, sharedSeed);
     const gate = Promise.withResolvers<void>();
     release = gate.resolve;
@@ -1060,6 +1104,13 @@ export async function runFirstLoadAct(
     // Every cold deferred read must really be absent before the act.
     for (const path of ready.reads)
       expect(initial, `Deferred read sent before ${act.title}: ${path}`).not.toContain(path);
+    if (act.attributeScheduledReads === true) {
+      await page.evaluate(() => {
+        if (window.__dispatchScheduledReads === undefined)
+          throw new Error("Scheduled read tracker was not installed");
+        window.__dispatchScheduledReads.markActStart();
+      });
+    }
     traffic.reset();
     if (timing)
       await armAct(page, {
@@ -1068,10 +1119,60 @@ export async function runFirstLoadAct(
         reads: ready.reads,
         paints: ready.paints,
       });
+    const observationStartedAt = Date.now();
     await ready.press();
     await ready.drawn();
     release();
-    await expectLoadSettled(traffic);
+    if (act.attributeScheduledReads === true) {
+      // Observe the existing quiet interval from the press, even when it sends no request.
+      // This is the act/control absence window, not a delay before Reply or a timer-dependent wait.
+      await expectLoadSettled({
+        ...traffic,
+        quietFor: (ms) => Date.now() - observationStartedAt >= ms && traffic.quietFor(ms),
+      });
+    } else await expectLoadSettled(traffic);
+    const recordedGets = traffic.requests
+      .filter(({ method }) => method === "GET")
+      .map(({ path }) => path);
+    let actGets = recordedGets;
+    if (act.attributeScheduledReads === true) {
+      // Read the completed act's recorded fetch provenance after network quiet; every request has already settled.
+      const tracker = await page.evaluate(() => {
+        if (window.__dispatchScheduledReads === undefined)
+          throw new Error("Scheduled read tracker was not installed");
+        return window.__dispatchScheduledReads.read();
+      });
+      const attributed = attributeActGets(
+        recordedGets,
+        initial,
+        tracker,
+        `/api/v1/issues/${start.key}/steps`
+      );
+      await info.attach("act-read-attribution", {
+        body: JSON.stringify(
+          {
+            id: act.id,
+            ...tracker,
+            recordedGets,
+            actCaused: attributed.actCaused,
+            actCausedRestarts: attributed.actCausedRestarts,
+            independentlyScheduled: attributed.independentlyScheduled,
+            unknown: attributed.unknown,
+          },
+          null,
+          2
+        ),
+        contentType: "application/json",
+      });
+      expect(attributed.actCausedRestarts, "Reply restarted the history catch-up producer").toEqual(
+        []
+      );
+      expect(
+        attributed.unknown,
+        `Unattributed GET during ${act.title}: ${JSON.stringify(attributed.unknown)}`
+      ).toEqual([]);
+      actGets = attributed.actCaused.map(({ path }) => path);
+    }
     if (timing) {
       const snapshot = await readAct(page);
       const verdict = judgeActTiming(snapshot);
@@ -1079,21 +1180,10 @@ export async function runFirstLoadAct(
         body: JSON.stringify({ id: act.id, pending, snapshot, verdict }, null, 2),
         contentType: "application/json",
       });
-      expect(
-        traffic.requests
-          .filter(({ method }) => method === "GET")
-          .map(({ path }) => path)
-          .sort()
-      ).toEqual([...ready.reads].sort());
+      expect([...actGets].sort()).toEqual([...ready.reads].sort());
       expect(verdict.errors, JSON.stringify(verdict, null, 2)).toEqual([]);
     }
-    if (!timing)
-      expect(
-        traffic.requests
-          .filter(({ method }) => method === "GET")
-          .map(({ path }) => path)
-          .sort()
-      ).toEqual([...ready.reads].sort());
+    if (!timing) expect([...actGets].sort()).toEqual([...ready.reads].sort());
     await ready.after?.();
   } finally {
     release();

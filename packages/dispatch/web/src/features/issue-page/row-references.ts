@@ -447,7 +447,7 @@ function nameReference(
   const marked = element.querySelector("svg[data-status-glyph]") !== null;
   if (drawn.key === undefined) {
     if (marked || element.textContent !== drawn.words) element.textContent = drawn.words;
-    element.removeAttribute("aria-label");
+    if (element.hasAttribute("aria-label")) element.removeAttribute("aria-label");
     return;
   }
   const label = issueReferenceName(drawn.key, drawn.status, drawn.title);

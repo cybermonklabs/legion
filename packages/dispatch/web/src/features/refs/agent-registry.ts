@@ -10,7 +10,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
@@ -188,6 +188,15 @@ export interface AgentNames {
 }
 
 const NO_NAMES: readonly string[] = [];
+const NO_NAMED_READS: readonly NamedAgentRead[] = [];
+const NO_ANSWERED: readonly boolean[] = [];
+const EMPTY_ASKED: { readonly ids: ReadonlySet<string>; readonly roles: ReadonlySet<string> } = {
+  ids: new Set(),
+  roles: new Set(),
+};
+const NO_SUBSCRIPTION = () => () => {};
+const noNamedSnapshot = (): readonly NamedAgentRead[] => NO_NAMED_READS;
+const noPollingSnapshot = (): boolean => false;
 
 /** What the page's named reads have answered, combined over them all. */
 interface NamedAnswers {
@@ -220,19 +229,39 @@ function combineNamed(
   return { answered, failure, isError, rows };
 }
 
-/** The rows of the sessions and roles this page has named, read in one request per
- *  `KNOWN_SESSIONS_MAX` of them. Every reader under the page observes the same reads, so a page
- *  naming many sessions costs one request and not one for each name, and a reader that names
- *  some of them (`names`) puts them among the page's reads while it is mounted. */
-function useNamedAgents(names: AgentNames | undefined): {
+/** Combines only the listed rows across the page's named reads, so a title reader that names no
+ *  session keeps one identity while newly batched ended sessions return no live rows. */
+function combineNamedRows(results: readonly UseQueryResult<Agent[], Error>[]): NamedAnswers {
+  const rows: Agent[] = [];
+  for (const result of results) {
+    for (const agent of result.data ?? []) rows.push(agent);
+  }
+  return rows.length === 0
+    ? EMPTY_ANSWERS
+    : { answered: NO_ANSWERED, failure: undefined, isError: false, rows };
+}
+
+/** Shares the page's batched session and role reads.
+ *  A reader naming sessions or roles observes only batches containing those names.
+ *  A title-only reader combines the listed rows from every batch. */
+function useNamedAgents(
+  names: AgentNames | undefined,
+  observe: boolean
+): {
   readonly answers: NamedAnswers;
   /** The sessions and roles the reads that answered named: a session among them that the rows
    *  do not list is one the registry does not list. */
   readonly asked: { readonly ids: ReadonlySet<string>; readonly roles: ReadonlySet<string> };
 } {
   const client = useQueryClient();
-  useEffect(() => recordFailures(client), [client]);
-  const reads = useSyncExternalStore(subscribeNamed, namedSnapshot, namedSnapshot);
+  useEffect(() => {
+    if (observe) recordFailures(client);
+  }, [client, observe]);
+  const reads = useSyncExternalStore(
+    observe ? subscribeNamed : NO_SUBSCRIPTION,
+    observe ? namedSnapshot : noNamedSnapshot,
+    observe ? namedSnapshot : noNamedSnapshot
+  );
   const ids = names?.ids ?? NO_NAMES;
   const roles = names?.roles ?? NO_NAMES;
   const named = names !== undefined;
@@ -243,31 +272,54 @@ function useNamedAgents(names: AgentNames | undefined): {
     nameAgents(ids, roles);
     return release;
   }, [asking, named]);
+  // A reader that names specific sessions or roles observes only the batches holding them, so
+  // later batches for other rows on the page neither flip its settled state back to unknown nor
+  // re-render it.
+  const relevant = useRef<readonly NamedAgentRead[]>(NO_NAMED_READS);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `asking` encodes `ids` and `roles`
+  const matched = useMemo(() => {
+    if (!observe) return NO_NAMED_READS;
+    if (!named) return reads;
+    const wantIds = new Set(ids);
+    const wantRoles = new Set(roles);
+    const next = reads.filter(
+      (read) =>
+        read.ids.some((id) => wantIds.has(id)) || read.roles.some((role) => wantRoles.has(role))
+    );
+    const prev = relevant.current;
+    if (prev.length === next.length && prev.every((read, at) => read === next[at])) return prev;
+    relevant.current = next;
+    return next;
+  }, [asking, named, observe, reads]);
   const queries = useMemo(
     () =>
-      reads.map((read) => ({
+      matched.map((read) => ({
         ...namedAgentsQuery(read.ids, read.roles),
         refetchOnMount: false,
         retryOnMount: false,
       })),
-    [reads]
+    [matched]
   );
-  const hashes = useMemo(() => queries.map((query) => hashKey(query.queryKey)), [queries]);
-  const combine = useCallback(
+  const hashes = useMemo(
+    () => (named ? queries.map((query) => hashKey(query.queryKey)) : NO_NAMES),
+    [named, queries]
+  );
+  const combineScoped = useCallback(
     (results: readonly UseQueryResult<Agent[], Error>[]) => combineNamed(client, hashes, results),
     [client, hashes]
   );
-  const answers = useQueries({ queries, combine });
+  const answers = useQueries({ queries, combine: named ? combineScoped : combineNamedRows });
   const asked = useMemo(() => {
+    if (!named) return EMPTY_ASKED;
     const askedIds = new Set<string>();
     const askedRoles = new Set<string>();
-    reads.forEach((read, at) => {
+    matched.forEach((read, at) => {
       if (answers.answered[at] !== true) return;
       for (const id of read.ids) askedIds.add(id);
       for (const role of read.roles) askedRoles.add(role);
     });
     return { ids: askedIds, roles: askedRoles };
-  }, [answers.answered, reads]);
+  }, [answers.answered, matched, named]);
   return { answers, asked };
 }
 
@@ -298,6 +350,12 @@ interface RegistryLookup {
 }
 
 export const EMPTY_AGENTS: readonly Agent[] = [];
+const EMPTY_ANSWERS: NamedAnswers = {
+  answered: NO_ANSWERED,
+  failure: undefined,
+  isError: false,
+  rows: EMPTY_AGENTS,
+};
 const lookups = new WeakMap<readonly Agent[], RegistryLookup>();
 
 /** The lookup for one registry response, built once and shared by every reader of it. */
@@ -510,9 +568,14 @@ export function useRegistryRows(
   reference = false
 ): RegistryRows {
   const inDrawer = useMarginDrawer() !== undefined && names !== undefined;
-  const wholeActive = useSyncExternalStore(subscribePolling, pollingWanted, pollingWanted);
+  const wholeActive = useSyncExternalStore(
+    inDrawer ? subscribePolling : NO_SUBSCRIPTION,
+    inDrawer ? pollingWanted : noPollingSnapshot,
+    inDrawer ? pollingWanted : noPollingSnapshot
+  );
   const narrowed = inDrawer && !wholeActive;
-  const { answers, asked } = useNamedAgents(narrowed ? names : undefined);
+  const observe = !reference || enabled;
+  const { answers, asked } = useNamedAgents(narrowed ? names : undefined, observe);
   useRegistryPolling(enabled && !inDrawer);
   const read = useReferenceQuery(
     reference && !enabled
@@ -532,6 +595,7 @@ export function useRegistryRows(
     status: read?.status ?? "pending",
   });
   const named = answers.rows;
+  const narrowedAsked = narrowed ? asked : undefined;
   // Every reader on the page takes its named rows over the whole list's (`useAgentText` names
   // sessions from them). A reader that names sessions also drops the whole list's row of each
   // session and role a named read answered: an answer that leaves one out says it is not listed,
@@ -544,29 +608,38 @@ export function useRegistryRows(
       (agent) =>
         !listed.has(agent.session_id) &&
         !(
-          narrowed &&
-          (asked.ids.has(agent.session_id) ||
-            (agent.roles ?? []).some((role) => asked.roles.has(role)))
+          narrowedAsked !== undefined &&
+          (narrowedAsked.ids.has(agent.session_id) ||
+            (agent.roles ?? []).some((role) => narrowedAsked.roles.has(role)))
         )
     );
     return named.length === 0 && kept.length === whole.length ? whole : [...kept, ...named];
-  }, [asked, named, narrowed, whole]);
-  const answeredAll = answers.answered.length > 0 && answers.answered.every(Boolean);
+  }, [named, narrowed, narrowedAsked, whole]);
+  const narrowedAnswered =
+    narrowed &&
+    answers.answered.length > 0 &&
+    answers.answered.every(Boolean) &&
+    (names?.ids ?? NO_NAMES).every((id) => id === "" || asked.ids.has(id)) &&
+    (names?.roles ?? NO_NAMES).every((role) => role === "" || asked.roles.has(role));
   const failure = narrowed ? answers.failure : settled.failure;
   const isError = narrowed ? answers.isError : settled.isError;
   return useMemo(
     () => ({
       agents,
-      current: narrowed ? answeredAll : settled.current,
+      current: narrowed ? narrowedAnswered : settled.current,
       decides: (sessionId: string) =>
-        narrowed ? asked.ids.has(sessionId) : settled.current || data !== undefined,
+        narrowedAsked !== undefined
+          ? narrowedAsked.ids.has(sessionId)
+          : settled.current || data !== undefined,
       decidesRole: (role: string) =>
-        narrowed ? asked.roles.has(role) : settled.current || data !== undefined,
-      held: narrowed ? answeredAll : data !== undefined,
+        narrowedAsked !== undefined
+          ? narrowedAsked.roles.has(role)
+          : settled.current || data !== undefined,
+      held: narrowed ? narrowedAnswered : data !== undefined,
       isError,
       refilling: isError && isAgentListRefilling(failure),
     }),
-    [agents, answeredAll, asked, data, failure, isError, narrowed, settled.current]
+    [agents, data, failure, isError, narrowed, narrowedAnswered, narrowedAsked, settled.current]
   );
 }
 
