@@ -75,9 +75,9 @@ The TLC commands (`check-fixture-mutex-holds-in-tlc`, the start of the Apalache 
 The simulator breaks `not(bothEntered)` and, with the fault applied, `mutex` at the fast bounds, so those two steps pass in a pod too.
 
 Each Quint step is one call of [`.github/scripts/quint-check.sh`](../../../.github/scripts/quint-check.sh), whose header says what each kind runs and passes on.
-Quint exits 1 for a violation and for an error alike, so the script reads the `status` of Quint's `--out` JSON: `hold` passes only on `ok`, and `violate` only on `violation`.
+Quint exits 1 for a violation and for an error alike, so the script reads the `status` of Quint's `--out` JSON: `hold` passes only on `ok`, and `violate` only on `violation` with a trace in `--out-itf` of at least one state whose status is `violation`; a `violation` with no trace, which Quint gives where the module's init admits no state, fails the step with no TLC run, and one with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is.
 Where the simulator gives `violate` an `ok`, it found no trace, and with `--tlc-fallback` TLC decides at the fast bounds, `--heap 2G --workers 1`: the script transpiles the model with the same invariant, which Quint writes as `q_inv`, runs TLC's own command on it, passes only on TLC's exit 12, and keeps TLC's trace at `$RUNNER_TEMP/traces/fixture-violate-<property>-tlc.json`.
-`check-fixture-mutex-holds-in-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0, and keeps TLC's trace of a violation at the path the call gives.
+`check-fixture-mutex-holds-in-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0 with at least one distinct state counted, and keeps TLC's trace of a violation at the path the call gives.
 
 Before the TLC steps, the step "Start the pinned Apalache server", which is no check:
 

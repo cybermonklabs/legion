@@ -15,18 +15,21 @@ module plan_form {
   // plan of an earlier manager is refused). `releases` names legacy compatibility waits that this explicit
   // selection replaces by its declared dependencies (R31, Design). `takes` names each waiting defect that a task
   // this version selects takes, which withdraws that defect (Design, "When an issue is done").
+  // `afterNotice` marks a required owner repair, rather than an unsolicited version: deliver it only after these
+  // role defects wait and their owner has been told. It adds original work and takes the reports through R16.
   type Proposal = {
     owner: int, plan: Plan, present: Set[int], dispositions: int -> Disposition, refs: Set[WorkRef], fence: int,
-    releases: Set[Boundary], takes: int -> int
+    releases: Set[Boundary], takes: int -> int, afterNotice: Set[int]
   }
   // A composition decorates existing Plan slots; it never copies their executable records.
   // Negative issue IDs are the canonical child views of inline sub-owner tasks.
   // `approved` is false while the source issue's required approval is pending; `denied` names the actors that lack
   // execution access to its work (R30, v-partial-work-claim). `parent` is the issue that contains an unbound filed
-  // issue (0, the root, by default).
+  // issue (0, the root, by default). `labelled` is whether the issue carries Legion's label, so that Legion hands it
+  // over as a root of its own once the tree that contains it left the workflow (the Design of version 44).
   type IssueDef = {
     view: int, repository: int, accessible: bool, manager: int, live: bool, checks: Set[int],
-    filed: bool, production: bool, approved: bool, denied: Set[int], parent: int
+    filed: bool, production: bool, approved: bool, denied: Set[int], parent: int, labelled: bool
   }
   type QueuedStart = { task: int, producer: int, fence: int }
   // `parent` is the containing issue that a takeover requests for the workflow, -1 for no change (R30).
@@ -45,30 +48,33 @@ module plan_form {
   // after the close. `reminders` bounds periodic reminders. Each request has a target and authoritative tree state.
   // `nextWork` is the only continuation definition: canonical issue -> ordered owner tasks, then default slots.
   // `closes` bounds explicit personal closes in addition to the original root `personClose` input.
-  // `sources` qualifies original default work selected for an issue whose plan was absent.
-  // `initialClosed` is the authoritative status of an already closed issue, not a close produced by this run.
+  // `sources` qualifies original default work selected for an issue whose plan was absent, and a reserved task that
+  // a later version selects as an issue's own work.
+  // `resumes` bounds the resumes of an issue's agents in their own sessions, as after a relaunched pod.
+  // `initialClosed` records the authoritative cause ("person" or "automatic") of each already closed issue, not a
+  // close produced by this run. The cause remains available when a selected route refers to that earlier close.
   type Composition = {
     issues: int -> IssueDef, blocks: int -> int, aliases: (int, int) -> (int, int),
     elements: Set[(int, int)], refs: Set[WorkRef], keys: int -> (int, int), sessions: (int, int) -> int,
     starts: Set[QueuedStart], takeovers: Set[Takeover], claims: Set[SubsetClaim],
     legacy: Set[Boundary], archives: int, personClose: bool,
     roleIds: int -> int, roles: int -> RoleDef, models: Set[int], experiment: int, losses: int, cutovers: int,
-    unplanned: Set[int], defaultIntegration: bool,
+    resumes: int, unplanned: Set[int], defaultIntegration: bool,
     ciChecks: int -> int, ownerKeys: Set[int], commands: Set[Command], observations: int, reminders: int,
     requests: Set[Request], nextWork: int -> List[int], parkable: Set[int], closes: int -> int, sources: int -> int,
-    initialClosed: Set[int]
+    initialClosed: int -> str
   }
   pure val noComposition: Composition = {
     issues: Map(), blocks: Map(), aliases: Map(), elements: Set(), refs: Set(), keys: Map(), sessions: Map(),
     starts: Set(), takeovers: Set(), claims: Set(), legacy: Set(), archives: 0, personClose: false,
-    roleIds: Map(), roles: Map(), models: Set(), experiment: 0, losses: 0, cutovers: 0, unplanned: Set(),
+    roleIds: Map(), roles: Map(), models: Set(), experiment: 0, losses: 0, cutovers: 0, resumes: 0, unplanned: Set(),
     defaultIntegration: false,
     ciChecks: Map(), ownerKeys: Set(), commands: Set(), observations: 0, reminders: 0, requests: Set(),
-    nextWork: Map(), parkable: Set(), closes: Map(), sources: Map(), initialClosed: Set()
+    nextWork: Map(), parkable: Set(), closes: Map(), sources: Map(), initialClosed: Map()
   }
   pure def issueDef(view: int, manager: int): IssueDef = {
     view: view, repository: 0, accessible: true, manager: manager, live: true, checks: Set(),
-    filed: true, production: false, approved: true, denied: Set(), parent: 0
+    filed: true, production: false, approved: true, denied: Set(), parent: 0, labelled: false
   }
   type Shape = {
     tasks: int, parts: int, depth: int, steps: int, sharedKeys: int,
@@ -157,6 +163,9 @@ module plan_form {
   pure def restrict(p: Plan, ts: Set[int]): Plan = p.with("tasks", ts.mapBy(t => p.tasks.get(t)))
     .with("steps", stepIds(p).filter(s => ts.contains(p.steps.get(s).task)).mapBy(s => p.steps.get(s)))
 
+  // A missing map key rejects every non-singleton in both the simulator and TLC.
+  pure def onlyElement(s: Set[a]): a = s.map(e => (s.size(), e)).setToMap().get(1)
+
   pure def listSet(l: List[int]): Set[int] = l.foldl(Set(), (s, x) => s.union(Set(x)))
   pure def allNext(c: Composition): Set[int] = c.nextWork.keys().map(i => listSet(c.nextWork.get(i))).flatten()
   pure def allNextWork(p: Plan, c: Composition): Set[int] = allNext(c).union(
@@ -168,7 +177,7 @@ module plan_form {
   pure def sourceIssue(p: Plan, c: Composition, t: int): int = {
     val continuations = c.nextWork.keys().filter(i => listSet(c.nextWork.get(i)).contains(t))
     val parent = p.tasks.get(t).parent
-    if (continuations != Set()) continuations.getOnlyElement()
+    if (continuations != Set()) onlyElement(continuations)
     else if (c.sources.keys().contains(t)) c.sources.get(t)
     else if (parent == -1) 0 else childIssue(c, parent)
   }
@@ -178,7 +187,7 @@ module plan_form {
     val inline = taskIds(p).filter(t => p.tasks.get(t).sub)
       .mapBy(t => issueDef(t, p.tasks.get(t).subAgent))
     val defaults = inline.keys().map(t => childIssue(c, t)).mapBy(i =>
-      inline.get(taskIds(p).filter(t => p.tasks.get(t).sub and childIssue(c, t) == i).getOnlyElement()))
+      inline.get(onlyElement(taskIds(p).filter(t => p.tasks.get(t).sub and childIssue(c, t) == i))))
       .put(0, issueDef(-1, 0).with("parent", -1))
     c.issues.keys().fold(defaults, (m, i) => m.put(i, c.issues.get(i)))
   }

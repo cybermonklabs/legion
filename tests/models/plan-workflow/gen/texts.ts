@@ -55,6 +55,9 @@ const FIXTURE_FACADES = [
   "composition-default-child",
   "composition-readiness",
   "composition-legacy",
+  "composition-interruption",
+  "composition-interruption-scope",
+  "composition-labelled-handover",
 ] as const;
 
 /** How a header names each text. */
@@ -138,15 +141,16 @@ function fixtureModule(
     ...header(description),
     `module ${name} {`,
     '  import plan_form.REDUCE_ALL from "./plan_form"',
+    '  import plan_form.onlyElement from "./plan_form"',
     '  import examples.FIXTURES from "./examples"',
     `  import workflow(PLANS = [], TEXTS = Set("${text}"),`,
     `    SETUPS = FIXTURES.select(r => r.name == "${fixture}"), DROP = "", FOCUS = "", REDUCE = true,`,
     "    REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,",
     '    DEFECTS = 0, WITNESS_FLAGS = true) as wf from "./workflow"',
     "",
-    "  // getOnlyElement fails each run where FIXTURES holds no setup of this name or Legion refuses it, so that no",
+    "  // onlyElement fails each run where FIXTURES holds no setup of this name or Legion refuses it, so that no",
     "  // run checks an empty set of setups.",
-    "  action init = wf::initSetup(wf::setups.getOnlyElement())",
+    "  action init = wf::initSetup(onlyElement(wf::setups))",
     "  action step = wf::step",
     "",
     ...properties(...SIMULATOR_NOTE),

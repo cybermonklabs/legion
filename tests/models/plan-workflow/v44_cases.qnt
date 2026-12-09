@@ -23,8 +23,11 @@ module v44_cases {
   val oneFixPerHead = w::oneFixPerHead
   val oneRetroPerMerge = w::oneRetroPerMerge
   val completion = w::completion
+  val noSilentStuck = w::noSilentStuck
   val returnAccounting = w::returnAccounting
   val verificationLifecycle = w::verificationLifecycle
+  val defectNotice = w::defectNotice
+  val externalInterruption = w::externalInterruption
   val safe = and {
     w::attestedDone, w::attestedMerge, w::noOwnPass, w::oneStepPerAgent, w::onlyAllowedStarts,
     w::startOrder, w::mergeOrder, w::doneStays, w::noLostWork, w::oneFixPerHead, w::fixAlone,
@@ -32,7 +35,8 @@ module v44_cases {
     w::completionOnFixtures, w::onlyAllowedStartsOnFixtures, w::oneRetroPerMergeOnFixtures,
     w::attestedMergeOnFixtures, w::measureDecreases, w::versionEditable, w::versionOwned,
     w::versionReferences, w::identity, w::composedWaits, w::handoverAndClaims,
-    w::childWaitsAndReadiness, w::dispositionRetained, w::returnAccounting, w::verificationLifecycle
+    w::childWaitsAndReadiness, w::dispositionRetained, w::returnAccounting, w::verificationLifecycle,
+    w::externalInterruption, w::defectNotice
   }
   val canClose = w::canClose(w::state, 0)
   def canCloseIssue(i) = w::canClose(w::state, i)
@@ -43,6 +47,9 @@ module v44_cases {
   val canNextChange = w::canNextChange(w::state, 0)
   val canEndNextChange = w::canEndNextChange(w::state, 0)
   def canContinue(i) = w::canNextChange(w::state, i)
+  def canEndMerger(t) = w::canEndMerger(w::state, t)
+  pure def readinessStartViolation(before, after, t) =
+    w::childBoundaryBroken(before, after, "startTask", w::arg(t))
   def continuation(i, g) = w::nextTask(w::state, i, g)
   def agent(s) = w::agent(w::state, s)
   val commitWidth = w::commitStride(w::state)
@@ -50,6 +57,21 @@ module v44_cases {
   def runWrites(s) = w::writesInRun(w::state, s)
   val waitingDefects = w::waitingDefects(w::state)
   val onlyPersonalClose = w::enabledWork(w::state).map(m => m._1) == Set("manualClose")
+  val noWorkflowProgress = not(w::workEnabled(w::state))
+  val canVersion = w::canProposeVersion(w::state)
+  val canInterruptVersion = w::canInterruptVersion(w::state)
+  val versionEnabled = w::enabledWork(w::state).exists(m => m._1 == "proposeVersion")
+  val canVersionWithoutNotices = w::canProposeVersion(w::state.with("notices", Set()))
+  val atCompletionEnd = w::closedOrInterrupted(w::state) or w::stoppedAndTold(w::state)
+  // Evaluate the unchanged Completion definition on counterfactual defect records without changing runtime state.
+  pure def completionAt(snapshot) =
+    w::closedOrInterrupted(snapshot) or w::stoppedAndTold(snapshot) or w::workEnabled(snapshot)
+  def defectExcluded(i, id) = {
+    val refs = w::commissionedRefs(w::state, i)
+    val units = w::interruptions(w::state).map(x => x.unit)
+    val omitted = refs.keys().filter(t => units.contains(t) and refs.get(t) == w::state.graph.runs.get(t))
+    w::waitingDefects(w::state).exists(d => d.id == id and w::completionDefectExempt(w::state, omitted, d))
+  }
   // The phase of task t, by name: the phases are constructors of the workflow instance.
   def phaseOf(t) = {
     val p = w::state.phase.get(t)
@@ -72,6 +94,10 @@ module v44_cases {
   val didOwnerOnly = w::didOwnerOnly
   val didJoinedReturn = w::didJoinedReturn
   val didNextChange = w::didNextChange
+  val didInterruptionRecovery = w::didInterruptionRecovery
+  val didDefectNotice = w::didDefectNotice
+  val didOwnDefectRecovery = w::didOwnDefectRecovery
+  val interruptions = w::interruptions(w::state)
   pure def declarationRefusals(p, c) = w::declarationRefusals(p, c)
   pure def admits(r) = w::admits(r)
   pure def compositionRefusals(p, c, present, holds) = w::compositionRefusals(p, c, present, "", holds)
@@ -94,6 +120,8 @@ module v44_cases {
   action archiveAs(t, tag, remote) = w::archive(t, tag, remote)
   action loseSession(s) = w::loseSession(s)
   action canonicalize = w::canonicalize
+  action resume(i) = w::resumeAgents(i)
+  action handOver(i) = w::handOver(i)
   action tell(t) = w::tellAttested(t)
   action subReport(t) = w::doSubReport(t)
   action close = w::close(0)
@@ -207,6 +235,29 @@ module v44_cases {
     .then(subReport(2)).then(finish(2)).then(closeIssue(2)).then(start(4)).then(acquire(3)).then(personCloses(1))
   action finishOrdinaryChild = start(0).then(start(1)).then(group(1, 0, true)).then(group(1, 1, false))
     .then(tell(1)).then(ci(1)).then(last(1)).then(subReport(0)).then(finish(0)).then(closeIssue(1))
+  // The original finding's acts (dispatch://INFRA-6542/comment/bfa5c156-fda7-49dc-9cdb-f0490f342d7d, its 16 states
+  // on composition-readiness): the child's agreed check passes, a person closes the parent while the child's tasks
+  // run, and the child's tasks then finish, their implementation in no merge. The finding's run took the CI pass of
+  // task 1 within its settle (the reduction R1); here it is an act of its own.
+  action parentClosedChildFinished = init.then(start(0)).then(start(1)).then(acquire(0)).then(check(1, 0))
+    .then(manualClose).then(pass(0, true)).then(settle(1)).then(acquire(1)).then(pass(1, false)).then(tell(1))
+    .then(ci(1)).then(settle(1)).then(last(1)).then(subReport(0)).then(ci(0)).then(last(0))
+  // The restricted mixed-defect diagnostic's exact prefix, also used with one explicitly supplied owner repair.
+  action mixedDefectBeforeReport = init.then(start(0)).then(start(1))
+    .then(group(1, 0, true)).then(group(1, 1, false)).then(manualClose)
+    .then(tell(1)).then(ci(1)).then(last(1)).then(subReport(0)).then(ci(0)).then(last(0)).then(check(1, 0))
+    .then(start(3)).then(start(4)).then(group(4, 3, true)).then(group(4, 4, false)).then(tell(4))
+    .then(ci(4)).then(last(4)).then(subReport(3)).then(finish(3)).then(closeIssue(2))
+    .then(start(6)).then(group(6, 6, true)).then(group(6, 7, false)).then(tell(6)).then(finish(6))
+  action mixedDefectWaiting = mixedDefectBeforeReport.then(reportDefect(6)).then(endRetro(6, false))
+  action mixedOwnDefectWaiting = mixedDefectBeforeReport.then(reportDefect(0)).then(endRetro(6, false))
+  action interruptedRoleDefectBeforeRoute = parentClosedChildFinished.then(reportDefect(0))
+  // Derive the generated continuation and its first step from the state's reserved definitions, not guessed IDs.
+  action runDefaultContinuation(i) = {
+    val t = w::nextTask(w::state, i, w::state.generation.get(i) - 1)
+    val s = w::state.info.stepsOf.get(t).filter(u => w::state.info.posOf.get(u) == 0).getOnlyElement()
+    defaultChange(t, s)
+  }
 }
 
 module v44_input {

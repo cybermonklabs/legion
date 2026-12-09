@@ -171,7 +171,7 @@ module examples {
   pure val versionValid = versionBase.with("tasks", versionBase.tasks.setBy(2, t => t.with("needs", Set(0, 1))))
   pure val versionCycle = versionValid.with("tasks", versionValid.tasks.setBy(3, t => t.with("needs", Set(0, 1))))
   pure def proposal(by: int, p: Plan): Proposal =
-    { owner: by, plan: p, present: initialTasks(p), refs: Set(), fence: 0, releases: Set(), takes: Map(),
+    { owner: by, plan: p, present: initialTasks(p), refs: Set(), fence: 0, releases: Set(), takes: Map(), afterNotice: Set(),
       dispositions: to(0, taskIds(p).fold(0, (n, t) => maxInt(n, t)) + 1).exclude(taskIds(p))
         .mapBy(_ => cancelled(Set(), -1)) }
 
@@ -301,6 +301,59 @@ module examples {
     Map(1 -> issueDef(0, 7).with("checks", Set(0)))).with("personClose", true)
   pure val cancelledChildView = restrict(readinessPlan, Set(2))
     .with("tasks", Map(2 -> readinessPlan.tasks.get(2).with("needs", Set())))
+  // R22 and the root architect's reading (External interruption), on composition-readiness's plan: child 1's work
+  // reaches a real merge only through parent task 2's merge, so a person's close of the parent interrupts the child.
+  // Its owner 7 recovers it with integration work over the retained original work, since R16 changes no finished task:
+  // a later version adds task 3, a task of child 1 (`sources`) that needs the child's work and merges it.
+  pure val recoveredPlan = readinessPlan.with("tasks", readinessPlan.tasks.put(3, td(Set(0)).with("merges", true)))
+    .with("steps", readinessPlan.steps.put(3, sd(3, 0, Other, 8)))
+  pure val recoveryInputs = readinessInputs.with("sources", Map(3 -> 1))
+  // Fixture ten: the 16-state fixture, one resume of the child's agents, and the owner's later version.
+  pure val interruptionInputs = recoveryInputs.with("resumes", 1)
+  // Fixture twelve: child 1 carries Legion's label, so Legion hands it over as a root of its own once its parent
+  // closes.
+  pure val labelledInputs = recoveryInputs.with("issues",
+    Map(1 -> issueDef(0, 7).with("checks", Set(0)).with("labelled", true)))
+  // Fixture eleven: composition-readiness's child 1 and parent task 2, with child 2 (view 3, part 4) in repository 1,
+  // which merges by itself, so its route does not pass through the parent; its part 4 needs child 1's part 1 at its
+  // readiness, through a qualified need. Task 5, of issue 3 in repository 1 (`sources`), needs parent task 2 at its
+  // readiness, a milestone that the parent's close makes unreachable.
+  pure val scopePlan = example("interruption-scope",
+    readinessPlan.tasks.put(3, td(Set()).with("sub", true).with("subAgent", 8)).put(4, td(Set()).with("parent", 3))
+      .put(5, td(Set(2))),
+    readinessPlan.steps.put(3, sd(4, 0, Impl, 10)).put(4, sd(4, 1, Review, 11)).put(5, sd(5, 0, Other, 12)))
+  pure val scopeInputs = readinessInputs.with("issues", Map(1 -> issueDef(0, 7).with("checks", Set(0)),
+      2 -> issueDef(3, 8).with("repository", 1), 3 -> issueDef(-1, 9).with("repository", 1)))
+    .with("refs", Set({ from: 4, issue: 1, block: 1 })).with("sources", Map(5 -> 3))
+  // A finished producer in issue 4 can reach main only through task 5. A person's close of issue 0 makes task 5's
+  // prerequisite 2 unreachable even though task 5's own issue stays open. The producer has real, independently
+  // attested implementation work, not a bare unattested implementation slot.
+  pure val deadCarrierPlan = scopePlan.with("name", "interruption-dead-carrier")
+    .with("tasks", scopePlan.tasks.setBy(5, t => t.with("needs", Set(2, 6))).put(6, td(Set())))
+    .with("steps", scopePlan.steps.put(6, sd(6, 0, Impl, 13)).put(7, sd(6, 1, Review, 14)))
+  pure val deadCarrierInputs = scopeInputs
+    .with("issues", scopeInputs.issues.put(4, issueDef(-1, 10).with("repository", 1)))
+    .with("sources", scopeInputs.sources.put(6, 4))
+  // Root v44 Design, "When an issue is done": each task must be Done before the next change starts. Task 6 merges
+  // independently in issue 3; its role defect must not be hidden by task 5's interruption. Task 7 is explicit reserved
+  // next work of issue 3, with its own implementation and independent review, so a missing continuation is not the
+  // cause.
+  pure val interruptedDefectPlan = scopePlan.with("name", "interruption-unaffected-defect")
+    .with("tasks", scopePlan.tasks.put(6, td(Set())).put(7, td(Set())))
+    .with("steps", scopePlan.steps.put(6, sd(6, 0, Impl, 13)).put(7, sd(6, 1, Review, 14))
+      .put(8, sd(7, 0, Impl, 15)).put(9, sd(7, 1, Review, 16)))
+  pure val interruptedDefectInputs = scopeInputs.with("sources", scopeInputs.sources.put(6, 3).put(7, 3))
+    .with("nextWork", Map(3 -> [7]))
+  // One original R16 repair slot, not the canonical task 7 reserved for the next generation. Its source is issue 3,
+  // its implementation and independent review have fresh IDs, and it consumes none of task 5's retained work.
+  // keepNextWork retains dormant task 7 and its reservation when the owner selects this original repair plan.
+  pure val defectRepairBase = restrict(interruptedDefectPlan, taskIds(interruptedDefectPlan).exclude(Set(7)))
+  pure val defectRepairPlan = defectRepairBase.with("tasks", defectRepairBase.tasks.put(8,
+      td(Set()).with("merges", true)))
+    .with("steps", defectRepairBase.steps.put(10, sd(8, 0, Impl, 17)).put(11, sd(8, 1, Review, 18)))
+  pure val defectRepairInputs = interruptedDefectInputs.with("sources", interruptedDefectInputs.sources.put(8, 3))
+  pure val defectRepairProposal = proposal(9, defectRepairPlan).with("refs", defectRepairInputs.refs)
+    .with("takes", Map(0 -> 8)).with("afterNotice", Set(0))
   pure val legacyInputs = noComposition.with("issues", Map(1 -> issueDef(-1, 0)))
     .with("legacy", Set({ task: 0, child: 1, at: 0 }))
   pure val legacyAdded = shared.with("tasks", shared.tasks.put(2, td(Set())))
@@ -658,8 +711,30 @@ module examples {
       .with("composition", noComposition.with("requests", Set(requestDef("person"))))
       .with("proposals", [proposal(0, independent)]),
     fixture("request-absent-plan", emptySelected, "approved", noBounds, Set())
-      .with("composition", noComposition.with("unplanned", Set(0)).with("initialClosed", Set(0))
-        .with("requests", Set(requestDef("controller"))))
+      .with("composition", noComposition.with("unplanned", Set(0)).with("initialClosed", Map(0 -> "automatic"))
+        .with("requests", Set(requestDef("controller")))),
+    // External interruption (c-composition-model's fixtures ten to twelve): interruption-notice, interruption-stands
+    // and interruption-open; interruption-scope; handover-selection.
+    fixture("composition-interruption", readinessPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", interruptionInputs).with("proposals", [proposal(7, recoveredPlan)]),
+    fixture("composition-interruption-scope", scopePlan, "approved", noBounds, Set())
+      .with("composition", scopeInputs),
+    fixture("composition-labelled-handover", readinessPlan, "approved", noBounds.with("versions", 1), Set())
+      .with("composition", labelledInputs).with("proposals", [proposal(7, recoveredPlan)]),
+    // A told owner fairly supplies this valid R16 repair: one version and one original slot, not a next generation.
+    // The restricted versions=0 diagnostic remains a separate fixed-action case, with its original inputs.
+    fixture("composition-interruption-defect", interruptedDefectPlan, "approved",
+      noBounds.with("defects", 1).with("versions", 1), Set())
+      .with("composition", defectRepairInputs).with("proposals", [defectRepairProposal]),
+    // The same one-version/one-extra-slot R16 route recovery as fixture ten, with one role defect left waiting.
+    // Once the route is valid, the report is owed again and the existing next change must actually repair it.
+    fixture("composition-interruption-defect-route", readinessPlan, "approved",
+      noBounds.with("versions", 1).with("defects", 1), Set())
+      .with("composition", recoveryInputs).with("proposals", [proposal(7, recoveredPlan)]),
+    // Fixture sixteen: fixture fourteen plus exactly one resume credit; original inputs stay untouched.
+    fixture("composition-interruption-own-defect", interruptedDefectPlan, "approved",
+      noBounds.with("defects", 1).with("versions", 1), Set())
+      .with("composition", defectRepairInputs.with("resumes", 1)).with("proposals", [defectRepairProposal])
   ]
 
   // late-return with one more step after the test: either later step can send the test back to run

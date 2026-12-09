@@ -38,8 +38,8 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The current model targets root spec version 44 and runs only `approved`.
-The Modules column names current modules and parts in `.github/workflows/ci-job-models.yaml`.
+The approved target is root spec v47, issue spec v40, Verification v36 and plan v64.
+The only production text remains `approved`. The Modules column names configured inputs, not completed results for this candidate.
 INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
 The `checks` leg of `model-plan-workflow` also runs its `shapeTest`.
 The deep setups part checks it alone at the family's bounds in `family_1232_approved.qnt`.
@@ -48,10 +48,50 @@ Each generated `corpus_INFRA_<n>_normal_approved.qnt` module checks its plan alo
 `sim_deep.qnt` includes all fourteen plans through `all.qnt`.
 The model README (`../README.md`), "The deep run's parts", gives the current checker commands and result ids.
 
-Final-head approved-text measurements are not supplied here.
-The exhaustive results, elapsed times and measured bounds remain pending for all fourteen plans.
-Current corpus placement is provisional until those measurements complete.
-The historical 1,800-second and 27,000-second runs do not establish the new model's corpus cutoff.
+The runtime gives each canonical issue one owner and execution, with per-issue continuation, generation and close state.
+Needs, part reports and commissioned inclusion references retain the run they consumed.
+Done-run references remain fixed. Unfinished retired work resolves to its replacement execution.
+Ordinary requests retain canonical task IDs, lifetime writes, authors and immutable records of earlier runs.
+Repository-local merges retain actual commit/run subjects. Foreign consumers read revisions without joining unrelated Git histories.
+`MAX_RUNS` is nine writes per step per execution, not nine lifetime writes.
+The model README gives the run-offset commit formula and the source-level finite-measure argument.
+`diagnose` records only actual interrupted routes or unresolved waits and tells each affected unit's managing owner the closed issue and merge.
+`resumeAgents` preserves execution and repairs no route. `handOver` preserves a labelled child's selection and evidence without a new execution.
+`ownerRepairReady` enables a required original R16 repair only after its same-issue role defect waits and the correct owner is told.
+The new task remains owed after selection takes the defect. This is separate from the next-generation path.
+The approved unit-scoped Completion exception also covers the exact held execution's own role defect while its actual interruption stands; other tasks, executions and causes stay owed.
+Route recovery restores that report's obligation without deleting it or treating withdrawal as repair.
+The separate `defectNotice` predicate audits a unique defect/owner receipt in the recording move, independently of interruption notices or `noSilentStuck`.
+
+These runtime changes do not change any of the fourteen committed plan values or the counting convention below.
+The source rows and Model-column shape rows remain unchanged for the generator's corpus-document consumer.
+The generator does not infer corpus shape from later runtime slots or execution histories.
+
+Root v45's R32 changes how a Bazel-target check result is produced, derived and recorded.
+The model takes that result as an input. Its head binding, attestation, failure/fix, notices and close remain workflow behavior.
+The model README gives the separate R32 clause delta and [v-ci-target] and [v-ci-target-production] links.
+Those are agreed external proofs, not claims of merged implementation or passing outcomes.
+The source-backed interruption and repair paths are described in the model README. This 33-property candidate has no completed full-batch, final-head or compiler-option proof recorded.
+
+Final-head approved-text measurements remain pending for all fourteen corpus plans.
+Every approved-source hold must check all 33 properties, including `noLostWork`, `externalInterruption` and `defectNotice`.
+The source exports 43 witness predicates; the nine-job/fifteen-facade/89-fast/22-deep inventory describes the 33-property/43-witness CI after the mapping update.
+The new owner-7 route and one-credit resume cases, like `composition-interruption-defect`, are whole-model/fixed-test setups rather than new generated facades.
+The earlier v44 evidence archive identified in `../README.md` records the 16-state manual-parent-close counterexample in its whole-model, deep-simulator and isolated composition-readiness holds.
+No generic whole-model hold or complete-domain claim follows from passing fixed-action modules.
+The earlier scope discussion remains at dispatch://INFRA-6542/comment/bfa5c156-fda7-49dc-9cdb-f0490f342d7d and dispatch://INFRA-6542/comment/c3aec705-ade5-4664-8a78-7fd85b0c18d8.
+The Work question remains recorded at dispatch://INFRA-6542/comment/d59f0b99-fad0-4645-97df-35523c051ed1.
+The 16-state trace remains evidence before external interruption, not an external-mechanism gap.
+The targeted owner-repair measurement records a remaining 46-state Completion counterexample in `noticedChildDefectLacksMatchingOwnerProposalCandidateTest`.
+Its `composition-interruption-defect` fixture has one defect, one later version and at most one extra original task slot.
+The prepared repair belongs to issue 3's owner 9, but this trace's role defect belongs to interrupted issue 1's owner 7.
+The scope question at dispatch://INFRA-6542/comment/59f4b1ec-385d-4f4b-86fc-1cc88954fb53 and dispatch://INFRA-6542/comment/5dc782df-286c-4efe-96e3-77e0acee68d1 is settled by the root's v40/v36 approval, dispatch://INFRA-6542/comment/a7df72c2-b874-4860-ba64-ece0de11bd63.
+The measured b285bf01 trace and its old `not(completion)` expectation remain historical; new-source passing outcomes are not inferred from that archive.
+This fixture finding is not proof that the workflow lacks a permitted recovery.
+Its full logs, commands, bounds and trace are retained in dispatch://INFRA-6542/artifact/plan-workflow-owner-repair-measurement-tar-gz@v1.
+Targeted repair/control observations do not establish full-batch, final-head or exhaustive corpus results.
+Current corpus placement and limits remain provisional.
+The historical 1,800-second and 27,000-second runs do not establish the corrected model's cutoff.
 A pending measurement is neither a pass nor a negative result.
 
 Three completed standalone runs of the root-version-40 model at
@@ -65,13 +105,17 @@ Three completed standalone runs of the root-version-40 model at
 
 Each used one failed report per step, other counts zero, `chains+uncoded`, a 12 GiB heap and four TLC workers in a 4-CPU build Job.
 These are completed individual results, not a success rate over the other searches.
-They neither establish version 44's composition properties nor replace a result at its final head.
+They neither establish version 45's composition properties nor replace a result at its final head.
 
 The source manifests, logs and exact index are in dispatch://INFRA-6542/artifact/plan-workflow-corrected-v40-corpus-parts-tar-gz.
 The index is also available at dispatch://INFRA-6542/artifact/plan-workflow-corrected-v40-corpus-index-json.
 The INFRA-3585 normal checker reported 21,649 s, 49 s beyond six hours on that build surface.
-That is not a hosted-runner measurement or a limit for the changed v44 model.
+That is not a hosted-runner measurement or a limit for the final v45 model.
 Final-head GitHub measurements must determine the configured parts and their timeouts.
+
+The configured sixteen family shards also await final-v45 sizing.
+Measure one or two at the final head first. Split any that cannot fit six hours, retain every family plan and record the measurement that sets the count.
+No changed count or completed v45 shard measurement is claimed.
 
 ### Earlier v40 corpus measurements
 
@@ -79,7 +123,7 @@ The thirteen runs at `81e94ca571abe0917354629dbc3679a3a8d0b8fb` checked the 21 p
 Each used one failed report per step, other counts zero, `chains+uncoded`, four TLC workers and a 12 GiB heap.
 The build containers had four CPUs and 19 GiB of memory under gVisor.
 These are build-Job times, not GitHub runner times.
-They establish no version-44 composition result or final-head result.
+They establish no version-45 composition result or final-head result.
 
 The complete logs, source manifests and digest index are retained in:
 
@@ -194,8 +238,12 @@ dispatch api --path /api/v1/issues/INFRA-6542/artifacts/plan-corpus-md/versions/
 bun tests/models/plan-workflow/gen/plans.ts extract --check "$doc"  # writes nothing; exits 1 and names each plan file that differs
 bun tests/models/plan-workflow/gen/plans.ts extract "$doc"          # writes corpus/*.md
 bun tests/models/plan-workflow/gen/plans.ts write                   # writes corpus/*.qnt
-bun test tests/models/plan-workflow/gen                             # fails when a committed .qnt or this README differs
-for f in tests/models/plan-workflow/corpus/INFRA-*.qnt; do .github/scripts/quint-check.sh test "$f" --samples 1; done  # fails when shape(p) differs from the Model column
+bun test --preload @legion/test-fixtures/row-deadline --timeout 60000 tests/models/plan-workflow/gen
+(
+  for f in tests/models/plan-workflow/corpus/INFRA-*.qnt; do
+    .github/scripts/quint-check.sh test "$f" --seed 0x6542 --samples 1 || exit "$?"
+  done
+)
 ```
 
 `extract --check` prints, for each plan file that differs, its name and its first differing line,
@@ -203,6 +251,11 @@ and exits 0 only when each of the 14 plan files is what `extract` writes from th
 
 Nobody edits a `.qnt` file of this directory by hand. `gen/plans.test.ts` writes every `.qnt` file
 again into a temporary directory and fails at the first line that differs from the committed file.
+
+The generator tests also fail if a checked README source row or Model-column count differs from the committed plan.
+Each corpus shape test fails when `shape(p)` differs from its documented Model-column counts.
+The loop stops at the first failed test and returns its nonzero status from a subshell.
+It does not exit the enclosing shell.
 
 ## How the script reads a plan
 
@@ -445,3 +498,6 @@ The Writer column below gives the sections.
 | Shared keys | 1 | 1 (`rig`) | |
 | Separate merges | 21 | 21 | |
 | Longest chain | 9 | 9 | |
+
+[v-ci-target]: dispatch://INFRA-8642/artifact/verification-md#b-v-ci-target@v2
+[v-ci-target-production]: dispatch://INFRA-8642/artifact/verification-md#b-v-ci-target-production@v2

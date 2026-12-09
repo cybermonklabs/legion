@@ -35,6 +35,7 @@ module family_1232_approved {
   val measureDecreases = wf::measureDecreases
   val returnAccounting = wf::returnAccounting
   val verificationLifecycle = wf::verificationLifecycle
+  val defectNotice = wf::defectNotice
   val versionEditable = wf::versionEditable
   val versionOwned = wf::versionOwned
   val versionReferences = wf::versionReferences
@@ -43,6 +44,7 @@ module family_1232_approved {
   val handoverAndClaims = wf::handoverAndClaims
   val childWaitsAndReadiness = wf::childWaitsAndReadiness
   val dispositionRetained = wf::dispositionRetained
+  val externalInterruption = wf::externalInterruption
   val attestedMerge = wf::attestedMerge
   val onlyAllowedStarts = wf::onlyAllowedStarts
   val oneRetroPerMerge = wf::oneRetroPerMerge

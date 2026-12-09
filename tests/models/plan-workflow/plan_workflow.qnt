@@ -73,6 +73,8 @@ module plan_workflow {
   val dispositionRetained = wf::dispositionRetained
   val returnAccounting = wf::returnAccounting
   val verificationLifecycle = wf::verificationLifecycle
+  val defectNotice = wf::defectNotice
+  val externalInterruption = wf::externalInterruption
 
   val didMerge = wf::didMerge
   val didReturnAfterAttestation = wf::didReturnAfterAttestation
@@ -90,6 +92,7 @@ module plan_workflow {
   val didRetro = wf::didRetro
   val didMergeRefused = wf::didMergeRefused
   val didDefect = wf::didDefect
+  val didDefectNotice = wf::didDefectNotice
   val didNextChange = wf::didNextChange
   val didStopNoReturn = wf::didStopNoReturn
   val didEarlyStart = wf::didEarlyStart
@@ -114,4 +117,6 @@ module plan_workflow {
   val didCanonicalize = wf::didCanonicalize
   val didOwnerOnly = wf::didOwnerOnly
   val didTransfer = wf::didTransfer
+  val didInterruptionRecovery = wf::didInterruptionRecovery
+  val didOwnDefectRecovery = wf::didOwnDefectRecovery
 }

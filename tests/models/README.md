@@ -11,42 +11,47 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 ## The plan-workflow model
 
-Every production check runs only the approved text, which states root spec version 44.
-The fast check is eight jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks`, `approved` and `gen`, the ordinary jobs `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and `model-plan-workflow-witnesses-1` to `model-plan-workflow-witnesses-4`, and `model-plan-workflow-fixtures` with a leg for each of twelve fixtures.
-They typecheck every main module, run the model tests, hold all 31 properties, reach all 40 witnesses, and test and typecheck the generators.
-The approved leg holds all 31 properties together, `noLostWork` among them, and no fast step expects an R2 property of the approved text to break.
-`model-plan-workflow-tests` runs `workflow_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt` and `faults_v44_test.qnt`, the tests and planted faults of the root spec version 44's rules.
-The first two witness jobs run twelve witnesses each, and the last two the sixteen witnesses of root spec version 44, eight each.
-Each leg of `model-plan-workflow-fixtures` typechecks the main module of one disposition or composition fixture alone, `fixture_<fixture>_approved.qnt`, and holds all 31 properties there, so no fixture's result rests on a draw of `plan_workflow.qnt`'s init among every setup.
+The approved source targets root spec v47 under child spec v40, Verification v36 and plan v64.
+It exports 33 properties and 43 witness predicates; their proof and CI/declaration synchronization are separate from source declarations.
+The job structure and counts below are the CI's after the v40/v36 property and witness mapping, not a passing result.
+The fast check is nine jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks`, `approved` and `gen`, the ordinary jobs `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and `model-plan-workflow-witnesses-1` to `model-plan-workflow-witnesses-5`, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases.
+The approved-source procedure typechecks every main module, runs the model tests, checks all 33 properties, reaches all 43 witnesses, and tests and typechecks the generators.
+Every hold must include `noLostWork`, `externalInterruption` and the independent `defectNotice`; an old 32-property result proves no 33-property conjunction.
+`model-plan-workflow-tests` runs `workflow_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt` and `faults_v44_test.qnt`, including the disposition, composition, interruption and noticed-owner repair cases.
+The first two witness jobs run twelve witnesses each, the next two eight each, and the fifth runs `didInterruptionRecovery`, `didDefectNotice` and `didOwnDefectRecovery`.
+Each of the fifteen existing generated fixture facades now declares all 33 properties, and its CI hold names the added property too.
 `gen/texts.ts write` writes those modules, and each module's init fails every run, with Quint's status error, where Legion admits no setup of the fixture's name or more than one.
+The fifteen generated fixture facades include `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
+`composition-interruption-defect`, `composition-interruption-defect-route` and `composition-interruption-own-defect` are whole-model/fixed-test setups, not additional generated facades or fixture legs.
 The fast simulator, fixture and witness calls use seed 0x6542, 2,000 samples and 30 steps.
-Only the four witness jobs install pinned Java and Apalache and start the shared server.
-Where a witness's sampler finishes with `ok`, TLC checks the same invariant.
+Only the five witness jobs install pinned Java and Apalache and start the shared server.
+Where a witness's sampler finishes with `ok`, or with a `violation` whose trace has the status `ok`, TLC checks the same invariant; a `violation` with no trace fails with no TLC run.
 The limits are provisionally 6 minutes for the `checks` leg, the `approved` leg, `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and each fixture leg, 5 for the `gen` leg and 10 for each witness job.
-No run has measured this layout: a run at the final head measures each job, whose checker steps must end within 5 minutes.
+The final-head layout has no hosted measurement: a run at that head measures each job, whose checker steps must end within 5 minutes.
 The times of one earlier run, which [`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives, cover only the first six check runs, at an earlier layout.
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production executions; their measured results, plans, traces and commits remain historical evidence in the model's README.
 
-Bazel selects the fast check through the one unit `model-plan-workflow/model-plan-workflow`, which each of the eight jobs writes the same way, with `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
+Bazel selects the fast check through the one unit `model-plan-workflow/model-plan-workflow`, which each of the nine jobs writes the same way, with `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 The public filegroup `//tests/models:plan-workflow` holds the whole model directory.
 The Bun targets declare that filegroup, including their non-source reads of the model README, corpus README and source plans, committed Quint plans and generator fixtures.
 The steps target adds the tool installs, frozen Bun install inputs, report wrapper and upload, ci-ok reporting and shared model result reporting.
-The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all eight jobs where it reaches a target of the unit.
+The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all nine jobs where it reaches a target of the unit.
 
 The deep run keeps 21 approved-only parts: the setups (`deep.qnt` and `family_1232_approved.qnt`), each of the 16 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, and the simulator (`sim_deep.qnt`).
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
-The deep setups and simulator hold all 31 properties together, `noLostWork` among them, as the version-free family, shards and standalone corpus modules do; those three have no composition input, so no composition or disposition result rests on them.
-The setups part's one TLC run of `deep.qnt` checks each of the twelve disposition and composition fixtures exhaustively, each at its own bounds, and no check before the merge waits for it.
+The approved-source deep procedures check all 33 properties on the setups, simulator, families, shards and standalone corpus modules.
+The latter three have no composition input, so no composition or disposition result rests on them; the independent role-defect notice property also applies outside compositions.
 The setups use TLC directly, and the simulator's one check runs in Quint's simulator alone.
 Only the exhaustive plan-workflow parts install Java and Apalache and start the shared server.
 All 21 parts have provisional 360-minute limits.
 The new whole-module results, exhaustive timings and runner budgets remain unmeasured.
+The model README retains the measured pre-v40 46-state finding and states the approved scope correction, owner-7 recovery witness and separate one-credit resume fixture without claiming a new pass.
 Old variant measurements do not prove these lists or limits.
 The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
 The setups part has no expected family-plan violation run.
 The retained parts keep their result ids and TLC trace uploads.
-The model has 80 fast checks and 22 deep checker steps, with 102 declarations in total; the fixture job's two checker steps report one check each for each fixture.
+The CI has 89 fast checks and 22 deep checker steps, 111 declarations in total, with the v40/v36 property/witness mapping; that mapping is not a passing result.
 The approved fast leg, each fixture leg and each deep part upload the traces that their runs keep.
 The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), each under the check-run name of the job that holds its step, with no matrix leg.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds the model and the Bun setup that writes its shards.
@@ -68,7 +73,8 @@ Run the install from the repository root, and each model's commands from the dir
    ```
 
    With `--java` before the directory, it also installs the pinned Java runtime and Apalache's distribution, whose jar holds the TLC that the `tlc` kind of [`.github/scripts/quint-check.sh`](../../.github/scripts/quint-check.sh) runs, and prints `JAVA_HOME` and `APALACHE_VERSION`; then also `export PATH="$JAVA_HOME/bin:$PATH"`, since Apalache's server runs as the `java` that `PATH` finds, while the script runs TLC itself as `$JAVA_HOME/bin/java`.
-   Use `--java` only in CI or in a build Job: no pod holds a JDK, so the TLC commands of a model run only there.
+   Use `--java` only in CI or a build Job for model checkers, never in the development pod.
+   This restriction does not remove Bazel's private runtime, whose scope root v47 clarifies.
    The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 
    For a Lean model, [`.github/actions/install-elan/install.sh`](../../.github/actions/install-elan/install.sh) installs elan from its pinned row, and `lake` installs the toolchain the model's `lean-toolchain` names on its first build:
@@ -102,7 +108,7 @@ The model's README gives the same command line, and no other step's id begins `c
   A property-breaking fault's test fails unless its named property breaks.
   Its README documents each fault with no breaking property as a missing property or a rule the spec does not need.
   Each of these Quint checks is one call of [`.github/scripts/quint-check.sh`](../../.github/scripts/quint-check.sh), the same for every Quint model, from the model's directory; no model keeps a copy of it or a script of its own.
-  Its kinds are `typecheck`, which runs `quint typecheck`; `test`, `quint test` at a seed and a count of samples; `hold`, one `quint run --invariants …` of a list of properties, which passes only where the `status` of Quint's `--out` JSON is `ok`; `violate`, one `quint run --invariant …` of one property or expression, which passes only on `violation`, and with `--tlc-fallback`, where the simulator gives `ok`, which is no verdict, runs TLC's own command on the module transpiled with the same invariant, which passes only on TLC's exit 12; and `tlc`, TLC's own command on the module Quint transpiles, which keeps TLC's trace and passes only on TLC's exit 0 for `hold`, and for `violation` only on 12, an invariant broken, or with `--temporal` only on 13, a temporal property broken; every other exit fails the step and the script names it.
+  Its kinds are `typecheck`, which runs `quint typecheck`; `test`, `quint test` at a seed and a count of samples; `hold`, one `quint run --invariants …` of a list of properties, which passes only where the `status` of Quint's `--out` JSON is `ok`; `violate`, one `quint run --invariant …` of one property or expression, which passes only on `violation` with a trace in `--out-itf` of at least one state whose status is `violation`, since Quint also reports `violation` with no trace where the module's init admits no state, which fails the step with no TLC run, and with a trace of the status `ok` where a later sample's init gives no state, which, like `ok`, is no verdict, and with `--tlc-fallback`, where the simulator gives no verdict, runs TLC's own command on the module transpiled with the same invariant, which passes only on TLC's exit 12; and `tlc`, TLC's own command on the module Quint transpiles, which keeps TLC's trace and passes only on TLC's exit 0 for `hold`, and then only where TLC counts at least one distinct state, and for `violation` only on 12, an invariant broken, or with `--temporal` only on 13, a temporal property broken; every other exit fails the step and the script names it.
   The script runs TLC itself rather than through `quint verify --backend=tlc`, whose `--out` reads `violation` for TLC's exits 10 to 14, an assumption, a deadlock, a liveness or an assertion break as well as an invariant's.
   A model with a temporal property gives it a step of its own, the `tlc` kind with `--temporal`, whose config holds one `PROPERTY` line for the property and no `INVARIANT` line, so that a broken invariant cannot stand for it: `quint-check.sh tlc hold --temporal <model>.qnt "$RUNNER_TEMP/traces/<id>-<property>-tlc.json" <property>`, the script's path spelled from the model's directory as its other steps spell it, at the job's TLC bounds (`--heap`, `--workers`), and for a planted fault that must break it, `tlc violation --temporal` with the same arguments after the patch is applied.
   Such a step runs only in CI or in a build Job, after the step that starts the Apalache server, as every TLC step does.

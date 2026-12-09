@@ -76,6 +76,13 @@ module faults_v44_test {
   run filedChildRestartsWorkerFaultTest = childRestart::defaultWorker.then(childRestart::fileChild(1))
     .expect(not(childRestart::childWaitsAndReadiness))
   run childCheckBlocksWorkFaultTest = readiness::readyWork.expect(not(readiness::childWaitsAndReadiness))
+  // Reuse start-needs on a canonical child, not the flat early-plan control: its owner has not reported readiness.
+  import v44_cases(CASE = named("composition-readiness"), FAULT = "start-needs") as prematureChild from "./v44_cases"
+  run consumerStartsBeforeChildMilestoneFaultTest = prematureChild::init.then(prematureChild::start(0))
+    .then(prematureChild::start(2))
+    .expect(prematureChild::phaseOf(0) == "run" and prematureChild::phaseOf(1) == "wait" and
+      prematureChild::phaseOf(2) == "run" and not(prematureChild::onlyAllowedStarts) and
+      not(prematureChild::childWaitsAndReadiness))
   run legacyBlanketWaitFaultTest = legacy::init.then(legacy::start(1)).then(legacy::acquire(1)).then(legacy::version)
     .expect(not(legacy::childWaitsAndReadiness))
   run manualCloseCreatesPassFaultTest = manual::readyParent.then(manual::manualClose).expect(not(manual::closeOnlyWhenDone))
@@ -213,6 +220,92 @@ module faults_v44_test {
   import v44_cases(CASE = named("detached-child"), FAULT = "issue-close-scope") as rootClosed from "./v44_cases"
   run closedRootFreezesDetachedChildFaultTest = rootClosed::ordinaryChildClosed.then(rootClosed::manualClose)
     .then(rootClosed::requestWork(childRequest.with("active", false))).expect(not(rootClosed::completion))
+  // External interruption (c-composition-model's fixtures ten to twelve). With no notice, fixture ten without its
+  // owner's version gives back the silent stuck state of the original finding's 16-state run once the resume is spent.
+  pure val interruptionOnly = named("composition-interruption").with("bounds", noBounds).with("proposals", [])
+  import v44_cases(CASE = interruptionOnly, FAULT = "interruption-notice") as untold from "./v44_cases"
+  run interruptionWithoutNoticeFaultTest = untold::parentClosedChildFinished.then(untold::resume(1))
+    .expect(untold::state.notices == Set() and untold::state.graph.interruptNotices == Set() and
+      untold::interruptions != Set() and not(untold::noSilentStuck))
+  import v44_cases(CASE = named("composition-interruption-scope"), FAULT = "interruption-scope") as parentage
+    from "./v44_cases"
+  run interruptionByParentageFaultTest = parentage::init.then(parentage::start(0)).then(parentage::start(1))
+    .then(parentage::group(1, 0, true)).then(parentage::group(1, 1, false)).then(parentage::manualClose)
+    .expect(parentage::state.graph.interrupted.exists(x => x.unit == 3) and not(parentage::externalInterruption))
+  import v44_cases(CASE = named("composition-interruption"), FAULT = "interruption-stands") as cleared
+    from "./v44_cases"
+  run interruptionClearedByResumeFaultTest = cleared::parentClosedChildFinished.then(cleared::resume(1))
+    .expect(cleared::state.graph.interrupted == Set() and not(cleared::externalInterruption))
+  import v44_cases(CASE = named("composition-interruption"), FAULT = "interruption-open") as closedChild
+    from "./v44_cases"
+  run interruptedChildClosedFaultTest = closedChild::parentClosedChildFinished
+    .expect(closedChild::closed(1) and closedChild::state.mainSet == Set() and not(closedChild::noLostWork))
+  import v44_cases(CASE = named("composition-labelled-handover"), FAULT = "handover-selection") as rerun
+    from "./v44_cases"
+  run handoverStartsSecondExecutionFaultTest = rerun::init.then(rerun::start(0)).then(rerun::start(1))
+    .then(rerun::group(1, 0, true)).then(rerun::manualClose).then(rerun::handOver(1))
+    .expect(rerun::state.graph.runs.get(1) == 1 and not(rerun::handoverAndClaims))
+
+  // Same restored-case inputs as the positive test: one version, one original repair slot, one noticed defect.
+  // Removing the fair owner act leaves that input unspent and gives back the restricted diagnostic's deadlock.
+  import v44_cases(CASE = named("composition-interruption-defect"), FAULT = "action-owner-defect") as noOwnerRepair
+    from "./v44_cases"
+  run noticedDefectWithoutOwnerRepairFaultTest = noOwnerRepair::mixedDefectWaiting
+    .expect(noOwnerRepair::state.left.versions == 1 and noOwnerRepair::state.present == Set(0, 1, 2, 3, 4, 5, 6) and
+      noOwnerRepair::state.mainSet == Set(31, 61) and noOwnerRepair::state.notices.contains((6, "told")) and
+      noOwnerRepair::waitingDefects.exists(d => d.id == 0 and d.kind == "role" and d.issue == 3 and d.task == 6) and
+      noOwnerRepair::state.graph.interrupted.exists(x => x.unit == 5 and x.issue == 0 and x.merge == 2) and
+      noOwnerRepair::versionRefusals == Set() and not(noOwnerRepair::canVersion) and
+      not(noOwnerRepair::versionEnabled) and not(noOwnerRepair::canInterruptVersion) and
+      noOwnerRepair::noWorkflowProgress and not(noOwnerRepair::completion) and noOwnerRepair::noSilentStuck and
+      noOwnerRepair::noLostWork and noOwnerRepair::externalInterruption and noOwnerRepair::viol == Set())
+
+  import v44_cases(CASE = named("composition-interruption-defect-route"), FAULT = "defect-exemption-standing")
+    as staleDefectExemption from "./v44_cases"
+  run repairedRouteKeepsDefectExcludedFaultTest = staleDefectExemption::interruptedRoleDefectBeforeRoute
+    .then(staleDefectExemption::version)
+    .expect(staleDefectExemption::state.graph.interrupted == Set() and
+      staleDefectExemption::waitingDefects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0) and
+      staleDefectExemption::defectExcluded(1, 0) and not(staleDefectExemption::externalInterruption) and
+      staleDefectExemption::noLostWork and staleDefectExemption::noSilentStuck and
+      staleDefectExemption::viol == Set("externalInterruption"))
+  import v44_cases(CASE = named("composition-interruption-defect"), FAULT = "defect-exemption-scope")
+    as broadDefectExemption from "./v44_cases"
+  run otherTaskDefectExcludedFaultTest = broadDefectExemption::mixedDefectWaiting
+    .expect(broadDefectExemption::waitingDefects.exists(d => d.id == 0 and d.task == 6 and d.issue == 3) and
+      broadDefectExemption::state.graph.interrupted.exists(x => x.unit == 5) and
+      not(broadDefectExemption::state.graph.interrupted.exists(x => x.unit == 6)) and
+      broadDefectExemption::defectExcluded(3, 0) and not(broadDefectExemption::externalInterruption) and
+      broadDefectExemption::noLostWork and broadDefectExemption::noSilentStuck and
+      broadDefectExemption::viol == Set("externalInterruption"))
+
+  import v44_cases(CASE = named("composition-interruption-own-defect"), FAULT = "defect-exemption-cached")
+    as cachedDefect from "./v44_cases"
+  run cachedExemptionClearedByResumeFaultTest = cachedDefect::mixedOwnDefectWaiting.then(cachedDefect::resume(1))
+    .expect(cachedDefect::state.graph.interrupted.exists(x => x.unit == 0) and
+      cachedDefect::state.graph.runs.get(0) == 0 and cachedDefect::state.graph.runs.get(1) == 0 and
+      cachedDefect::waitingDefects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0) and
+      not(cachedDefect::defectExcluded(1, 0)) and not(cachedDefect::completion) and
+      not(cachedDefect::externalInterruption) and cachedDefect::defectNotice and cachedDefect::noSilentStuck and
+      cachedDefect::noLostWork and cachedDefect::viol == Set("externalInterruption"))
+  import v44_cases(CASE = named("composition-interruption-defect"), FAULT = "defect-notice")
+    as noDefectNotice from "./v44_cases"
+  run ownDefectNoticeCannotUseInterruptionNoticeFaultTest = noDefectNotice::mixedOwnDefectWaiting
+    .expect(noDefectNotice::state.graph.interruptNotices != Set() and
+      not(noDefectNotice::state.notices.contains((0, "told"))) and
+      noDefectNotice::state.graph.defectNotices == Set() and
+      noDefectNotice::waitingDefects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0) and
+      noDefectNotice::defectExcluded(1, 0) and noDefectNotice::completion and noDefectNotice::noSilentStuck and
+      not(noDefectNotice::defectNotice) and noDefectNotice::externalInterruption and noDefectNotice::noLostWork and
+      noDefectNotice::viol == Set("defectNotice"))
+  import v44_cases(CASE = named("composition-interruption-defect"), FAULT = "close-defect-exemption")
+    as closeExemption from "./v44_cases"
+  run realCloseReceivesCompletionExemptionFaultTest = closeExemption::mixedOwnDefectWaiting
+    .then(closeExemption::closeIssue(1))
+    .expect(closeExemption::closed(1) and closeExemption::state.graph.closes.get(1) == ["automatic"] and
+      closeExemption::waitingDefects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0) and
+      closeExemption::state.mainSet == Set(31, 61) and not(closeExemption::closeOnlyWhenDone) and
+      closeExemption::defectNotice)
 
   // The v44 returnAccounting monitor detects the dropped return rule; the other transition properties hold.
   run rerunFailureGoesOnDroppedTest = rfg::initSetup(STALE_TWICE).then(rfg::startTask(0)).then(rfg::acquire(0))

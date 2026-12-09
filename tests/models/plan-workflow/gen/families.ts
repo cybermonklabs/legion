@@ -2902,18 +2902,23 @@ export const SHARD_HOLDS = [
   "measureDecreases",
   "returnAccounting",
   "verificationLifecycle",
+  "defectNotice",
 ];
 
 /** Additional R14/R16 transition properties: each has an independent accepted-state monitor and planted fault. */
 export const VERSION_HOLDS = ["versionEditable", "versionOwned", "versionReferences"];
 
-/** Root-v44 workflow properties, also exported by no-part families without claiming composition coverage. */
+/**
+ * Root-v44 workflow properties, also exported by no-part families without claiming composition coverage: among them
+ * External interruption, which decides something only where a composition holds a person's close.
+ */
 export const COMPOSITION_HOLDS = [
   "identity",
   "composedWaits",
   "handoverAndClaims",
   "childWaitsAndReadiness",
   "dispositionRetained",
+  "externalInterruption",
 ];
 
 /**

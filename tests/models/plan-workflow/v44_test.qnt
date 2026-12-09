@@ -159,6 +159,16 @@ module v44_test {
     .then(subset::start(1)).then(subset::group(1, 1, false)).then(subset::finish(1))
     .expect(subset::didSubsetClaim and subset::state.present == Set(0, 1, 2) and not(subset::canClose) and subset::safe)
 
+  // R30: each refusal answers the request it consumed. 9's two claims, each of a task that 8 holds, get two answers
+  // with the same recipient, holder and reason.
+  pure val TWO_HELD_CLAIMS = named("composition-subset").with("composition",
+    claimInputs.with("claims", claimInputs.claims.union(Set({ requester: 9, tasks: Set(0, 1) }))))
+  import v44_cases(CASE = TWO_HELD_CLAIMS, FAULT = "") as heldClaims from "./v44_cases"
+  run twoHeldClaimsEachAnsweredTest = heldClaims::init.then(heldClaims::claim(8, Set(0, 1)))
+    .then(heldClaims::claim(9, Set(1))).then(heldClaims::claim(9, Set(0, 1)))
+    .expect(heldClaims::state.graph.answers.filter(a => a.to == 9 and a.holder == 8 and a.reason == "task-held")
+      .size() == 2 and heldClaims::viol == Set() and heldClaims::handoverAndClaims)
+
   run queuedParentAndChildViewOneExecutionTest = views::init.then(views::admit(0, 8)).then(views::admit(0, 9))
     .then(views::start(0)).then(views::takeover(1, 8)).then(views::start(1)).then(views::acquire(0))
     .expect(views::state.graph.executors.get(0) == Set(8) and views::didCanonicalAdmission and views::safe)
@@ -340,6 +350,13 @@ module v44_test {
   run currentManagerCommandActsTest = chain::init.then(chain::start(0)).then(chain::start(1))
     .then(chain::command("stop", 1, 7, 0))
     .expect(chain::phaseOf(1) == "stopped" and chain::state.notices.contains((1, "stopped")) and chain::safe)
+
+  // R30: each refusal answers the request it consumed. 9's takeovers at fences 1 and 2 are both stale at fence 0 and
+  // get two answers with the same recipient, holder and reason (sim_deep's composition-handover-chain trace).
+  run twoStaleTakeoversEachAnsweredTest = chain::init.then(chain::takeoverAt(1, 9, 1, -1))
+    .then(chain::takeoverAt(1, 9, 2, -1))
+    .expect(chain::state.graph.answers.filter(a => a.to == 9 and a.subject == 1 and a.holder == 7 and
+      a.reason == "stale-management").size() == 2 and chain::viol == Set() and chain::handoverAndClaims)
 
   // R6, R30: the review with the key `owner` first runs after child 1's management moved to 8, so 8 does it, and the
   // binding stays for its later runs.
@@ -774,6 +791,53 @@ module v44_test {
     .then(childChange::group(3, 3, false)).then(childChange::finish(3)).then(childChange::check(1, 0))
     .then(childChange::closeIssue(1)).then(childChange::close)
     .expect(childChange::state.closed.contains(0) and childChange::state.closed.contains(1) and childChange::safe)
+
+  // The retained done-target-refused trace, using its existing bounds and all original actions in order.
+  // v44_cases is unreduced: R1's three fused CI passes are explicit actions here, as in the other fixed traces.
+  pure val DONE_INPUT_CONTINUATION_CASE = WITNESSES.select(r => r.name == "done-target-refused")[0]
+  import v44_cases(CASE = DONE_INPUT_CONTINUATION_CASE, FAULT = "") as consumedDone from "./v44_cases"
+  action consumedDoneInputWithLaterContinuation = consumedDone::init.then(consumedDone::start(0))
+    .then(consumedDone::acquire(0)).then(consumedDone::failReport(0, Set(), -1)).then(consumedDone::settle(0))
+    .then(consumedDone::restart(0)).then(consumedDone::start(0)).then(consumedDone::acquire(0))
+    .then(consumedDone::pass(0, true)).then(consumedDone::settle(0)).then(consumedDone::ci(0))
+    .then(consumedDone::start(1)).then(consumedDone::acquire(1)).then(consumedDone::start(3))
+    .then(consumedDone::pass(1, false)).then(consumedDone::settle(1)).then(consumedDone::ci(1))
+    .then(consumedDone::last(1)).then(consumedDone::tell(0)).then(consumedDone::last(0))
+    .then(consumedDone::refuseMerge(1)).then(consumedDone::restart(1)).then(consumedDone::start(1))
+    .then(consumedDone::acquire(1)).then(consumedDone::failReport(1, Set(0), -1)).then(consumedDone::settle(1))
+    .then(consumedDone::last(1)).then(consumedDone::merge(1)).then(consumedDone::endMerger(1))
+    .then(consumedDone::nextChange).then(consumedDone::start(4)).then(consumedDone::acquire(2))
+    .expect(consumedDone::phaseOf(0) == "done" and consumedDone::phaseOf(1) == "done" and
+      consumedDone::phaseOf(2) == "wait" and consumedDone::phaseOf(3) == "run" and consumedDone::phaseOf(4) == "run" and
+      consumedDone::state.pos.get(3) == -1 and consumedDone::state.ci.get(3) == "none" and
+      consumedDone::state.graph.needs.get(3) == Map(0 -> 0) and consumedDone::state.graph.runs.get(0) == 0 and
+      consumedDone::state.head.get(3) == Set(1) and consumedDone::state.mainSet == Set(1) and
+      consumedDone::state.info.nextWork.get(0) == [4] and consumedDone::state.generation.get(0) == 1 and
+      consumedDone::state.defects.exists(d => d.id == 0 and d.kind == "late" and d.task == 0 and d.runId == 0 and
+        d.state == "next" and d.work == Map(4 -> 0)) and consumedDone::viol == Set() and consumedDone::safe)
+  run consumedDoneInputDoesNotWaitForLaterParentContinuationTest = consumedDoneInputWithLaterContinuation
+    .then(consumedDone::subReport(3)).then(consumedDone::ci(3))
+    .expect(consumedDone::phaseOf(3) == "last" and consumedDone::phaseOf(4) == "run" and
+      consumedDone::state.ci.get(3) == "pass" and consumedDone::state.head.get(3) == Set(1) and
+      consumedDone::state.graph.needs.get(3) == Map(0 -> 0) and consumedDone::state.graph.runs.get(0) == 0 and
+      consumedDone::childWaitsAndReadiness and consumedDone::viol == Set() and consumedDone::safe)
+  run pendingContinuationStillBlocksNewSubworkflowStartTest = consumedDoneInputWithLaterContinuation
+    .expect({
+      val waiting = consumedDone::state.with("phase", consumedDone::state.phase.set(3, consumedDone::state.phase.get(2)))
+      val started = waiting.with("phase", waiting.phase.set(3, consumedDone::state.phase.get(4)))
+      // Both positions stay -1 for this sub-owner start; a progress-position comparison would miss it.
+      consumedDone::readinessStartViolation(waiting, started, 3)
+    })
+  run readyContinuationNeedNotMergeBeforeForeignConsumerStartsTest = childChange::childMergedWithParentWorker
+    .then(childChange::checkResult(1, 0, "fail")).then(childChange::endMerger(0)).then(childChange::continueIssue(1))
+    .then(childChange::start(4)).then(childChange::group(4, 4, true)).then(childChange::group(4, 5, false))
+    .then(childChange::tell(4)).then(childChange::last(4))
+    .expect(childChange::phaseOf(4) == "merging" and childChange::state.merges.get(4) == 0 and
+      childChange::canStart(3) and childChange::safe)
+    .then(childChange::start(3))
+    .expect(childChange::phaseOf(3) == "run" and childChange::state.merges.get(4) == 0 and
+      childChange::state.graph.revisions.get(3) == Set(1, 41) and
+      childChange::childWaitsAndReadiness and childChange::viol == Set() and childChange::safe)
   run closedChildFailureNotifiesWithoutReopenTest = childChange::childMergedWithParentWorker
     .then(childChange::check(1, 0)).then(childChange::closeIssue(1)).then(childChange::checkResult(1, 0, "fail"))
     .expect(childChange::state.closed.contains(1) and not(childChange::state.closed.contains(0)) and
@@ -1118,4 +1182,413 @@ module v44_test {
     .then(detachedMerge::nextChange)
     .expect(detachedMerge::state.generation.get(0) == 1 and detachedMerge::state.generation.get(1) == 0 and
       detachedMerge::state.graph.runs.get(0) == 0 and detachedMerge::state.graph.runs.get(1) == 0 and detachedMerge::safe)
+
+  // External interruption, c-composition-model's fixture ten: the original finding's acts, where a person closes the
+  // parent whose task 2's merge is the running child's only route to a merge and the child's tasks then finish. The
+  // child stands interrupted, its owner 7 is told the closed issue 0 and the merge of task 2, and it keeps its state,
+  // work and references, unclosed, with no pass but its check's own and its head in the Work audit as not lost. A
+  // resume of its agents repairs no route. Its owner's later version adds integration work over the retained original
+  // work, task 3, which selects a valid route, and the child reaches its close under the ordinary guarantee.
+  import v44_cases(CASE = named("composition-interruption"), FAULT = "") as interrupted from "./v44_cases"
+  pure val CHILD_INTERRUPTED = Set({ unit: 0, issue: 0, merge: 2 }, { unit: 1, issue: 0, merge: 2 })
+  run interruptedChildStandsUntilItsOwnerSelectsARouteTest = interrupted::parentClosedChildFinished
+    .expect(interrupted::state.graph.interrupted == CHILD_INTERRUPTED and
+      interrupted::state.graph.interruptNotices == CHILD_INTERRUPTED.map(x =>
+        { to: 7, unit: x.unit, issue: x.issue, merge: x.merge }) and
+      interrupted::phaseOf(0) == "done" and interrupted::phaseOf(1) == "done" and
+      interrupted::state.writes.get(0) == 1 and interrupted::state.head.get(0) == Set(1) and
+      interrupted::state.mainSet == Set() and not(interrupted::closed(1)) and interrupted::closed(0) and
+      interrupted::state.graph.checkPasses == Set((1, 0)) and interrupted::noLostWork and
+      interrupted::completion and interrupted::noSilentStuck and interrupted::safe)
+    .then(interrupted::resume(1))
+    .expect(interrupted::state.graph.interrupted == CHILD_INTERRUPTED and not(interrupted::closed(1)) and
+      interrupted::state.graph.runs.get(0) == 0 and interrupted::state.graph.runs.get(1) == 0 and interrupted::safe)
+    .then(interrupted::version)
+    .expect(interrupted::state.graph.interrupted == Set() and interrupted::state.present == Set(0, 1, 2, 3) and
+      interrupted::phaseOf(0) == "done" and interrupted::phaseOf(1) == "done" and interrupted::phaseOf(3) == "wait" and
+      interrupted::state.graph.runs.get(0) == 0 and interrupted::state.graph.runs.get(1) == 0 and
+      interrupted::didInterruptionRecovery and interrupted::safe)
+    .then(interrupted::start(3)).then(interrupted::group(3, 3, false)).then(interrupted::finish(3))
+    .then(interrupted::closeIssue(1))
+    .expect(interrupted::closed(1) and interrupted::state.mainSet == Set(1) and
+      interrupted::state.merges.get(3) == 1 and interrupted::state.graph.closes.get(1) == ["automatic"] and
+      interrupted::completion and interrupted::safe)
+
+  // Fixture eleven: the same close, with child 2, whose route is its own merge, and its part 4, which needs only child
+  // 1's part 1 at its readiness, met before the close: neither is interrupted, and child 2 reaches its close. Task 5's
+  // need of parent task 2 waits for a milestone that the close made unreachable: it stands interrupted, and its owner
+  // 9 is told. Child 1 stands interrupted while its part 1 goes on to its done.
+  import v44_cases(CASE = named("composition-interruption-scope"), FAULT = "") as scoped from "./v44_cases"
+  pure val SCOPED_INTERRUPTED = Set({ unit: 0, issue: 0, merge: 2 }, { unit: 1, issue: 0, merge: 2 },
+    { unit: 5, issue: 0, merge: 2 })
+  run interruptionScopedToInvalidRoutesAndWaitsTest = scoped::init.then(scoped::start(0)).then(scoped::start(1))
+    .then(scoped::group(1, 0, true)).then(scoped::group(1, 1, false)).then(scoped::manualClose)
+    .expect(scoped::state.graph.interrupted == SCOPED_INTERRUPTED and scoped::state.graph.interruptNotices == Set(
+      { to: 7, unit: 0, issue: 0, merge: 2 }, { to: 7, unit: 1, issue: 0, merge: 2 },
+      { to: 9, unit: 5, issue: 0, merge: 2 }) and scoped::safe)
+    .then(scoped::ci(1)).then(scoped::last(1)).then(scoped::start(3)).then(scoped::start(4))
+    .then(scoped::group(4, 3, true)).then(scoped::group(4, 4, false)).then(scoped::ci(4)).then(scoped::last(4))
+    .then(scoped::subReport(3)).then(scoped::finish(3)).then(scoped::closeIssue(2))
+    .expect(scoped::closed(2) and scoped::state.mainSet == Set(31) and scoped::phaseOf(4) == "done" and
+      scoped::state.graph.interrupted == SCOPED_INTERRUPTED and not(scoped::canStart(5)) and
+      scoped::phaseOf(5) == "wait" and not(scoped::closed(1)) and scoped::safe)
+
+  // R28: an unmet need is not interrupted if its milestone remains reachable without a replan, even while the target
+  // work's delivery is interrupted. Part 4 can still use part 1's readiness after the close, unlike task 5's need.
+  run reachableUnmetMilestoneDoesNotInterruptTest = scoped::init.then(scoped::start(0)).then(scoped::start(1))
+    .then(scoped::manualClose)
+    .expect(scoped::state.graph.interrupted == SCOPED_INTERRUPTED and scoped::safe)
+    .then(scoped::group(1, 0, true)).then(scoped::group(1, 1, false)).then(scoped::ci(1)).then(scoped::last(1))
+    .then(scoped::start(3)).then(scoped::start(4))
+    .expect(not(scoped::state.graph.interrupted.exists(x => x.unit == 4)) and scoped::safe)
+
+  pure val INTERRUPTED_TAKEOVER = named("composition-interruption").with("composition",
+    interruptionInputs.with("takeovers", Set({ issue: 1, requester: 9, fence: 0, parent: -1 })))
+  import v44_cases(CASE = INTERRUPTED_TAKEOVER, FAULT = "") as interruptOwner from "./v44_cases"
+  run interruptionTellsCurrentManagingOwnerTest = interruptOwner::parentClosedChildFinished
+    .then(interruptOwner::ack(1, 9)).then(interruptOwner::takeover(1, 9))
+    .expect(interruptOwner::state.graph.interrupted == CHILD_INTERRUPTED and CHILD_INTERRUPTED.forall(x =>
+      interruptOwner::state.graph.interruptNotices.contains({ to: 9, unit: x.unit, issue: x.issue, merge: x.merge })) and
+      interruptOwner::state.graph.manager.get(1) == 9 and interruptOwner::safe)
+
+  // Fixture twelve: child 1 carries Legion's label, so once a person closes its parent Legion hands it over as a
+  // root of its own. The handover changes only its containment: its selected plan, identity, execution state and
+  // evidence stay, and it starts no execution. Its route, judged again, still passes through the closed issue's
+  // merge, so it stands interrupted until its owner's later version selects a valid route.
+  import v44_cases(CASE = named("composition-labelled-handover"), FAULT = "") as labelled from "./v44_cases"
+  action labelledHandover = {
+    nondet before = Set(labelled::state).oneOf()
+    labelled::handOver(1).expect(labelled::state.graph.containment.get(1) == -1 and
+      labelled::state.with("graph", before.graph).with("measured", before.measured) == before and
+      labelled::state.graph.with("containment", before.graph.containment) == before.graph and labelled::safe)
+  }
+  run labelledChildHandoverKeepsItsSelectionTest = labelled::init.then(labelled::start(0)).then(labelled::start(1))
+    .then(labelled::group(1, 0, true)).then(labelled::manualClose)
+    .expect(labelled::state.graph.interrupted == CHILD_INTERRUPTED and labelled::safe)
+    .then(labelledHandover)
+    .expect(labelled::state.graph.interrupted == CHILD_INTERRUPTED and labelled::state.graph.runs.get(1) == 0)
+    .then(labelled::group(1, 1, false)).then(labelled::tell(1)).then(labelled::ci(1)).then(labelled::last(1))
+    .then(labelled::subReport(0)).then(labelled::ci(0)).then(labelled::last(0))
+    .expect(labelled::state.graph.interrupted == CHILD_INTERRUPTED and not(labelled::closed(1)) and labelled::safe)
+    .then(labelled::version)
+    .expect(labelled::state.graph.interrupted == Set() and labelled::safe)
+    .then(labelled::start(3)).then(labelled::group(3, 3, false)).then(labelled::finish(3))
+    .then(labelled::check(1, 0)).then(labelled::closeIssue(1))
+    .expect(labelled::closed(1) and labelled::state.mainSet == Set(1) and labelled::safe)
+
+  // A producer's only merge carrier is open, but the personal close made that carrier's prerequisite unreachable.
+  // The producer's implementation and independent review already finished; it keeps its original head and is told
+  // the carrier's actual closed-issue/merge cause, not treated as delivered or silently left without a route.
+  pure val DEAD_CARRIER_CASE = fixture("composition-dead-carrier", deadCarrierPlan, "approved", noBounds, Set())
+    .with("composition", deadCarrierInputs)
+  import v44_cases(CASE = DEAD_CARRIER_CASE, FAULT = "") as deadCarrier from "./v44_cases"
+  run finishedProducerWithUnreachableOpenCarrierIsInterruptedTest = deadCarrier::init
+    .then(deadCarrier::start(6)).then(deadCarrier::group(6, 6, true)).then(deadCarrier::group(6, 7, false))
+    .then(deadCarrier::tell(6)).then(deadCarrier::ci(6)).then(deadCarrier::last(6))
+    .then(deadCarrier::start(0)).then(deadCarrier::start(1))
+    .then(deadCarrier::group(1, 0, true)).then(deadCarrier::group(1, 1, false)).then(deadCarrier::manualClose)
+    .expect(deadCarrier::phaseOf(6) == "done" and deadCarrier::state.head.get(6) == Set(61) and
+      deadCarrier::state.mainSet == Set() and not(deadCarrier::closed(3)) and not(deadCarrier::closed(4)) and
+      deadCarrier::state.graph.interrupted == SCOPED_INTERRUPTED.union(Set({ unit: 6, issue: 0, merge: 2 })) and
+      deadCarrier::state.graph.interruptNotices.contains({ to: 10, unit: 6, issue: 0, merge: 2 }) and deadCarrier::safe)
+    .then(deadCarrier::tell(1)).then(deadCarrier::ci(1)).then(deadCarrier::last(1))
+    .then(deadCarrier::subReport(0)).then(deadCarrier::ci(0)).then(deadCarrier::last(0)).then(deadCarrier::check(1, 0))
+    .then(deadCarrier::start(3)).then(deadCarrier::start(4))
+    .then(deadCarrier::group(4, 3, true)).then(deadCarrier::group(4, 4, false)).then(deadCarrier::tell(4))
+    .then(deadCarrier::ci(4)).then(deadCarrier::last(4)).then(deadCarrier::subReport(3)).then(deadCarrier::finish(3))
+    .then(deadCarrier::closeIssue(2))
+    .expect(deadCarrier::state.graph.interrupted.exists(x => x.unit == 6 and x.issue == 0 and x.merge == 2) and
+      deadCarrier::state.mainSet == Set(31) and deadCarrier::state.head.get(6) == Set(61) and
+      deadCarrier::noWorkflowProgress and deadCarrier::completion and deadCarrier::safe)
+
+  // Restricted diagnostic: no later owner version is supplied here. Task 7 is real reserved continuation work,
+  // but next-change-done still waits for interrupted task 5. The restored case below includes the Design's separate
+  // R16 owner act with one explicit version and one original repair slot; it changes neither continuation gate.
+  pure val INTERRUPTED_DEFECT_CASE = fixture("composition-interrupted-defect", interruptedDefectPlan, "approved",
+    noBounds.with("defects", 1), Set()).with("composition", interruptedDefectInputs)
+  import v44_cases(CASE = INTERRUPTED_DEFECT_CASE, FAULT = "") as mixedDefect from "./v44_cases"
+  run unaffectedDefectBesideInterruptedTaskRemainsACompletionFindingTest = mixedDefect::init
+    .then(mixedDefect::start(0)).then(mixedDefect::start(1))
+    .then(mixedDefect::group(1, 0, true)).then(mixedDefect::group(1, 1, false)).then(mixedDefect::manualClose)
+    .then(mixedDefect::tell(1)).then(mixedDefect::ci(1)).then(mixedDefect::last(1))
+    .then(mixedDefect::subReport(0)).then(mixedDefect::ci(0)).then(mixedDefect::last(0)).then(mixedDefect::check(1, 0))
+    .then(mixedDefect::start(3)).then(mixedDefect::start(4))
+    .then(mixedDefect::group(4, 3, true)).then(mixedDefect::group(4, 4, false)).then(mixedDefect::tell(4))
+    .then(mixedDefect::ci(4)).then(mixedDefect::last(4)).then(mixedDefect::subReport(3)).then(mixedDefect::finish(3))
+    .then(mixedDefect::closeIssue(2))
+    .then(mixedDefect::start(6)).then(mixedDefect::group(6, 6, true)).then(mixedDefect::group(6, 7, false))
+    .then(mixedDefect::tell(6)).then(mixedDefect::finish(6))
+    .expect(mixedDefect::phaseOf(5) == "wait" and mixedDefect::phaseOf(6) == "done" and
+      mixedDefect::state.mainSet == Set(31, 61) and mixedDefect::continuation(3, 0) == 7 and
+      mixedDefect::state.graph.issueOf.get(7) == 3 and not(mixedDefect::state.present.contains(7)) and mixedDefect::safe)
+    .then(mixedDefect::reportDefect(6)).then(mixedDefect::endRetro(6, false))
+    .expect(mixedDefect::waitingDefects.exists(d => d.kind == "role" and d.issue == 3 and d.task == 6) and
+      mixedDefect::state.graph.interrupted == SCOPED_INTERRUPTED and
+      not(mixedDefect::canContinue(3)) and not(mixedDefect::canEndMerger(6)) and not(mixedDefect::canCloseIssue(3)) and
+      mixedDefect::noWorkflowProgress and not(mixedDefect::completion) and mixedDefect::noSilentStuck and
+      mixedDefect::viol == Set())
+
+  import v44_cases(CASE = named("composition-interruption-defect"), FAULT = "") as ownerRepair from "./v44_cases"
+  // The report stays waiting on its original interrupted execution; ordinary close and continuation stay blocked.
+  action interruptedChildRoleDefect(t) = ownerRepair::mixedDefectBeforeReport
+    .then(ownerRepair::reportDefect(t)).then(ownerRepair::endRetro(6, false))
+    .expect(ownerRepair::state.left.versions == 1 and ownerRepair::state.left.defects == 0 and
+      ownerRepair::state.mainSet == Set(31, 61) and ownerRepair::state.notices.contains((t, "told")) and
+      ownerRepair::waitingDefects.exists(d => d.id == 0 and d.task == t and d.issue == 1 and d.kind == "role") and
+      ownerRepair::state.graph.manager.get(1) == 7 and ownerRepair::state.versions[1].owner == 9 and
+      ownerRepair::state.graph.issueOf.get(8) == 3 and not(ownerRepair::canVersion) and
+      not(ownerRepair::canInterruptVersion) and not(ownerRepair::canContinue(1)) and
+      not(ownerRepair::canCloseIssue(1)) and not(ownerRepair::canCloseIssue(3)) and
+      ownerRepair::phaseOf(5) == "wait" and ownerRepair::state.graph.interrupted == SCOPED_INTERRUPTED and
+      ownerRepair::noWorkflowProgress and ownerRepair::completion and ownerRepair::noSilentStuck and
+      ownerRepair::noLostWork and ownerRepair::externalInterruption and ownerRepair::viol == Set())
+
+  run currentInterruptedViewRoleDefectWithinCompletionTest = interruptedChildRoleDefect(0)
+  run currentInterruptedPartRoleDefectWithinCompletionTest = interruptedChildRoleDefect(1)
+
+  // Counterfactual records isolate the exception's boundaries, not new reports or a wider defect budget.
+  // These are predicate unit tests, NOT legal-bound mutant kills: a run-only relaxation is equivalent here.
+  run interruptedRoleDefectOtherRunStillOwedTest = interruptedChildRoleDefect(0)
+    .expect(not(ownerRepair::completionAt(ownerRepair::state.with("defects",
+      ownerRepair::state.defects.map(d => d.with("runId", d.runId + 1))))))
+  run interruptedProductionDefectStillOwedTest = interruptedChildRoleDefect(0)
+    .expect(not(ownerRepair::completionAt(ownerRepair::state.with("defects",
+      ownerRepair::state.defects.map(d => d.with("kind", "production"))))))
+  run interruptedCheckDefectWithoutTaskStillOwedTest = interruptedChildRoleDefect(0)
+    .expect(not(ownerRepair::completionAt(ownerRepair::state.with("defects",
+      ownerRepair::state.defects.map(d => d.with("kind", "check").with("task", -1))))))
+  run unaffectedRoleDefectBesideInterruptedRoleDefectStillOwedTest = interruptedChildRoleDefect(0)
+    .expect(not(ownerRepair::completionAt(ownerRepair::state.with("defects",
+      ownerRepair::state.defects.union(ownerRepair::state.defects.map(d =>
+        d.with("id", 1).with("issue", 3).with("task", 6).with("runId", ownerRepair::state.graph.runs.get(6))))))))
+
+  import v44_cases(CASE = named("composition-interruption-defect-route"), FAULT = "") as routeRepair from "./v44_cases"
+  run repairedRouteRestoresRoleDefectObligationUntilRealRepairTest = routeRepair::interruptedRoleDefectBeforeRoute
+    .expect(routeRepair::state.graph.interrupted == CHILD_INTERRUPTED and routeRepair::defectExcluded(1, 0) and
+      routeRepair::waitingDefects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0 and d.kind == "role") and
+      routeRepair::state.notices.contains((0, "told")) and routeRepair::state.left.versions == 1 and
+      routeRepair::versionRefusals == Set() and routeRepair::canVersion and routeRepair::safe)
+    .then({
+      nondet before = Set(routeRepair::state).oneOf()
+      routeRepair::version
+        .expect(routeRepair::state.graph.interrupted == Set() and not(routeRepair::defectExcluded(1, 0)) and
+          routeRepair::state.defects == before.defects and routeRepair::waitingDefects == before.defects and
+          routeRepair::state.present == before.present.union(Set(3)) and routeRepair::phaseOf(3) == "wait" and
+          routeRepair::phaseOf(0) == "done" and routeRepair::phaseOf(1) == "done" and
+          routeRepair::state.head == before.head and routeRepair::state.graph.runs == before.graph.runs and
+          routeRepair::state.graph.needs == before.graph.needs and routeRepair::state.graph.parts == before.graph.parts and
+          routeRepair::state.graph.acceptedRefs == before.graph.acceptedRefs and
+          routeRepair::state.generation == before.generation and routeRepair::state.mainSet == Set() and
+          routeRepair::state.left.versions == 0 and not(routeRepair::canCloseIssue(1)) and
+          not(routeRepair::atCompletionEnd) and routeRepair::canStart(3) and routeRepair::safe)
+        // The route repair really integrates the retained head, but it does not withdraw or repair the role report.
+        .then(routeRepair::start(3)).then(routeRepair::group(3, 3, false)).then(routeRepair::finish(3))
+        .expect(routeRepair::state.mainSet == Set(1) and routeRepair::state.defects == before.defects and
+          not(routeRepair::defectExcluded(1, 0)) and not(routeRepair::canCloseIssue(1)) and
+          not(routeRepair::atCompletionEnd) and routeRepair::canEndMerger(3) and routeRepair::safe)
+        // All of this issue's original work and its integrator are now Done: its ordinary next change is lawful.
+        .then(routeRepair::endMerger(3)).then(routeRepair::continueIssue(1))
+        .expect(routeRepair::state.generation.get(1) == 1 and routeRepair::state.generation.get(0) == 0 and
+          routeRepair::state.defects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0 and
+            d.kind == "role" and d.state == "next" and d.at == 0 and
+            d.work.get(routeRepair::continuation(1, 0)) == 0) and
+          routeRepair::phaseOf(routeRepair::continuation(1, 0)) == "wait" and
+          routeRepair::state.merges.get(routeRepair::continuation(1, 0)) == 0 and
+          not(routeRepair::atCompletionEnd) and routeRepair::safe)
+        .then(routeRepair::runDefaultContinuation(1)).then(routeRepair::closeIssue(1))
+        .expect(routeRepair::closed(1) and routeRepair::state.graph.interrupted == Set() and
+          routeRepair::state.graph.closes.get(1) == ["automatic"] and routeRepair::state.mainSet.contains(1) and
+          routeRepair::state.mainSet.size() == 2 and routeRepair::waitingDefects == Set() and
+          routeRepair::state.defects.exists(d => d.id == 0 and d.task == 0 and d.runId == 0 and d.state == "next" and
+            d.work.get(routeRepair::continuation(1, 0)) == 0) and
+          routeRepair::state.merges.get(routeRepair::continuation(1, 0)) == 1 and
+          routeRepair::state.graph.merged.exists(e => e.task == routeRepair::continuation(1, 0) and
+            e.units.contains((routeRepair::continuation(1, 0), 0)) and e.added.size() == 1 and
+            e.added.forall(c => routeRepair::state.info.implOf.get(e.task).contains(routeRepair::decodedStep(c)))) and
+          routeRepair::state.graph.runs.get(0) == 0 and routeRepair::state.graph.runs.get(1) == 0 and
+          routeRepair::state.head.get(0) == before.head.get(0) and routeRepair::state.head.get(1) == before.head.get(1) and
+          routeRepair::atCompletionEnd and routeRepair::didOwnDefectRecovery and routeRepair::didDefectNotice and
+          routeRepair::completion and routeRepair::noSilentStuck and
+          routeRepair::noLostWork and routeRepair::externalInterruption and routeRepair::viol == Set() and routeRepair::safe)
+    })
+
+  import v44_cases(CASE = named("composition-interruption-own-defect"), FAULT = "") as heldDefect from "./v44_cases"
+  run resumeFixtureChangesOnlyRecordedCreditTest = heldDefect::init.expect({
+    val measured = named("composition-interruption-defect")
+    val resumed = named("composition-interruption-own-defect")
+    measured.composition.resumes == 0 and measured.composition.requests == Set() and
+      resumed.composition.resumes == 1 and heldDefect::state.graph.resumesLeft == 1 and
+      resumed.with("name", measured.name)
+        .with("composition", resumed.composition.with("resumes", measured.composition.resumes)) == measured
+  })
+  run invalidRouteResumeKeepsOwnDefectExecutionTest = heldDefect::mixedOwnDefectWaiting
+    .expect(heldDefect::state.graph.interrupted == SCOPED_INTERRUPTED and heldDefect::defectExcluded(1, 0) and
+      heldDefect::state.notices.contains((0, "told")) and heldDefect::state.graph.resumesLeft == 1 and
+      heldDefect::state.graph.requests == Set() and heldDefect::state.left.stops == 0 and heldDefect::safe)
+    .then({
+      nondet before = Set(heldDefect::state).oneOf()
+      heldDefect::resume(1)
+        .expect(heldDefect::state.with("graph", before.graph).with("measured", before.measured) == before and
+          heldDefect::state.graph.with("resumesLeft", before.graph.resumesLeft) == before.graph and
+          heldDefect::state.graph.resumesLeft == 0 and heldDefect::state.graph.runs.get(0) == 0 and
+          heldDefect::state.graph.runs.get(1) == 0 and heldDefect::state.defects == before.defects and
+          heldDefect::waitingDefects.exists(d => d.id == 0 and d.kind == "role" and d.task == 0 and d.runId == 0) and
+          heldDefect::state.graph.interrupted == SCOPED_INTERRUPTED and heldDefect::defectExcluded(1, 0) and
+          not(heldDefect::canCloseIssue(1)) and not(heldDefect::canContinue(1)) and not(heldDefect::canVersion) and
+          heldDefect::noWorkflowProgress and heldDefect::completion and heldDefect::noSilentStuck and
+          heldDefect::defectNotice and heldDefect::noLostWork and heldDefect::externalInterruption and heldDefect::safe)
+    })
+  // Reuse the existing interruption-notice fault on the own-defect state, without duplicating its catalog test.
+  import v44_cases(CASE = named("composition-interruption-defect"), FAULT = "interruption-notice") as noHeldNotice
+    from "./v44_cases"
+  run ownDefectStillNeedsInterruptionNoticeControlTest = noHeldNotice::mixedOwnDefectWaiting
+    .expect(noHeldNotice::state.graph.interrupted == SCOPED_INTERRUPTED and
+      noHeldNotice::state.graph.interruptNotices == Set() and noHeldNotice::state.notices.contains((0, "told")) and
+      noHeldNotice::defectNotice and noHeldNotice::noWorkflowProgress and not(noHeldNotice::noSilentStuck))
+
+  // An independent positive notice witness: this role report has no interruption notice to substitute for it.
+  import v44_cases(CASE = named("defect-returned"), FAULT = "") as plainDefectNotice from "./v44_cases"
+  run roleDefectNoticeHasIndependentPositiveWitnessTest = plainDefectNotice::mergedIndependent
+    .then(plainDefectNotice::reportDefect(0))
+    .expect(plainDefectNotice::state.graph.interruptNotices == Set() and
+      plainDefectNotice::waitingDefects.exists(d => d.kind == "role" and d.task == 0 and d.by == "role") and
+      plainDefectNotice::state.notices.contains((0, "told")) and plainDefectNotice::didDefectNotice and
+      plainDefectNotice::state.graph.defectNotices.contains({ defect: 0, to: 0 }) and
+      plainDefectNotice::defectNotice and plainDefectNotice::safe)
+
+  run requiredOwnerRepairWaitsForItsNoticedCauseTest = ownerRepair::init.then(ownerRepair::start(0))
+    .expect(ownerRepair::state.left.versions == 1 and ownerRepair::state.versions.length() == 2 and
+      ownerRepair::state.versions[1] == defectRepairProposal and ownerRepair::waitingDefects == Set() and
+      ownerRepair::versionRefusals.contains("version-withdrawal") and not(ownerRepair::canVersion) and
+      not(ownerRepair::versionEnabled) and not(ownerRepair::canInterruptVersion) and
+      not(ownerRepair::state.present.contains(8)) and ownerRepair::safe)
+
+  run noticedOwnerAddsOriginalRepairWithoutResumingInterruptedTaskTest = ownerRepair::mixedDefectWaiting
+    .expect(ownerRepair::state.left.versions == 1 and ownerRepair::state.mainSet == Set(31, 61) and
+      ownerRepair::state.notices.contains((6, "told")) and ownerRepair::state.defects.size() == 1 and
+      ownerRepair::waitingDefects.exists(d => d.id == 0 and d.kind == "role" and d.issue == 3 and d.task == 6) and
+      ownerRepair::state.graph.interrupted == SCOPED_INTERRUPTED and ownerRepair::phaseOf(5) == "wait" and
+      ownerRepair::state.graph.issueOf.get(8) == 3 and ownerRepair::state.graph.manager.get(3) == 9 and
+      ownerRepair::state.graph.fence.get(3) == 0 and ownerRepair::state.graph.input.sources.get(8) == 3 and
+      ownerRepair::state.slots.tasks.keys().exclude(taskIds(interruptedDefectPlan)).contains(8) and
+      defectRepairPlan.tasks.get(8).needs == Set() and defectRepairPlan.tasks.get(8).merges and
+      ownerRepair::continuation(3, 0) == 7 and not(ownerRepair::state.present.contains(7)) and
+      not(ownerRepair::state.present.contains(8)) and ownerRepair::versionRefusals == Set() and
+      ownerRepair::canVersion and ownerRepair::versionEnabled and not(ownerRepair::canVersionWithoutNotices) and
+      not(ownerRepair::canInterruptVersion) and not(ownerRepair::canContinue(3)) and
+      not(ownerRepair::canEndMerger(6)) and not(ownerRepair::atCompletionEnd) and ownerRepair::safe)
+    .then({
+      nondet before = Set(ownerRepair::state).oneOf()
+      ownerRepair::version
+        .expect(ownerRepair::state.left.versions == 0 and ownerRepair::state.versions[0] == defectRepairProposal and
+          not(ownerRepair::state.notices.contains((9, "version-refused"))) and
+          ownerRepair::state.present == before.present.union(Set(8)) and ownerRepair::phaseOf(8) == "wait" and
+          ownerRepair::state.defects == before.defects.map(d => if (d.id == 0)
+            d.with("state", "taken").with("at", 8) else d) and ownerRepair::waitingDefects == Set() and
+          ownerRepair::state.graph.runs == before.graph.runs and ownerRepair::state.generation == before.generation and
+          ownerRepair::state.phase == before.phase and ownerRepair::state.pos == before.pos and
+          ownerRepair::state.head == before.head and ownerRepair::state.writes == before.writes and
+          ownerRepair::state.restarted == before.restarted and ownerRepair::state.passes == before.passes and
+          ownerRepair::state.graph.acceptedRefs == before.graph.acceptedRefs and
+          ownerRepair::state.graph.dispositions == before.graph.dispositions and
+          ownerRepair::state.graph.interrupted == before.graph.interrupted and
+          ownerRepair::state.graph.interruptNotices == before.graph.interruptNotices and
+          ownerRepair::state.closed == before.closed and ownerRepair::state.graph.closes == before.graph.closes and
+          ownerRepair::state.graph.input.nextWork == before.graph.input.nextWork and
+          ownerRepair::continuation(3, 0) == 7 and not(ownerRepair::state.present.contains(7)) and
+          not(ownerRepair::state.graph.interrupted.exists(x => x.unit == 8)) and
+          ownerRepair::state.merges.get(8) == 0 and ownerRepair::state.writes.get(10) == 0 and
+          ownerRepair::state.ci.get(8) == "none" and ownerRepair::canStart(8) and
+          not(ownerRepair::atCompletionEnd) and not(ownerRepair::canCloseIssue(3)) and ownerRepair::safe)
+        .then(ownerRepair::start(8)).then(ownerRepair::group(8, 10, true)).then(ownerRepair::group(8, 11, false))
+        .then(ownerRepair::tell(8)).then(ownerRepair::finish(8))
+        .expect(ownerRepair::phaseOf(8) == "done" and ownerRepair::state.writes.get(10) == 1 and
+          ownerRepair::state.mainSet == before.mainSet.union(Set(101)) and ownerRepair::state.merges.get(8) == 1 and
+          ownerRepair::state.graph.merged.exclude(before.graph.merged).map(e => e.task) == Set(8) and
+          ownerRepair::state.graph.merged.exclude(before.graph.merged).exists(e =>
+            e.task == 8 and e.runId == 0 and e.added == Set(101) and e.head.contains(101) and
+            e.units.contains((8, 0)) and not(e.units.contains((5, before.graph.runs.get(5))))) and
+          ownerRepair::state.defects == before.defects.map(d => if (d.id == 0)
+            d.with("state", "taken").with("at", 8) else d) and ownerRepair::waitingDefects == Set() and
+          before.present.forall(t => ownerRepair::state.phase.get(t) == before.phase.get(t) and
+            ownerRepair::state.pos.get(t) == before.pos.get(t) and ownerRepair::state.head.get(t) == before.head.get(t) and
+            ownerRepair::state.startHead.get(t) == before.startHead.get(t) and
+            ownerRepair::state.base.get(t) == before.base.get(t) and
+            ownerRepair::state.merges.get(t) == before.merges.get(t) and
+            ownerRepair::state.retros.get(t) == before.retros.get(t) and
+            ownerRepair::state.graph.needs.get(t) == before.graph.needs.get(t) and
+            ownerRepair::state.graph.parts.get(t) == before.graph.parts.get(t)) and
+          before.graph.definition.tasks.keys().forall(t =>
+            ownerRepair::state.graph.definition.tasks.get(t) == before.graph.definition.tasks.get(t)) and
+          before.graph.definition.steps.keys().forall(s =>
+            ownerRepair::state.graph.definition.steps.get(s) == before.graph.definition.steps.get(s)) and
+          ownerRepair::state.graph.runs == before.graph.runs and ownerRepair::state.generation == before.generation and
+          ownerRepair::state.graph.history == before.graph.history and ownerRepair::state.restarted == before.restarted and
+          before.passes.subseteq(ownerRepair::state.passes) and
+          ownerRepair::state.graph.input.nextWork == before.graph.input.nextWork and
+          ownerRepair::continuation(3, 0) == 7 and not(ownerRepair::state.present.contains(7)) and
+          ownerRepair::state.graph.acceptedRefs == before.graph.acceptedRefs and
+          ownerRepair::phaseOf(5) == "wait" and ownerRepair::state.present.contains(5) and
+          ownerRepair::state.graph.interrupted == before.graph.interrupted and
+          ownerRepair::state.graph.interruptNotices == before.graph.interruptNotices and
+          ownerRepair::state.closed == before.closed and ownerRepair::state.graph.closes == before.graph.closes and
+          not(ownerRepair::closed(3)) and not(ownerRepair::canCloseIssue(3)) and not(ownerRepair::canContinue(3)) and
+          not(ownerRepair::canEndMerger(6)) and not(ownerRepair::didNextChange) and
+          not(ownerRepair::didInterruptionRecovery) and ownerRepair::state.generation.get(3) == 0 and
+          ownerRepair::atCompletionEnd and ownerRepair::completion and ownerRepair::noSilentStuck and
+          ownerRepair::noLostWork and ownerRepair::viol == Set() and ownerRepair::safe)
+    })
+
+  // A tree can leave by automatic close too. This close is reached legally: all selected work has actually merged
+  // and the child's agreed check has its own pass. The still-open labelled child is handed over without a new run.
+  pure val AUTOMATIC_HANDOVER_CASE = named("composition-labelled-handover")
+    .with("bounds", noBounds).with("proposals", [])
+  import v44_cases(CASE = AUTOMATIC_HANDOVER_CASE, FAULT = "") as automaticTree from "./v44_cases"
+  run labelledChildOfAutomaticallyClosedTreeIsHandedOverTest = automaticTree::readyParent
+    .then(automaticTree::check(1, 0)).then(automaticTree::close)
+    .expect(automaticTree::closed(0) and not(automaticTree::closed(1)) and
+      automaticTree::state.graph.closes.get(0) == ["automatic"] and automaticTree::state.mainSet == Set(1) and
+      automaticTree::state.graph.interrupted == Set() and automaticTree::safe)
+    .then({
+      nondet before = Set(automaticTree::state).oneOf()
+      automaticTree::handOver(1).expect(automaticTree::state.graph.containment.get(1) == -1 and
+        automaticTree::state.with("graph", before.graph).with("measured", before.measured) == before and
+        automaticTree::state.graph.with("containment", before.graph.containment) == before.graph and automaticTree::safe)
+    })
+    .then(automaticTree::closeIssue(1)).expect(automaticTree::closed(1) and automaticTree::safe)
+
+  // Earlier closes carry their actual source cause. An earlier personal close is diagnosed at init and still
+  // interrupts delivery after handover; it is not counted as a new close action of this run.
+  pure val HISTORICAL_PERSON_CASE = AUTOMATIC_HANDOVER_CASE.with("composition",
+    labelledInputs.with("personClose", false).with("initialClosed", Map(0 -> "person")))
+  import v44_cases(CASE = HISTORICAL_PERSON_CASE, FAULT = "") as historicalPerson from "./v44_cases"
+  run historicalPersonalCloseRetainsItsInterruptionCauseTest = historicalPerson::init
+    .expect(historicalPerson::state.graph.closes.get(0) == ["person"] and not(historicalPerson::didManualClose) and
+      historicalPerson::state.graph.interrupted == CHILD_INTERRUPTED and CHILD_INTERRUPTED.forall(x =>
+        historicalPerson::state.graph.interruptNotices.contains({ to: 7, unit: x.unit, issue: x.issue, merge: x.merge })) and
+      historicalPerson::safe)
+    .then(historicalPerson::handOver(1))
+    .expect(historicalPerson::state.graph.containment.get(1) == -1 and
+      historicalPerson::state.graph.definition == readinessPlan and historicalPerson::state.graph.runs.get(0) == 0 and
+      historicalPerson::state.graph.runs.get(1) == 0 and historicalPerson::state.graph.interrupted == CHILD_INTERRUPTED)
+    .then(historicalPerson::start(0)).then(historicalPerson::start(1))
+    .then(historicalPerson::group(1, 0, true)).then(historicalPerson::group(1, 1, false)).then(historicalPerson::tell(1))
+    .then(historicalPerson::ci(1)).then(historicalPerson::last(1)).then(historicalPerson::subReport(0))
+    .then(historicalPerson::ci(0)).then(historicalPerson::last(0)).then(historicalPerson::check(1, 0))
+    .expect(historicalPerson::state.graph.interrupted == CHILD_INTERRUPTED and historicalPerson::noWorkflowProgress and
+      historicalPerson::state.mainSet == Set() and not(historicalPerson::closed(1)) and historicalPerson::safe)
+
+  pure val HISTORICAL_AUTOMATIC_CASE = AUTOMATIC_HANDOVER_CASE.with("composition",
+    labelledInputs.with("personClose", false).with("initialClosed", Map(0 -> "automatic")))
+  import v44_cases(CASE = HISTORICAL_AUTOMATIC_CASE, FAULT = "") as historicalAutomatic from "./v44_cases"
+  run historicalNonpersonalCloseIsNotAPersonalInterruptionTest = historicalAutomatic::init
+    .expect(historicalAutomatic::state.graph.closes.get(0) == ["automatic"] and
+      historicalAutomatic::state.graph.interrupted == Set() and
+      historicalAutomatic::state.graph.interruptNotices == Set() and
+      not(historicalAutomatic::didManualClose) and historicalAutomatic::safe)
+    .then(historicalAutomatic::handOver(1))
+    .expect(historicalAutomatic::state.graph.containment.get(1) == -1 and
+      historicalAutomatic::state.graph.definition == readinessPlan and
+      historicalAutomatic::state.graph.runs.get(1) == 0 and
+      historicalAutomatic::state.graph.interrupted == Set() and historicalAutomatic::safe)
 }
