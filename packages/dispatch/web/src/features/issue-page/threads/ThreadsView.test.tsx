@@ -308,16 +308,23 @@ function heldBudget() {
 }
 
 // Waiting on me reads each thread no page of All holds through that thread's own route, once
-// All's first pages have answered. Here the pages answer long after the press that turned Waiting
-// on me on, so that press's scope is closed by then, and the budget of background starts hands out
-// none for the thread's read: the read goes as the person's, and its row is drawn.
+// All's first pages have answered. One HTTP answer stays held long after the press, even if that
+// press promotes its prerequisite. The dependent read must still go as the person's with
+// background admission closed, and its row must be drawn.
 test("read ownership: Waiting on me reads a thread no page holds as the person's when All answers long after the press, and draws it", async () => {
   await warmMarkdownRenderer();
   await onFakeClock(async () => {
     const stage = stubWindow(DESKTOP_WIDTH);
     answerThreads();
+    const asks = Promise.withResolvers<void>();
+    let asksStarted = false;
     const threadReads: { id: string; read: string | null }[] = [];
     answerRequests(
+      http.get("/api/v1/issues/:key/asks", async () => {
+        asksStarted = true;
+        await asks.promise;
+        return Response.json(asksThreadBody);
+      }),
       http.get("/api/v1/comments/:id", ({ params, request }) => {
         const read = request.headers.get("Dispatch-Web-Read");
         threadReads.push({ id: String(params.id), read });
@@ -329,14 +336,21 @@ test("read ownership: Waiting on me reads a thread no page holds as the person's
     const stopWatching = watchReadGestures(budget.client, window);
     const user = userOnFakeClock();
     try {
-      // The page's first reads mount with no scope open, so each waits for a start: All's three
-      // routes and the unread rows at least.
-      await onRealTurns(() => budget.waiting() >= 4, "the page's first reads waiting for a start");
+      // With no initial or interactive scope, grant setup starts until only the held asks
+      // response is out. No further background start is granted after the choice press.
+      await onRealTurns(
+        () => asksStarted && budget.client.isFetching() === 1,
+        "All's asks response held and the other first reads answered",
+        {
+          each: () => {
+            act(() => budget.grant(budget.waiting()));
+          },
+        }
+      );
       await user.click(screen.getByRole("button", { name: THREADS_WORDS.choices.waiting }));
       await tick(READ_SCOPE_QUIET_MS * 2 + 1);
       expect(threadReads).toEqual([]);
-      // All's pages and the rest of the page's first reads get their starts only now.
-      act(() => budget.grant(budget.waiting()));
+      await act(async () => asks.resolve());
 
       let turns = 0;
       await onRealTurns(
@@ -354,8 +368,10 @@ test("read ownership: Waiting on me reads a thread no page holds as the person's
       ).toEqual([{ id: UNHELD, read: "interactive" }]);
       expect(budget.waiting()).toBe(0);
       await onRealTurns(() => drawnIds().includes(UNHELD), "the thread's row drawn");
+      expect(threadReads).toHaveLength(1);
     } finally {
       stopWatching();
+      asks.resolve();
       drawn.done();
       budget.client.clear();
       stage.restore();
@@ -418,10 +434,15 @@ test("read ownership: Show the next 20 promotes the thread read an idle refresh 
       await tick(READ_SCOPE_QUIET_MS * 2);
       await user.click(waitingChip());
       await onRealTurns(
-        () => waitingChip().getAttribute("aria-pressed") === "true" && left() === 2,
+        () =>
+          waitingChip().getAttribute("aria-pressed") === "true" &&
+          left() === 2 &&
+          budget.client.isFetching() === 0,
         "Waiting on me's first page drawn"
       );
       const first = drawnIds();
+      // Its requested reads have settled; let their scope close before the idle refresh.
+      await tick(READ_SCOPE_QUIET_MS * 2 + 1);
 
       // The refresh is a background read, which gets the one start the row grants it. The new
       // row's thread is read once it answers, and its read waits for a start of its own.
