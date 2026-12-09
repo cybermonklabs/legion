@@ -236,7 +236,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 // receive it rather than in a log line. It answers the delivery log, for a test that reads its
 // lines, and sets d.receiver to that receive loop, as main does, whose consumer names the durable
 // for a test that reads what it acknowledged.
-func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer {
+func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
 	machineID := "dispatch-" + id.New()
 	dedupeCache := dedupe.New(10 * time.Minute)
@@ -280,7 +280,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		now:                 time.Now,
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAck,
+		keepPublish:         d.client.PublishStoredAckKeptFor,
 		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},
@@ -310,6 +310,10 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	// The relays stop within the shared wait's bound: a relay still running there is warned of
 	// in the delivery log, which a failed test prints.
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	// Configure before ownership can start relay runs: they read these fields without locks.
+	for _, configure := range configureRelay {
+		configure(relays)
+	}
 	// This listener serves the machine's receive term, which is what makes it relay the sessions
 	// it registered (sessionRelays.setOwned).
 	relays.setOwned(true)
