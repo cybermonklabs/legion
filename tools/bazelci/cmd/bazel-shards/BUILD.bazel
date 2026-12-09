@@ -60,7 +60,10 @@ go_test(
         "//tools/bazelci:shard_run_fixtures",
     ],
     embed = [":bazel-shards_lib"],
-    tools = ["bazel_shards", "go"],
+    tools = [
+        "bazel_shards",
+        "go",
+    ],
     deps = [
         "//tools/bazelci/bep",
         "//tools/bazelci/configurations",
