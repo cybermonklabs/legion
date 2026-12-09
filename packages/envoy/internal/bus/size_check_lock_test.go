@@ -154,7 +154,8 @@ func TestABackgroundStartInstallsWithoutWaitingForAHeldReconnect(t *testing.T) {
 		t.Errorf("the client keeps a max payload of %d while its first connection has not connected, want none", bound)
 	}
 	hold.Release()
-	testwait.Eventually(t, "control: the client to read the server's max payload once it has connected", func() bool {
-		return conn.IsConnected() && client.maxPayload.Load() == conn.MaxPayload()
+	testwait.Until(t, "control: the client to read the server's max payload once it has connected", func() (int64, bool) {
+		payload := client.maxPayload.Load()
+		return payload, conn.IsConnected() && payload == conn.MaxPayload()
 	})
 }

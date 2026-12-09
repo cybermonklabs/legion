@@ -254,10 +254,10 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	if known := unread.maxPayload.Load(); known != 0 {
 		t.Fatalf("UNKNOWN: a client built around a connection reads a max payload of %d, want none, so its own check lets the forward through", known)
 	}
-	if _, err := unread.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), unbound) {
+	if _, err := unread.StartRequestStoredTo(holder, item, msgID, testwait.UntilGiveUp(t)); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), unbound) {
 		t.Fatalf("nats.go's refusal of a forward one byte past the bound with its header, on a client that keeps no bound = %v, want ErrTooLarge saying %q", err, unbound)
 	}
-	if _, err := rig.client.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
+	if _, err := rig.client.StartRequestStoredTo(holder, item, msgID, testwait.UntilGiveUp(t)); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 		t.Fatalf("the size check's refusal of the same forward = %v, want ErrTooLarge saying %q", err, says)
 	}
 }
@@ -303,6 +303,7 @@ func TestTheSizeCheckMeasuresTheCurrentFieldsOfAReceivedMessage(t *testing.T) {
 	t.Parallel()
 	rig := newSendSizeRig(t)
 	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
 	const subject = "test.size.received"
 	sub, err := conn.SubscribeSync(subject)
 	if err != nil {
@@ -362,6 +363,7 @@ func TestPublishAckWithinChecksSizeBeforeATransportSnapshotChange(t *testing.T) 
 	requireOnlyNewerCaptures(t)
 	_, uri := startSmallMaxPayloadServer(t)
 	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the stream's admin: %v", err)

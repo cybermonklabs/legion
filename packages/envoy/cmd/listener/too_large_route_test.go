@@ -71,7 +71,7 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 		t.Fatalf("lift the watch's pending limits: %v", err)
 	}
 	w.sub = sub
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subject watch: %v", err)
 	}
 	return w
@@ -84,20 +84,20 @@ func (w *subjectWatch) through(t *testing.T, conn *natsgo.Conn) []string {
 	if err := conn.Publish(w.control, nil); err != nil {
 		t.Fatalf("publish the watch's control message: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch's control message: %v", err)
 	}
 	var before []string
-	testwait.Eventually(t, "the watch to see its control message, without which it watches nothing", func() bool {
+	testwait.Until(t, "the watch to see its control message, without which it watches nothing", func() (int, bool) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		index := slices.Index(w.seen, w.control)
 		if index < 0 {
-			return false
+			return index, false
 		}
 		before = slices.Clone(w.seen[:index])
 		w.seen = slices.Clone(w.seen[index+1:])
-		return true
+		return index, true
 	})
 	if dropped, err := w.sub.Dropped(); err != nil || dropped != 0 {
 		t.Fatalf("UNKNOWN: the watch's subscription dropped %d messages (%v), so it cannot say what reached its subjects", dropped, err)
@@ -395,7 +395,10 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	tooLarge(sendBandName, recorder)
 	// The wake report this send raised is published once its slot is given back
 	// (wakeReporter.report), so the watch below sees it.
-	testwait.Eventually(t, "the band send's wake report to be published", func() bool { return len(rig.deps.wakes.slots) == 0 })
+	testwait.Until(t, "the band send's wake report to be published", func() (int, bool) {
+		inFlight := len(rig.deps.wakes.slots)
+		return inFlight, inFlight == 0
+	})
 	sent := watch.through(t, conn)
 	readSession := slices.ContainsFunc(sent, func(subject string) bool { return strings.Contains(subject, "KV_"+bus.SessionBucket) })
 	if !readSession || !slices.Contains(sent, bus.LegionWakeTopic) {
