@@ -205,6 +205,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/logtest",
         "//packages/envoy/testparallel",

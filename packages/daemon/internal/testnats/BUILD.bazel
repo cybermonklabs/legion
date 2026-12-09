@@ -12,6 +12,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",
         "//packages/envoy/testport",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -42,6 +43,7 @@ go_test(
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
 

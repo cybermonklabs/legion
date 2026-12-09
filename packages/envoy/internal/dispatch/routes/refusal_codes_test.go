@@ -34,7 +34,7 @@ func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseR
 // failingSignIns is a people store whose sign-ins cannot be recorded.
 type failingSignIns struct{ *memoryPeopleStore }
 
-func (failingSignIns) SignIn(context.Context, string, string) error {
+func (failingSignIns) SignIn(context.Context, string, string, string) error {
 	return errors.New("the people store is down")
 }
 
@@ -132,7 +132,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 
 	t.Run("a logout whose sessions cannot be revoked", func(t *testing.T) {
 		people := newMemoryPeople()
-		if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token"); err != nil {
+		if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token", ""); err != nil {
 			t.Fatalf("record sign-in: %v", err)
 		}
 		sessions := failingSessions{&memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}}
