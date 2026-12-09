@@ -1,7 +1,7 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
 import { landOnRow } from "../IssueTree";
-import { useFollowing } from "../slots/following";
+import { actsFollowing, useFollowing } from "../slots/following";
 
 /**
  * Puts the focus on the item of `tree` that draws node `id`, the node the address names, once
@@ -76,21 +76,19 @@ export function useAddressLanding({
  * render from the controller the stage hands the view (`acts`, `StageSlot`'s `ReaderActsWatch`).
  *
  * The stage starts each following's controller as that following's first commit is laid out, after
- * its render, which still reads the last following's controller; this hook notes its following as
- * each of its commits is laid out, after the stage. So a render of a following the view has not
- * committed in yet reads `acted: false`: the reader cannot have acted in it yet.
+ * its render: a view drawn in that commit renders first with the last following's controller, and
+ * a view the stage mounts later renders first with this following's own. The stage records which
+ * following each controller is for (`ReaderActsWatch`), so a controller started for another
+ * following reads `acted: false`, and an act made before a delayed mount reads `acted: true`.
  */
 export function useAddressActed(acts: RefObject<AbortController | undefined> | undefined): {
   readonly acted: boolean;
   readonly following: string;
 } {
   const following = useFollowing();
-  const committed = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    committed.current = following;
-  }, [following]);
+  const watched = acts?.current;
   return {
-    acted: committed.current === following && acts?.current?.signal.aborted === true,
+    acted: actsFollowing(watched) === following && watched?.signal.aborted === true,
     following,
   };
 }

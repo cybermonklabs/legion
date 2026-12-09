@@ -41,7 +41,7 @@ import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
-import { useFollowing } from "./following";
+import { noteActsFollowing, useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
 export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
@@ -192,14 +192,18 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
  * started in a layout effect, which runs before every passive effect of that commit, and every
  * reader of the controller reads it in a passive effect (`IssueTree.tsx`'s effect that reads
  * `addressActs`, `useFocusOnDraw`'s that calls `takesFocus`): a line drawn in the commit of the
- * following itself reads the following's own controller.
+ * following itself reads the following's own controller. The controller is recorded as that
+ * following's (`noteActsFollowing`), so a view mounted later in the following can tell it from
+ * the one before it (`useAddressActed`).
  */
 export function ReaderActsWatch({ into }: { into: ReaderActs }): ReactNode {
+  const following = useFollowing();
   useLayoutEffect(() => {
     const watched = abortOnReaderAct();
+    noteActsFollowing(watched, following);
     into.current = watched;
     return () => watched.abort();
-  }, [into]);
+  }, [following, into]);
   return null;
 }
 

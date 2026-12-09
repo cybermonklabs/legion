@@ -14,3 +14,17 @@ export function useFollowing(): string {
   const { hash, key, pathname, search } = useLocation();
   return `${key} ${pathname}${search}${hash}`;
 }
+
+/** The following each watch of the reader's acts was started for (`ReaderActsWatch`). */
+const actsFollowings = new WeakMap<AbortController, string>();
+
+/** Records that `acts` watches the reader's acts from `following` on (`ReaderActsWatch`). */
+export function noteActsFollowing(acts: AbortController, following: string): void {
+  actsFollowings.set(acts, following);
+}
+
+/** The following `acts` was started for, or undefined for no controller or one no watch began.
+ *  A view reads it to tell its own following's controller from the one before it. */
+export function actsFollowing(acts: AbortController | undefined): string | undefined {
+  return acts === undefined ? undefined : actsFollowings.get(acts);
+}

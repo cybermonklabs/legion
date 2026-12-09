@@ -13,6 +13,8 @@ import {
   stubProjectNames,
   stubSpecs,
   tagged,
+  viewAckTimingSpecNames,
+  viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -77,10 +79,17 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
+// Fails at load when a timing file lacks its project, printing the explicit one-worker command
+// for that non-default project (e2e/README.md, "The Playwright configuration").
 const clockFile = clockFileOnCommandLine(process.argv);
 if (clockFile !== undefined) {
+  if (viewAckTimingSpecNames.some((name) => clockFile.includes(name))) {
+    throw new Error(
+      `bun run e2e -- --project=chromium-view-ack-timing ${clockFile} --workers=1\n` +
+        "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
+        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
+    );
+  }
   throw new Error(
     `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
       `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
@@ -153,6 +162,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -167,6 +177,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -183,6 +194,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -228,6 +240,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -292,6 +305,20 @@ const aloneProjects = [
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** Non-default view-switch timing project, outside CI and `bun run e2e:clock`, one row at a
+ * time with no retry (e2e/README.md, "The Playwright configuration"). */
+const viewAckTimingProjects = [
+  {
+    name: "chromium-view-ack-timing",
+    default: false,
+    testMatch: viewAckTimingSpecPattern,
+    // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
+    use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
   },
@@ -461,6 +488,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...viewAckTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").

@@ -1,12 +1,22 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import type { Preset } from "../page-words";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES, PRESET_NAMES, type Preset } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
@@ -25,6 +35,13 @@ import { ViewVerificationSlot } from "./view-verification";
  * slot under Dashboard, Spec, Verification, Plan, Decisions or Threads. Each slot draws its own
  * measure, so the stage adds no box and no width. A view whose slot is not filled yet draws
  * nothing.
+ *
+ * A change of view first draws its loading line, while the address and the view row already
+ * name the destination. Its body mounts in a task after that frame (`useViewMount`), not in
+ * the click or the frame's pre-paint callback. The page's first view mounts in its first commit,
+ * with no loading line, and an outline already drawn stays mounted where the next preset draws
+ * the outline too. Documents and the watch of the reader's acts stay above this boundary
+ * throughout the switch.
  *
  * An address that names a node beside a view's own address and opens no document - an item
  * beside it (`?ask=`, `?comment=`), as `documentItemPath` writes the address of an item of the
@@ -82,17 +99,6 @@ export function StageSlot({
   const told = useRef<string | undefined>(undefined);
   const [undrawn, setUndrawn] = useState<{ following: string; viewsFocus: boolean }>();
   const viewBox = useRef<HTMLDivElement>(null);
-  const onAddressDrawn = useCallback(
-    (drawn: boolean) => {
-      if (!beside || told.current === following) return;
-      told.current = following;
-      if (drawn) return;
-      const box = viewBox.current;
-      const viewsFocus = focusIsLoose(box) || box?.contains(document.activeElement) === true;
-      setUndrawn({ following, viewsFocus });
-    },
-    [beside, following]
-  );
   // The reader's acts since the address was followed (`ReaderActsWatch`), watched from the
   // following's drawing whichever slot is drawn and handed to the body, so a body drawn in the
   // view's place reads an act made while the view was drawn, as one made before its row drew
@@ -104,20 +110,109 @@ export function StageSlot({
   const swapped = undrawn?.following === following;
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
+  const { mounting, intervened } = useViewMount(preset, View === undefined, acts);
+  const onAddressDrawn = useCallback(
+    (drawn: boolean) => {
+      if (!beside || told.current === following) return;
+      told.current = following;
+      if (drawn) return;
+      const box = viewBox.current;
+      // Blank space is the reader's place too when they chose it before this view mounted.
+      // A later loss inside a mounted view, its Retry's included, counts as the view's focus
+      // (`focusIsLoose`).
+      const beforeMount = intervened.current !== undefined && intervened.current === acts.current;
+      const viewsFocus =
+        box?.contains(document.activeElement) === true || (!beforeMount && focusIsLoose(box));
+      setUndrawn({ following, viewsFocus });
+    },
+    [beside, following, intervened]
+  );
+  useLayoutEffect(() => {
+    const box = viewBox.current;
+    if (mounting || View === undefined || box === null || intervened.current === undefined) {
+      return;
+    }
+    // Once the reader enters the destination, a later loss of its focused Retry belongs to
+    // that view again. Clear this latch on entry, not on blur: removal blurs Retry before the
+    // address callback hands the focus to the fallback. Only `useViewMount`'s task sets it,
+    // while `mounting`.
+    if (box.contains(document.activeElement)) {
+      intervened.current = undefined;
+      return;
+    }
+    const entered = () => {
+      intervened.current = undefined;
+    };
+    box.addEventListener("focusin", entered, { once: true });
+    return () => box.removeEventListener("focusin", entered);
+  }, [View, intervened, mounting]);
   return (
     <DocumentStages>
       <ReaderActsWatch into={acts} key={following} />
-      {View === undefined ? (
+      {mounting ? (
+        <p
+          aria-busy="true"
+          aria-label={PRESET_NAMES[preset]}
+          className={`py-4 text-sm ${pageMutedText}`}
+          data-view-loading={preset}
+          role="status"
+          {...pageChrome}
+        >
+          {PRESET_NAMES[preset]} · {ANSWER_LINES.loading_view}
+        </p>
+      ) : View === undefined ? (
         <StageBox>
           <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
         </StageBox>
       ) : (
-        <ViewStage box={viewBox} key={preset}>
+        <ViewStage acts={acts} box={viewBox} key={preset}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
     </DocumentStages>
   );
+}
+
+/**
+ * The page's first view mounts in its first commit. Each later preset first commits its
+ * acknowledgment, then mounts after a frame and a task, as the focus hand-off's
+ * `afterComponents` does, except where the last commit drew the outline and the new preset draws
+ * it too (`drawsBody`): that outline stays mounted and takes the new address at once. There is no
+ * timer fallback: a hidden page waits for a frame rather than mounting before it can paint. A new
+ * preset or unmount cancels both callbacks; the state guard also refuses a stale task.
+ */
+function useViewMount(
+  preset: Preset,
+  drawsBody: boolean,
+  acts: RefObject<AbortController | undefined>
+): { mounting: boolean; intervened: RefObject<AbortController | undefined> } {
+  const intervened = useRef<AbortController | undefined>(undefined);
+  // Whether the last commit drew the outline (`BodySlot`), rather than a view or the line.
+  const drewBody = useRef(false);
+  const [mount, setMount] = useState({ preset, ready: true });
+  if (mount.preset !== preset) setMount({ preset, ready: drewBody.current && drawsBody });
+  const mounting = mount.preset !== preset || !mount.ready;
+  useLayoutEffect(() => {
+    drewBody.current = !mounting && drawsBody;
+  }, [drawsBody, mounting]);
+  useEffect(() => {
+    if (!mounting) return;
+    let cancelled = false;
+    let task: number | undefined;
+    const frame = window.requestAnimationFrame(() => {
+      task = window.setTimeout(() => {
+        if (cancelled) return;
+        intervened.current = acts.current?.signal.aborted === true ? acts.current : undefined;
+        setMount((current) => (current.preset === preset ? { preset, ready: true } : current));
+      }, 0);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(task);
+    };
+  }, [acts, mounting, preset]);
+  return { intervened, mounting };
 }
 
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
@@ -204,9 +299,13 @@ const SLOT_TREE = '[role="tree"]';
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
  */
 export function ViewStage({
+  acts,
   box: given,
   children,
 }: {
+  /** A reader who acted before this delayed mount keeps their place, including blank space.
+   *  A later focus on the tree itself starts the take again (`treeFocused`). */
+  acts?: RefObject<AbortController | undefined>;
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
@@ -269,7 +368,7 @@ export function ViewStage({
     const watch = () => {
       if (!take()) drawn.observe(stage, { childList: true, subtree: true });
     };
-    watch();
+    if (acts?.current?.signal.aborted !== true) watch();
     // A focus on the tree itself, where it draws no tab-stop row, starts the take again,
     // whatever held the focus before outside the view: the chord's, or the stage's own once a
     // line left. A focus that moves onto the tree from inside the view - from its Retry, or a
@@ -290,7 +389,7 @@ export function ViewStage({
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
     };
-  }, [box]);
+  }, [acts, box]);
   return <StageBox box={box}>{children}</StageBox>;
 }
 

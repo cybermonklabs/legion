@@ -406,9 +406,10 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
-the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec
+(`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below) and the stubbed
+layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last two
+projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -420,9 +421,10 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
-`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. A deployed
+same projects but the two stubbed ones, the three `-alone` ones, `chromium-view-ack-timing` and
+`chromium-bus`, so its `iphone` project also runs only the `@phone` tests, and it holds no
+wall-clock or view-switch timing row: that command names no project, and the three wall-clock
+projects and `chromium-view-ack-timing` are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
@@ -489,6 +491,21 @@ Use `--project=<name>` because the option takes multiple values and would read t
 a space as a second project name.
 The Dismissed focus and row-count proof reads no clock.
 Run it on Chromium with `bun run e2e -- --project=chromium e2e/inbox-dismissed-window.e2e.ts --workers=1` and a real Dispatch stack.
+
+`chromium-view-ack-timing` runs `e2e/issue-page-view-ack.e2e.ts`, and only where a command names it:
+no run that names no project, no CI job and not `bun run e2e:clock` holds its rows.
+The paragraph of `viewAckTimingProjects` in "The Playwright configuration" gives each of its settings and the reason for it.
+Its two named cases create their own device contexts: Desktop Chrome at 1440x900 and CPU 2, and iPhone 13 at 390x844 and CPU 4.
+Each switch's reading is the time from the trusted click to the frame the browser presents for it: the largest Event Timing `startTime + duration` among the entries of the click's interaction, minus the click's `timeStamp`.
+Where the browser exports no entry of that interaction, the reading is "below 16 ms", since it exports none shorter than its minimum `durationThreshold` of 16 ms.
+Frame samples show that the selected control and the loading line stood in that frame and the destination did not; they supply no timestamp.
+The cases attach the raw click, Event Timing and frame records of each switch, compare the final view's rows with those of the same view opened at its address, and check where the focus ends.
+Run it with no other work on the machine, from `packages/dispatch`:
+
+```bash
+bun run e2e -- --project=chromium-view-ack-timing e2e/issue-page-view-ack.e2e.ts --workers=1
+```
+
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
@@ -590,19 +607,30 @@ start nothing. That module says why each question is asked and why the third tra
 workers in an environment variable.
 
 `clockFile`:
-A command that names a wall-clock spec file as a filter while naming no project
-(`clockFileOnCommandLine`, e2e/configurations.ts). The three wall-clock projects
+A command that names a timing spec file as a filter without the project that runs it
+(`clockFileOnCommandLine`, e2e/configurations.ts), of either of two kinds.
+A wall-clock spec file in a command that names no project: the three wall-clock projects
 (`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
 names no project holds a row of the file such a command named, whatever Playwright then does
 with the rest of the line - for example, answer "No tests found", or run the whole default
-selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts). No such
-answer names a cure; this says the command that does run the file. Throwing as this module
-evaluates is what puts the message on standard error and the run's status above zero, and
-Playwright prints a config error with a stack after it, so the first line is the command and
-nothing else.
-That line names its own worker count. The measurement a wall-clock row makes is a reading
-only in a run one worker wide, and `refuseASharedRun` (e2e/main-thread-hold.ts) fails a
-measuring row in any wider run, so the command printed here says `--workers=1` rather than
+selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts).
+The view-switch timing file (`viewAckTimingSpecNames`, e2e/configurations.ts), written as its
+stem, its file name or that name with a line number, in a command whose projects leave out
+`chromium-view-ack-timing`: one that names no project, or one that names others,
+`chromium-alone` among them. No project but `chromium-view-ack-timing` selects that file
+(`viewAckTimingProjects`), so such a command holds none of its rows either. A longer name that
+only begins with the stem is left alone.
+No such answer names a cure; this says the command that does run the file. For a wall-clock
+file the first line is `bun run e2e -- --project=chromium-alone <filter> --workers=1`, and for
+the view-switch timing file it is
+`bun run e2e -- --project=chromium-view-ack-timing <filter> --workers=1`, followed by a line that
+says the project is out of the default selection, CI and `bun run e2e:clock`. Throwing as this
+module evaluates is what puts the message on standard error and the run's status above zero,
+and Playwright prints a config error with a stack after it, so the first line is the command
+and nothing else.
+That line names its own worker count. The measurement a timing row makes is a reading only in
+a run one worker wide, and `refuseASharedRun` (e2e/main-thread-hold.ts) fails a measuring
+wall-clock row in any wider run, so the command printed here says `--workers=1` rather than
 resting on `e2e/playwright.config.ts`'s default (`workers: 1`), which a `--workers` of the reader's
 own would override without changing a word of this line.
 It stands under no guard at all, where `refuseUnknownReuseServers` in `e2e/playwright.config.ts` is the only other one
@@ -1094,6 +1122,30 @@ the reporting around them does: a row whose claim is a wall-clock time has nothi
 from a second attempt, because a threshold that a regression misses half the time would fail
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.
+
+`viewAckTimingProjects`:
+The one project that times a view switch on the new issue page, `chromium-view-ack-timing`
+(`viewAckTimingProjectNames`, e2e/configurations.ts). It selects `e2e/issue-page-view-ack.e2e.ts`
+by `testMatch` (`viewAckTimingSpecPattern`), and every project in `parallelProjects` ignores that
+file, so no other project runs it. It is declared in one-process runs only, beside
+`aloneProjects` and `busProjects`. Desktop Chrome, the configuration `chromium` runs; each case
+then opens a context of its own with its device, viewport and CPU rate.
+`default: false`, so a run that names no project holds no row of it, for the reason the
+paragraph of `aloneProjects` gives, and no script or CI job names it: its rows are a
+measurement taken by hand, and they add no time to CI or to `bun run e2e:clock`.
+`workers: 1`: each case reads a wall clock against its 200 ms bound, so the project's own rows
+run one at a time however wide the run is, as the paragraph of `aloneProjects` says that cap
+works. Another project's rows can still run beside them, which is why the command the
+configuration prints (`clockFile`) and the one in "Projects" name `--workers=1` for the run.
+`retries: 0`: a switch that misses its bound on the first attempt and meets it on a second would
+be reported `flaky` and leave the run green, which is the paragraph of `aloneProjects`'s reason
+too.
+`trace: "off"`, where the run's own setting is `retain-on-first-failure`: a trace records DOM
+snapshots on the page's main thread around each action and `expect`, so it would add work
+inside the interaction a case times.
+No `dependencies`: a filter narrows a project it selects and never a project selected to run
+before it, so a dependency would pull the rest of the suite in behind any command that names
+this file, as the paragraph of `aloneProjects` says of the projects that once had them.
 
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose

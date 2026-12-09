@@ -27,7 +27,11 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { clockFileOnCommandLine, clockSpecPattern } from "../configurations";
+import {
+  clockFileOnCommandLine,
+  clockSpecPattern,
+  viewAckTimingSpecPattern,
+} from "../configurations";
 import { optionValueClasses } from "../playwright-argv";
 
 const clockFile = "e2e/heavy-bodies.e2e.ts";
@@ -65,6 +69,16 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     title: "the other wall-clock spec, which `chromium-alone` alone runs",
     argv: playwrightArgv("e2e/nested-directive.e2e.ts"),
     answer: "e2e/nested-directive.e2e.ts",
+  },
+  {
+    title: "the on-demand view timing file without its project",
+    argv: playwrightArgv("e2e/issue-page-view-ack.e2e.ts"),
+    answer: "e2e/issue-page-view-ack.e2e.ts",
+  },
+  {
+    title: "the on-demand view timing file with a CI clock project",
+    argv: playwrightArgv("--project=chromium-alone", "e2e/issue-page-view-ack.e2e.ts"),
+    answer: "e2e/issue-page-view-ack.e2e.ts",
   },
   {
     title: "an option's own value standing between the command word and the filter",
@@ -164,6 +178,10 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
   {
     title: "that command with the project named in the detached spelling",
     argv: playwrightArgv("--project", "chromium-alone", "e2e/heavy-bodies.e2e.ts"),
+  },
+  {
+    title: "the on-demand view timing file with its own project",
+    argv: playwrightArgv("--project=chromium-view-ack-timing", "e2e/issue-page-view-ack.e2e.ts"),
   },
   {
     title: "a directory, which names no wall-clock file",
@@ -317,5 +335,8 @@ describe("the pattern the wall-clock projects select their files by", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-streamed-turn.e2e.ts")).toBe(false);
+    expect(clockSpecPattern.test("e2e/issue-page-view-ack.e2e.ts")).toBe(false);
+    expect(viewAckTimingSpecPattern.test("e2e/issue-page-view-ack.e2e.ts")).toBe(true);
+    expect(viewAckTimingSpecPattern.test("e2e/issue-page-view-ack.ts")).toBe(false);
   });
 });

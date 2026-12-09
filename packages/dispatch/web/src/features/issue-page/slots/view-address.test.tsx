@@ -2,14 +2,14 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import type { NavigateFunction } from "react-router-dom";
 
-import { nextFrame } from "../../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
-import { STATE_LINES } from "../page-words";
+import { PRESET_NAMES, STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
@@ -671,3 +671,71 @@ test("an approval request marked on the Spec view's address draws the view, with
     "0"
   );
 });
+
+/** The views that draw a comment the address names as a row after their first: that row, and
+ *  the first row, which holds the tree's tab stop where the address's row takes none. */
+const COMMENT_AFTER_FIRST = [
+  ["Spec", "spec", SPEC_COMMENT_ROW, SPEC_STATEMENT_ROW],
+  [
+    "Verification",
+    "verification",
+    `[data-verification-body] ${nodeRowSelectorOf("head-b")}`,
+    "[data-verification-body] [data-verification-issue]",
+  ],
+] as const;
+
+// A switched view mounts a frame and a task after its following's first commit (`StageSlot`'s
+// `useViewMount`), so a press on blank space during its acknowledgment is already an act of that
+// following when the view first renders. With its reads cached from an earlier visit, that first
+// render finds the address's row: the reader's act keeps the tab stop on the view's first row,
+// and the focus stays where they left it.
+for (const [name, preset, addressedRow, firstRow] of COMMENT_AFTER_FIRST) {
+  test(`a blank-space press while the cached ${name} view opens keeps its addressed row from taking the tab stop`, async () => {
+    answerVerificationReads();
+    const held: { navigate?: NavigateFunction } = {};
+    const address = `${presetPath(KEY, preset)}?comment=head-b`;
+    const view = drawStage("?comment=head-b", { held, issue: verifiedIssue(), preset });
+    // With no act, the address's row takes the tab stop once every read has settled, which also
+    // leaves those reads cached for the visit below.
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(addressedRow),
+        `the first visit's address gave its row of ${name} no tab stop; the stage drew ${drawnSlot(view)}`
+      ).toHaveAttribute("tabindex", "0")
+    );
+    act(() => held.navigate?.(presetPath(KEY, "plan")));
+    await afterFrameAndTasks();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-plan-body]"), "Plan did not mount").not.toBeNull()
+    );
+    act(() => held.navigate?.(address));
+    expect(
+      view.getByRole("status", { name: PRESET_NAMES[preset] }),
+      `the ${name} view mounted with no acknowledgment before it`
+    ).toHaveAttribute("aria-busy", "true");
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await afterFrameAndTasks();
+    const addressed = await waitFor(() => {
+      const row = view.container.querySelector<HTMLElement>(addressedRow);
+      expect(
+        row,
+        `the reopened ${name} view drew no addressed row; the stage drew ${drawnSlot(view)}`
+      ).not.toBeNull();
+      return row as HTMLElement;
+    });
+    expect(
+      addressed,
+      `the act during the switch let ${name}'s addressed row take the stop`
+    ).toHaveAttribute("tabindex", "-1");
+    expect(
+      view.container.querySelector(firstRow),
+      `the act during the switch left ${name}'s first row without the stop`
+    ).toHaveAttribute("tabindex", "0");
+    expect(document.activeElement, "the reopened view moved the reader's focus").toBe(
+      document.body
+    );
+  });
+}

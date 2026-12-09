@@ -10,9 +10,13 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  outOfDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
+  viewAckTimingProjectNames,
+  viewAckTimingSpecNames,
+  viewAckTimingSpecPattern,
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
@@ -38,11 +42,10 @@ const ambientProcessCount: Record<string, string> =
 // the second and third collect while the first does, which is most of this file's cost on a
 // two-core runner.
 //
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds none of their rows. This listing includes the wall-clock and bus rows in one subprocess
-// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB
+// The third names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
+// in e2e/configurations.ts). They carry `default: false`, so a listing that names no project
+// holds none of their rows. One listing accounts for all three groups without another
+// subprocess for each. A listing of the full config uses 300 to 500 MiB
 // (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
@@ -66,7 +69,7 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
+          projectArguments(outOfDefaultProjectNames)
         )
       )
     : undefined;
@@ -145,8 +148,8 @@ test(
       "These projects of the configuration own no row of the listings this file reads, so " +
         "nothing here accounts for what they run. A project out of the default selection " +
         "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
-        "the project's name in the one its rows belong to. Otherwise its selectors match no file."
+        "passes are `outOfDefaultProjectNames`' (e2e/configurations.ts): write the project's " +
+        "name in the list its rows belong to. Otherwise its selectors match no file."
     ).toEqual([]);
 
     if (harnessProcessCount === 1) {
@@ -354,3 +357,45 @@ test("`bun run e2e:bus` names every bus project", () => {
       "packages/dispatch/package.json as `--project=<name>`, in the list's order."
   ).toEqual([...busProjectNames]);
 });
+
+test(
+  "view-switch timing runs alone on demand, outside default and CI clock selections",
+  async () => {
+    expect(viewAckTimingProjectNames).toEqual(["chromium-view-ack-timing"]);
+    for (const name of viewAckTimingSpecNames) expect(clockSpecNames).not.toContain(name);
+    for (const name of viewAckTimingProjectNames) {
+      expect(clockProjectNames).not.toContain(name);
+      expect(scriptProjects("e2e:clock")).not.toContain(name);
+      const project = (realConfig.projects ?? []).find((candidate) => candidate.name === name);
+      if (harnessProcessCount !== 1) {
+        expect(project).toBeUndefined();
+        continue;
+      }
+      expect(project).toBeDefined();
+      expect(project?.default).toBe(false);
+      expect(project?.workers).toBe(1);
+      expect(project?.retries).toBe(0);
+      expect(project?.use?.trace).toBe("off");
+      expect(project?.dependencies ?? []).toEqual([]);
+      expect(project?.testMatch).toEqual(viewAckTimingSpecPattern);
+    }
+    const defaults = rowsOfListing(await realListing);
+    expect(defaults.filter((row) => viewAckTimingSpecPattern.test(row.file))).toEqual([]);
+    if (outOfDefaultListing === undefined) return;
+    const rows = rowsOfListing(await outOfDefaultListing);
+    const timingRows = rows.filter((row) => viewAckTimingProjectNames.includes(row.project));
+    expect(timingRows).toHaveLength(2);
+    expect([...new Set(timingRows.map((row) => row.file))]).toEqual(["issue-page-view-ack.e2e.ts"]);
+    for (const variant of ["Desktop Chrome 1440x900 CPU2", "iPhone13 390x844 CPU4"]) {
+      expect(timingRows.filter((row) => row.title.endsWith(variant))).toHaveLength(1);
+    }
+    expect(
+      rows.filter(
+        (row) =>
+          viewAckTimingSpecPattern.test(row.file) &&
+          !viewAckTimingProjectNames.includes(row.project)
+      )
+    ).toEqual([]);
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);

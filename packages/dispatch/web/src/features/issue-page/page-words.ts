@@ -690,6 +690,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
  * and names no schema token.
  */
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
+  /** A view switch acknowledges its destination before mounting that view's body. */
+  loading_view: "Opening view…",
   /** What a copy control says once the command is on the clipboard, and when the browser
    *  refused it; the toolbar's says what to do instead. */
   copied: "Copied",
