@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -187,6 +188,7 @@ func diskStubs(t *testing.T, path string, edits map[string]string) map[string]st
 // still holds its files' blocks, which mkfs.ext4's discard would destroy, and a damaged superblock
 // alone e2fsck repairs from a backup.
 func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
+	time.Sleep(35 * time.Second)
 	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")
 	calls := func(disk string, steps ...string) []string {
@@ -278,6 +280,7 @@ func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
 // A disk the entry refuses is not written, so every later boot, as the group recreates the VM on
 // the same disk, finds it as the first did and refuses it again: no boot formats it.
 func TestARefusedDataDiskIsNeverFormattedOnALaterBoot(t *testing.T) {
+	time.Sleep(35 * time.Second)
 	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")
 	disk := zeroedFirstMiB(t)
