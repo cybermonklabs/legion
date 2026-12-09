@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -122,4 +126,46 @@ func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
 		`select calls::text from definitions where id = $1::uuid`, defined.ID))
 	requireLineFeeds(t, "the Define use's model", storedText(t, rig.database, "the Define use's model", `
 		select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, defined.ID), served)
+}
+
+// A Define whose call got no reply names the configured deployment in its word question.
+// This reporting copy uses line feeds; the definition's calls keep the deployment as configured.
+// The model group's deployment holds a lone carriage return, and its pacer fails before any
+// provider request: the group's share holds one call's tokens a minute, the test spends them
+// first, and the pacer's clock stands still, so the call must wait and the wait fails.
+// No provider names a served model, and no request carries the deployment.
+func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
+	t.Parallel()
+	const deployment = "reviewer\rcanary"
+	start := time.Now()
+	pacer := modelpace.New(modelpace.Config{
+		Now:   func() time.Time { return start },
+		Sleep: func(context.Context, time.Duration) error { return errors.New("the wait was cut short") },
+	})
+	share := pacer.Join(modelpace.Share{
+		Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: deployment},
+		TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
+	})
+	if err := share.Wait(t.Context(), 2*reviewer.DefaultOutputTokens); err != nil {
+		t.Fatalf("spend the share's minute of tokens: %v", err)
+	}
+	// The call's bound outlasts the pacer's wait, so the pacer sleeps rather than refusing the call.
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{deployment: deployment, pace: share, timeout: 10 * time.Minute})
+	defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion), "words": []string{"store"}})
+	if defined.Failure == "" {
+		t.Fatalf("the Define recorded the definitions %+v and no failure, want the failed call's failure", defined.Definitions)
+	}
+	if requests := len(rig.stand.Requests()); requests != 0 {
+		t.Fatalf("the stand-in got %d requests, want none", requests)
+	}
+	encoded := storedText(t, rig.database, "the definition's calls", `select calls::text from definitions where id = $1::uuid`, defined.ID)
+	var calls []reviewerCall
+	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
+		t.Fatalf("decode the definition's calls %s: %v", encoded, err)
+	}
+	if len(calls) != 1 || calls[0].Purpose != reviewer.PurposeDefine || calls[0].Deployment != deployment || calls[0].Served != "" {
+		t.Fatalf("the definition's calls are %+v, want the one define call, naming the deployment %q and no served model", calls, deployment)
+	}
+	requireLineFeeds(t, "the Define use's model", storedText(t, rig.database, "the Define use's model", `
+		select coalesce(model, '') from word_questions where source = 'define' and text_key = 'define:' || $1`, defined.ID), deployment)
 }

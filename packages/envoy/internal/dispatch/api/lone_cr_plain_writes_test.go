@@ -201,11 +201,8 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		body := passOf(probeCheck)
 		body["observed"] = sent
 		id := stored201(t, specs.post(t, specResultsProject, specs.token(nil), body)).ID
-		var observed string
-		if err := specs.database.Pool.QueryRow(t.Context(),
-			`select attestation->'predicate'->>'observed' from spec_check_results where id = $1::uuid`, id).Scan(&observed); err != nil {
-			t.Fatalf("read spec check result %s: %v", id, err)
-		}
+		observed := storedText(t, specs.database, "what the job observed",
+			`select attestation->'predicate'->>'observed' from spec_check_results where id = $1::uuid`, id)
 		requireLineFeeds(t, "what the job observed", observed, sent)
 	}
 	constraintReference := func(t *testing.T) {

@@ -410,12 +410,8 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		}
 		reasonRead := func() string {
 			t.Helper()
-			var reason string
-			if err := database.Pool.QueryRow(t.Context(),
-				`select (`+asks.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID).Scan(&reason); err != nil {
-				t.Fatalf("read the reason of ask %s's resolution: %v", askID, err)
-			}
-			return reason
+			return storedText(t, database, "the reason of ask "+askID+"'s resolution",
+				`select (`+asks.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID)
 		}
 		put("close the ask " + state)
 		resolution := storedAskResolution(t, database, askID)

@@ -720,9 +720,10 @@ func recordInputs(record reviewer.Record) []string {
 // recordDefineUse records the Define use as person's question about words, in tx, the
 // definition's own transaction: one word_questions row with source define, the model that served
 // it named, dated by the server's clock (server.clock), whose UTC day its record is on. calls are
-// the definition's calls as its record keeps them (callsOf), so the model the provider says served
-// the call is the one the record names, with line feeds alone; where the provider named none, the
-// configured deployment is kept as it is.
+// the definition's calls as its record keeps them (callsOf). The model named is the one the
+// provider says served the define call, else the configured deployment that call names.
+// The row's model is a reporting copy stored with line feeds alone (pmdoc.LineFeeds);
+// the calls keep the configured deployment as it is.
 func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewerCall) error {
 	served := ""
 	for _, call := range calls {
@@ -734,7 +735,7 @@ func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 		}
 	}
 	return s.deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
-		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: served,
+		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: pmdoc.LineFeeds(served),
 		At: s.clock().Now(),
 	})
 }
