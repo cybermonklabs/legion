@@ -6823,6 +6823,7 @@ For issues, asks and messages, a walk that stops before its candidate limit is r
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
 Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+Window arms look up each window's owner by its primary key before applying the candidate limit, so a join does not compare every window with every owner.
 This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.

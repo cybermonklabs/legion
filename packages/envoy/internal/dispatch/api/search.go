@@ -1412,6 +1412,10 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 
 // buildSearchMeaningBody emits the selected meaning arms. keywordLegs must use the same
 // project scope, date window and kinds so the fused result observes the same filters.
+// Each window probes its owner's primary key through a lateral LIMIT 1. Inlining q
+// can otherwise make the planner compare every owner with every window, repeatedly
+// parsing the UUID in the join filter. The key is unique, so this changes no rows;
+// owner filters still run before the candidate limit.
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (
@@ -1419,7 +1423,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
          coalesce(i.updated_at, ds.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join artifacts a on a.id = ` + windowOwnerUUID + `
+    join lateral (select * from artifacts a where a.id = ` + windowOwnerUUID + ` limit 1) a on true
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
@@ -1437,7 +1441,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join asks k on k.id = `+windowItemUUID+`
+    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
@@ -1449,7 +1453,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join messages m on m.id = `+windowItemUUID+`
+    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
@@ -1789,7 +1793,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join comments c on c.id = ` + windowItemUUID + `
+    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
