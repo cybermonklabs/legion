@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
-  Command fixtures avoid linking unchanged executables again in each test process by copying them from the Go build cache to the requested names, retaining linker stamps, source overlays and readable module build information.
-  The native-receipt smoke starts its reader through the existing ordered early-build chain.
-  The agent-secrets and systemroots CI cache fills run go run with a no-op executor to warm their command-fixture callers.
+  The native-receipt smoke starts its reader build alongside serial tests, after the shared stamped Dispatch build, instead of waiting until Dispatch has drained.
+  Only runs selecting the smoke start this build; the smoke later takes the same command from the build memo.
 time: 2026-12-09T21:11:17Z
 custom:
   Issue: pr8504

@@ -312,10 +312,10 @@ jobs:
         working-directory: packages/envoy
 
       # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
-      # image is needed. Its five native unit legs reuse these test binaries. Bazel holds the test
-      # binaries of the other readers, whose host go reads the package objects for command builds,
-      # go run, go vet and go list -export. The skips unit also runs the five host-go test packages
-      # of database-skips.test.sh.
+      # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
+      # test binaries Bazel's caches hold, so their host go reads this build's package objects
+      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
+      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
       # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
       # read the test variants it compiles is not measured. A fill of only what the readers read,
       # a plain build of the module's packages and then those five test binaries, built from
@@ -328,24 +328,22 @@ jobs:
         working-directory: packages/envoy
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
-      # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, the native linux variant,
-      # and TestABuildWithoutAStoreLinksNoneOfItsSDK's tagged builds. Each store's tag comes from
-      # the `//go:build !cipher_no_<id>` line of its registry file. Each is
-      # cmdtest's go run, whose main package and cached executable a go build would not make;
-      # -exec true runs none of them. The arm64 leg alone builds them, since the envoy-go jobs that
-      # run those tests run there. The assignment is a line of its own, so that under bash -e a
-      # failed read fails the step.
+      # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
+      # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
+      # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
+      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
+      # is a line of its own, so that under bash -e a failed read fails the step.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
         run: |
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go run -buildvcs=false -exec true ./cmd/cipher
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go run -buildvcs=false -exec true ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux GOARCH=386 go run -buildvcs=false -exec true ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux go run -buildvcs=false -exec true ./cmd/cipher
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /dev/null ./cmd/cipher
           stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
           for store in $stores; do
-            CGO_ENABLED=0 GOOS=linux go run -buildvcs=false -tags="cipher_no_$store" -exec true ./cmd/cipher
+            CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
           done
         working-directory: packages/envoy
 
@@ -407,14 +405,13 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
 
       # What envoy-smoke's host go builds, in the root go.work workspace: the static systemroots
-      # probe, as rdsbundle_test.go builds it (cmdtest's go run: CGO_ENABLED=0, -buildvcs=false;
-      # here -exec true runs nothing), and the envoy-infra provider plugin (pulumitest.Plugin and
-      # the schema check step). smoke_test and host_test themselves are rules_go targets, which
-      # Bazel's disk cache holds.
+      # probe, as rdsbundle_test.go builds it (cmdtest: CGO_ENABLED=0, -buildvcs=false), and the
+      # envoy-infra provider plugin (pulumitest.Plugin and the schema check step). smoke_test and
+      # host_test themselves are rules_go targets, which Bazel's disk cache holds.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       - name: Build the systemroots probe and the envoy-infra plugin
         run: |
-          (cd packages/envoy && CGO_ENABLED=0 go run -buildvcs=false -exec true ./internal/smoke/systemroots)
+          (cd packages/envoy && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/systemroots" ./internal/smoke/systemroots)
           (cd packages/envoy/infra && go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
 
       - name: Delete the build cache's entries the builds did not use, and the module zips

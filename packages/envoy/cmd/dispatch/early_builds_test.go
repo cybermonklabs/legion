@@ -14,8 +14,8 @@ import (
 // for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build shared by the NATS-down
 // and native-receipt smoke tests, then the native-receipt reader when that smoke is selected.
 // The builds run beside the serial tests but not beside each other. Each test takes its binary
-// from cmdtest's memo, waits there for a build still in flight, or builds it itself if it asks first.
-// The returned function waits until every started build has ended.
+// from cmdtest's memo, waits there for a build still in flight, or builds it itself if it asks
+// first. The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
 	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {

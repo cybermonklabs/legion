@@ -66,12 +66,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - An in-test `go build` in `packages/envoy` goes through `internal/cmdtest`: `Build`, `BuildStamped`, or `BuildCommand` for a build that needs a directory, a target, flags or an environment of its own.
   One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
-  The first request for a build obtains a process-owned binary; every test that asks for the same build shares that path.
-  The directory `cmdtest.Main` makes holds those binaries and is removed when the tests end, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
-  The helper runs `go run`, which keeps each linked executable in the Go build cache, with `-exec` copying that executable to the process-owned requested name instead of running it (`cp`, or Windows' [`extrac32.exe /Y /C`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/extract)).
-  An unchanged link action reuses its executable across test processes; Go checks the build inputs and manages the Go build cache, while cmdtest's memo avoids repeating package loading and the copy within one process.
-  Caller flags, environments, overlays and linker stamps reach Go, and the explicit copying `-exec` overrides an inherited `GOFLAGS=-exec=...`, including for a cross-compiled target.
-  `go run` links without debugger information, so these binaries carry none, but they keep the module build information that the binary-inspection tests read.
+  Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
   `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
 

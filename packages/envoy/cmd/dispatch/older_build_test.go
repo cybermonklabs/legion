@@ -160,7 +160,7 @@ func newerBuildCommand() (cmdtest.Command, error) {
 }
 
 // writeNewerBuildCommand writes the replacement manifest and Go overlay into dir. The overlay's
-// key is the file in the checkout, where cmdtest's go run reads it (under Bazel the working
+// key is the file in the checkout, where cmdtest's go build reads it (under Bazel the working
 // directory is the runfiles tree, whose path no build reads: testcheckout).
 func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	var empty cmdtest.Command

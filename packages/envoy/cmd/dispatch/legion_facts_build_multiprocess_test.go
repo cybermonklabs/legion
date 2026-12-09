@@ -12,8 +12,9 @@
 //
 // It carries the `multiprocess` build tag, which is the tag this package gives a row that starts
 // real binaries of given builds (multiprocess_test.go, cmdtest.BuildStamped). The row builds the
-// server with two distinct linker stamps, boots two processes and waits for two consumer passes.
-// The untagged tests of this package share go test's ten-minute package deadline, and the
+// server twice, once per stamped commit, because go build relinks the whole binary into each -o
+// path (cmdtest.BuildCommand), and it waits out two process boots and two consumer passes. The
+// untagged tests of this package share go test's ten-minute package deadline, and the
 // dispatch-multiprocess job exists so a row of this shape need not.
 
 package main

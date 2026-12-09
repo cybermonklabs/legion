@@ -43,7 +43,7 @@ This check does not apply Go's subtest matching rules.
 Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no build early.
 The selected builds run one after the other, the overlay build first, then the stamped Dispatch, then the reader, under `nice -n 19`, while the serial tests run.
 The reader's build starts only when the receipt smoke is selected, so a run without that smoke builds and waits for no reader.
-Starting it early lets the reader's packages load before the smoke shuts Dispatch down rather than after.
+The early reader build is `nativeReceiptReaderCommand` with the environment `TestMain` read before any test: the same `cmdtest` build that the smoke asks for after it has shut Dispatch down, once the serial tests have restored that environment.
 `cmdtest.StartBuild` logs each early build's start and end.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
 
