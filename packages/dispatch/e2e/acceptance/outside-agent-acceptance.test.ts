@@ -442,13 +442,19 @@ printf '%s\\n' "$peer_problem"
   }
 
   /* peer_prompt_draw_s comes from the environment, and peer_start puts it into `$(( ))`, where bash
-   * evaluates a value as an expression: a subscript runs its command substitution, and a value
-   * that is no number makes the assignment fail and leaves the deadline of an earlier wait. Only
-   * digits are taken; any other value gives the 10 s bound. The pane never draws the prompt, so
-   * the start ends at the bound it took, and the verdict names that bound. */
-  for (const draw of ["a[$(echo ran >injected)]", "10s"]) {
+   * evaluates a value as an expression: a subscript runs its command substitution, a value that is
+   * no number makes the assignment fail and leaves the deadline of an earlier wait, and a number
+   * with a leading 0 reads as octal, so 08 fails the same way and 010 waits 8 s. A value of digits
+   * is whole seconds in base 10; any other value gives the 10 s bound. The pane never draws the
+   * prompt, so the start ends at the bound it took, no sooner, and the verdict names that bound. */
+  for (const { draw, seconds } of [
+    { draw: "a[$(echo ran >injected)]", seconds: 10 },
+    { draw: "10s", seconds: 10 },
+    { draw: "08", seconds: 8 },
+    { draw: "010", seconds: 10 },
+  ]) {
     test(
-      `a peer_prompt_draw_s of ${JSON.stringify(draw)} runs nothing and the start ends at the 10 s bound`,
+      `a peer_prompt_draw_s of ${JSON.stringify(draw)} runs nothing and the start ends at the ${seconds} s bound`,
       async () => {
         const bin = textToolPath(scratch);
         const work = scratch("peer-draw");
@@ -473,6 +479,7 @@ esac
 `
         );
         script(join(bin, "bun"), "#!/bin/sh\nprintf '%s\\n' '{\"at_dir\":\"example-peer\"}'\n");
+        const started = Date.now();
         const run = await runBounded({
           argv: [
             "bash",
@@ -503,18 +510,23 @@ printf '%s\\n' "$peer_problem"
           },
           from: import.meta.url,
         });
+        // The deadline is whole seconds read by `now`, so the start ends no sooner than one second
+        // under its bound.
+        const waited = Date.now() - started >= (seconds - 1) * 1000;
         expect({
           code: run.code,
           stdout: run.stdout,
           stderr: run.stderr,
           ran: existsSync(join(work, "injected")),
           entered: existsSync(join(work, "entered")),
+          waited,
         }).toEqual({
           code: 0,
-          stdout: "the peer's Oh My Pi TUI did not draw the typed prompt within 10 s\n",
+          stdout: `the peer's Oh My Pi TUI did not draw the typed prompt within ${seconds} s\n`,
           stderr: "",
           ran: false,
           entered: false,
+          waited: true,
         });
       },
       // The row's bash child, a bounded child under the short bound.
