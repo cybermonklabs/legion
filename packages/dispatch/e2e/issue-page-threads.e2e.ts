@@ -940,6 +940,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
         expect([...link.searchParams], `${where} keeps other than the list's query`).toEqual(
           listQuery
         );
+        expect(link.href, `${where} links to a fragment`).not.toContain("#");
         // ROW-1, ROW-2: the kind in the card's words, whole in its title, then the state.
         expect(row.kindWhole, `${where} names another kind`).toBe(expected.kind);
         expect(
