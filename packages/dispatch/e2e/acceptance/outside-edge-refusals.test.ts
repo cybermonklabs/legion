@@ -13,6 +13,7 @@ import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { rowGuard, runBounded } from "./bounds";
 import { bash, closedPort, curl, verdict } from "./host-fixtures";
 import type { Route } from "./outside-edge-refusals-edge";
@@ -418,11 +419,12 @@ describe(scriptName, () => {
       if (found !== null) symlinkSync(found, join(directory, name));
     }
     const calls = join(directory, "calls");
+    const quotedCalls = shellQuote(calls);
     const script = [
       `#!${bash}`,
       "count=0",
-      `[ ! -r '${calls}' ] || read -r count <'${calls}'`,
-      `printf '%s\\n' "$((count + 1))" >'${calls}'`,
+      `[ ! -r ${quotedCalls} ] || read -r count <${quotedCalls}`,
+      `printf '%s\\n' "$((count + 1))" >${quotedCalls}`,
       `if [ "$count" -lt ${working} ]; then`,
       '  [ "$1" != -a ] || shift 2',
       `  exec ${hostSha256sum} "$@"`,
