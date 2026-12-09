@@ -366,7 +366,7 @@ exports_files(
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
-        ".github/workflows/browser-image.yaml",
+        ".github/workflows/ci-image-build.yaml",
         ".github/workflows/ci-job-envoy-go.yaml",
         ".github/workflows/ci-job-envoy-go-race.yaml",
         ".github/workflows/ci-job-lint.yaml",
@@ -399,11 +399,12 @@ exports_files(
     ],
 )
 
-# Job browser-image: the build of its step "Build and push" (.github/workflows/browser-image.yaml),
-# its image target, in this package because .github/docker is the build's whole context
-# and ci_images.recipe_sha256 hashes every file of it, so a BUILD.bazel there would move the
-# published row's recipe. Its data are the context, whose one file is the Dockerfile; the
-# Dockerfile copies nothing out of it. The job keeps its step for the push: that step runs only
+# Job browser-image: its image target, the build of the step "Build and push" of
+# .github/workflows/ci-image-build.yaml, which ci.yaml's browser-image job calls with the browser
+# image's Dockerfile and context. It is in this package because .github/docker is the build's
+# whole context and ci_images.recipe_sha256 hashes every file of it, so a BUILD.bazel there would
+# move the published row's recipe. Its data are the context, whose one file is the Dockerfile; the
+# Dockerfile copies nothing out of it. The workflow keeps that step for the push: it runs only
 # when the recipe's hash is not the published image's label (a registry read no file holds), and
 # its digest and label feed the record step. This target runs the same build (the context, the
 # Dockerfile, the platform) with no output, so it proves the build; run on the job's builder (with
@@ -437,12 +438,21 @@ filegroup(
     visibility = ["//docs/site:__pkg__"],
 )
 
-# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the harnesses that hash it.
+# The browser image's build recipe context, which ci_images.recipe_sha256 hashes whole: every
+# file of .github/docker, for the harnesses that hash it and for browser_image, which builds it.
 # keep
 filegroup(
     name = "github_docker",
     srcs = glob([".github/docker/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The pgvector-textsearch image's build recipe context, which ci_images.recipe_sha256 hashes
+# whole: every file of .github/pgvector-textsearch, for the harnesses that hash it.
+# keep
+filegroup(
+    name = "github_pgvector_textsearch",
+    srcs = glob([".github/pgvector-textsearch/**"]),
     visibility = ["//.github/scripts:__pkg__"],
 )
 
