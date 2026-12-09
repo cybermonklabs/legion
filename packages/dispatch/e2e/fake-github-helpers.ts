@@ -196,7 +196,11 @@ export interface FakeGithubOAuthState {
   }[];
   readonly counts: Readonly<Record<string, number>>;
   readonly redirect_uris: readonly string[];
-  readonly exchanges: readonly { readonly login: string; readonly pkce: boolean; readonly outcome: string }[];
+  readonly exchanges: readonly {
+    readonly login: string;
+    readonly pkce: boolean;
+    readonly outcome: string;
+  }[];
   readonly refreshes: readonly { readonly login: string; readonly outcome: string }[];
   /** Every repository read that carried an issued access token, live, expired or revoked, as it
    *  arrived, with how the fake answered it. */
@@ -209,8 +213,16 @@ export interface FakeGithubOAuthState {
       string,
       {
         readonly user_id: number;
-        readonly graphql: { readonly remaining: number; readonly used: number; readonly refused: number };
-        readonly core: { readonly remaining: number; readonly used: number; readonly refused: number };
+        readonly graphql: {
+          readonly remaining: number;
+          readonly used: number;
+          readonly refused: number;
+        };
+        readonly core: {
+          readonly remaining: number;
+          readonly used: number;
+          readonly refused: number;
+        };
       }
     >
   >;
@@ -244,7 +256,9 @@ export async function changeFakeGithubUser(
  *  tokens: from here on GitHub refuses each one, as it refuses a token whose lifetime ran out.
  *  Answers how many it expired. */
 export async function expireFakeGithubAccessTokens(login: string): Promise<number> {
-  return ((await fakeGithubCall("POST", "/__fixture/oauth/expire", { login })) as { expired: number }).expired;
+  return (
+    (await fakeGithubCall("POST", "/__fixture/oauth/expire", { login })) as { expired: number }
+  ).expired;
 }
 
 /** Sets what is left of a user's buckets (by `login`) or an installation's GraphQL bucket. */
@@ -288,7 +302,9 @@ export type FakeGithubPreviewRead = RepositoryArrival;
 export interface FakeGithubRequests {
   readonly previews: readonly FakeGithubPreviewRead[];
   readonly bootstrap: Readonly<Record<string, number>>;
-  readonly repositories: Readonly<Record<string, { readonly database_id: number; readonly node_id: string }>>;
+  readonly repositories: Readonly<
+    Record<string, { readonly database_id: number; readonly node_id: string }>
+  >;
   readonly snippets: Readonly<Record<string, Readonly<Record<string, number>>>>;
 }
 
@@ -320,7 +336,10 @@ export async function holdFakeGithub(request: {
   let released = false;
   return {
     arrived: async () => {
-      const holds = (await fakeGithubCall("GET", "/__fixture/holds")) as { id: string; arrived: number }[];
+      const holds = (await fakeGithubCall("GET", "/__fixture/holds")) as {
+        id: string;
+        arrived: number;
+      }[];
       return holds.find((hold) => hold.id === id)?.arrived ?? 0;
     },
     // A row releases its hold where its step needs it and again in its cleanup; the second is

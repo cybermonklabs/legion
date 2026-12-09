@@ -36,9 +36,7 @@
   "verified_claims": {
     "Subject": "accounts.google.com:118000000000000000002",
     "Issuer": "https://cloud.google.com/iap",
-    "Audience": [
-      "/projects/123456789012/global/backendServices/9876543210"
-    ],
+    "Audience": ["/projects/123456789012/global/backendServices/9876543210"],
     "Expiry": "2026-12-08T18:36:23Z",
     "Username": "",
     "Groups": null,

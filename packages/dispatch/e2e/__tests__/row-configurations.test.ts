@@ -374,7 +374,9 @@ test(
   async () => {
     const ordinary = rowsOfListing(await realListing);
     expect(
-      ordinary.filter((row) => verifiedGithubSpecs.test(`/${row.file}`)).map((row) => `${row.project} ${row.file}`),
+      ordinary
+        .filter((row) => verifiedGithubSpecs.test(`/${row.file}`))
+        .map((row) => `${row.project} ${row.file}`),
       "rows of a verified GitHub spec in an ordinary listing"
     ).toEqual([]);
     const verified = rowsOfListing(await verifiedListing);
@@ -387,7 +389,9 @@ test(
       ])
     );
     expect(
-      verified.filter((row) => row.expectedStatus !== "passed").map((row) => `${row.file} ${row.title}`),
+      verified
+        .filter((row) => row.expectedStatus !== "passed")
+        .map((row) => `${row.file} ${row.title}`),
       "rows the OIDC listing holds skipped or expected to fail"
     ).toEqual([]);
   },

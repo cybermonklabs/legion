@@ -11,11 +11,7 @@
   "body": {
     "errors": [
       {
-        "path": [
-          "query GitHubSnippet",
-          "repository",
-          "visibilityy"
-        ],
+        "path": ["query GitHubSnippet", "repository", "visibilityy"],
         "extensions": {
           "code": "undefinedField",
           "typeName": "Repository",

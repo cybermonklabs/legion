@@ -54,8 +54,12 @@ const shapes = {
   badCredentials: providerFixture("oauth/github-user-bad-credentials.live-invalid-input.json"),
   expiring: providerFixture("oauth/oauth-expiring.provider-documented.json"),
   nonExpiring: providerFixture("oauth/oauth-nonexpiring.provider-documented.json"),
-  redirectMismatch: providerFixture("oauth/oauth-error-redirect-uri-mismatch.provider-example.json"),
-  refreshInvalid: providerFixture("oauth/refresh-invalid-bad-refresh-token.provider-documented.json"),
+  redirectMismatch: providerFixture(
+    "oauth/oauth-error-redirect-uri-mismatch.provider-example.json"
+  ),
+  refreshInvalid: providerFixture(
+    "oauth/refresh-invalid-bad-refresh-token.provider-documented.json"
+  ),
   rotated: providerFixture("oauth/refresh-rotated.provider-documented.json"),
   unknownClient: providerFixture("oauth/token-unknown-client.live-invalid-input.json"),
   user: providerFixture("oauth/github-user-private.provider-example.json"),
@@ -130,6 +134,15 @@ interface RefreshToken {
   revoked: boolean;
 }
 
+/** A promise with the two functions that settle it, the shape `Promise.withResolvers` answers.
+ *  The e2e program compiles against ES2022's lib, which has no name for that shape; Bun's types
+ *  give it `Promise.withResolvers` itself. */
+interface Resolvers<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T | PromiseLike<T>) => void;
+  readonly reject: (reason?: unknown) => void;
+}
+
 /** A hold a row puts on requests of one kind: every matching request waits until the row releases
  *  it, and is answered as it would have been answered when it arrived. A hold with a `limit`
  *  holds only that many of the requests that reach it; every later one goes on at once.
@@ -143,7 +156,7 @@ export interface Hold {
   readonly repo?: string;
   readonly limit?: number;
   arrived: number;
-  readonly released: PromiseWithResolvers<void>;
+  readonly released: Resolvers<void>;
 }
 
 /** The credential a request carried, named by non-secret metadata alone, never by its value: the
@@ -327,7 +340,10 @@ function installationBucket(id: number): Bucket {
 export function changeUser(login: string, change: Partial<FakeGithubUser>): string | undefined {
   const state = users.get(login);
   if (state === undefined) return `no fake GitHub user ${login}`;
-  users.set(login, { ...state, user: { ...state.user, ...change, repos: change.repos ?? state.user.repos } });
+  users.set(login, {
+    ...state,
+    user: { ...state.user, ...change, repos: change.repos ?? state.user.repos },
+  });
   return undefined;
 }
 
@@ -358,7 +374,13 @@ export function credentialOf(authorization: string | null): Credential {
       ? "expired"
       : "live";
   const id = state?.user.id ?? 0;
-  return { login: issued.login, token: `user:${id}`, token_sequence: issued.sequence, token_state, user_id: id };
+  return {
+    login: issued.login,
+    token: `user:${id}`,
+    token_sequence: issued.sequence,
+    token_state,
+    user_id: id,
+  };
 }
 
 /** `POST /__fixture/holds`: starts a hold. */
@@ -451,7 +473,10 @@ export function spendUserCore(state: UserState): Response | undefined {
 
 /** The `X-Ratelimit-*` headers GitHub sends with a user token's answer: that numeric user's bucket
  *  for `resource`, after the request was charged to it. */
-export function userRateHeaders(state: UserState, resource: "graphql" | "core"): Record<string, string> {
+export function userRateHeaders(
+  state: UserState,
+  resource: "graphql" | "core"
+): Record<string, string> {
   return rateHeaders(resource === "graphql" ? state.graphql : state.core, resource);
 }
 
@@ -486,7 +511,10 @@ function spend(value: Bucket, who: string, resource: "graphql" | "core"): Respon
           { headers: rateHeaders(value, resource), status: 200 }
         )
       : Response.json(
-          { documentation_url: "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api", message },
+          {
+            documentation_url: "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
+            message,
+          },
           { headers: rateHeaders(value, resource), status: 403 }
         );
   }
@@ -567,7 +595,10 @@ export function authorizePage(url: URL, request: Request): Response {
     return page(403, "Sign in to GitHub", "<p>No GitHub user is signed in to this browser.</p>");
   }
   const fields = [...url.searchParams]
-    .map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
+    .map(
+      ([name, value]) =>
+        `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`
+    )
     .join("");
   return page(
     200,
@@ -682,11 +713,21 @@ async function exchange(form: URLSearchParams): Promise<Response> {
   };
   // A code GitHub did not issue, one spent already, or one older than GitHub's ten minutes.
   if (code === undefined || code.used || Date.now() - code.issuedAt > 600_000) {
-    return refuse(code?.login ?? "", false, "bad_verification_code", fixtureResponse(shapes.badCode));
+    return refuse(
+      code?.login ?? "",
+      false,
+      "bad_verification_code",
+      fixtureResponse(shapes.badCode)
+    );
   }
   const redirectUri = form.get("redirect_uri");
   if (redirectUri !== null && redirectUri !== code.redirectUri) {
-    return refuse(code.login, false, "redirect_uri_mismatch", fixtureResponse(shapes.redirectMismatch));
+    return refuse(
+      code.login,
+      false,
+      "redirect_uri_mismatch",
+      fixtureResponse(shapes.redirectMismatch)
+    );
   }
   const verifier = form.get("code_verifier") ?? "";
   const pkce = verifier !== "" && s256(verifier) === code.challenge;
@@ -698,7 +739,8 @@ async function exchange(form: URLSearchParams): Promise<Response> {
   code.used = true;
   await waitForHolds("token_code", { login: code.login });
   const state = users.get(code.login);
-  if (state === undefined) return refuse(code.login, true, "unknown_user", fixtureResponse(shapes.badCode));
+  if (state === undefined)
+    return refuse(code.login, true, "unknown_user", fixtureResponse(shapes.badCode));
   exchanges.push({ login: code.login, outcome: "issued", pkce: true });
   return issue(code.login, state, shapes.expiring);
 }
@@ -781,9 +823,17 @@ export function userAnswer(request: Request): Response {
 /** `DELETE /applications/{client_id}/token` and `/grant`: revokes one access token, or every
  *  token of the user it names (the App's whole grant), authenticated with the client's id and
  *  secret as Basic credentials. */
-export async function revoke(request: Request, clientId: string, what: "token" | "grant"): Promise<Response> {
+export async function revoke(
+  request: Request,
+  clientId: string,
+  what: "token" | "grant"
+): Promise<Response> {
   const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  if (app === undefined || clientId !== app.client_id || request.headers.get("Authorization") !== `Basic ${basic}`) {
+  if (
+    app === undefined ||
+    clientId !== app.client_id ||
+    request.headers.get("Authorization") !== `Basic ${basic}`
+  ) {
     return Response.json({ message: "Not Found" }, { status: 404 });
   }
   const body = JSON.parse((await request.text()) || "{}") as { access_token?: string };

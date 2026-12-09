@@ -11,7 +11,12 @@ import { createProject, putProjectDefaultRepository } from "./api";
 import type { Clipboard } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { goFile, linesOf } from "./github-snippet-sources";
-import { type BlockPlaceGroup, type PlaceMount, SPEC_PLACE, visitBlockPlaces } from "./markdown-table-places";
+import {
+  type BlockPlaceGroup,
+  type PlaceMount,
+  SPEC_PLACE,
+  visitBlockPlaces,
+} from "./markdown-table-places";
 import { expect, test } from "./test";
 
 /** A short repository and path, so the body with a citation fits the server's 240-character item
@@ -64,15 +69,33 @@ function figureFor(scope: Locator, href: string): Locator {
 /** Holds `place` to drawing the standalone link as its source lines under a header that links to
  *  GitHub, and the link inside a sentence as an ordinary link; in an editor, the snippet is a
  *  widget the editor does not edit, beside the paragraph it keeps as written. */
-async function checkPlace(place: string, scope: Locator, mount: PlaceMount, pinned: string): Promise<void> {
+async function checkPlace(
+  place: string,
+  scope: Locator,
+  mount: PlaceMount,
+  pinned: string
+): Promise<void> {
   const links = linksAt(pinned);
   const figure = figureFor(scope, links.standalone).first();
   await expect(figure, `${place}: the snippet`).toBeVisible();
-  await expect(figure.locator("figcaption a"), `${place}: the header's link`).toHaveAttribute("href", links.standalone);
-  await expect(figure.locator('[data-snippet-part="file"]'), `${place}: the header`).toHaveText(`${REPO}/${PATH}`);
-  await expect(figure.locator("pre code"), `${place}: the source lines`).toHaveText(linesOf(10, 12).join("\n"));
-  await expect(scope.locator(`a[href="${links.inSentence}"]`).first(), `${place}: the in-sentence link`).toBeVisible();
-  await expect(figureFor(scope, links.inSentence), `${place}: a snippet of the in-sentence link`).toHaveCount(0);
+  await expect(figure.locator("figcaption a"), `${place}: the header's link`).toHaveAttribute(
+    "href",
+    links.standalone
+  );
+  await expect(figure.locator('[data-snippet-part="file"]'), `${place}: the header`).toHaveText(
+    `${REPO}/${PATH}`
+  );
+  await expect(figure.locator("pre code"), `${place}: the source lines`).toHaveText(
+    linesOf(10, 12).join("\n")
+  );
+  await expect(
+    scope.locator(`a[href="${links.inSentence}"]`).first(),
+    `${place}: the in-sentence link`
+  ).toBeVisible();
+  await expect(
+    figureFor(scope, links.inSentence),
+    `${place}: a snippet of the in-sentence link`
+  ).toHaveCount(0);
   if (mount === "editor") {
     expect(
       await figure.evaluate((element) => element.closest('[contenteditable="false"]') !== null),
@@ -147,7 +170,9 @@ function snippetGate() {
  *  node, adds nothing. */
 async function editorDocument(scope: Locator): Promise<Clipboard> {
   return scope.evaluate(async (element) => {
-    const root = element.matches(".ProseMirror") ? element : element.querySelector<HTMLElement>(".ProseMirror");
+    const root = element.matches(".ProseMirror")
+      ? element
+      : element.querySelector<HTMLElement>(".ProseMirror");
     if (!(root instanceof HTMLElement)) throw new Error("no editor document in the place's scope");
     root.focus({ preventScroll: true });
     const range = document.createRange();
@@ -158,7 +183,9 @@ async function editorDocument(scope: Locator): Promise<Clipboard> {
     // ProseMirror reads the DOM selection on the selectionchange that follows.
     await new Promise((resolve) => setTimeout(resolve, 100));
     const data = new DataTransfer();
-    root.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data }));
+    root.dispatchEvent(
+      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data })
+    );
     selection?.removeAllRanges();
     return { html: data.getData("text/html"), text: data.getData("text/plain") };
   });
@@ -182,24 +209,36 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       if (stored === undefined) throw new Error(`${place}: an editor mount with no stored source`);
       visited.push(place);
       // The mount is open and its snippet read waits at the page: nothing is drawn yet.
-      await expect.poll(() => gate.waiting(), `${place}: the snippet read the mount sent`).toBeGreaterThan(0);
-      await expect(figureFor(scope, links.standalone), `${place}: the snippet before its answer`).toHaveCount(0);
+      await expect
+        .poll(() => gate.waiting(), `${place}: the snippet read the mount sent`)
+        .toBeGreaterThan(0);
+      await expect(
+        figureFor(scope, links.standalone),
+        `${place}: the snippet before its answer`
+      ).toHaveCount(0);
       const documentBefore = await editorDocument(scope);
-      expect(documentBefore.text, `${place}: the editor's document holds the link as written`).toContain(
+      expect(
+        documentBefore.text,
+        `${place}: the editor's document holds the link as written`
+      ).toContain(links.standalone);
+      expect(
+        documentBefore.text,
+        `${place}: the editor's document holds no source line`
+      ).not.toContain(linesOf(10, 12).join("\n"));
+      const storedBefore = await stored();
+      expect(storedBefore, `${place}: the stored source holds the link`).toContain(
         links.standalone
       );
-      expect(documentBefore.text, `${place}: the editor's document holds no source line`).not.toContain(
-        linesOf(10, 12).join("\n")
-      );
-      const storedBefore = await stored();
-      expect(storedBefore, `${place}: the stored source holds the link`).toContain(links.standalone);
       await gate.open();
       await checkPlace(place, scope, mount, pinned);
       // Drawing the snippet changed neither the editor's document nor the source the server keeps.
-      expect(await editorDocument(scope), `${place}: the editor's document after the snippet drew`).toEqual(
-        documentBefore
+      expect(
+        await editorDocument(scope),
+        `${place}: the editor's document after the snippet drew`
+      ).toEqual(documentBefore);
+      expect(await stored(), `${place}: the stored source after the snippet drew`).toBe(
+        storedBefore
       );
-      expect(await stored(), `${place}: the stored source after the snippet drew`).toBe(storedBefore);
       gate.shut();
     },
     { preparePage: (outline) => gate.attach(outline) }

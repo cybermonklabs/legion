@@ -23,11 +23,7 @@
     "errors": [
       {
         "type": "NOT_FOUND",
-        "path": [
-          "repository",
-          "c0",
-          "file"
-        ],
+        "path": ["repository", "c0", "file"],
         "locations": [
           {
             "line": 1,

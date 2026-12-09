@@ -41,7 +41,9 @@ describe("DISPATCH_E2E_GITHUB_EVENTS", () => {
           DISPATCH_E2E_LISTENER_BIN: executable,
         });
         expect(code).not.toBe(0);
-        expect(stderr).toContain(`DISPATCH_E2E_GITHUB_EVENTS must be "1" or unset, not ${JSON.stringify(value)}`);
+        expect(stderr).toContain(
+          `DISPATCH_E2E_GITHUB_EVENTS must be "1" or unset, not ${JSON.stringify(value)}`
+        );
       }
       expect((await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_EVENTS: "" })).code).toBe(0);
     },
@@ -72,7 +74,9 @@ describe("DISPATCH_E2E_GITHUB_EVENTS", () => {
     async () => {
       const missing = await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_EVENTS: "1" });
       expect(missing.code).not.toBe(0);
-      expect(missing.stderr).toContain("DISPATCH_E2E_GITHUB_EVENTS=1 needs DISPATCH_E2E_LISTENER_BIN");
+      expect(missing.stderr).toContain(
+        "DISPATCH_E2E_GITHUB_EVENTS=1 needs DISPATCH_E2E_LISTENER_BIN"
+      );
       const absent = join(tmpdir(), "no-such-envoy-listener");
       const unusable = await importPorts({
         ...oidc,
@@ -80,7 +84,9 @@ describe("DISPATCH_E2E_GITHUB_EVENTS", () => {
         DISPATCH_E2E_LISTENER_BIN: absent,
       });
       expect(unusable.code).not.toBe(0);
-      expect(unusable.stderr).toContain(`DISPATCH_E2E_LISTENER_BIN=${absent} is not an executable file`);
+      expect(unusable.stderr).toContain(
+        `DISPATCH_E2E_LISTENER_BIN=${absent} is not an executable file`
+      );
     },
     rowLimit("short", "short")
   );
@@ -123,9 +129,10 @@ describe("run-github-listener.sh", () => {
         });
         expect(code).toBe(0);
         const lines = stdout.split("\n");
-        expect(lines[0], "the arguments the listener got, where any process on the machine reads them").toBe(
-          "argc=0"
-        );
+        expect(
+          lines[0],
+          "the arguments the listener got, where any process on the machine reads them"
+        ).toBe("argc=0");
         const values = lines.slice(1).flatMap((line) => {
           const at = line.indexOf("=");
           return at < 0 ? [] : [[line.slice(0, at), line.slice(at + 1)] as const];
@@ -186,12 +193,20 @@ describe("DISPATCH_E2E_IDENTITY=iap", () => {
   test(
     "run-server.sh refuses the IAP pair beside OIDC sign-in, and without its fixture entry",
     async () => {
-      const beside = await run(["bash", runServer], { ...base, DISPATCH_E2E_IDENTITY: "iap", DISPATCH_E2E_SIGNIN: "oidc" });
+      const beside = await run(["bash", runServer], {
+        ...base,
+        DISPATCH_E2E_IDENTITY: "iap",
+        DISPATCH_E2E_SIGNIN: "oidc",
+      });
       expect(beside.code).toBe(2);
-      expect(beside.stderr).toContain("DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy");
+      expect(beside.stderr).toContain(
+        "DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy"
+      );
       const entryless = await run(["bash", runServer], { ...base, DISPATCH_E2E_IDENTITY: "iap" });
       expect(entryless.code).not.toBe(0);
-      expect(entryless.stderr).toContain("DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry");
+      expect(entryless.stderr).toContain(
+        "DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry"
+      );
     },
     rowLimit("short", "short")
   );

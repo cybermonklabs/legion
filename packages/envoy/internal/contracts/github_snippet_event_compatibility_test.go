@@ -1,7 +1,5 @@
 package contracts
 
-//ci:reads packages/contracts/fixtures/github-envelopes/* TestGitHubSnippetEventCompatibility reads each GitHub envelope golden as an envelope an older listener published
-
 import (
 	"encoding/json"
 	"fmt"

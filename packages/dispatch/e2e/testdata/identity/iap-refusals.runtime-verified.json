@@ -82,9 +82,7 @@
       "iap_expired_error_claims": {
         "Subject": "accounts.google.com:118000000000000000001",
         "Issuer": "https://cloud.google.com/iap",
-        "Audience": [
-          "/projects/123456789012/global/backendServices/9876543210"
-        ],
+        "Audience": ["/projects/123456789012/global/backendServices/9876543210"],
         "Expiry": "2026-12-08T18:26:43Z",
         "Username": "",
         "Groups": null,

@@ -520,17 +520,16 @@ func GithubIsBotSender(body map[string]any) bool {
 	return strings.EqualFold(nestedString(body, "sender", "type"), "Bot")
 }
 
+// githubRepo returns the delivery's repository owner and name, preferring full_name because it
+// names the canonical repository and is also the payload's repo (githubPayload). The topic and
+// payload must agree or Dispatch's intake treats the message as a former-name copy (intakeKey).
+// If full_name does not split into two non-empty parts, owner.login and name supply the answer,
+// with "unknown" for each missing part.
 func githubRepo(body map[string]any) (string, string) {
-	owner := nestedString(body, "repository", "owner", "login")
-	repo := nestedString(body, "repository", "name")
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {
-		owner2, name2, found := strings.Cut(nestedString(body, "repository", "full_name"), "/")
-		if found && owner == "" {
-			owner = owner2
-		}
-		if found && repo == "" {
-			repo = name2
-		}
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	if owner == "" {
 		owner = "unknown"
@@ -730,19 +729,19 @@ var githubEventParents = map[string]string{
 // githubEventKinds names the topic kind of each GitHub event the listener publishes. The four
 // authority events (github_authority_event.go) are published under their own event names.
 var githubEventKinds = map[string]string{
-	"pull_request":                              "pr",
-	"issues":                                    "issue",
-	"sub_issues":                                "sub_issue",
-	"push":                                      "push",
-	"check_run":                                 "ci",
-	"check_suite":                               "ci",
-	"workflow_run":                              "workflow",
-	"issue_comment":                             "comment",
-	"pull_request_review":                       "review",
-	"pull_request_review_comment":               "comment",
-	"merge_group":                               "merge_group",
-	GitHubAuthorityKindRepository:               GitHubAuthorityKindRepository,
-	GitHubAuthorityKindInstallation:             GitHubAuthorityKindInstallation,
+	"pull_request":                  "pr",
+	"issues":                        "issue",
+	"sub_issues":                    "sub_issue",
+	"push":                          "push",
+	"check_run":                     "ci",
+	"check_suite":                   "ci",
+	"workflow_run":                  "workflow",
+	"issue_comment":                 "comment",
+	"pull_request_review":           "review",
+	"pull_request_review_comment":   "comment",
+	"merge_group":                   "merge_group",
+	GitHubAuthorityKindRepository:   GitHubAuthorityKindRepository,
+	GitHubAuthorityKindInstallation: GitHubAuthorityKindInstallation,
 	GitHubAuthorityKindInstallationRepositories: GitHubAuthorityKindInstallationRepositories,
 	GitHubAuthorityKindAuthorization:            GitHubAuthorityKindAuthorization,
 }

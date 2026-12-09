@@ -41,7 +41,9 @@ const keyId = "iap-e2e-key";
 
 const audience = process.env.IAP_E2E_AUDIENCE ?? "";
 if (!/^\/projects\/\d+\/(global|apps)\//.test(audience)) {
-  throw new Error(`IAP_E2E_AUDIENCE must be an audience IAP signs, not ${JSON.stringify(audience)}`);
+  throw new Error(
+    `IAP_E2E_AUDIENCE must be an audience IAP signs, not ${JSON.stringify(audience)}`
+  );
 }
 const upstreams: Record<DispatchProcess, string> = {
   a: `http://127.0.0.1:${Number(process.env.DISPATCH_E2E_PORT_A)}`,
@@ -136,7 +138,8 @@ async function answerOwn(request: Request, pathname: string): Promise<Response> 
   if (pathname === "/_iap/mint" && request.method === "POST") {
     const asked = (await request.json()) as { person: string; forgery?: Forgery };
     const person = people.get(asked.person);
-    if (person === undefined) return Response.json({ error: `no person ${asked.person}` }, { status: 400 });
+    if (person === undefined)
+      return Response.json({ error: `no person ${asked.person}` }, { status: 400 });
     return Response.json({ assertion: assertionFor(person, asked.forgery) });
   }
   if (pathname === "/_iap/requests" && request.method === "GET") return Response.json(forwarded);
@@ -145,7 +148,10 @@ async function answerOwn(request: Request, pathname: string): Promise<Response> 
     turn = 0;
     return new Response(null, { status: 204 });
   }
-  return Response.json({ error: `the IAP fixture proxy has no route ${request.method} ${pathname}` }, { status: 404 });
+  return Response.json(
+    { error: `the IAP fixture proxy has no route ${request.method} ${pathname}` },
+    { status: 404 }
+  );
 }
 
 const listener = Bun.serve<RelaySocket>({
@@ -167,7 +173,11 @@ const listener = Bun.serve<RelaySocket>({
         : new Response("WebSocket upgrade failed", { status: 400 });
     }
     const url = upstreamUrl(request, upstreams[target], false);
-    forwarded.push({ method: request.method, path: `${url.pathname}${url.search}`, upstream: target });
+    forwarded.push({
+      method: request.method,
+      path: `${url.pathname}${url.search}`,
+      upstream: target,
+    });
     return relayHttp(request, url, headers, await requestBody(request));
   },
   websocket: relayWebSocket<RelaySocket>(),

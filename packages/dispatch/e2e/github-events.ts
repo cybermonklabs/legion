@@ -16,7 +16,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { githubSubject } from "@legion/contracts";
-import { type ConsumerInfo, connect, headers as natsHeaders, type NatsConnection } from "nats";
+import { type ConsumerInfo, connect, type NatsConnection, headers as natsHeaders } from "nats";
 
 import { webhookSecretVariable } from "./harness-github-events";
 import { harnessPorts, stackValue } from "./harness-ports";
@@ -80,7 +80,11 @@ const repositoryExamples = {
 export type RepositoryAction = keyof typeof repositoryExamples;
 
 /** The example's repository object with the row's repository written over it. */
-function repositoryObject(example: Record<string, unknown>, repository: EventRepository, isPrivate: boolean) {
+function repositoryObject(
+  example: Record<string, unknown>,
+  repository: EventRepository,
+  isPrivate: boolean
+) {
   const [owner = "", name = ""] = repository.fullName.split("/");
   const exampleRepository = example.repository as Record<string, unknown>;
   return {
@@ -147,12 +151,22 @@ export function installationEvent(
 
 /** A `github_app_authorization.revoked` delivery's body: octokit's example, which names the
  *  revoking user alone, as `sender`, with the row's GitHub user in place of the example's. */
-export function authorizationRevoked(user: { readonly id: number; readonly login: string }): Record<string, unknown> {
+export function authorizationRevoked(user: {
+  readonly id: number;
+  readonly login: string;
+}): Record<string, unknown> {
   const body = example("github_app_authorization.revoked.provider-example.json");
-  return { ...body, sender: { ...(body.sender as Record<string, unknown>), id: user.id, login: user.login } };
+  return {
+    ...body,
+    sender: { ...(body.sender as Record<string, unknown>), id: user.id, login: user.login },
+  };
 }
 
-export type GithubEvent = "repository" | "installation" | "installation_repositories" | "github_app_authorization";
+export type GithubEvent =
+  | "repository"
+  | "installation"
+  | "installation_repositories"
+  | "github_app_authorization";
 
 /** One delivery as the listener answered it. */
 export interface Posted {
@@ -197,15 +211,21 @@ export async function postDelivery(
  *  the effect itself), which each repository and authorization delivery writes with its
  *  generation change. */
 export async function appliedEffects(delivery: string): Promise<number> {
-  if (!/^[0-9a-f-]{36}$/.test(delivery)) throw new Error(`appliedEffects takes a delivery id, not ${delivery}`);
-  return Number(await sql(`select count(*) from applied_deliveries where delivery_id = '${delivery}'`));
+  if (!/^[0-9a-f-]{36}$/.test(delivery))
+    throw new Error(`appliedEffects takes a delivery id, not ${delivery}`);
+  return Number(
+    await sql(`select count(*) from applied_deliveries where delivery_id = '${delivery}'`)
+  );
 }
 
 /** Waits until Dispatch has durably applied `delivery`: a wait for the committed fact, never a
  *  delay. */
 export async function waitForApplied(delivery: string, timeout = 30_000): Promise<void> {
   await expect
-    .poll(() => appliedEffects(delivery), { message: `the durable application of delivery ${delivery}`, timeout })
+    .poll(() => appliedEffects(delivery), {
+      message: `the durable application of delivery ${delivery}`,
+      timeout,
+    })
     .toBeGreaterThan(0);
 }
 
@@ -219,7 +239,8 @@ export async function failApplicationUntilReleased(delivery: string): Promise<{
   release(): Promise<void>;
   remove(): Promise<void>;
 }> {
-  if (!/^[0-9a-f-]{36}$/.test(delivery)) throw new Error(`failApplicationUntilReleased takes a delivery id, not ${delivery}`);
+  if (!/^[0-9a-f-]{36}$/.test(delivery))
+    throw new Error(`failApplicationUntilReleased takes a delivery id, not ${delivery}`);
   const name = `e2e_hold_${delivery.replaceAll("-", "").slice(0, 16)}`;
   await sql(
     `create sequence ${name}_attempts`,
@@ -234,7 +255,9 @@ export async function failApplicationUntilReleased(delivery: string): Promise<{
   );
   return {
     attempts: async () =>
-      Number(await sql(`select case when is_called then last_value else 0 end from ${name}_attempts`)),
+      Number(
+        await sql(`select case when is_called then last_value else 0 end from ${name}_attempts`)
+      ),
     release: async () => {
       await sql(`update ${name}_switch set failing = false`);
     },
@@ -260,7 +283,8 @@ export function repositoryTopic(fullName: string): string {
  *  the row closes. */
 export async function stackBusConnection(): Promise<NatsConnection> {
   const url = stackValue(process.env, "DISPATCH_E2E_NATS_URLS") ?? "";
-  if (url === "") throw new Error("the stack carries no DISPATCH_E2E_NATS_URLS: run the CACHE command");
+  if (url === "")
+    throw new Error("the stack carries no DISPATCH_E2E_NATS_URLS: run the CACHE command");
   return connect({ servers: url });
 }
 
@@ -288,13 +312,20 @@ function subjectMatches(filter: string, subject: string): boolean {
 /** The durable consumers of `stream` that read `subject`: Dispatch's intake durables, the
  *  consumers whose acknowledgment says a delivery was handled. A stream with none fails here, so
  *  an acknowledgment check never passes over nothing. */
-export async function intakeConsumers(nc: NatsConnection, stream: string, subject: string): Promise<ConsumerInfo[]> {
+export async function intakeConsumers(
+  nc: NatsConnection,
+  stream: string,
+  subject: string
+): Promise<ConsumerInfo[]> {
   const jsm = await nc.jetstreamManager();
   const found: ConsumerInfo[] = [];
   for await (const info of jsm.consumers.list(stream)) {
     if (info.config.durable_name === undefined || info.config.durable_name === "") continue;
-    const filters = info.config.filter_subjects ?? (info.config.filter_subject ? [info.config.filter_subject] : []);
-    if (filters.length === 0 || filters.some((filter) => subjectMatches(filter, subject))) found.push(info);
+    const filters =
+      info.config.filter_subjects ??
+      (info.config.filter_subject ? [info.config.filter_subject] : []);
+    if (filters.length === 0 || filters.some((filter) => subjectMatches(filter, subject)))
+      found.push(info);
   }
   expect(found.length, `durable consumers of ${stream} that read ${subject}`).toBeGreaterThan(0);
   return found;
@@ -308,7 +339,10 @@ export async function intakeConsumers(nc: NatsConnection, stream: string, subjec
 export async function republishWithoutDedupe(
   nc: NatsConnection,
   subject: string,
-  stored: { readonly data: Uint8Array; readonly header?: { keys(): string[]; values(key: string): string[] } }
+  stored: {
+    readonly data: Uint8Array;
+    readonly header?: { keys(): string[]; values(key: string): string[] };
+  }
 ): Promise<number> {
   const copied = natsHeaders();
   for (const key of stored.header?.keys() ?? []) {
@@ -325,10 +359,18 @@ export async function republishWithoutDedupe(
 
 /** Waits until every intake durable of `stream` reading `subject` acknowledged the message at
  *  `seq`: the intake received it and finished with it. */
-export async function waitForIntakeAck(nc: NatsConnection, stream: string, subject: string, seq: number): Promise<void> {
+export async function waitForIntakeAck(
+  nc: NatsConnection,
+  stream: string,
+  subject: string,
+  seq: number
+): Promise<void> {
   await expect
     .poll(
-      async () => (await intakeConsumers(nc, stream, subject)).every((info) => info.ack_floor.stream_seq >= seq),
+      async () =>
+        (await intakeConsumers(nc, stream, subject)).every(
+          (info) => info.ack_floor.stream_seq >= seq
+        ),
       { message: `the intake's acknowledgment of stream sequence ${seq}`, timeout: 60_000 }
     )
     .toBe(true);
@@ -342,7 +384,10 @@ export async function notificationBlackout(): Promise<{
   end(): Promise<void>;
 }> {
   const port = harnessPorts().pgRelay.port;
-  if (port === 0) throw new Error("no Postgres notification relay: run the CACHE command with DISPATCH_E2E_GITHUB_EVENTS=1");
+  if (port === 0)
+    throw new Error(
+      "no Postgres notification relay: run the CACHE command with DISPATCH_E2E_GITHUB_EVENTS=1"
+    );
   const call = async (method: string, path: string) => {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, { method });
     expect(response.status, `the relay's ${method} ${path}`).toBe(200);

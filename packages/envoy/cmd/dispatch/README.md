@@ -3332,8 +3332,11 @@ The intake and the reconcile store only the conclusions the columns take, `succe
 Most envelopes are acknowledged after their handler returns.
 A failed head write (`ErrHeadNotStored`) or merge-group record (`errMergeGroupNotRecorded`) retries after 10 seconds, for at most 30 deliveries.
 At that cap, Dispatch logs an error and acknowledges those two kinds.
-A failed authority application (`errGitHubAuthorityNotApplied`) retries after 10 seconds without that cap.
-It is not acknowledged until its transaction commits.
+A failed authority application (`errGitHubAuthorityNotApplied`) retries after 10 seconds without a cap and is not acknowledged until its transaction commits.
+Losing that event could let a stale PUBLIC decision serve a repository made private for up to its 24-hour visibility lifetime.
+Each hand-back logs at `WARN` through `headWriteMaxDeliveries` and at `ERROR` past it (`NumDelivered > headWriteMaxDeliveries`).
+The `ERROR` includes the delivery count, subject, delivery GUID and error, and says the event still holds an in-flight slot.
+`Intake.deliver` explains the slot cost this exception accepts.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
 Nothing else records such a merge group event either: acknowledged, the envelope would lose its group's cancel, and CI's own act alone would end that group's runs.
 Each hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:

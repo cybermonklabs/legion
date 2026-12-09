@@ -30,7 +30,7 @@ func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.Gi
 	}
 	if browser {
 		_, err := events.NewBroker().Append(t.Context(), tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent,
-			Actor: model.Actor{Kind: "system", ID: "github-events"},
+			Actor:   model.Actor{Kind: "system", ID: "github-events"},
 			Payload: model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
 		if err != nil {
 			t.Fatal(err)
@@ -89,14 +89,14 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	testwait.Receive(t, "initial generation comparison finished", compared)
 	firstPID := pid // The connected channel synchronizes the first Dial's write.
 	return func() {
-		if _, err := rig.database.Pool.Exec(t.Context(), `select pg_terminate_backend($1)`, firstPID); err != nil {
-			t.Fatal(err)
+			if _, err := rig.database.Pool.Exec(t.Context(), `select pg_terminate_backend($1)`, firstPID); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "authority listener disconnected", disconnected)
+		}, func() {
+			once.Do(func() { close(gate) })
+			testwait.Receive(t, "authority listener reconnected", connected)
 		}
-		testwait.Receive(t, "authority listener disconnected", disconnected)
-	}, func() {
-		once.Do(func() { close(gate) })
-		testwait.Receive(t, "authority listener reconnected", connected)
-	}
 }
 
 func warmSnippetAuthority(t *testing.T, rig *snippetAuthorityRig) {

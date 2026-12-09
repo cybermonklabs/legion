@@ -313,7 +313,8 @@ export async function visitBlockPlaces(
         return {
           scope: page.getByRole("textbox", { exact: true, name: "Description" }),
           stored: async () =>
-            (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "",
+            (await listPriorities()).priorities?.find((row) => row.id === priority.id)
+              ?.description ?? "",
         };
       },
       "new issue page's editor box": async () => {

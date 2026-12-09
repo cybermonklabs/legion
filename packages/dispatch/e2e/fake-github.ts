@@ -432,7 +432,8 @@ async function repositoryRead(
   previewReads.push(arrival);
   const snippetQuery = query.startsWith("query GitHubSnippet(");
   if (snippetQuery) countSnippetRead(variables);
-  if (snippetQuery && readThroughURL !== null) return readThrough(readThroughURL, body, request.signal);
+  if (snippetQuery && readThroughURL !== null)
+    return readThrough(readThroughURL, body, request.signal);
   const answer = repositoryAnswerFor(fullName, query, variables, authorization, arrival);
   // Bun.serve closes a connection idle for 10 s; a held read lifts that bound, so Dispatch's own
   // read deadline is what ends the wait.
@@ -491,7 +492,11 @@ function repositoryAnswerFor(
 
 /** What GitHub answers `GET /repos/{owner}/{repo}` made with `authorization`, setting the
  *  arrival's outcome as `repositoryAnswerFor` sets a GraphQL read's. */
-function restRepositoryAnswer(fullName: string, authorization: string | null, arrival: RepositoryArrival): Response {
+function restRepositoryAnswer(
+  fullName: string,
+  authorization: string | null,
+  arrival: RepositoryArrival
+): Response {
   if (arrival.token === "unknown" || arrival.token === "none") {
     arrival.outcome = "requires_authentication";
     return Response.json({ message: "Requires authentication" }, { status: 401 });
@@ -499,7 +504,10 @@ function restRepositoryAnswer(fullName: string, authorization: string | null, ar
   const reader = arrival.token === "installation" ? undefined : userOfToken(authorization);
   if (arrival.token !== "installation" && reader === undefined) {
     arrival.outcome = "bad_credentials";
-    return Response.json({ documentation_url: "https://docs.github.com/rest", message: "Bad credentials" }, { status: 401 });
+    return Response.json(
+      { documentation_url: "https://docs.github.com/rest", message: "Bad credentials" },
+      { status: 401 }
+    );
   }
   if (reader !== undefined) {
     const limited = spendUserCore(reader.state);
@@ -513,12 +521,15 @@ function restRepositoryAnswer(fullName: string, authorization: string | null, ar
   const readable =
     repo !== undefined &&
     (repo.visibility === "PUBLIC" ||
-      (reader === undefined ? repo.installation_missing !== true : userMayRead(reader.state, fullName)));
+      (reader === undefined
+        ? repo.installation_missing !== true
+        : userMayRead(reader.state, fullName)));
   if (!readable) {
     arrival.outcome = "not_visible";
     return Response.json({ message: "Not Found" }, { headers: rate, status: 404 });
   }
-  const visible = repo.visibility !== undefined && repo.visibility !== "omit" && repo.visibility !== "null";
+  const visible =
+    repo.visibility !== undefined && repo.visibility !== "omit" && repo.visibility !== "null";
   return Response.json(
     {
       default_branch: repo.default_branch ?? "main",
@@ -526,7 +537,9 @@ function restRepositoryAnswer(fullName: string, authorization: string | null, ar
       id: databaseIdOf(fullName, repo),
       node_id: nodeIdOf(fullName, repo),
       ...(reader === undefined ? {} : { permissions: { pull: true } }),
-      ...(visible ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() } : {}),
+      ...(visible
+        ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() }
+        : {}),
     },
     { headers: rate }
   );
@@ -568,9 +581,14 @@ const server = Bun.serve({
     if (request.method === "POST" && url.pathname === "/__fixture/repos/rename") {
       const { from, to } = (await request.json()) as { from: string; to: string };
       const repo = repos.get(from);
-      if (repo === undefined) return Response.json({ error: `no seeded repository ${from}` }, { status: 404 });
+      if (repo === undefined)
+        return Response.json({ error: `no seeded repository ${from}` }, { status: 404 });
       repos.delete(from);
-      repos.set(to, { ...repo, database_id: databaseIdOf(from, repo), node_id: nodeIdOf(from, repo) });
+      repos.set(to, {
+        ...repo,
+        database_id: databaseIdOf(from, repo),
+        node_id: nodeIdOf(from, repo),
+      });
       return Response.json({ ok: true });
     }
 
@@ -640,7 +658,11 @@ const server = Bun.serve({
     if (request.method === "GET" && url.pathname === "/user") return userAnswer(request);
     const revocation = url.pathname.match(/^\/applications\/([^/]+)\/(token|grant)$/);
     if (request.method === "DELETE" && revocation !== null) {
-      return revoke(request, decodeURIComponent(revocation[1] ?? ""), revocation[2] as "token" | "grant");
+      return revoke(
+        request,
+        decodeURIComponent(revocation[1] ?? ""),
+        revocation[2] as "token" | "grant"
+      );
     }
 
     const installation = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);

@@ -14,17 +14,12 @@
         "refresh_token",
         "urn:ietf:params:oauth:grant-type:device_code"
       ],
-      "id_token_signing_alg_values_supported": [
-        "RS256"
-      ],
+      "id_token_signing_alg_values_supported": ["RS256"],
       "issuer": "http://127.0.0.1:40049",
       "jwks_uri": "http://127.0.0.1:40049/keys",
       "revocation_endpoint": "http://127.0.0.1:40049/revoke",
       "token_endpoint": "http://127.0.0.1:40049/token",
-      "token_endpoint_auth_methods_supported": [
-        "client_secret_post",
-        "client_secret_basic"
-      ]
+      "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"]
     },
     "status": 200
   },
@@ -33,10 +28,7 @@
       "code": "\u003cwithheld: authorization codes are never written\u003e",
       "code_present": true,
       "redirect_location": "http://127.0.0.1/auth/callback",
-      "redirect_query_names": [
-        "code",
-        "state"
-      ],
+      "redirect_query_names": ["code", "state"],
       "request": {
         "access_type": "offline",
         "endpoint": "http://127.0.0.1:40049/authorize",
@@ -65,17 +57,11 @@
     "verified_claims": {
       "Subject": "a.person@example.com",
       "Issuer": "http://127.0.0.1:40049",
-      "Audience": [
-        "linux-3130-capture-client"
-      ],
+      "Audience": ["linux-3130-capture-client"],
       "Expiry": "2026-12-08T19:27:23Z",
       "Username": "DevIdP_a.person@example.com",
-      "Groups": [
-        "dispatch-members"
-      ],
-      "Providers": [
-        "DevIdP"
-      ],
+      "Groups": ["dispatch-members"],
+      "Providers": ["DevIdP"],
       "Nonce": "nonce-1-flow",
       "Email": "a.person@example.com",
       "EmailVerified": true,
@@ -115,10 +101,7 @@
       "code": "\u003cwithheld: authorization codes are never written\u003e",
       "code_present": true,
       "redirect_location": "http://127.0.0.1/auth/callback",
-      "redirect_query_names": [
-        "code",
-        "state"
-      ],
+      "redirect_query_names": ["code", "state"],
       "request": {
         "access_type": "offline",
         "endpoint": "http://127.0.0.1:40049/authorize",
@@ -157,17 +140,11 @@
     "verified_claims": {
       "Subject": "a.person@example.com",
       "Issuer": "http://127.0.0.1:40049",
-      "Audience": [
-        "linux-3130-capture-client"
-      ],
+      "Audience": ["linux-3130-capture-client"],
       "Expiry": "2026-12-08T19:27:23Z",
       "Username": "DevIdP_a.person@example.com",
-      "Groups": [
-        "dispatch-members"
-      ],
-      "Providers": [
-        "DevIdP"
-      ],
+      "Groups": ["dispatch-members"],
+      "Providers": ["DevIdP"],
       "Nonce": "nonce-1-verifier",
       "Email": "",
       "EmailVerified": false,
@@ -175,9 +152,7 @@
     },
     "verified_payload": {
       "aud": "linux-3130-capture-client",
-      "cognito:groups": [
-        "dispatch-members"
-      ],
+      "cognito:groups": ["dispatch-members"],
       "cognito:username": "DevIdP_a.person@example.com",
       "email": "a.person@example.com",
       "email_verified": true,

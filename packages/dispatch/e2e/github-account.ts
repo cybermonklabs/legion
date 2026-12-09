@@ -13,8 +13,8 @@ import type { APIResponse, BrowserContext, Locator, Page, Response } from "@play
 
 import { e2eAgentToken } from "./api";
 import {
-  fakeGithubOAuth,
   type FakeGithubUser,
+  fakeGithubOAuth,
   seedFakeGithubOAuth,
   signInToFakeGithub,
 } from "./fake-github-helpers";
@@ -141,7 +141,9 @@ export function githubAccountSection(page: Page): Locator {
  *  button or a link. */
 export function githubAction(page: Page, name: string): Locator {
   const section = githubAccountSection(page);
-  return section.getByRole("button", { exact: true, name }).or(section.getByRole("link", { exact: true, name }));
+  return section
+    .getByRole("button", { exact: true, name })
+    .or(section.getByRole("link", { exact: true, name }));
 }
 
 /** The fake GitHub's consent page for the App, which a browser reaches once Dispatch sends it to
@@ -163,7 +165,9 @@ export async function startLink(
   const origin = options.origin ?? dispatchOrigin();
   await signInToFakeGithub(page.context(), githubLogin);
   await page.goto(`${origin}/settings`);
-  const started = page.waitForRequest((request) => new URL(request.url()).pathname === "/auth/github/start");
+  const started = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === "/auth/github/start"
+  );
   await githubAction(page, options.action ?? "Connect GitHub").click();
   const start = await started;
   expect(start.method(), "the link start, a state-changing request").toBe("POST");
@@ -183,7 +187,11 @@ export interface CallbackResult {
   /** The terminal answer's status: the callback's refusal or the completion's answer. */
   readonly status: number;
   readonly exchangesAtOpen: number;
-  readonly callback: { readonly url: string; readonly status: number; readonly headers: Record<string, string> };
+  readonly callback: {
+    readonly url: string;
+    readonly status: number;
+    readonly headers: Record<string, string>;
+  };
   readonly relay?: { readonly url: string; readonly headers: Record<string, string> };
   readonly completion?: {
     readonly origin: string;
@@ -207,7 +215,10 @@ const withoutFragment = (url: string) => url.split("#")[0] ?? url;
  *  code in the query; the relay removes the fragment (`history.replaceState`) and posts
  *  `POST /auth/github/complete` to its own origin. A callback that refuses answers 4xx and relays
  *  nowhere. `callbackRelay` holds the relay by that path. */
-export async function settleCallback(page: Page, open: () => Promise<unknown>): Promise<CallbackResult> {
+export async function settleCallback(
+  page: Page,
+  open: () => Promise<unknown>
+): Promise<CallbackResult> {
   const responses: Response[] = [];
   const collect = (response: Response) => responses.push(response);
   page.on("response", collect);
@@ -229,9 +240,12 @@ export async function settleCallback(page: Page, open: () => Promise<unknown>): 
   });
   try {
     const exchangesAtOpen = (await fakeGithubOAuth()).counts.token_code ?? 0;
-    const callback = page.waitForResponse((response) => pathOf(response) === "/auth/github/callback");
+    const callback = page.waitForResponse(
+      (response) => pathOf(response) === "/auth/github/callback"
+    );
     const completion = page.waitForResponse(
-      (response) => pathOf(response) === "/auth/github/complete" && response.request().method() === "POST"
+      (response) =>
+        pathOf(response) === "/auth/github/complete" && response.request().method() === "POST"
     );
     completion.catch(() => undefined);
     await open();
@@ -243,7 +257,9 @@ export async function settleCallback(page: Page, open: () => Promise<unknown>): 
     const relayUrl = new URL(answer.headers().location ?? "", answer.url()).href;
     const done = await completion;
     const relayDocument = responses.find(
-      (response) => response.request().method() === "GET" && withoutFragment(response.url()) === withoutFragment(relayUrl)
+      (response) =>
+        response.request().method() === "GET" &&
+        withoutFragment(response.url()) === withoutFragment(relayUrl)
     );
     return {
       callback: answered,
@@ -265,37 +281,63 @@ export async function settleCallback(page: Page, open: () => Promise<unknown>): 
  *  headers and removed the fragment before it posted; the completion was posted from that same
  *  origin with no Referer; and the fake GitHub exchanged no code before that POST. */
 export function expectRelayedCompletion(result: CallbackResult, initiatingOrigin: string): void {
-  expect(result.stage, `the callback relayed to a completion: ${JSON.stringify(result.callback)}`).toBe("completion");
+  expect(
+    result.stage,
+    `the callback relayed to a completion: ${JSON.stringify(result.callback)}`
+  ).toBe("completion");
   expect(result.callback.status, "the callback's redirect").toBeGreaterThanOrEqual(300);
   expect(result.callback.status, "the callback's redirect").toBeLessThan(400);
-  expect(result.callback.headers["referrer-policy"], "the callback's Referrer-Policy").toBe("no-referrer");
-  expect(result.callback.headers["cache-control"] ?? "", "the callback's Cache-Control").toContain("no-store");
+  expect(result.callback.headers["referrer-policy"], "the callback's Referrer-Policy").toBe(
+    "no-referrer"
+  );
+  expect(result.callback.headers["cache-control"] ?? "", "the callback's Cache-Control").toContain(
+    "no-store"
+  );
   const relay = new URL(result.relay?.url ?? "about:blank");
-  expect(relay.origin, "the origin the callback relays to: the one the link started at").toBe(initiatingOrigin);
+  expect(relay.origin, "the origin the callback relays to: the one the link started at").toBe(
+    initiatingOrigin
+  );
   expect(relay.pathname, "the relay document's path").toBe("/auth/github/complete");
   expect(relay.searchParams.has("code"), "a code in the relay's query").toBe(false);
-  expect(new URLSearchParams(relay.hash.slice(1)).get("code") ?? "", "the code in the relay's fragment").not.toBe("");
-  expect(result.relay?.headers["referrer-policy"], "the relay document's Referrer-Policy").toBe("no-referrer");
-  expect(result.relay?.headers["cache-control"] ?? "", "the relay document's Cache-Control").toContain("no-store");
-  expect(result.completion?.origin, "the completion POST's origin").toBe(initiatingOrigin);
-  expect(result.completion?.pageUrl ?? "", "the relay's address as it posted").not.toContain("code=");
-  expect(result.completion?.referer, "the completion POST's Referer").toBeUndefined();
-  expect(result.completion?.exchangesBefore, "codes the fake GitHub exchanged before the completion POST").toBe(
-    result.exchangesAtOpen
+  expect(
+    new URLSearchParams(relay.hash.slice(1)).get("code") ?? "",
+    "the code in the relay's fragment"
+  ).not.toBe("");
+  expect(result.relay?.headers["referrer-policy"], "the relay document's Referrer-Policy").toBe(
+    "no-referrer"
   );
+  expect(
+    result.relay?.headers["cache-control"] ?? "",
+    "the relay document's Cache-Control"
+  ).toContain("no-store");
+  expect(result.completion?.origin, "the completion POST's origin").toBe(initiatingOrigin);
+  expect(result.completion?.pageUrl ?? "", "the relay's address as it posted").not.toContain(
+    "code="
+  );
+  expect(result.completion?.referer, "the completion POST's Referer").toBeUndefined();
+  expect(
+    result.completion?.exchangesBefore,
+    "codes the fake GitHub exchanged before the completion POST"
+  ).toBe(result.exchangesAtOpen);
 }
 
 /** Holds a callback's result to a refusal: the callback or the completion answered 4xx, never a
  *  server error, and the fake GitHub exchanged no code for it. */
 export async function expectRefusedCallback(result: CallbackResult, what: string): Promise<void> {
-  expect(result.status, `${what}: the terminal answer (${result.stage})`).toBeGreaterThanOrEqual(400);
+  expect(result.status, `${what}: the terminal answer (${result.stage})`).toBeGreaterThanOrEqual(
+    400
+  );
   expect(result.status, `${what}: the terminal answer (${result.stage})`).toBeLessThan(500);
-  expect((await fakeGithubOAuth()).counts.token_code ?? 0, `${what}: codes exchanged`).toBe(result.exchangesAtOpen);
+  expect((await fakeGithubOAuth()).counts.token_code ?? 0, `${what}: codes exchanged`).toBe(
+    result.exchangesAtOpen
+  );
 }
 
 /** Presses Authorize on the consent page and waits for the callback's terminal result. */
 export function authorizeAndComplete(page: Page): Promise<CallbackResult> {
-  return settleCallback(page, () => page.getByRole("button", { exact: true, name: "Authorize" }).click());
+  return settleCallback(page, () =>
+    page.getByRole("button", { exact: true, name: "Authorize" }).click()
+  );
 }
 
 /** Opens `callbackUrl` with its relay held: the callback answers, its Location is read, and the
@@ -309,7 +351,9 @@ export async function callbackRelay(page: Page, callbackUrl: string): Promise<UR
     else await route.fallback();
   });
   try {
-    const answered = page.waitForResponse((response) => pathOf(response) === "/auth/github/callback");
+    const answered = page.waitForResponse(
+      (response) => pathOf(response) === "/auth/github/callback"
+    );
     // The held relay aborts the navigation the callback's redirect starts.
     await page.goto(callbackUrl).catch(() => undefined);
     const answer = await answered;
@@ -329,7 +373,8 @@ export async function settleRelay(
 ): Promise<{ readonly status: number; readonly origin: string; readonly exchangesAtOpen: number }> {
   const exchangesAtOpen = (await fakeGithubOAuth()).counts.token_code ?? 0;
   const completion = page.waitForResponse(
-    (response) => pathOf(response) === "/auth/github/complete" && response.request().method() === "POST"
+    (response) =>
+      pathOf(response) === "/auth/github/complete" && response.request().method() === "POST"
   );
   await page.goto(relayUrl);
   const done = await completion;
@@ -349,7 +394,9 @@ export async function linkThroughSettings(
   const result = await authorizeAndComplete(page);
   expectRelayedCompletion(result, origin);
   expect(result.status, "the same-origin completion's answer").toBeLessThan(400);
-  await expect(page).toHaveURL(new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/settings(?:[?#].*)?$`));
+  await expect(page).toHaveURL(
+    new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/settings(?:[?#].*)?$`)
+  );
   await expect(githubAction(page, "Disconnect GitHub")).toBeVisible();
   await expect(githubAccountSection(page)).toContainText(user.login);
   return result;
@@ -361,7 +408,11 @@ export async function readSnippet(
   context: BrowserContext,
   repo: string,
   query: { readonly blob: string; readonly from: number; readonly to?: number },
-  options: { readonly version?: 1 | 2; readonly process?: DispatchProcess; readonly origin?: string } = {}
+  options: {
+    readonly version?: 1 | 2;
+    readonly process?: DispatchProcess;
+    readonly origin?: string;
+  } = {}
 ): Promise<SnippetRead> {
   const params = new URLSearchParams({ blob: query.blob, from: String(query.from) });
   if (query.to !== undefined) params.set("to", String(query.to));
@@ -411,7 +462,8 @@ async function snippetReadOf(response: APIResponse, startedAt: number): Promise<
 export async function tablesHolding(values: readonly string[]): Promise<string[]> {
   if (values.length === 0) throw new Error("tablesHolding needs the values it scans for");
   for (const value of values) {
-    if (!/^[A-Za-z0-9_]+$/.test(value)) throw new Error(`tablesHolding scans for plain values alone, not ${value}`);
+    if (!/^[A-Za-z0-9_]+$/.test(value))
+      throw new Error(`tablesHolding scans for plain values alone, not ${value}`);
   }
   return tablesMatching(values);
 }
@@ -425,9 +477,14 @@ export async function tablesHolding(values: readonly string[]): Promise<string[]
  *  renders. A sealed value holds none of these: AES-GCM output under a key the database does not
  *  hold shares no such run with the token. */
 export function tokenForms(token: string): string[] {
-  if (!/^[A-Za-z0-9_]{20,}$/.test(token)) throw new Error("tokenForms takes a throwaway token value");
+  if (!/^[A-Za-z0-9_]{20,}$/.test(token))
+    throw new Error("tokenForms takes a throwaway token value");
   const bytes = Buffer.from(token, "utf8");
-  const forms = new Set<string>([token, bytes.toString("hex"), bytes.toString("hex").toUpperCase()]);
+  const forms = new Set<string>([
+    token,
+    bytes.toString("hex"),
+    bytes.toString("hex").toUpperCase(),
+  ]);
   for (const offset of [0, 1, 2]) {
     const encoded = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64");
     const middle = encoded.slice(Math.ceil((offset * 8) / 6), encoded.length - 4);
@@ -502,8 +559,18 @@ export function logsHoldingTokens(tokens: readonly string[]): string[] {
  */
 export type GithubAging =
   | { readonly kind: "visibility"; readonly repository: string; readonly ageMs: number }
-  | { readonly kind: "proof"; readonly repository: string; readonly githubUserId: number; readonly ageMs: number }
-  | { readonly kind: "denial"; readonly repository: string; readonly githubUserId?: number; readonly ageMs: number }
+  | {
+      readonly kind: "proof";
+      readonly repository: string;
+      readonly githubUserId: number;
+      readonly ageMs: number;
+    }
+  | {
+      readonly kind: "denial";
+      readonly repository: string;
+      readonly githubUserId?: number;
+      readonly ageMs: number;
+    }
   | { readonly kind: "token"; readonly githubUserId: number; readonly expiresInMs: number }
   | { readonly kind: "pending_link"; readonly person: string; readonly ageMs: number }
   | { readonly kind: "read_claim"; readonly repository: string };
@@ -518,10 +585,14 @@ export type GithubAging =
  *  `/_test/` request to both processes writes the one value twice. It answers 204 when it moved
  *  state, and 404 NOTHING_TO_AGE when no such state exists, so a row whose aging named nothing
  *  fails here rather than proving a bound with nothing moved. */
-export async function ageGithubState(aging: GithubAging, origin: string = dispatchOrigin()): Promise<void> {
+export async function ageGithubState(
+  aging: GithubAging,
+  origin: string = dispatchOrigin()
+): Promise<void> {
   const body: Record<string, string | number> = { kind: aging.kind };
   if ("repository" in aging) body.repository = aging.repository;
-  if ("githubUserId" in aging && aging.githubUserId !== undefined) body.github_user_id = String(aging.githubUserId);
+  if ("githubUserId" in aging && aging.githubUserId !== undefined)
+    body.github_user_id = String(aging.githubUserId);
   if ("person" in aging) body.person = aging.person;
   if ("ageMs" in aging) body.age_ms = aging.ageMs;
   if ("expiresInMs" in aging) body.expires_in_ms = aging.expiresInMs;
@@ -530,7 +601,10 @@ export async function ageGithubState(aging: GithubAging, origin: string = dispat
     headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.status, `the ${aging.kind} aging ${JSON.stringify(body)}: ${await response.text()}`).toBe(204);
+  expect(
+    response.status,
+    `the ${aging.kind} aging ${JSON.stringify(body)}: ${await response.text()}`
+  ).toBe(204);
 }
 
 /** A piece of durable GitHub state a row reads back without moving it (`githubAuthority`): a
@@ -548,7 +622,10 @@ export type GithubAuthorityState =
  *  generation, `"0"` for a repository no event has invalidated yet. It reads and writes nothing
  *  else, so a row can compare it across reads without an aging call overwriting a renewal. 404
  *  when no such visibility decision or proof exists. */
-export async function githubAuthority(state: GithubAuthorityState, origin: string = dispatchOrigin()): Promise<string> {
+export async function githubAuthority(
+  state: GithubAuthorityState,
+  origin: string = dispatchOrigin()
+): Promise<string> {
   const params = new URLSearchParams({ kind: state.kind, repository: state.repository });
   if (state.kind === "proof") params.set("github_user_id", String(state.githubUserId));
   const response = await fetch(`${origin}/api/v1/github/_test/authority?${params}`, {

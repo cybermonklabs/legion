@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -82,6 +81,9 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	}
 }
 
+// A failed authority event keeps retrying past the head-write cap, logging WARN through the cap
+// and ERROR after it. The test lowers the cap to two and waits for four deliveries so both levels
+// have logged before it restores the table. The eventual application must still commit once.
 func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -90,20 +92,44 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	if _, err := pool.Exec(ctx, `alter table github_repository_generations rename to github_generations_away`); err != nil {
 		t.Fatal(err)
 	}
+	logs := captureIntakeLogs(t)
+	capHeadWriteDeliveriesAt(t, 2)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
-	tuning := tuningFor(t)
-	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
-	tuning.headWriteMaxDeliveries = 1 // Authority must retry even past the head-write cap.
-	in := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), unrenamed())
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer
-	if err := client.Publish(*authorityTestEnvelope(t, "retry", "privatized")); err != nil {
+	envelope := authorityTestEnvelope(t, "retry", "privatized")
+	if err := client.Publish(*envelope); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return deliveryConsumerInfo(t, client).Delivered.Consumer >= before+3 },
+	waitFor(t, func() bool { return deliveryConsumerInfo(t, client).Delivered.Consumer >= before+4 },
 		func() string { return fmt.Sprint(deliveryConsumerInfo(t, client)) })
+	warned, failed := 0, 0
+	for _, record := range logs() {
+		if record["delivery_guid"] != envelope.SourceEventID {
+			continue
+		}
+		switch record["msg"] {
+		case "dispatch delivery: a GitHub authority event was not applied; handing the envelope back":
+			if delivery, _ := record["delivery"].(float64); record["level"] != "WARN" || delivery != float64(warned+1) || record["subject"] != envelope.Topic || record["error"] == nil {
+				t.Errorf("hand-back through the cap = %v, want WARN at delivery %d with subject %s and the error", record, warned+1, envelope.Topic)
+			}
+			warned++
+		case "dispatch delivery: a GitHub authority event was not applied past the head-write delivery cap; handing the envelope back, still holding an in-flight slot":
+			if deliveries, _ := record["deliveries"].(float64); record["level"] != "ERROR" || deliveries <= 2 || record["subject"] != envelope.Topic || record["error"] == nil {
+				t.Errorf("hand-back past the cap = %v, want ERROR after delivery 2 with subject %s and the error", record, envelope.Topic)
+			}
+			failed++
+		}
+	}
+	// The fourth delivery follows the third's hand-back, which logs before publishing its Nak.
+	if warned != 2 || failed == 0 {
+		t.Fatalf("hand-backs logged %d WARN and %d ERROR lines, want two WARN lines and at least one ERROR: %v", warned, failed, logs())
+	}
 	info := deliveryConsumerInfo(t, client)
 	if info.AckFloor.Stream >= streamLastSeq(t, client) {
 		t.Fatalf("failed application was acknowledged: %+v", info)

@@ -134,7 +134,12 @@ function absorb(jar: Map<string, Cookie>, response: Response, host: string): voi
       else if (key === "httponly") cookie.httpOnly = true;
       else if (key === "secure") cookie.secure = true;
       else if (key === "samesite") {
-        cookie.sameSite = setting.toLowerCase() === "strict" ? "Strict" : setting.toLowerCase() === "none" ? "None" : "Lax";
+        cookie.sameSite =
+          setting.toLowerCase() === "strict"
+            ? "Strict"
+            : setting.toLowerCase() === "none"
+              ? "None"
+              : "Lax";
       } else if (key === "max-age") {
         if (Number(setting) <= 0) cleared = true;
         cookie.expires = Math.floor(Date.now() / 1000) + Number(setting);
@@ -155,7 +160,10 @@ let signingIn: Promise<unknown> = Promise.resolve();
 /** A fresh verified sign-in of `person` through Dispatch's own code flow at the canonical origin,
  *  answering every cookie it leaves the browser: the session cookie and whatever else the
  *  callback sets for it. With `target`, every request of the sign-in goes to that process. */
-export function verifiedSignIn(person: VerifiedPerson, target?: DispatchProcess): Promise<Cookie[]> {
+export function verifiedSignIn(
+  person: VerifiedPerson,
+  target?: DispatchProcess
+): Promise<Cookie[]> {
   const run = signingIn.then(() => signInOnce(person, target));
   signingIn = run.catch(() => undefined);
   return run;
@@ -170,7 +178,9 @@ async function signInOnce(person: VerifiedPerson, target?: DispatchProcess): Pro
     method: "POST",
   });
   if (queued.status !== 204) {
-    throw new Error(`queue ${person.subject} at the dev OIDC issuer: ${queued.status} ${await queued.text()}`);
+    throw new Error(
+      `queue ${person.subject} at the dev OIDC issuer: ${queued.status} ${await queued.text()}`
+    );
   }
   const pin = target === undefined ? {} : pinnedTo(target);
   const jar = new Map<string, Cookie>();
@@ -183,7 +193,9 @@ async function signInOnce(person: VerifiedPerson, target?: DispatchProcess): Pro
   const authorized = await fetch(authorizeUrl, { redirect: "manual" });
   const callbackUrl = authorized.headers.get("Location");
   if (authorized.status !== 302 || callbackUrl === null) {
-    throw new Error(`the issuer's authorization of ${person.subject}: ${authorized.status} ${await authorized.text()}`);
+    throw new Error(
+      `the issuer's authorization of ${person.subject}: ${authorized.status} ${await authorized.text()}`
+    );
   }
   const callback = await fetch(callbackUrl, {
     headers: { ...pin, Cookie: cookieHeader([...jar.values()]) },
@@ -191,7 +203,9 @@ async function signInOnce(person: VerifiedPerson, target?: DispatchProcess): Pro
   });
   absorb(jar, callback, "127.0.0.1");
   if (callback.status !== 302 || !jar.has("dsession")) {
-    throw new Error(`/auth/callback for ${person.subject}: ${callback.status} ${await callback.text()}`);
+    throw new Error(
+      `/auth/callback for ${person.subject}: ${callback.status} ${await callback.text()}`
+    );
   }
   return [...jar.values()];
 }
@@ -201,7 +215,10 @@ const cached = new Map<string, Promise<Cookie[]>>();
 /** The cookies of one verified sign-in of `person`, kept until the reset forgets them
  *  (`forgetVerifiedSessions`, which e2e/api.ts's `forgetSessions` calls): the API helpers of
  *  e2e/api.ts act as that person through them. A sign-in that fails is not kept. */
-export function verifiedSessionCookies(person: VerifiedPerson, target?: DispatchProcess): Promise<Cookie[]> {
+export function verifiedSessionCookies(
+  person: VerifiedPerson,
+  target?: DispatchProcess
+): Promise<Cookie[]> {
   const key = `${target ?? ""} ${person.subject}`;
   const existing = cached.get(key);
   if (existing !== undefined) return existing;

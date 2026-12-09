@@ -124,7 +124,8 @@ export async function projectNaming(repo: string, seenBy: "alice" | "everyone"):
   const key = `GH${String(projects).padStart(2, "0")}${randomBytes(2).toString("hex").toUpperCase()}`;
   await createProject({ key, name: `Source ${key}` });
   await putProjectDefaultRepository(key, repo);
-  if (seenBy === "alice") await sql(`update projects set visibility = 'private' where key = '${key}'`);
+  if (seenBy === "alice")
+    await sql(`update projects set visibility = 'private' where key = '${key}'`);
   return key;
 }
 
@@ -142,7 +143,9 @@ export async function readThroughBoth(
   version: 1 | 2 = 1
 ): Promise<readonly [SnippetRead, SnippetRead]> {
   const [a, b] = await Promise.all(
-    dispatchProcesses.map((target) => readSnippet(context, repo, query, { process: target, version }))
+    dispatchProcesses.map((target) =>
+      readSnippet(context, repo, query, { process: target, version })
+    )
   );
   if (a === undefined || b === undefined) throw new Error("two processes answer two reads");
   for (const [target, read] of [
@@ -176,7 +179,9 @@ export function withReads(user: FakeGithubUser, repos: readonly string[]): FakeG
 /** The preview reads of `repo` the fake GitHub answered from now on: call `since` before the
  *  reads a row counts, then `reads()` for those made after it. File, visibility and proof reads
  *  count together, as the request budget counts them. */
-export async function previewCounter(repo: string): Promise<{ reads(): Promise<FakeGithubPreviewRead[]> }> {
+export async function previewCounter(
+  repo: string
+): Promise<{ reads(): Promise<FakeGithubPreviewRead[]> }> {
   const before = (await fakeGithubRequests()).previews.length;
   return {
     reads: async () =>
@@ -226,7 +231,8 @@ export async function drawLinks(
   const comment = await createComment(issue.key, { body: hrefs.join("\n\n") });
   await page.goto(`${dispatchOrigin()}/issues/${issue.key}/conversation`);
   const scope = await expandedComment(page, comment.id);
-  if (drawn !== "unchecked") await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(drawn);
+  if (drawn !== "unchecked")
+    await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(drawn);
   return { comment: comment.id, issue: issue.key, scope };
 }
 
@@ -262,7 +268,13 @@ export async function watchDrawnSnippets(page: Page): Promise<() => Promise<stri
         if (href && !seen.includes(href)) seen.push(href);
       }
     };
-    new MutationObserver(() => record(document)).observe(document, { childList: true, subtree: true });
+    new MutationObserver(() => record(document)).observe(document, {
+      childList: true,
+      subtree: true,
+    });
   });
-  return () => page.evaluate(() => [...((window as unknown as { __drawnSnippets?: string[] }).__drawnSnippets ?? [])]);
+  return () =>
+    page.evaluate(() => [
+      ...((window as unknown as { __drawnSnippets?: string[] }).__drawnSnippets ?? []),
+    ]);
 }

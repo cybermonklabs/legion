@@ -87,7 +87,7 @@ func TestGitHubAuthorityEventGenerationRejectsConcurrentColdRead(t *testing.T) {
 	}
 	published, err := cache.Publish(t.Context(), claim, GitHubPublication{RepositoryID: 3130,
 		Decision: &githubauthority.Decision{Visibility: githubauthority.Public, DecidedAt: claim.StartedAt},
-		Files: []GitHubFile{{Commit: "commit", Path: "main.go", Content: "immutable bytes"}}})
+		Files:    []GitHubFile{{Commit: "commit", Path: "main.go", Content: "immutable bytes"}}})
 	if err != nil || !published {
 		t.Fatalf("publish completed read: %t %v", published, err)
 	}

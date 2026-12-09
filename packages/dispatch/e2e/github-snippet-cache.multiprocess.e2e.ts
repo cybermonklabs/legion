@@ -42,9 +42,9 @@ import {
   notificationBlackout,
   postDelivery,
   reconnectListeners,
-  republishWithoutDedupe,
   repositoryEvent,
   repositoryTopic,
+  republishWithoutDedupe,
   stackBusConnection,
   storedEnvelope,
   waitForApplied,
@@ -90,7 +90,10 @@ async function expectBoth(
   options: { readonly ref?: string } = {}
 ): Promise<void> {
   const wanted = want === "lines" ? tenToTwelve : null;
-  expect(await bothLines(context, source, version, options), `${what}, /api/v${version}`).toEqual([wanted, wanted]);
+  expect(await bothLines(context, source, version, options), `${what}, /api/v${version}`).toEqual([
+    wanted,
+    wanted,
+  ]);
 }
 
 /** A link to lines 10 to 12 of `source`'s first file at its pinned commit. */
@@ -100,7 +103,12 @@ function linkOf(source: Source): string {
 
 /** The latest sequence of an access token the fake GitHub issued `login`. */
 async function latestToken(login: string): Promise<number> {
-  return Math.max(0, ...(await fakeGithubOAuth()).access_tokens.filter((token) => token.login === login).map((token) => token.sequence));
+  return Math.max(
+    0,
+    ...(await fakeGithubOAuth()).access_tokens
+      .filter((token) => token.login === login)
+      .map((token) => token.sequence)
+  );
 }
 
 /** A cold PUBLIC and a cold linked-PRIVATE source, each named by a project of Alice's, with Alice's
@@ -113,7 +121,12 @@ async function coldBudgetSources(page: Page, label: string) {
   ]);
   const projects: string[] = [];
   for (const source of sources) projects.push(await projectNaming(source.repo, "alice"));
-  await seedGithubLinking([withReads(githubUsers.alice, sources.map((source) => source.repo))]);
+  await seedGithubLinking([
+    withReads(
+      githubUsers.alice,
+      sources.map((source) => source.repo)
+    ),
+  ]);
   await linkThroughSettings(page, githubUsers.alice);
   return sources.map((source, index) => ({ project: projects[index] ?? "", source }));
 }
@@ -126,10 +139,15 @@ test("round-robin twenty ranges share two branch reads", async ({ page }) => {
       // file, visibility, proof and refused attempt the twenty ranges cost is counted.
       const counter = await previewCounter(source.repo);
       await resetProxyRequests();
-      await drawLinks(page, project, twentyLinks(source, () => "main"));
-      expect(new Set(await snippetUpstreams()), "the processes that served the page's concurrent reads").toEqual(
-        new Set(["a", "b"])
+      await drawLinks(
+        page,
+        project,
+        twentyLinks(source, () => "main")
       );
+      expect(
+        new Set(await snippetUpstreams()),
+        "the processes that served the page's concurrent reads"
+      ).toEqual(new Set(["a", "b"]));
       await resetProxyRequests();
       for (let index = 0; index < 20; index++) {
         const from = 2 + index;
@@ -141,15 +159,24 @@ test("round-robin twenty ranges share two branch reads", async ({ page }) => {
           { version }
         );
         expect(read.status, `range ${from} through /api/v${version}`).toBe(200);
-        expect(read.lines, `range ${from} through /api/v${version}`).toEqual(linesOf(from, from + 3));
+        expect(read.lines, `range ${from} through /api/v${version}`).toEqual(
+          linesOf(from, from + 3)
+        );
         expect(read.commit, "the commit main names").toBe(source.branchHead);
       }
-      expect(new Set(await snippetUpstreams()), "the processes that served the sequential reads").toEqual(
-        new Set(["a", "b"])
-      );
+      expect(
+        new Set(await snippetUpstreams()),
+        "the processes that served the sequential reads"
+      ).toEqual(new Set(["a", "b"]));
       const reads = await counter.reads();
-      expect(reads.length, "GitHub requests of forty cold ranges in two files at main").toBeGreaterThan(0);
-      expect(reads.length, `GitHub requests of forty cold ranges in two files at main: ${JSON.stringify(reads)}`).toBeLessThanOrEqual(2);
+      expect(
+        reads.length,
+        "GitHub requests of forty cold ranges in two files at main"
+      ).toBeGreaterThan(0);
+      expect(
+        reads.length,
+        `GitHub requests of forty cold ranges in two files at main: ${JSON.stringify(reads)}`
+      ).toBeLessThanOrEqual(2);
     });
   }
 });
@@ -160,19 +187,32 @@ test("round-robin mixed branch and commit forms cost at most four reads", async 
     await test.step(source.repo, async () => {
       const counter = await previewCounter(source.repo);
       // Links 0, 1, 4, 5, … at main and 2, 3, 6, 7, … at the commit main names: each file at both refs.
-      const refOf = (index: number) => (Math.floor(index / 2) % 2 === 0 ? "main" : source.branchHead);
+      const refOf = (index: number) =>
+        Math.floor(index / 2) % 2 === 0 ? "main" : source.branchHead;
       await resetProxyRequests();
       await drawLinks(page, project, twentyLinks(source, refOf));
-      expect(new Set(await snippetUpstreams()), "the processes that served the page's concurrent reads").toEqual(
-        new Set(["a", "b"])
-      );
+      expect(
+        new Set(await snippetUpstreams()),
+        "the processes that served the page's concurrent reads"
+      ).toEqual(new Set(["a", "b"]));
       const drawn = await counter.reads();
       expect(drawn.length, "GitHub requests of twenty cold mixed-form ranges").toBeGreaterThan(0);
-      expect(drawn.length, `GitHub requests of twenty cold mixed-form ranges: ${JSON.stringify(drawn)}`).toBeLessThanOrEqual(4);
+      expect(
+        drawn.length,
+        `GitHub requests of twenty cold mixed-form ranges: ${JSON.stringify(drawn)}`
+      ).toBeLessThanOrEqual(4);
       const files = drawn.filter((read) => read.kind === "file");
-      const allowed = source.paths.flatMap((path) => [blobOf("main", path), blobOf(source.branchHead, path)]);
-      expect(files.every((read) => read.blob !== undefined && allowed.includes(read.blob)), JSON.stringify(files)).toBe(true);
-      expect(new Set(files.map((read) => read.blob)).size, "a blob GitHub was asked twice").toBe(files.length);
+      const allowed = source.paths.flatMap((path) => [
+        blobOf("main", path),
+        blobOf(source.branchHead, path),
+      ]);
+      expect(
+        files.every((read) => read.blob !== undefined && allowed.includes(read.blob)),
+        JSON.stringify(files)
+      ).toBe(true);
+      expect(new Set(files.map((read) => read.blob)).size, "a blob GitHub was asked twice").toBe(
+        files.length
+      );
 
       await resetProxyRequests();
       for (let index = 0; index < 20; index++) {
@@ -185,10 +225,13 @@ test("round-robin mixed branch and commit forms cost at most four reads", async 
         );
         expect(read.lines, `sequential mixed range ${from}`).toEqual(linesOf(from, from + 2));
       }
-      expect(new Set(await snippetUpstreams()), "the processes that served the sequential reads").toEqual(
-        new Set(["a", "b"])
+      expect(
+        new Set(await snippetUpstreams()),
+        "the processes that served the sequential reads"
+      ).toEqual(new Set(["a", "b"]));
+      expect(await counter.reads(), "GitHub requests after the sequential mixed ranges").toEqual(
+        drawn
       );
-      expect(await counter.reads(), "GitHub requests after the sequential mixed ranges").toEqual(drawn);
     });
   }
 });
@@ -198,24 +241,51 @@ test("resolved commit and second commit draw cost no further reads", async ({ pa
   for (const { project, source } of await coldBudgetSources(page, "resolved")) {
     await test.step(source.repo, async () => {
       const counter = await previewCounter(source.repo);
-      await drawLinks(page, project, twentyLinks(source, () => "main"));
+      await drawLinks(
+        page,
+        project,
+        twentyLinks(source, () => "main")
+      );
       const branchReads = await counter.reads();
-      expect(branchReads.length, "GitHub requests of twenty cold ranges at main").toBeGreaterThan(0);
-      expect(branchReads.length, `GitHub requests of twenty cold ranges at main: ${JSON.stringify(branchReads)}`).toBeLessThanOrEqual(2);
+      expect(branchReads.length, "GitHub requests of twenty cold ranges at main").toBeGreaterThan(
+        0
+      );
+      expect(
+        branchReads.length,
+        `GitHub requests of twenty cold ranges at main: ${JSON.stringify(branchReads)}`
+      ).toBeLessThanOrEqual(2);
 
       await resetProxyRequests();
-      const atCommit = await drawLinks(page, project, twentyLinks(source, () => source.branchHead));
-      expect(await counter.reads(), "GitHub requests of the commit main resolved to").toEqual(branchReads);
+      const atCommit = await drawLinks(
+        page,
+        project,
+        twentyLinks(source, () => source.branchHead)
+      );
+      expect(await counter.reads(), "GitHub requests of the commit main resolved to").toEqual(
+        branchReads
+      );
       await page.reload();
       const again = await expandedComment(page, atCommit.comment);
       await expect(again.locator("figure[data-github-snippet]")).toHaveCount(20);
-      expect(new Set(await snippetUpstreams()), "the processes that served the commit draws").toEqual(new Set(["a", "b"]));
+      expect(
+        new Set(await snippetUpstreams()),
+        "the processes that served the commit draws"
+      ).toEqual(new Set(["a", "b"]));
       for (const version of versions) {
-        await expectBoth(page.context(), source, version, "lines", "the resolved commit on both processes", {
-          ref: source.branchHead,
-        });
+        await expectBoth(
+          page.context(),
+          source,
+          version,
+          "lines",
+          "the resolved commit on both processes",
+          {
+            ref: source.branchHead,
+          }
+        );
       }
-      expect(await counter.reads(), "GitHub requests after the second commit draw").toEqual(branchReads);
+      expect(await counter.reads(), "GitHub requests after the second commit draw").toEqual(
+        branchReads
+      );
     });
   }
 });
@@ -231,21 +301,35 @@ test("another private reader needs one repository proof", async ({ page }) => {
   await linkThroughSettings(page, alice);
   // Alice's first page of the cold source is measured as every cold page is.
   const aliceCounter = await previewCounter(source.repo);
-  await drawLinks(page, project, twentyLinks(source, () => source.commit));
+  await drawLinks(
+    page,
+    project,
+    twentyLinks(source, () => source.commit)
+  );
   const aliceReads = await aliceCounter.reads();
   expect(aliceReads.length, "GitHub requests of Alice's cold private page").toBeGreaterThan(0);
-  expect(aliceReads.length, `GitHub requests of Alice's cold private page: ${JSON.stringify(aliceReads)}`).toBeLessThanOrEqual(2);
+  expect(
+    aliceReads.length,
+    `GitHub requests of Alice's cold private page: ${JSON.stringify(aliceReads)}`
+  ).toBeLessThanOrEqual(2);
 
   const counter = await previewCounter(source.repo);
   const bobBrowser = await readerBrowser(page, verifiedPeople.bob, bob);
   try {
     await resetProxyRequests();
-    await drawLinks(await bobBrowser.newPage(), project, twentyLinks(source, () => source.commit));
-    expect(new Set(await snippetUpstreams()), "the processes that served Bob's page").toEqual(new Set(["a", "b"]));
+    await drawLinks(
+      await bobBrowser.newPage(),
+      project,
+      twentyLinks(source, () => source.commit)
+    );
+    expect(new Set(await snippetUpstreams()), "the processes that served Bob's page").toEqual(
+      new Set(["a", "b"])
+    );
     const proofs = (await counter.reads()).map(({ token }) => token);
-    expect(proofs, "GitHub requests Bob's twenty ranges of warm private bytes cost: one, his own").toEqual([
-      `user:${bob.id}`,
-    ]);
+    expect(
+      proofs,
+      "GitHub requests Bob's twenty ranges of warm private bytes cost: one, his own"
+    ).toEqual([`user:${bob.id}`]);
     for (const version of versions) {
       await expectBoth(bobBrowser, source, version, "lines", "Bob's warm proof on both processes");
     }
@@ -261,7 +345,11 @@ test("expired authority shares one recheck across replicas", async ({ page }) =>
   if (source === undefined) throw new Error("one source seeded");
   await projectNaming(source.repo, "alice");
   await expectBoth(page.context(), source, 1, "lines", "the warm read");
-  await ageGithubState({ ageMs: hours(24) + minutes(1), kind: "visibility", repository: source.repo });
+  await ageGithubState({
+    ageMs: hours(24) + minutes(1),
+    kind: "visibility",
+    repository: source.repo,
+  });
 
   const counter = await previewCounter(source.repo);
   // The hold takes the repository's authority read whichever transport carries it.
@@ -277,9 +365,15 @@ test("expired authority shares one recheck across replicas", async ({ page }) =>
   expect(await recheck.arrived(), "rechecks at GitHub while one is held").toBe(1);
   await recheck.release();
   const [a, b] = await reads;
-  expect([a.lines, b.lines], "both processes after the shared recheck").toEqual([tenToTwelve, tenToTwelve]);
+  expect([a.lines, b.lines], "both processes after the shared recheck").toEqual([
+    tenToTwelve,
+    tenToTwelve,
+  ]);
   const rechecks = await counter.reads();
-  expect(rechecks.length, `GitHub requests of the expired authority: ${JSON.stringify(rechecks)}`).toBe(1);
+  expect(
+    rechecks.length,
+    `GitHub requests of the expired authority: ${JSON.stringify(rechecks)}`
+  ).toBe(1);
   await expectBoth(page.context(), source, 2, "lines", "both processes after the recheck");
   expect(await counter.reads(), "GitHub requests once the recheck is shared").toEqual(rechecks);
 });
@@ -301,7 +395,10 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);
 
-    const replaced = await readSnippet(page.context(), source.repo, query, { process: "b", version: 2 });
+    const replaced = await readSnippet(page.context(), source.repo, query, {
+      process: "b",
+      version: 2,
+    });
     expect(replaced.status, "Dispatch B's read after the replacement").toBe(200);
     expect(replaced.commit, "the commit main names once B replaced the claim").toBe(head);
     expect(replaced.lines).toEqual(tenToTwelve);
@@ -309,13 +406,22 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
     await claimed.release();
     expect((await held).status, "Dispatch A's answer to its own late read").toBe(200);
     const [a, b] = await readThroughBoth(page.context(), source.repo, query, 1);
-    expect([a.commit, b.commit], "the commit main names on both processes after A's late answer").toEqual([head, head]);
+    expect(
+      [a.commit, b.commit],
+      "the commit main names on both processes after A's late answer"
+    ).toEqual([head, head]);
 
     await stopProcess("a");
     await startProcess("a");
     const [restartedA, stillB] = await readThroughBoth(page.context(), source.repo, query, 2);
-    expect([restartedA.commit, stillB.commit], "the shared record after A restarted").toEqual([head, head]);
-    expect((await counter.reads()).length, "GitHub requests: A's claimed one and B's replacement").toBe(2);
+    expect([restartedA.commit, stillB.commit], "the shared record after A restarted").toEqual([
+      head,
+      head,
+    ]);
+    expect(
+      (await counter.reads()).length,
+      "GitHub requests: A's claimed one and B's replacement"
+    ).toBe(2);
   } finally {
     await claimed.release();
     await restoreProcesses();
@@ -324,19 +430,33 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
 
 /** Two reads through both processes `apart` ms apart: each answer's remaining validity, which a
  *  server hit must count down rather than renew. */
-async function validityAcrossHits(context: BrowserContext, source: Source, version: 1 | 2, apart: number) {
+async function validityAcrossHits(
+  context: BrowserContext,
+  source: Source,
+  version: 1 | 2,
+  apart: number
+) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
   await sleep(apart);
   const second = await readThroughBoth(context, source.repo, query, version);
-  return { first: first.map((read) => read.validityMs ?? -1), second: second.map((read) => read.validityMs ?? -1) };
+  return {
+    first: first.map((read) => read.validityMs ?? -1),
+    second: second.map((read) => read.validityMs ?? -1),
+  };
 }
 
 // SLOW(>=2s): ages four PUBLIC decisions to each side of their twenty-four hours.
-test("visibility expires at twenty-four hours with and without event coverage", async ({ page }) => {
+test("visibility expires at twenty-four hours with and without event coverage", async ({
+  page,
+}) => {
   const sources = await seedSources(
     versions.flatMap((version) => [
-      { installationEvents: ["repository"], label: `covered-v${version}`, visibility: "PUBLIC" as const },
+      {
+        installationEvents: ["repository"],
+        label: `covered-v${version}`,
+        visibility: "PUBLIC" as const,
+      },
       { installationEvents: [], label: `uncovered-v${version}`, visibility: "PUBLIC" as const },
     ])
   );
@@ -350,26 +470,49 @@ test("visibility expires at twenty-four hours with and without event coverage", 
     await expectBoth(page.context(), source, version, "lines", `the warm ${coverage} read`);
     // GitHub makes the repository private and no event arrives.
     await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
-    await ageGithubState({ ageMs: hours(24) - minutes(1), kind: "visibility", repository: source.repo });
+    await ageGithubState({
+      ageMs: hours(24) - minutes(1),
+      kind: "visibility",
+      repository: source.repo,
+    });
     const decided = await githubAuthority({ kind: "visibility", repository: source.repo });
     const before = await previewCounter(source.repo);
     // Two hits a second and a half apart: each counts the minute down, and neither renews the
     // decision's time; nothing ages the state between them, so a renewal would show.
     const hits = await validityAcrossHits(page.context(), source, version, 1_500);
     for (const validity of [...hits.first, ...hits.second]) {
-      expect(validity, `the remaining validity of the ${coverage} decision a minute before its bound`).toBeGreaterThan(0);
+      expect(
+        validity,
+        `the remaining validity of the ${coverage} decision a minute before its bound`
+      ).toBeGreaterThan(0);
       expect(validity).toBeLessThanOrEqual(minutes(1));
     }
-    expect(Math.max(...hits.second), "validity after a second hit, which counts down").toBeLessThan(Math.min(...hits.first));
-    expect(await githubAuthority({ kind: "visibility", repository: source.repo }), "the decision's time after two hits").toBe(
-      decided
+    expect(Math.max(...hits.second), "validity after a second hit, which counts down").toBeLessThan(
+      Math.min(...hits.first)
     );
-    expect(await before.reads(), `GitHub requests of the ${coverage} decision before its bound`).toEqual([]);
+    expect(
+      await githubAuthority({ kind: "visibility", repository: source.repo }),
+      "the decision's time after two hits"
+    ).toBe(decided);
+    expect(
+      await before.reads(),
+      `GitHub requests of the ${coverage} decision before its bound`
+    ).toEqual([]);
 
-    await ageGithubState({ ageMs: hours(24) + minutes(1), kind: "visibility", repository: source.repo });
+    await ageGithubState({
+      ageMs: hours(24) + minutes(1),
+      kind: "visibility",
+      repository: source.repo,
+    });
     const after = await previewCounter(source.repo);
     // Alice links no GitHub account: once GitHub says PRIVATE she reads nothing.
-    await expectBoth(page.context(), source, version, "none", `the ${coverage} decision a minute past its bound`);
+    await expectBoth(
+      page.context(),
+      source,
+      version,
+      "none",
+      `the ${coverage} decision a minute past its bound`
+    );
     expect(
       (await after.reads()).map(({ token }) => token),
       `the one shared recheck of the expired ${coverage} decision`
@@ -387,7 +530,12 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
     { label: "token-v2", visibility: "PRIVATE" },
   ]);
   const [proofV1, proofV2, tokenV1, tokenV2] = sources;
-  if (proofV1 === undefined || proofV2 === undefined || tokenV1 === undefined || tokenV2 === undefined) {
+  if (
+    proofV1 === undefined ||
+    proofV2 === undefined ||
+    tokenV1 === undefined ||
+    tokenV2 === undefined
+  ) {
     throw new Error("four sources");
   }
   for (const source of sources) await projectNaming(source.repo, "alice");
@@ -404,20 +552,36 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
     // replaces her reads, so the repository is gone from them.
     readable = readable.filter((repo) => repo !== source.repo);
     await changeFakeGithubUser(alice.login, withReads(alice, readable));
-    await ageGithubState({ ageMs: minutes(59), githubUserId: alice.id, kind: "proof", repository: source.repo });
-    const proved = await githubAuthority({ githubUserId: alice.id, kind: "proof", repository: source.repo });
+    await ageGithubState({
+      ageMs: minutes(59),
+      githubUserId: alice.id,
+      kind: "proof",
+      repository: source.repo,
+    });
+    const proved = await githubAuthority({
+      githubUserId: alice.id,
+      kind: "proof",
+      repository: source.repo,
+    });
     const before = await previewCounter(source.repo);
     const hits = await validityAcrossHits(page.context(), source, version, 1_500);
-    expect(Math.max(...hits.second), "the proof's validity after a second hit, which counts down").toBeLessThan(
-      Math.min(...hits.first)
-    );
-    for (const validity of [...hits.first, ...hits.second]) expect(validity).toBeLessThanOrEqual(minutes(1));
+    expect(
+      Math.max(...hits.second),
+      "the proof's validity after a second hit, which counts down"
+    ).toBeLessThan(Math.min(...hits.first));
+    for (const validity of [...hits.first, ...hits.second])
+      expect(validity).toBeLessThanOrEqual(minutes(1));
     expect(
       await githubAuthority({ githubUserId: alice.id, kind: "proof", repository: source.repo }),
       "the proof's time after two hits"
     ).toBe(proved);
     expect(await before.reads(), "GitHub requests of the proof before its hour").toEqual([]);
-    await ageGithubState({ ageMs: minutes(61), githubUserId: alice.id, kind: "proof", repository: source.repo });
+    await ageGithubState({
+      ageMs: minutes(61),
+      githubUserId: alice.id,
+      kind: "proof",
+      repository: source.repo,
+    });
     const after = await previewCounter(source.repo);
     await expectBoth(page.context(), source, version, "none", "the proof a minute past its hour");
     expect(
@@ -438,23 +602,47 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
         await changeFakeGithubUser(alice.login, { refresh: "rotate" });
         await linkThroughSettings(page, alice, { action: "Reconnect GitHub" });
       }
-      expect((await githubAccount(page.context())).state, "the connection the expiry starts from").toBe("connected");
-      await expectBoth(page.context(), source, version, "lines", "Alice's warm proof of the token's repository");
+      expect(
+        (await githubAccount(page.context())).state,
+        "the connection the expiry starts from"
+      ).toBe("connected");
+      await expectBoth(
+        page.context(),
+        source,
+        version,
+        "lines",
+        "Alice's warm proof of the token's repository"
+      );
       await changeFakeGithubUser(alice.login, { refresh: "invalid" });
-      await ageGithubState({ ageMs: minutes(10), githubUserId: alice.id, kind: "proof", repository: source.repo });
-      expect(await expireFakeGithubAccessTokens(alice.login), "tokens GitHub expired").toBeGreaterThan(0);
+      await ageGithubState({
+        ageMs: minutes(10),
+        githubUserId: alice.id,
+        kind: "proof",
+        repository: source.repo,
+      });
+      expect(
+        await expireFakeGithubAccessTokens(alice.login),
+        "tokens GitHub expired"
+      ).toBeGreaterThan(0);
       await ageGithubState({ expiresInMs: -minutes(1), githubUserId: alice.id, kind: "token" });
       const refreshesBefore = (await fakeGithubOAuth()).refreshes.length;
       const sinceExpiry = await previewCounter(source.repo);
-      await expectBoth(page.context(), source, version, "none", "a valid-aged proof past its token's expiry");
+      await expectBoth(
+        page.context(),
+        source,
+        version,
+        "none",
+        "a valid-aged proof past its token's expiry"
+      );
       expect(
         (await sinceExpiry.reads()).filter((read) => read.token === `user:${alice.id}`),
         "GitHub requests made with the expired token"
       ).toEqual([]);
       const refreshes = (await fakeGithubOAuth()).refreshes.slice(refreshesBefore);
-      expect(refreshes.map(({ outcome }) => outcome), "the refused refresh, as GitHub recorded it").toEqual([
-        "bad_refresh_token",
-      ]);
+      expect(
+        refreshes.map(({ outcome }) => outcome),
+        "the refused refresh, as GitHub recorded it"
+      ).toEqual(["bad_refresh_token"]);
       const status = await githubAccount(page.context());
       expect(status.state).toBe("reconnect_required");
     });
@@ -481,7 +669,12 @@ test("browser gets only remaining lifetime", async ({ page }) => {
     { label: "remaining-page", visibility: "PUBLIC" },
   ]);
   const [publicV1, publicV2, privateSource, pageSource] = sources;
-  if (publicV1 === undefined || publicV2 === undefined || privateSource === undefined || pageSource === undefined) {
+  if (
+    publicV1 === undefined ||
+    publicV2 === undefined ||
+    privateSource === undefined ||
+    pageSource === undefined
+  ) {
     throw new Error("four sources");
   }
   const projects: string[] = [];
@@ -510,17 +703,29 @@ test("browser gets only remaining lifetime", async ({ page }) => {
   await seedGithubLinking([withReads(alice, [privateSource.repo])]);
   await linkThroughSettings(page, alice);
   await expectBoth(page.context(), privateSource, 1, "lines", "Alice's warm proof");
-  await ageGithubState({ ageMs: minutes(50), githubUserId: alice.id, kind: "proof", repository: privateSource.repo });
-  const privateQuery = { blob: blobOf(privateSource.commit, privateSource.paths[0]), from: 10, to: 12 };
+  await ageGithubState({
+    ageMs: minutes(50),
+    githubUserId: alice.id,
+    kind: "proof",
+    repository: privateSource.repo,
+  });
+  const privateQuery = {
+    blob: blobOf(privateSource.commit, privateSource.paths[0]),
+    from: 10,
+    to: 12,
+  };
   for (const read of await readThroughBoth(page.context(), privateSource.repo, privateQuery, 2)) {
-    expect(read.validityMs ?? hours(2), "validity of a 50-minute-old proof").toBeLessThanOrEqual(minutes(10));
+    expect(read.validityMs ?? hours(2), "validity of a 50-minute-old proof").toBeLessThanOrEqual(
+      minutes(10)
+    );
     expect(read.validityMs ?? 0).toBeGreaterThan(minutes(8));
   }
   await ageGithubState({ expiresInMs: minutes(5), githubUserId: alice.id, kind: "token" });
   for (const read of await readThroughBoth(page.context(), privateSource.repo, privateQuery, 1)) {
-    expect(read.validityMs ?? hours(2), "validity under a token expiring in five minutes").toBeLessThanOrEqual(
-      minutes(5)
-    );
+    expect(
+      read.validityMs ?? hours(2),
+      "validity under a token expiring in five minutes"
+    ).toBeLessThanOrEqual(minutes(5));
     expect(read.validityMs ?? 0).toBeGreaterThan(minutes(3));
   }
 
@@ -536,7 +741,9 @@ test("browser gets only remaining lifetime", async ({ page }) => {
   const redraw = async () => {
     await navigateInApp(page, "/settings");
     await navigateInApp(page, conversation);
-    await expect(page.locator(`figure[data-github-snippet] figcaption a[href="${href}"]`)).toHaveCount(1);
+    await expect(
+      page.locator(`figure[data-github-snippet] figcaption a[href="${href}"]`)
+    ).toHaveCount(1);
   };
   await page.clock.fastForward(minutes(58));
   await redraw();
@@ -556,7 +763,12 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     { label: "in-flight", visibility: "PRIVATE" },
   ]);
   const [bare, late, retained, inFlight] = sources;
-  if (bare === undefined || late === undefined || retained === undefined || inFlight === undefined) {
+  if (
+    bare === undefined ||
+    late === undefined ||
+    retained === undefined ||
+    inFlight === undefined
+  ) {
     throw new Error("four sources");
   }
   const projects: string[] = [];
@@ -564,21 +776,30 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
   const drawnSnippets = await watchDrawnSnippets(page);
 
   await test.step("an answer with no validity", async () => {
-    await page.route((url) => url.pathname.endsWith(`/repositories/${bare.repo}/snippet`), async (route) => {
-      const response = await route.fetch();
-      const headers = Object.fromEntries(
-        Object.entries(response.headers()).filter(([name]) => name !== "x-dispatch-snippet-validity-ms")
-      );
-      await route.fulfill({ body: await response.body(), headers, status: response.status() });
-    });
+    await page.route(
+      (url) => url.pathname.endsWith(`/repositories/${bare.repo}/snippet`),
+      async (route) => {
+        const response = await route.fetch();
+        const headers = Object.fromEntries(
+          Object.entries(response.headers()).filter(
+            ([name]) => name !== "x-dispatch-snippet-validity-ms"
+          )
+        );
+        await route.fulfill({ body: await response.body(), headers, status: response.status() });
+      }
+    );
     const asked = snippetRequests(page, bare.repo);
-    const answered = page.waitForResponse((response) => response.url().includes(`/repositories/${bare.repo}/snippet`));
+    const answered = page.waitForResponse((response) =>
+      response.url().includes(`/repositories/${bare.repo}/snippet`)
+    );
     const drawn = await drawLinks(page, projects[0] ?? "", [linkOf(bare)], "unchecked");
     await answered;
     expect(asked.length, "the page's read of the bare answer").toBe(1);
     await navigateInApp(page, "/settings");
     await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-    await expect.poll(() => asked.length, "reads after a draw of an answer with no validity").toBe(2);
+    await expect
+      .poll(() => asked.length, "reads after a draw of an answer with no validity")
+      .toBe(2);
   });
 
   await test.step("an answer whose remaining authority ran out on its way", async () => {
@@ -589,7 +810,11 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     let interval: number | null = null;
     const lateRoute = (url: URL) => url.pathname.endsWith(`/repositories/${late.repo}/snippet`);
     await page.route(lateRoute, async (route) => {
-      await ageGithubState({ ageMs: hours(24) - seconds(2), kind: "visibility", repository: late.repo });
+      await ageGithubState({
+        ageMs: hours(24) - seconds(2),
+        kind: "visibility",
+        repository: late.repo,
+      });
       const response = await route.fetch();
       const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
       interval = /^\d+$/.test(validity) ? Number(validity) : null;
@@ -597,7 +822,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       await route.fulfill({ response });
     });
     const asked = snippetRequests(page, late.repo);
-    const answered = page.waitForResponse((response) => response.url().includes(`/repositories/${late.repo}/snippet`));
+    const answered = page.waitForResponse((response) =>
+      response.url().includes(`/repositories/${late.repo}/snippet`)
+    );
     const href = linkOf(late);
     const drawn = await drawLinks(page, projects[1] ?? "", [href], "unchecked");
     await answered;
@@ -614,7 +841,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     await page.unroute(lateRoute);
     await navigateInApp(page, "/settings");
     await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-    await expect.poll(() => asked.length, "reads after a draw of an answer that arrived expired").toBe(2);
+    await expect
+      .poll(() => asked.length, "reads after a draw of an answer that arrived expired")
+      .toBe(2);
   });
 
   await test.step("a link change under a retained and an in-flight answer", async () => {
@@ -625,16 +854,21 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     // does with it is the browser's own decision.
     const fetched = Promise.withResolvers<unknown>();
     const gate = Promise.withResolvers<void>();
-    await page.route((url) => url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`), async (route) => {
-      const response = await route.fetch();
-      fetched.resolve(await response.json());
-      await gate.promise;
-      await route.fulfill({ response });
-    });
+    await page.route(
+      (url) => url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`),
+      async (route) => {
+        const response = await route.fetch();
+        fetched.resolve(await response.json());
+        await gate.promise;
+        await route.fulfill({ response });
+      }
+    );
     const retainedHref = linkOf(retained);
     const inFlightHref = linkOf(inFlight);
     const drawn = await drawLinks(page, projects[2] ?? "", [retainedHref, inFlightHref], 1);
-    await expect(drawn.scope.locator(`figure[data-github-snippet] figcaption a[href="${retainedHref}"]`)).toHaveCount(1);
+    await expect(
+      drawn.scope.locator(`figure[data-github-snippet] figcaption a[href="${retainedHref}"]`)
+    ).toHaveCount(1);
     expect(await fetched.promise, "the in-flight answer, made under the old link").toEqual({
       snippet: expect.objectContaining({ lines: tenToTwelve }),
     });
@@ -652,21 +886,29 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       await other.close();
     }
     const after = await githubAccount(page.context());
-    expect(BigInt(after.connection_generation), "the link generation after the change").toBeGreaterThan(
-      BigInt(before.connection_generation)
-    );
+    expect(
+      BigInt(after.connection_generation),
+      "the link generation after the change"
+    ).toBeGreaterThan(BigInt(before.connection_generation));
     await changeFakeGithubUser(alice.login, withReads(alice, []));
-    const delivered = page.waitForResponse((response) => response.url().includes(`/repositories/${inFlight.repo}/snippet`));
+    const delivered = page.waitForResponse((response) =>
+      response.url().includes(`/repositories/${inFlight.repo}/snippet`)
+    );
     gate.resolve();
     await delivered;
     // Neither the answer the page retained nor the one that arrived after the change draws.
     await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-    for (const href of [retainedHref, inFlightHref]) await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
-    expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(inFlightHref);
+    for (const href of [retainedHref, inFlightHref])
+      await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
+    expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(
+      inFlightHref
+    );
     const asked = snippetRequests(page, retained.repo);
     await navigateInApp(page, "/settings");
     await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-    await expect.poll(() => asked.length, "reads of the retained link after the change").toBeGreaterThan(0);
+    await expect
+      .poll(() => asked.length, "reads of the retained link after the change")
+      .toBeGreaterThan(0);
     await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
   });
 });
@@ -681,7 +923,12 @@ test("denied and null answers recover after one minute", async ({ page }) => {
     { label: "denied-v2", visibility: "PRIVATE" },
   ]);
   const [nullV1, nullV2, deniedV1, deniedV2] = sources;
-  if (nullV1 === undefined || nullV2 === undefined || deniedV1 === undefined || deniedV2 === undefined) {
+  if (
+    nullV1 === undefined ||
+    nullV2 === undefined ||
+    deniedV1 === undefined ||
+    deniedV2 === undefined
+  ) {
     throw new Error("four sources");
   }
   for (const source of sources) await projectNaming(source.repo, "alice");
@@ -709,13 +956,29 @@ test("denied and null answers recover after one minute", async ({ page }) => {
     const denial = { ageMs: seconds(59), kind: "denial" as const, repository: source.repo };
     await ageGithubState(kind === "null" ? denial : { ...denial, githubUserId: alice.id });
     const before = await previewCounter(source.repo);
-    await expectBoth(page.context(), source, version, "none", `the ${kind} answer a second before its minute`);
-    expect(await before.reads(), `GitHub requests of the ${kind} answer before its minute`).toEqual([]);
+    await expectBoth(
+      page.context(),
+      source,
+      version,
+      "none",
+      `the ${kind} answer a second before its minute`
+    );
+    expect(await before.reads(), `GitHub requests of the ${kind} answer before its minute`).toEqual(
+      []
+    );
     await ageGithubState(
-      kind === "null" ? { ...denial, ageMs: seconds(61) } : { ...denial, ageMs: seconds(61), githubUserId: alice.id }
+      kind === "null"
+        ? { ...denial, ageMs: seconds(61) }
+        : { ...denial, ageMs: seconds(61), githubUserId: alice.id }
     );
     const after = await previewCounter(source.repo);
-    await expectBoth(page.context(), source, version, "lines", `the ${kind} answer a second past its minute`);
+    await expectBoth(
+      page.context(),
+      source,
+      version,
+      "lines",
+      `the ${kind} answer a second past its minute`
+    );
     expect((await after.reads()).length, `the recheck of the ${kind} answer`).toBeGreaterThan(0);
   }
 });
@@ -738,7 +1001,8 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
     { label: "public", visibility: "PUBLIC" },
   ]);
   const [aliceSource, bobSource, publicSource] = sources;
-  if (aliceSource === undefined || bobSource === undefined || publicSource === undefined) throw new Error("three sources");
+  if (aliceSource === undefined || bobSource === undefined || publicSource === undefined)
+    throw new Error("three sources");
   for (const source of sources) await projectNaming(source.repo, "everyone");
   await seedGithubLinking([withReads(alice, [aliceSource.repo]), withReads(bob, [bobSource.repo])]);
   await linkThroughSettings(page, alice);
@@ -752,24 +1016,43 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       expect(aliceArrivals.length, "requests made for Alice's proof").toBeGreaterThan(0);
       // Lines stand on an answered request of Alice's own; a refused GraphQL request is no proof.
       const answered = aliceArrivals.some((read) => read.outcome === "answered");
-      expect(lines, `Alice's lines beside her empty GraphQL bucket: ${JSON.stringify(aliceArrivals)}`).toEqual(
-        answered ? [tenToTwelve, tenToTwelve] : [null, null]
-      );
       expect(
-        aliceArrivals.filter((read) => read.transport === "graphql").every((read) => read.outcome === "rate_limited"),
+        lines,
+        `Alice's lines beside her empty GraphQL bucket: ${JSON.stringify(aliceArrivals)}`
+      ).toEqual(answered ? [tenToTwelve, tenToTwelve] : [null, null]);
+      expect(
+        aliceArrivals
+          .filter((read) => read.transport === "graphql")
+          .every((read) => read.outcome === "rate_limited"),
         "Alice's GraphQL requests, each refused by her own empty bucket"
       ).toBe(true);
       expect(
-        (await counter.reads()).filter((read) => read.kind === "proof" && read.user_id !== alice.id),
+        (await counter.reads()).filter(
+          (read) => read.kind === "proof" && read.user_id !== alice.id
+        ),
         "proofs of Alice's private source made with the App's or Bob's authority"
       ).toEqual([]);
       for (const version of versions) {
-        await expectBoth(bobBrowser, bobSource, version, "lines", "Bob beside Alice's empty GraphQL bucket");
-        await expectBoth(page.context(), publicSource, version, "lines", "a PUBLIC source as the App reads it");
+        await expectBoth(
+          bobBrowser,
+          bobSource,
+          version,
+          "lines",
+          "Bob beside Alice's empty GraphQL bucket"
+        );
+        await expectBoth(
+          page.context(),
+          publicSource,
+          version,
+          "lines",
+          "a PUBLIC source as the App reads it"
+        );
       }
       const bobBucket = await bucketOf(bob);
       expect(bobBucket.graphql.refused + bobBucket.core.refused, "Bob's refused requests").toBe(0);
-      for (const [installation, bucket] of Object.entries((await fakeGithubOAuth()).installation_buckets)) {
+      for (const [installation, bucket] of Object.entries(
+        (await fakeGithubOAuth()).installation_buckets
+      )) {
         expect(bucket.refused, `refused requests of installation ${installation}`).toBe(0);
       }
     });
@@ -783,25 +1066,52 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       await expect(githubAction(page, "Connect GitHub")).toBeVisible();
       const identitiesBefore = (await fakeGithubOAuth()).identity_reads.length;
       await startLink(page, alice.login);
-      const refused = await settleCallback(page, () => page.getByRole("button", { exact: true, name: "Authorize" }).click());
+      const refused = await settleCallback(page, () =>
+        page.getByRole("button", { exact: true, name: "Authorize" }).click()
+      );
       expect(refused.stage, "the link reached its completion").toBe("completion");
-      expect(refused.status, "the completion while GitHub refuses Alice's /user").toBeGreaterThanOrEqual(400);
+      expect(
+        refused.status,
+        "the completion while GitHub refuses Alice's /user"
+      ).toBeGreaterThanOrEqual(400);
       expect(refused.status, "the completion while GitHub refuses Alice's /user").not.toBe(500);
       const identities = (await fakeGithubOAuth()).identity_reads.slice(identitiesBefore);
-      expect(identities.map(({ outcome, user_id }) => ({ outcome, user_id })), "the /user GitHub refused").toEqual([
-        { outcome: "rate_limited", user_id: alice.id },
-      ]);
-      expect((await githubAccount(page.context())).state, "Alice's account without a verified identity").toBe("unlinked");
+      expect(
+        identities.map(({ outcome, user_id }) => ({ outcome, user_id })),
+        "the /user GitHub refused"
+      ).toEqual([{ outcome: "rate_limited", user_id: alice.id }]);
+      expect(
+        (await githubAccount(page.context())).state,
+        "Alice's account without a verified identity"
+      ).toBe("unlinked");
       for (const version of versions) {
-        await expectBoth(bobBrowser, bobSource, version, "lines", "Bob beside Alice's empty REST bucket");
-        await expectBoth(page.context(), publicSource, version, "lines", "a PUBLIC source beside Alice's empty REST bucket");
+        await expectBoth(
+          bobBrowser,
+          bobSource,
+          version,
+          "lines",
+          "Bob beside Alice's empty REST bucket"
+        );
+        await expectBoth(
+          page.context(),
+          publicSource,
+          version,
+          "lines",
+          "a PUBLIC source beside Alice's empty REST bucket"
+        );
       }
       const bobBucket = await bucketOf(bob);
       expect(bobBucket.graphql.refused + bobBucket.core.refused, "Bob's refused requests").toBe(0);
       // With her REST bucket refilled, Alice links and reads again.
       await setFakeGithubRate({ core_remaining: 5000, login: alice.login });
       await linkThroughSettings(page, alice);
-      await expectBoth(page.context(), aliceSource, 2, "lines", "Alice once her buckets are full again");
+      await expectBoth(
+        page.context(),
+        aliceSource,
+        2,
+        "lines",
+        "Alice once her buckets are full again"
+      );
     });
   } finally {
     await bobBrowser.close();
@@ -818,9 +1128,16 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
     { label: "later", visibility: "PRIVATE" },
   ]);
   const [warm, exhausted, later] = sources;
-  if (warm === undefined || exhausted === undefined || later === undefined) throw new Error("three sources");
+  if (warm === undefined || exhausted === undefined || later === undefined)
+    throw new Error("three sources");
   for (const source of sources) await projectNaming(source.repo, "everyone");
-  await seedGithubLinking([withReads(alice, sources.map((source) => source.repo)), withReads(bob, [later.repo])]);
+  await seedGithubLinking([
+    withReads(
+      alice,
+      sources.map((source) => source.repo)
+    ),
+    withReads(bob, [later.repo]),
+  ]);
   await linkThroughSettings(page, alice);
   await expectBoth(page.context(), warm, 1, "lines", "Alice with her buckets full");
   const firstToken = await latestToken(alice.login);
@@ -829,12 +1146,23 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   // and in Dispatch: the next request for her needs a successor, and Dispatch has not yet seen
   // the empty buckets, so it must make that request to learn of them.
   await setFakeGithubRate({ core_remaining: 0, graphql_remaining: 0, login: alice.login });
-  expect(await expireFakeGithubAccessTokens(alice.login), "tokens GitHub expired").toBeGreaterThan(0);
+  expect(await expireFakeGithubAccessTokens(alice.login), "tokens GitHub expired").toBeGreaterThan(
+    0
+  );
   await ageGithubState({ expiresInMs: -minutes(1), githubUserId: alice.id, kind: "token" });
   const counter = await previewCounter(exhausted.repo);
-  await expectBoth(page.context(), exhausted, 1, "none", "Alice under a successor token, her user's buckets empty");
+  await expectBoth(
+    page.context(),
+    exhausted,
+    1,
+    "none",
+    "Alice under a successor token, her user's buckets empty"
+  );
   const oauth = await fakeGithubOAuth();
-  expect(oauth.refreshes.map(({ outcome }) => outcome), "the refresh that minted the successor").toEqual(["rotated"]);
+  expect(
+    oauth.refreshes.map(({ outcome }) => outcome),
+    "the refresh that minted the successor"
+  ).toEqual(["rotated"]);
   const successor = await latestToken(alice.login);
   expect(successor, "the successor token's sequence").toBeGreaterThan(firstToken);
   const attempts = (await counter.reads()).filter((read) => read.user_id === alice.id);
@@ -843,7 +1171,8 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
     attempts.map(({ outcome, token_sequence }) => ({ outcome, token_sequence })),
     "every request for Alice used the successor, and GitHub refused it: the rotation minted no fresh quota"
   ).toEqual(attempts.map(() => ({ outcome: "rate_limited", token_sequence: successor })));
-  const refusedOnceLearned = (await bucketOf(alice)).graphql.refused + (await bucketOf(alice)).core.refused;
+  const refusedOnceLearned =
+    (await bucketOf(alice)).graphql.refused + (await bucketOf(alice)).core.refused;
 
   // Dispatch now knows the numeric user's buckets are empty until GitHub's reset: under the
   // successor and under any later token, it asks GitHub nothing more for her.
@@ -851,14 +1180,23 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   await ageGithubState({ expiresInMs: -minutes(1), githubUserId: alice.id, kind: "token" });
   const laterCounter = await previewCounter(later.repo);
   for (const version of versions) {
-    await expectBoth(page.context(), later, version, "none", "Alice once her numeric user's buckets are known empty");
+    await expectBoth(
+      page.context(),
+      later,
+      version,
+      "none",
+      "Alice once her numeric user's buckets are known empty"
+    );
   }
   expect(
     (await laterCounter.reads()).filter((read) => read.user_id === alice.id),
     "requests made for Alice's numeric user once its buckets were known empty"
   ).toEqual([]);
   const aliceBucket = await bucketOf(alice);
-  expect(aliceBucket.graphql.refused + aliceBucket.core.refused, "requests GitHub refused Alice since").toBe(refusedOnceLearned);
+  expect(
+    aliceBucket.graphql.refused + aliceBucket.core.refused,
+    "requests GitHub refused Alice since"
+  ).toBe(refusedOnceLearned);
 
   const bobBrowser = await readerBrowser(page, verifiedPeople.bob, bob);
   try {
@@ -872,7 +1210,11 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
 
 /** The delivery body of `action` for `source`. */
 function eventFor(source: Source, action: "privatized" | "publicized" = "privatized") {
-  return repositoryEvent(action, { databaseId: source.databaseId, fullName: source.repo, nodeId: source.nodeId });
+  return repositoryEvent(action, {
+    databaseId: source.databaseId,
+    fullName: source.repo,
+    nodeId: source.nodeId,
+  });
 }
 
 /** Posts `body` and waits for its durable application. */
@@ -907,22 +1249,39 @@ test("signed privatization removes public previews on both processes", async ({ 
 
   await patchFakeGithubRepo(changed.repo, { visibility: "PRIVATE" });
   const delivery = await deliverAndApply("repository", eventFor(changed));
-  expect(await appliedEffects(delivery), "the privatization's committed effects").toBeGreaterThan(0);
+  expect(await appliedEffects(delivery), "the privatization's committed effects").toBeGreaterThan(
+    0
+  );
   expect(
     BigInt(await githubAuthority({ kind: "generation", repository: changed.repo })),
     "the repository's invalidation generation after the event"
   ).toBeGreaterThan(BigInt(generation));
   for (const version of versions) {
-    await expectBoth(page.context(), changed, version, "none", "the privatized source on both processes");
+    await expectBoth(
+      page.context(),
+      changed,
+      version,
+      "none",
+      "the privatized source on both processes"
+    );
   }
   // The open page hears the invalidation and draws the link plain, with no reload.
   await expect(open.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
   await expect(open.scope.locator(`a[href="${href}"]`)).toHaveCount(1);
   const untouchedReads = await previewCounter(untouched.repo);
   for (const version of versions) {
-    await expectBoth(page.context(), untouched, version, "lines", "the untouched source after the event");
+    await expectBoth(
+      page.context(),
+      untouched,
+      version,
+      "lines",
+      "the untouched source after the event"
+    );
   }
-  expect(await untouchedReads.reads(), "GitHub requests of the source the event did not name").toEqual([]);
+  expect(
+    await untouchedReads.reads(),
+    "GitHub requests of the source the event did not name"
+  ).toEqual([]);
 });
 
 // SLOW(>=2s): privatizes a source, puts a duplicate of its stored envelope before the intake, then delivers a stale publicized.
@@ -947,10 +1306,14 @@ test("duplicate and delayed publicized events never grant source", async ({ page
     const stored = await storedEnvelope(nc, subject);
     const duplicate = await republishWithoutDedupe(nc, subject, stored);
     await waitForIntakeAck(nc, stored.stream, subject, duplicate);
-    expect(await appliedEffects(first), "effects of the delivery once its duplicate reached the intake").toBe(effects);
-    expect(await githubAuthority({ kind: "generation", repository: source.repo }), "the generation after the duplicate").toBe(
-      generation
-    );
+    expect(
+      await appliedEffects(first),
+      "effects of the delivery once its duplicate reached the intake"
+    ).toBe(effects);
+    expect(
+      await githubAuthority({ kind: "generation", repository: source.repo }),
+      "the generation after the duplicate"
+    ).toBe(generation);
   } finally {
     await nc.close();
   }
@@ -959,7 +1322,13 @@ test("duplicate and delayed publicized events never grant source", async ({ page
   const counter = await previewCounter(source.repo);
   await deliverAndApply("repository", eventFor(source, "publicized"));
   for (const version of versions) {
-    await expectBoth(page.context(), source, version, "none", "the source after a delayed publicized");
+    await expectBoth(
+      page.context(),
+      source,
+      version,
+      "none",
+      "the source after a delayed publicized"
+    );
   }
   expect(
     (await counter.reads()).every((read) => read.token === "installation"),
@@ -975,16 +1344,30 @@ test("a held public read cannot restore invalidated authority", async ({ page })
   await projectNaming(source.repo, "alice");
   const read = await holdFakeGithub({ kind: "repository", limit: 1, repo: source.repo });
   try {
-    const held = readSnippet(page.context(), source.repo, { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 }, {
-      process: "a",
-    });
+    const held = readSnippet(
+      page.context(),
+      source.repo,
+      { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 },
+      {
+        process: "a",
+      }
+    );
     await expect.poll(() => read.arrived(), "the cold read GitHub answered PUBLIC").toBe(1);
     await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
     await deliverAndApply("repository", eventFor(source));
     await read.release();
-    expect((await held).lines, "the held PUBLIC answer, arriving after the invalidation").toBeNull();
+    expect(
+      (await held).lines,
+      "the held PUBLIC answer, arriving after the invalidation"
+    ).toBeNull();
     for (const version of versions) {
-      await expectBoth(page.context(), source, version, "none", "the source after the held read returned");
+      await expectBoth(
+        page.context(),
+        source,
+        version,
+        "none",
+        "the source after the held read returned"
+      );
     }
   } finally {
     await read.release();
@@ -997,7 +1380,8 @@ test("missed notification and reconnect use durable invalidation", async ({ page
   const [source] = await seedSources([{ label: "missed", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
   await projectNaming(source.repo, "alice");
-  for (const version of versions) await expectBoth(page.context(), source, version, "lines", "the warm source");
+  for (const version of versions)
+    await expectBoth(page.context(), source, version, "lines", "the warm source");
   const blackout = await notificationBlackout();
   try {
     const before = await blackout.stats();
@@ -1006,23 +1390,44 @@ test("missed notification and reconnect use durable invalidation", async ({ page
     // The applier's hint is withheld from both processes, which still serve: whichever process
     // applied the delivery, neither heard of it.
     for (const version of versions) {
-      await expectBoth(page.context(), source, version, "none", "both processes while every notification is withheld");
+      await expectBoth(
+        page.context(),
+        source,
+        version,
+        "none",
+        "both processes while every notification is withheld"
+      );
     }
     const during = await blackout.stats();
     expect(during.blackout, "the relay's blackout across the reads").toBe(true);
-    expect(during.dropped, "notifications the relay withheld after the delivery").toBeGreaterThan(before.dropped);
-    expect(during.forwarded, "notifications the relay passed during the blackout").toBe(before.forwarded);
+    expect(during.dropped, "notifications the relay withheld after the delivery").toBeGreaterThan(
+      before.dropped
+    );
+    expect(during.forwarded, "notifications the relay passed during the blackout").toBe(
+      before.forwarded
+    );
   } finally {
     await blackout.end();
   }
-  expect(await reconnectListeners(), "the LISTEN connections ended so both reconnect").toBeGreaterThan(0);
+  expect(
+    await reconnectListeners(),
+    "the LISTEN connections ended so both reconnect"
+  ).toBeGreaterThan(0);
   for (const version of versions) {
-    await expectBoth(page.context(), source, version, "none", "both processes once they reconnected");
+    await expectBoth(
+      page.context(),
+      source,
+      version,
+      "none",
+      "both processes once they reconnected"
+    );
   }
 });
 
 // SLOW(>=2s): renames, transfers, deletes and uninstalls four warm sources through the listener.
-test("renamed transferred deleted and uninstalled repositories end warm authority", async ({ page }) => {
+test("renamed transferred deleted and uninstalled repositories end warm authority", async ({
+  page,
+}) => {
   await waitForListener();
   const sources = await seedSources([
     { label: "renamed", visibility: "PUBLIC" },
@@ -1042,21 +1447,35 @@ test("renamed transferred deleted and uninstalled repositories end warm authorit
     throw new Error("five sources");
   }
   for (const source of sources) await projectNaming(source.repo, "alice");
-  for (const source of sources) await expectBoth(page.context(), source, 1, "lines", `the warm ${source.repo}`);
+  for (const source of sources)
+    await expectBoth(page.context(), source, 1, "lines", `the warm ${source.repo}`);
   const generations = new Map<string, string>();
   for (const source of sources) {
-    generations.set(source.repo, await githubAuthority({ kind: "generation", repository: source.repo }));
+    generations.set(
+      source.repo,
+      await githubAuthority({ kind: "generation", repository: source.repo })
+    );
   }
   const suffix = randomBytes(3).toString("hex");
-  const as = (source: Source, fullName: string) => ({ databaseId: source.databaseId, fullName, nodeId: source.nodeId });
+  const as = (source: Source, fullName: string) => ({
+    databaseId: source.databaseId,
+    fullName,
+    nodeId: source.nodeId,
+  });
 
   const newName = `acme/renamed-to-${suffix}`;
   await renameFakeGithubRepo(renamed.repo, newName);
-  await deliverAndApply("repository", repositoryEvent("renamed", as(renamed, newName), { from: renamed.repo }));
+  await deliverAndApply(
+    "repository",
+    repositoryEvent("renamed", as(renamed, newName), { from: renamed.repo })
+  );
 
   const newOwner = `elsewhere-${suffix}/${transferred.repo.split("/")[1] ?? ""}`;
   await renameFakeGithubRepo(transferred.repo, newOwner);
-  await deliverAndApply("repository", repositoryEvent("transferred", as(transferred, newOwner), { from: transferred.repo }));
+  await deliverAndApply(
+    "repository",
+    repositoryEvent("transferred", as(transferred, newOwner), { from: transferred.repo })
+  );
 
   await deleteFakeGithubRepo(deleted.repo);
   await deliverAndApply("repository", repositoryEvent("deleted", as(deleted, deleted.repo)));
@@ -1064,9 +1483,15 @@ test("renamed transferred deleted and uninstalled repositories end warm authorit
   // The App's installation loses one repository, then is deleted with another: neither has a
   // credential any reader of Alice's has, so no authority stands once the decisions are gone.
   await patchFakeGithubRepo(removed.repo, { installation_missing: true });
-  await deliverAndApply("installation_repositories", installationEvent("installation_repositories.removed", 4900, [as(removed, removed.repo)]));
+  await deliverAndApply(
+    "installation_repositories",
+    installationEvent("installation_repositories.removed", 4900, [as(removed, removed.repo)])
+  );
   await patchFakeGithubRepo(uninstalled.repo, { installation_missing: true });
-  await deliverAndApply("installation", installationEvent("installation.deleted", 4900, [as(uninstalled, uninstalled.repo)]));
+  await deliverAndApply(
+    "installation",
+    installationEvent("installation.deleted", 4900, [as(uninstalled, uninstalled.repo)])
+  );
 
   for (const source of sources) {
     expect(
@@ -1074,7 +1499,13 @@ test("renamed transferred deleted and uninstalled repositories end warm authorit
       `the invalidation generation of ${source.repo} after its event`
     ).toBeGreaterThan(BigInt(generations.get(source.repo) ?? "0"));
     for (const version of versions) {
-      await expectBoth(page.context(), source, version, "none", `${source.repo} once its event applied`);
+      await expectBoth(
+        page.context(),
+        source,
+        version,
+        "none",
+        `${source.repo} once its event applied`
+      );
     }
   }
 });
@@ -1104,8 +1535,12 @@ test("revocation ends matching accounts only", async ({ page }) => {
     }
     const aliceAfter = await githubAccount(page.context());
     expect(aliceAfter.state, "Alice's account once she revoked the App").not.toBe("connected");
-    expect(BigInt(aliceAfter.connection_generation)).toBeGreaterThan(BigInt(aliceBefore.connection_generation));
-    expect(await githubAccount(bobBrowser), "Bob's account beside the revocation").toEqual(bobBefore);
+    expect(BigInt(aliceAfter.connection_generation)).toBeGreaterThan(
+      BigInt(aliceBefore.connection_generation)
+    );
+    expect(await githubAccount(bobBrowser), "Bob's account beside the revocation").toEqual(
+      bobBefore
+    );
     expect(
       (await counter.reads()).filter((read) => read.user_id === bob.id),
       "requests Bob's proof needed again after Alice's revocation"
@@ -1131,16 +1566,25 @@ test("an invalid signature changes no authority", async ({ page }) => {
   await expectBoth(page.context(), source, 1, "lines", "the warm source");
   const generation = await githubAuthority({ kind: "generation", repository: source.repo });
   await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
-  const forged = await postDelivery("repository", eventFor(source), { secret: "linux-3130-another-throwaway-secret" });
+  const forged = await postDelivery("repository", eventFor(source), {
+    secret: "linux-3130-another-throwaway-secret",
+  });
   expect(forged.status, "the listener's answer to a wrong signature").toBe(401);
   await deliverAndApply("repository", eventFor(barrierSource));
   expect(await appliedEffects(forged.delivery), "effects of the forged delivery").toBe(0);
-  expect(await githubAuthority({ kind: "generation", repository: source.repo }), "the generation the forgery named").toBe(
-    generation
-  );
+  expect(
+    await githubAuthority({ kind: "generation", repository: source.repo }),
+    "the generation the forgery named"
+  ).toBe(generation);
   const counter = await previewCounter(source.repo);
   for (const version of versions) {
-    await expectBoth(page.context(), source, version, "lines", "the source the forged delivery named");
+    await expectBoth(
+      page.context(),
+      source,
+      version,
+      "lines",
+      "the source the forged delivery named"
+    );
   }
   expect(await counter.reads(), "GitHub requests the forged delivery caused").toEqual([]);
 });
@@ -1163,10 +1607,18 @@ test("failed durable application is retried before acknowledgement", async ({ pa
     expect(posted.status, "the listener's answer to the delivery").toBe(200);
     const subject = repositoryTopic(source.repo);
     const stored = await storedEnvelope(nc, subject);
-    await expect.poll(() => failure.attempts(), { message: "durable writes the delivery reached", timeout: 60_000 }).toBeGreaterThan(0);
+    await expect
+      .poll(() => failure.attempts(), {
+        message: "durable writes the delivery reached",
+        timeout: 60_000,
+      })
+      .toBeGreaterThan(0);
     // Held failed, the delivery stays unacknowledged: no intake durable has acknowledged it.
     for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(info.ack_floor.stream_seq, `${info.name}'s acknowledgment while the write fails`).toBeLessThan(stored.seq);
+      expect(
+        info.ack_floor.stream_seq,
+        `${info.name}'s acknowledgment while the write fails`
+      ).toBeLessThan(stored.seq);
     }
     expect(await appliedEffects(delivery), "effects of the delivery while its write fails").toBe(0);
 
@@ -1178,18 +1630,33 @@ test("failed durable application is retried before acknowledgement", async ({ pa
       await startProcess(target);
     }
     await expect
-      .poll(() => failure.attempts(), { message: "durable writes the redelivery reached after both restarts", timeout: 120_000 })
+      .poll(() => failure.attempts(), {
+        message: "durable writes the redelivery reached after both restarts",
+        timeout: 120_000,
+      })
       .toBeGreaterThan(beforeRestart);
     for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(info.ack_floor.stream_seq, `${info.name}'s acknowledgment after the restarts`).toBeLessThan(stored.seq);
+      expect(
+        info.ack_floor.stream_seq,
+        `${info.name}'s acknowledgment after the restarts`
+      ).toBeLessThan(stored.seq);
     }
-    expect(await appliedEffects(delivery), "effects of the delivery while its write still fails").toBe(0);
+    expect(
+      await appliedEffects(delivery),
+      "effects of the delivery while its write still fails"
+    ).toBe(0);
 
     await failure.release();
     await waitForApplied(delivery, 120_000);
     await waitForIntakeAck(nc, stored.stream, subject, stored.seq);
     for (const version of versions) {
-      await expectBoth(page.context(), source, version, "none", "the source once the redelivered privatization applied");
+      await expectBoth(
+        page.context(),
+        source,
+        version,
+        "none",
+        "the source once the redelivered privatization applied"
+      );
     }
   } finally {
     await nc.close();

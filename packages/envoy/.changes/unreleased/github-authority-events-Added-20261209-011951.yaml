@@ -3,7 +3,10 @@ body: |-
   The signed GitHub webhook path now publishes repository lifecycle, visibility,
   installation-removal and App-authorization revocation events through JetStream.
   Dispatch records delivery deduplication and authority changes in one transaction.
-  A failed application retries without acknowledgement or a retry-count cap.
+  A failed application retries without acknowledgement or a retry-count cap so a lost
+  event cannot leave stale public authority serving a repository made private.
+  Hand-backs log at WARN through headWriteMaxDeliveries and at ERROR on each delivery
+  past it (NumDelivered > headWriteMaxDeliveries). Intake.deliver explains the slot cost.
   Repository generations end public decisions and private-reader proofs across processes.
   Revocation ends matching connections, removes tokens and preserves unrelated readers.
   The shared Postgres listener prompts targeted hot-cache eviction and compares durable

@@ -65,7 +65,9 @@ export interface IapPair {
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 
 /** Starts the pair; a failure stops what it started and drops a database of its own. */
-export async function startIapPair(options: { readonly database?: "own" | "stack" } = {}): Promise<IapPair> {
+export async function startIapPair(
+  options: { readonly database?: "own" | "stack" } = {}
+): Promise<IapPair> {
   const binary = (process.env.DISPATCH_E2E_IAP_SERVER_BIN ?? "").trim();
   if (binary === "") {
     throw new Error(
@@ -81,7 +83,9 @@ export async function startIapPair(options: { readonly database?: "own" | "stack
     ? (stackValue(process.env, "DISPATCH_E2E_SIGNING_KEY") ?? "")
     : randomBytes(32).toString("base64url");
   if (signingKey === "") {
-    throw new Error("a pair over the stack's database needs the stack's DISPATCH_E2E_SIGNING_KEY (e2e/harness-pool.ts)");
+    throw new Error(
+      "a pair over the stack's database needs the stack's DISPATCH_E2E_SIGNING_KEY (e2e/harness-pool.ts)"
+    );
   }
   const server = new URL(stackDatabase);
   server.pathname = "/postgres";
@@ -167,7 +171,8 @@ export async function startIapPair(options: { readonly database?: "own" | "stack
   const origin = `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`;
   const own = async (path: string, init: RequestInit = {}) => {
     const response = await fetch(`${origin}${path}`, init);
-    if (!response.ok) throw new Error(`IAP fixture proxy ${path}: ${response.status} ${await response.text()}`);
+    if (!response.ok)
+      throw new Error(`IAP fixture proxy ${path}: ${response.status} ${await response.text()}`);
     return response;
   };
   return {
