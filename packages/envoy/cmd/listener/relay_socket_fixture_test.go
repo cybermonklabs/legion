@@ -1425,6 +1425,7 @@ func parkedGoroutine(state, call string) (string, bool) {
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
+	defer publisher.Close()
 	data := bytes.Repeat([]byte("x"), 512<<10)
 	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
