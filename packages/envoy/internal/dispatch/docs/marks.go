@@ -445,7 +445,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			}))
 			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
 		}
-		next, err := valid.Splice(range_, replacement)
+		next, cut, err := valid.SpliceCut(range_, replacement)
 		if err != nil {
 			return acceptSpliceRefusal(err)
 		}
@@ -459,7 +459,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// after a reject, before anything reads the accept back, where the browser's accept writes
 		// the replacement where Splice does (padsLikeTheBrowser).
 		if padsLikeTheBrowser(tree, range_, at, inline) {
-			if next, err = padCutTables(next, found, budget); err != nil {
+			if next, err = padCutTables(next, found, cut, budget); err != nil {
 				return acceptSpliceRefusal(err)
 			}
 		}
