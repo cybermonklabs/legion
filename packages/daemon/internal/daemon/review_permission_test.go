@@ -598,7 +598,7 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // round, and the review App's own, whose body is read fresh for the footer. With no pair
 // configured the mint is made for the owner the review names and refused, which is the failure
 // the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is naked and redelivered.
+// is returned as an error, which intake negatively acknowledges and delivers again.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)

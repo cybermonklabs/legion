@@ -63,9 +63,10 @@ type permissionKey struct{ repository, login string }
 // GitHub asks for, which intake waits out before the review's delivery is tried again, and is
 // held: while it stands, every account with no answer kept is answered with the wait left and no
 // call is made, since GitHub warns that calling on through a limit can get an integration banned.
-// Any other failure - a mint that failed transiently, a network error, a 5xx, the pull request's
-// record unread - is returned, and intake retries the delivery after its nak delay rather than
-// applying it with a permission nobody read.
+// Any other failure - a network error, a 5xx, the pull request's record unread - is returned,
+// and intake retries the delivery after its nak delay rather than applying it with a permission
+// nobody read. A mint that failed as GitHub's trouble is a one-minute intake.RetryLater
+// (reviewAppClient).
 func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.PullRequestReview) (bool, error) {
 	if review.Author == w.reviewAppLogin {
 		return false, nil
@@ -169,7 +170,7 @@ const tokenRefusedWait = 5 * time.Second
 // under the name the repository moved away from, whose owner's installation no longer covers it.
 // A token minted for that owner reaches the repository under neither name, and GitHub answers
 // the read 404, which reviewerCanWrite would take as the author having no write access and
-// reviewBody would nak and have redelivered without bound. A repository GitHub already serves is
+// reviewBody would nak and have redelivered. A repository GitHub already serves is
 // its own serving repository, so a review published after the transfer is read exactly as it is
 // today.
 //
@@ -287,9 +288,9 @@ func (w *workflowRuntime) keepNoWriteAccess(key permissionKey) {
 	w.permissions[key] = now.Add(ttl)
 }
 
-// rateLimitLeft is how long GitHub's last rate limit still asks to be left alone, zero when none
-// stands. GitHub's documentation warns that calling on while a limit stands can get an integration
-// banned, so no read is made within it.
+// rateLimitLeft is how long GitHub's last rate limit still asks to be left alone, zero or less
+// when none stands. GitHub's documentation warns that calling on while a limit stands can get an
+// integration banned, so no read is made within it.
 func (w *workflowRuntime) rateLimitLeft() time.Duration {
 	w.permissionsMu.Lock()
 	defer w.permissionsMu.Unlock()
