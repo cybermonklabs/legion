@@ -1002,12 +1002,16 @@ export function AskBody({
   // surface draws it under the box, in the form, as it always stood.
   const answerControls = (
     <>
-      {/* 12 px between the lines, not 8: a control is 36 px under a finger and its press square
-          44 px, so two lines 8 px apart have their squares share a pixel, and a press at that
-          pixel goes to whichever is drawn over the other (the audit's pairwise check in
-          `e2e/header-ask-card.e2e.ts`; step 9's review). The gap along the line stays 8 px. */}
+      {/* 12 px between the lines, not 8: below 768 px a control is 36 px under a finger and its
+          press square 44 px, so two lines 8 px apart have their squares share a pixel, and a
+          press at that pixel goes to whichever is drawn over the other (the audit's pairwise
+          check in `e2e/header-ask-card.e2e.ts`; step 9's review). From 768 px a control is 28 px
+          at every pointer, so under a finger its square hangs 8 px past it on each side, and the
+          lines stand 16 px apart: at 12 px the squares of Decline to answer and of Ask back on
+          the line under it would overlap by 4 px (row 6, at 1024 px with touch). The gap along
+          the line stays 8 px. */}
       <div
-        className="flex flex-wrap items-center gap-x-2 gap-y-3 @min-[80rem]/ask-body:justify-end"
+        className="flex flex-wrap items-center gap-x-2 gap-y-3 md:[@media(any-pointer:coarse)]:gap-y-4 @min-[80rem]/ask-body:justify-end"
         data-ask-box-controls=""
       >
         {recipients}
@@ -1244,8 +1248,13 @@ export function AskBody({
       ) : null}
       {/* The approval's state and what it covers, which the host reads (the design's Part 2,
           9.6 row 2): it stands under the question and over the approval this request
-          follows. */}
-      {approvalState === undefined ? null : <div className="mt-2">{approvalState}</div>}
+          follows. It is the host's chrome, not the question's words, so a quote of a drag
+          across it leaves it out, as it leaves out the byline (`data-quote-skip`). */}
+      {approvalState === undefined ? null : (
+        <div className="mt-2" data-quote-skip="">
+          {approvalState}
+        </div>
+      )}
       {/* A request to approve again names the approval it follows, under the question (the
           spec's own placement), with the diff from that version behind Show diff; a first
           request carries no earlier approval, and EarlierApproval renders nothing for it. */}

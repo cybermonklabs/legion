@@ -146,17 +146,23 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
 
 /** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
  *  an answer, and presses Answer with Enter. `answerAsk` is what Dispatch answers the answer's
- *  request with (`answerAskAnswers`). */
+ *  request with (`answerAskAnswers`). `frame` draws it as a decision block's card. */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
   read?: () => Promise<InboxRow[]>,
   Recorded?: Commits<null>["Recorded"],
-  open = answeredAsk({ answer: null, state: "open" })
+  open = answeredAsk({ answer: null, state: "open" }),
+  frame?: "block"
 ) {
   answerAskAnswers().mockImplementation((id, input) => answerAsk(id, input));
   const card = (
-    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+    <AskCard
+      ask={open}
+      frame={frame}
+      getAskThread={async () => thread(open)}
+      initialThread={thread(open)}
+    />
   );
   const content = Recorded === undefined ? card : <Recorded host={null}>{card}</Recorded>;
   const subject: InboxListRow = { ask: issueAsk({ id: open.id }), kind: "ask" };
@@ -270,39 +276,48 @@ test("a press on the held Send sends nothing once its answer has landed", async 
   }
 });
 
-test("the answer's read hold, after the write lands, ends at the write deadline", async () => {
-  jest.useFakeTimers();
-  const out = Promise.withResolvers<Ask>();
-  const read = Promise.withResolvers<InboxRow[]>();
-  let reads = 0;
-  const { send, view } = await answerWithEnter(
-    () => out.promise,
-    userOnFakeClock(),
-    () => (reads++ === 0 ? Promise.resolve([]) : read.promise)
-  );
-  try {
-    await tick(20);
-    expect(heldNotDisabled(send, "Answer")).toBe(true);
-    await jump(5_000);
-    await act(async () => out.resolve(null as unknown as Ask));
-    await tick(20);
-    expect(reads).toBe(2);
-    expect(heldNotDisabled(send, "Answer")).toBe(true);
-    await jump(REQUEST_DEADLINE_MS - 1_000);
-    expect(heldNotDisabled(send, "Answer")).toBe(true);
-    expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
-    await jump(1_000);
-    expect(heldNotDisabled(send, "Answer")).toBe(false);
-    expect(send).toHaveFocus();
-    expect(view.getByText(inboxNotRefreshed)).toBeVisible();
-    await act(async () => read.resolve([]));
-    await tick(20);
-    expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    realClock();
-  }
-});
+// The card draws the notice once, whether it is the whole card or a decision block's card,
+// whose frame stands around the same content.
+for (const frame of [undefined, "block"] as const) {
+  const where = frame === "block" ? ", on a decision block's card" : "";
+  test(`the answer's read hold, after the write lands, ends at the write deadline${where}`, async () => {
+    jest.useFakeTimers();
+    const out = Promise.withResolvers<Ask>();
+    const read = Promise.withResolvers<InboxRow[]>();
+    let reads = 0;
+    const { send, view } = await answerWithEnter(
+      () => out.promise,
+      userOnFakeClock(),
+      () => (reads++ === 0 ? Promise.resolve([]) : read.promise),
+      undefined,
+      undefined,
+      frame
+    );
+    try {
+      await tick(20);
+      expect(heldNotDisabled(send, "Answer")).toBe(true);
+      await jump(5_000);
+      await act(async () => out.resolve(null as unknown as Ask));
+      await tick(20);
+      expect(reads).toBe(2);
+      expect(heldNotDisabled(send, "Answer")).toBe(true);
+      await jump(REQUEST_DEADLINE_MS - 1_000);
+      expect(heldNotDisabled(send, "Answer")).toBe(true);
+      expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
+      await jump(1_000);
+      expect(heldNotDisabled(send, "Answer")).toBe(false);
+      expect(send).toHaveFocus();
+      expect(view.getByText(inboxNotRefreshed)).toBeVisible();
+      expect(view.getAllByText(inboxNotRefreshed), "the card draws one notice").toHaveLength(1);
+      await act(async () => read.resolve([]));
+      await tick(20);
+      expect(view.queryByText(inboxNotRefreshed)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      realClock();
+    }
+  });
+}
 
 test("an Inbox Answer remounted during its POST says Answering until the write succeeds", () =>
   onFakeClock(async () => {

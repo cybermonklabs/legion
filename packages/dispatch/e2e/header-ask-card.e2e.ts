@@ -729,18 +729,21 @@ async function controlsOf(page: Page, selector: string) {
  *  22.3) - is not its own 44 by 44 px, read as the page draws it:
  *
  *  - the square is the control's `::after` box, which `styles.css` draws over the control and
- *    which takes no room in the layout, read from `getComputedStyle(element, "::after")`
- *    against the control's own box, together with that box: a press on the control itself is
- *    one it answers wherever the `::after` does not reach, and an `::after` drawn for
- *    something else - an icon, a rule - takes nothing away. A control that draws no `::after`
+ *    which takes no room in the layout, read from `getComputedStyle(element, "::after")` and
+ *    placed in the control's padding box, inside any border it draws, as the browser places
+ *    it, together with the control's own box: a press on the control itself is one it answers
+ *    wherever the `::after` does not reach, and an `::after` drawn for something else - an
+ *    icon, a rule - takes nothing away. A control that draws no `::after`
  *    - a replaced element, a native select laid over a design control's box - is its own box,
  *    and a field inside a design control's label takes the label's square, as the Inbox's
  *    search box and an option's radio do;
  *  - the square is at least 44 by 44 px and holds the control's drawn box;
  *  - a press on each of the square's four corners, just inside the arc its own `border-radius`
  *    draws there, and on the middle of each of its four edges lands on the control or inside
- *    it. That covers every point the old probe pressed on a centred square - 21 px each way
- *    from its centre - and four more;
+ *    it - on the box that carries the square or on what that box holds, never on a box that
+ *    only holds the control, where a press is one the control never hears. That covers every
+ *    point the old probe pressed on a centred square - 21 px each way from its centre - and
+ *    four more;
  *  - no two squares of controls that share their nearest scroller overlap by a pixel or more:
  *    a press in the overlap goes to whichever of the two is drawn over the other, and the one
  *    under it loses that part of the square a finger is owed. A pair in two scrollers is left
@@ -782,28 +785,41 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       const box = owner.getBoundingClientRect();
       const parts = [box];
       const after = getComputedStyle(owner, "::after");
-      const px = (value: string, whole: number) =>
-        value.endsWith("%") ? (Number.parseFloat(value) / 100) * whole : Number.parseFloat(value);
       if (after.content !== "none" && after.position === "absolute") {
-        const width = px(after.width, box.width);
-        const height = px(after.height, box.height);
+        // The square is laid in the control's padding box, its containing block: the control is
+        // `position: relative` wherever it draws a square, and an absolutely positioned box is
+        // placed inside its containing block's border. So a control drawn in a border places
+        // its square that border's width in from its own box, and each length a percentage
+        // gives is a share of the padding box, not of the box the control draws.
+        const own = getComputedStyle(owner);
+        const leftBorder = Number.parseFloat(own.borderLeftWidth) || 0;
+        const topBorder = Number.parseFloat(own.borderTopWidth) || 0;
+        const padding = new DOMRect(
+          box.left + leftBorder,
+          box.top + topBorder,
+          box.width - leftBorder - (Number.parseFloat(own.borderRightWidth) || 0),
+          box.height - topBorder - (Number.parseFloat(own.borderBottomWidth) || 0)
+        );
+        const px = (value: string, whole: number) =>
+          value.endsWith("%") ? (Number.parseFloat(value) / 100) * whole : Number.parseFloat(value);
+        const width = px(after.width, padding.width);
+        const height = px(after.height, padding.height);
         if (Number.isFinite(width) && Number.isFinite(height)) {
-          // The square is laid against the control's own box, which is its containing block: the
-          // control is `position: relative` wherever it draws a square.
           const left =
             after.left !== "auto"
-              ? box.left + px(after.left, box.width)
+              ? padding.left + px(after.left, padding.width)
               : after.right !== "auto"
-                ? box.right - px(after.right, box.width) - width
-                : box.left;
+                ? padding.right - px(after.right, padding.width) - width
+                : padding.left;
           const top =
             after.top !== "auto"
-              ? box.top + px(after.top, box.height)
+              ? padding.top + px(after.top, padding.height)
               : after.bottom !== "auto"
-                ? box.bottom - px(after.bottom, box.height) - height
-                : box.top;
+                ? padding.bottom - px(after.bottom, padding.height) - height
+                : padding.top;
           // `translate(-50%, -50%)` centres the square on that place; the computed transform is
-          // a matrix whose last two numbers are the move in px.
+          // a matrix whose last two numbers are the move in px, each percentage of it already
+          // taken of the square's own size.
           const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
             ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
             : [0, 0];
@@ -985,10 +1001,12 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       // of a radius `r` stands `r × (1 − 1/√2)` in from each edge there, and the press stands
       // one pixel further in. A corner with no radius keeps the one pixel (INFRA-6758's
       // architect, dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). The
-      // radius is the square's own - the control's where the square is its box, the
-      // `::after`'s where the square is the one it draws - held to half the square, as a
-      // browser holds a radius that would run past the middle of the box.
-      const ownBox = square.width <= box.width + 0.5 && square.height <= box.height + 0.5;
+      // radius is the square's own - the box's that carries it where the square is that box,
+      // as an option's label is its radio's square, the `::after`'s where the square is the one
+      // it draws - held to half the square, as a browser holds a radius that would run past the
+      // middle of the box.
+      const ownerBox = owner.getBoundingClientRect();
+      const ownBox = square.width <= ownerBox.width + 0.5 && square.height <= ownerBox.height + 0.5;
       const edges = getComputedStyle(owner, ownBox ? undefined : "::after");
       const cornerInset = (corner: string) => {
         const radius = Number.parseFloat(edges.getPropertyValue(`border-${corner}-radius`));
@@ -1014,7 +1032,10 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
         [square.right - 1, middleY],
       ]) {
         const hit = document.elementFromPoint(x, y);
-        if (hit === null || !(owner.contains(hit) || hit.contains(owner))) {
+        // The press is the control's where it lands on the box that carries the square or on
+        // what that box holds; a box around the control that answers it - a row, a column, the
+        // page - takes the press for itself, and the control never hears it.
+        if (hit === null || !owner.contains(hit)) {
           findings.push(
             `${named(element)}: a press at ${Math.round(x)},${Math.round(y)} in its press square (${Math.round(square.left)},${Math.round(square.top)} ${Math.round(square.width)} by ${Math.round(square.height)} px) lands on ${hit === null ? "nothing" : named(hit)} and misses it`
           );

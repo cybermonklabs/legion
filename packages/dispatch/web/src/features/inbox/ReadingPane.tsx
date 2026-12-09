@@ -806,10 +806,15 @@ function ApprovalBody({
             requestDocuments.some(({ approved, failed }) => approved === undefined && failed))
         }
         approvalState={
-          <>
+          // 8 px between the gate lines and the request's state under them: a gate line's chip
+          // is a design control, whose 44 px press square hangs up to 8 px past its box under a
+          // finger (`styles.css`), and with no room between the two that square would lie over
+          // the state's block and take the presses meant for it (the press-square audit of
+          // `e2e/header-ask-card.e2e.ts`, on an approval of two documents).
+          <div className="flex flex-col gap-2">
             <ApprovalLines gate={gate} review={gateReview} reviewDocument={reviewDocument} />
             {reviewDocument === undefined || separateGateReview ? review : null}
-          </>
+          </div>
         }
         ask={ask}
         documentPanel={
