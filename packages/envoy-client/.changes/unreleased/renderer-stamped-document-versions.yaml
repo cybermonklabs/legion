@@ -1,3 +1,4 @@
 kind: Added
 body: |-
   The docRead version response type exposes renderer_version as an optional nullable number, so it also accepts older Dispatch responses that omit the stamp.
+  The check for open decision blocks before an approval request reads a version's ask blocks in the grammar of its renderer_version, so a display formula's lines open no ask block in a version a math renderer wrote.

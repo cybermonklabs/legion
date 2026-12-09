@@ -485,10 +485,19 @@ func searchPageAndTailSQL(legsSource string, seen int) string {
 	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
 }
 
-// searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
-// from (txt.text): the item's present text. It is a var, not a const, because askSearchTextOf
-// builds its read of the ask's node from graphstore.CurrentTupleRead.
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+// searchPresentTexts is the page's lateral joins that give each hit the text its snippet is cut
+// from (txt.text) and, for a document hit, the renderer_version of the version that text is
+// (txt.stamp), selected from the same row, which the snippet is read by (scanSearchRows); every
+// other hit's stamp is null. It is a var, not a const, because askSearchTextOf builds its read of
+// the ask's node from graphstore.CurrentTupleRead.
+var searchPresentTexts = `  -- A document hit's latest version: its markdown and the stamp it is read by. It re-resolves the
+  -- latest version kinds already found once; accepted, bounded by the page size.
+  left join lateral (
+    select v.markdown, v.renderer_version from artifact_versions v
+     where r.kind = 'document' and v.artifact_id = r.artifact_id
+     order by v.number desc limit 1
+  ) latest on true
+  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -498,11 +507,12 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+      when 'document' then latest.markdown
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
-    end as text
+    end as text,
+    latest.renderer_version as stamp
   ) txt on true
 `
 
@@ -512,11 +522,12 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // of which src.text, the text ts_headline reads, holds neither character (is_free), so no
 // character of that text is read as a match. Where src.text holds a character of every pair, or
 // is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
-// alone.
+// alone. The last column is the stamp of a document hit's text (txt.stamp), null for every other
+// hit.
 const (
 	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel, sel.is_free`
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free, txt.stamp`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
@@ -2851,9 +2862,9 @@ const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
 
 // scanSearchRows reads searchQuery's and searchQueryMeaning's shared column shape - every column
-// through the headline, the text it was cut from and the row's sentinel pair - into a
-// SearchResponse. q is the original query text, for each result's href (searchHref's own
-// query-string echo).
+// through the headline, the text it was cut from, the row's sentinel pair and the stamp of a
+// document hit's text - into a SearchResponse. q is the original query text, for each result's
+// href (searchHref's own query-string echo).
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (model.SearchResponse, error) {
 	response := model.SearchResponse{Results: []model.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
@@ -2866,6 +2877,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
+		var stamp *int
 		if err := rows.Scan(
 			&response.Total,
 			&response.Reachable,
@@ -2890,6 +2902,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			&start,
 			&stop,
 			&pairFree,
+			&stamp,
 		); err != nil {
 			return model.SearchResponse{}, err
 		}
@@ -2936,20 +2949,26 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		// pair, or there is no text, so the headline is read alone, with no text to set it back
 		// into. The hit is read in the mode of the text it was cut from (texttrees.ModeOfKind), by
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
-		// the reader is shown.
+		// the reader is shown, and in that text's grammar: a document hit's text is a stored
+		// version's markdown, read by that version's renderer_version (txt.stamp), as every read
+		// of a stored version is, and every other hit's text has no stamp.
 		mode := texttrees.ModeOfKind(result.Kind)
+		grammar := pmdoc.DisplayGrammarNow()
+		if result.Kind == "document" {
+			grammar = pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))
+		}
 		setBackInto := deref(source)
 		if !pairFree {
 			setBackInto = ""
 		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode, grammar)
 		result.Snippet = markSnippet(snippet, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
 		// headline is the empty snippet here too, for the reason above: the tree of no text.
 		if trees {
-			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, start, stop, mode))
+			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, start, stop, mode, grammar))
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)

@@ -367,8 +367,9 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     afterRefusal: boolean
   ) {
     recordText(write, metadata);
+    // An upload's body is a write, which the server reads in its input grammar: no math.
     if (isText(content))
-      recordText(write, { content }, afterRefusal && askOpenerLines(content).length > 0);
+      recordText(write, { content }, afterRefusal && askOpenerLines(content, false).length > 0);
   }
 
   for (const write of writes) {

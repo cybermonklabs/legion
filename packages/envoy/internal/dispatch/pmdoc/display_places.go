@@ -39,8 +39,9 @@ func (places displayPlaces) drawsCode() bool {
 	return len(places.code) > 0 || len(places.fences) > 0
 }
 
-// readDisplayPlaces is the places of markdown's display read in mode, read by ReadForDisplay's own
-// driver (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
+// readDisplayPlaces is the places of markdown's display read in mode and grammar, the grammar of
+// the text a search hit's snippet is cut from (SearchSnippet), read by ReadForDisplay's own driver
+// (readForDisplay), which hands placesRead each tree it draws, and the matches the tree
 // ReadForDisplay answers marks, start and stop being the sentinels each match opens and closes
 // with: the drawn tree is finished with the mode's steps (displayModeSteps) and its matches are
 // counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which rewrites
@@ -48,9 +49,9 @@ func (places displayPlaces) drawsCode() bool {
 // whole or a panic, is literal text: it draws no code and is one block, and its marks are the
 // literal text's. Each offset of the read is mapped back to the byte of markdown it stands for
 // (offsetsBack).
-func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
+func readDisplayPlaces(markdown string, mode DisplayMode, grammar DisplayGrammar, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, DisplayGrammarNow(), &read), mode), start, stop, false)
+	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, grammar, &read), mode), start, stop, false)
 	if read.noTree {
 		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -317,6 +319,60 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	latest := searchResponse(t, handler, "q=sextant")
 	if searchResultOf(latest, "document", issue.PrimaryArtifactID) == nil || searchResultOf(latest, "issue", issue.Key) == nil {
 		t.Fatalf("results = %#v, want the latest document %q and its issue %q", latest.Results, issue.PrimaryArtifactID, issue.Key)
+	}
+}
+
+// stampedFormulaSpec is the spec stampSearchedVersions stamps: a base-grammar write of this build
+// stores its `$x$` bare, which a reader in the math grammar reads as a formula and one in the base
+// grammar as text.
+const stampedFormulaSpec = "The astrolabe costs $x$ here.\n"
+
+// stampSearchedVersions stamps every version of the document artifactID renderer_version stamp,
+// by SQL after the write that stored them, and fails t unless the latest of them holds
+// stampedFormulaSpec's `$x$` bare.
+func stampSearchedVersions(t *testing.T, database *store.Store, artifactID string, stamp int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version = $2 where artifact_id = $1`, artifactID, stamp); err != nil {
+		t.Fatalf("stamp the versions of %s %d: %v", artifactID, stamp, err)
+	}
+	var markdown string
+	if err := database.Pool.QueryRow(ctx, `
+		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&markdown); err != nil {
+		t.Fatalf("read the latest version of %s: %v", artifactID, err)
+	}
+	if !strings.Contains(markdown, "costs $x$ here.") {
+		t.Fatalf("the latest version of %s holds %q, want the spec's $x$ bare", artifactID, markdown)
+	}
+}
+
+// A document hit's snippet is drawn in the grammar of the version its text is, by that version's
+// renderer_version, selected beside its markdown: a version stamped pmdoc.MathRendererVersion draws
+// `$x$` as a formula in the hit's snippet_tree, and one stamped pmdoc.RendererVersion as text.
+func TestASearchDocumentHitsSnippetIsDrawnByItsVersionsStamp(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for _, row := range []struct {
+		project string
+		stamp   int
+		formula bool
+	}{
+		{"SMATH", pmdoc.MathRendererVersion, true},
+		{"SBASE", pmdoc.RendererVersion, false},
+	} {
+		issue := createInteractionIssue(t, handler, row.project, "Instruments", stampedFormulaSpec)
+		stampSearchedVersions(t, database, issue.PrimaryArtifactID, row.stamp)
+		target := "/api/v1/search?q=astrolabe&project=" + row.project
+		response := treesRequest(t, handler, target, true)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		hit := searchResultOf(decodeBody[model.SearchResponse](t, response), "document", issue.PrimaryArtifactID)
+		if hit == nil || hit.SnippetTree == nil {
+			t.Fatalf("GET %s: %s, want the document %s with a snippet_tree", target, response.Body.String(), issue.PrimaryArtifactID)
+		}
+		requireDollarTree(t, json.RawMessage(hit.SnippetTree), row.formula)
 	}
 }
 

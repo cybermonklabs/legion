@@ -557,23 +557,32 @@ func searchAsOfDocumentLegs(cut string) string {
 }
 
 // searchAsOfTexts is the page's texts at a cut (searchPageAndTailReading): a document hit's
-// newest version at the cut (the artifact_versions shadow); an ask hit's text as the present
-// reads it (askSearchTextOf), over the ask as the asks shadow gives it at the cut, whose answer is
-// the one its newest state event at the cut carries, so an ask resolved at the cut shows no answer,
-// as the present shows none for an ask resolved now; and every other hit's version in the keyword
-// table at the cut, the text its arm matched. The keyword table's version of an ask holds the
-// answer of the event that wrote it, and a resolution writes no version, so that version shows the
-// answer of an ask resolved after it was answered. It is a var, not a const, because
-// askSearchTextOf builds it, as it builds searchPresentTexts.
-var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
+// newest version at the cut (the artifact_versions shadow), with the renderer_version of that
+// version (txt.stamp), selected from the same row, which the snippet is read by (scanSearchRows);
+// an ask hit's text as the present reads it (askSearchTextOf), over the ask as the asks shadow
+// gives it at the cut, whose answer is the one its newest state event at the cut carries, so an
+// ask resolved at the cut shows no answer, as the present shows none for an ask resolved now; and
+// every other hit's version in the keyword table at the cut, the text its arm matched. The keyword
+// table's version of an ask holds the answer of the event that wrote it, and a resolution writes
+// no version, so that version shows the answer of an ask resolved after it was answered. Every
+// hit but a document's has a null stamp. It is a var, not a const, because askSearchTextOf builds
+// it, as it builds searchPresentTexts.
+var searchAsOfTexts = `  -- A document hit's newest version at the cut: its markdown and the stamp it is read by.
+  left join lateral (
+    select v.markdown, v.renderer_version from artifact_versions v
+     where r.kind = 'document' and v.artifact_id = r.artifact_id
+     order by v.number desc limit 1
+  ) latest on true
+  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
   -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'document' then latest.markdown
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
-    end as text
+    end as text,
+    latest.renderer_version as stamp
   ) txt on true
 `
 

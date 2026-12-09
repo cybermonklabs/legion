@@ -63,13 +63,18 @@ import (
 
 // mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
 // U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
-// them, and after them the three columns this change adds: the hit's sentinel pair and whether it
-// is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
-// holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
-// wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+// them, and after them the four columns a hit carries beside main's: the hit's sentinel pair and
+// whether it is free (searchSentinelLateralSQL), and the renderer_version of a document hit's
+// latest version, null for every other hit (searchPresentTexts, searchAsOfTexts). The pair is
+// written as that lateral answers for a text that holds no private-use character, which no text
+// of these tests holds: U+E000 and U+E001, free wherever the row has a text. The stamp is read
+// from the version main's own text lateral reads. The oracles and document_search_oracle_test.go's
+// share it.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
-       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
+       (select v.renderer_version from artifact_versions v
+         where r.kind = 'document' and v.artifact_id = r.artifact_id order by v.number desc limit 1)`
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the

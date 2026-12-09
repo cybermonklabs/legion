@@ -152,8 +152,9 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // they are held against main's meaning statements as search_oracle_test.go freezes them, whose
 // page carries that lateral. The others are the text the headline is cut from, which the package
 // selects beside the headline for the snippet's reading (pmdoc.SearchSnippet), copied here as the
-// package writes it, a lateral the headline reads too, since its value is a row's own, and the
-// hit's sentinel pair and whether it is free, written as mainHeadlineColumns says.
+// package writes it, a lateral the headline reads too, since its value is a row's own, the hit's
+// sentinel pair and whether it is free, and the stamp of a document hit's text, written as
+// mainHeadlineColumns says.
 func mainSearchPageAndTailSQL(legsSource string) string {
 	return fmt.Sprintf(`page as (
   select l.*, f.score

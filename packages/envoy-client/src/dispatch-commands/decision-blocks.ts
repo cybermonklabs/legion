@@ -2,7 +2,12 @@
 // an approval request over one (`dispatch request-approval`, and the `legion` tool's register_gate
 // on an ancestor's basis), and an edit that would take one out of the document (`dispatch doc-edit`).
 import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts";
-import { askOpenerAttributes, askOpenerLines, askOpeners } from "@legion/contracts";
+import {
+  askOpenerAttributes,
+  askOpenerLines,
+  askOpeners,
+  MATH_RENDERER_VERSION,
+} from "@legion/contracts";
 import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import {
@@ -126,7 +131,14 @@ export async function refuseOpenDecisionBlocks(
     client.docRead(artifact.id, latest),
   ]);
   const asks = new Map(documentAsks.map((ask) => [ask.block_id, ask]));
-  const openerLines = askOpenerLines(version.markdown);
+  // The version's markdown is read in the grammar its stamp names: a version stamped at or above
+  // MATH_RENDERER_VERSION in the math grammar, one stamped below it, or answered with no stamp by a
+  // Dispatch older than the field, in the base grammar.
+  const stamp = version.renderer_version;
+  const openerLines = askOpenerLines(
+    version.markdown,
+    typeof stamp === "number" && stamp >= MATH_RENDERER_VERSION
+  );
   // The live text's asks, read once, the first time a block needs them: a Dispatch of this release
   // answers `asks`, and one of the release before sends none and writes them on each opening line.
   let live: Promise<{ readonly served: boolean; readonly asks: readonly TextAsk[] }> | undefined;

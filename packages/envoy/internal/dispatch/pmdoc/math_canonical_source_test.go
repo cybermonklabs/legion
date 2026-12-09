@@ -69,8 +69,9 @@ func mathPropertySources() []string {
 	return sources
 }
 
-// writeMathFilesEnv names the variable that has TestMathPropertySourcesAreTheBrowsersToo and
-// TestMathCanonicalSourceRowsAreTheBrowsersToo write their files rather than compare them.
+// writeMathFilesEnv names the variable that has TestMathPropertySourcesAreTheBrowsersToo,
+// TestMathCanonicalSourceRowsAreTheBrowsersToo and TestQuestionBlocksReadADollarFenceAsTheMathReadDoes
+// write their files rather than compare them.
 const writeMathFilesEnv = "PMDOC_WRITE_MATH_FILES"
 
 // holdBrowsersFile holds the file at path to value, written as JSON with two-space indents and no

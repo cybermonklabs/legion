@@ -23,9 +23,11 @@ type Pending interface {
 	// of reference key refKey this transaction writes, false when it writes none.
 	PendingArtifact(refKey string) (id, ref string, ok bool)
 	// PendingMarkdown is the markdown of the latest version of document artifactID as this
-	// transaction leaves it: the version it has queued, false when it has queued none and the
-	// stored version is the latest (docs.latestVersion answers from the same entry).
-	PendingMarkdown(artifactID string) (string, bool)
+	// transaction leaves it, and the renderer_version its row will store, nil for none, which a
+	// reader reads the markdown by (pmdoc.StampReadsMath): the version it has queued, false when it
+	// has queued none and the stored version is the latest (docs.latestVersion answers from the
+	// same entry).
+	PendingMarkdown(artifactID string) (string, *int, bool)
 	// PendingBlockAsks is every question block's ask of document artifactID whose row this
 	// transaction writes, as that row will stand (docs.loadAskBlocks reads the same entries).
 	PendingBlockAsks(artifactID string) []PendingBlockAsk

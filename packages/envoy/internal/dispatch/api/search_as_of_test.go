@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -373,6 +374,37 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		if found := w.searchAt(t, row.query, cut).hit(row.kind, row.id) != nil; found != row.atCut {
 			t.Errorf("%s: the search at the cut for %s finds the %s %s: %t, want %t", row.name, row.query.Encode(), row.kind, row.id, found, row.atCut)
 		}
+	}
+}
+
+// A document hit's snippet at a cut is drawn in the grammar of the version its text is at the
+// cut, by that version's renderer_version, selected beside its markdown from the artifact_versions
+// shadow: a version stamped pmdoc.MathRendererVersion draws `$x$` as a formula in the hit's
+// snippet_tree, and one stamped pmdoc.RendererVersion as text.
+func TestASearchAtACutDrawsADocumentHitsSnippetByItsVersionsStamp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		project string
+		stamp   int
+		formula bool
+	}{
+		{"CMATH", pmdoc.MathRendererVersion, true},
+		{"CBASE", pmdoc.RendererVersion, false},
+	} {
+		w := newSearchAtCutWorld(t, row.project, "Instruments", stampedFormulaSpec)
+		stampSearchedVersions(t, w.database, w.spec, row.stamp)
+		cut := w.cut(t)
+		w.fill(t, cut)
+		target := withAsOf(t, "/api/v1/search/results?"+keywords("astrolabe").Encode(), cut)
+		response := treesRequest(t, w.handler, target, true)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		hit := searchResultOf(decodeBody[model.SearchResponse](t, response), "document", w.spec)
+		if hit == nil || hit.SnippetTree == nil {
+			t.Fatalf("GET %s: %s, want the document %s with a snippet_tree", target, response.Body.String(), w.spec)
+		}
+		requireDollarTree(t, json.RawMessage(hit.SnippetTree), row.formula)
 	}
 }
 

@@ -389,6 +389,7 @@ filegroup(
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",
+        "testdata/question-blocks-math.json",
         "testdata/typed-block-id-spellings.json",
     ],
     visibility = ["//packages/contracts:__pkg__"],

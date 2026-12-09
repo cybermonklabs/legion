@@ -707,13 +707,14 @@ func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
 
 // PendingMarkdown is the markdown of the version of artifactID this transaction has queued and
 // not written yet (queuedVersion), the latest version of that document as the transaction
-// leaves it, which latestVersion answers with too.
-func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
+// leaves it, which latestVersion answers with too, and the renderer_version its row will store,
+// which a reader reads the markdown by, as QueuedVersionMarkdown answers it.
+func (l *Ledger) PendingMarkdown(artifactID string) (string, *int, bool) {
 	if l == nil || l.sealed {
-		return "", false
+		return "", nil, false
 	}
 	pending, queued := l.latest[artifactID]
-	return pending.markdown, queued
+	return pending.markdown, pending.rendererVersion, queued
 }
 
 // PendingBlockAsks is every question block's ask of artifactID this transaction has queued a

@@ -248,17 +248,18 @@ func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc str
 
 // documentQuestions is QuestionMap for who, or for no person where who is nil. Its order:
 //
-//  1. A text this transaction queued is parsed first (and never kept in cache), and one that
-//     declares no question block is answered empty with no statement, so a write that indexes such
-//     a text with a `#` candidate sends nothing for this read.
+//  1. A text this transaction queued is parsed first (and never kept in cache), in the grammar
+//     of the renderer_version its row will store, and one that declares no question block is
+//     answered empty with no statement, so a write that indexes such a text with a `#` candidate
+//     sends nothing for this read.
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
 //     owner columns its asks' addresses read, its kept document/owner/project revisions, the
-//     newest non-null-markdown version's number and stamp (with its markdown returned only when
-//     (number, stamp) is not among cache's bound pairs, or was bumped by this transaction), as
-//     three arrays the block id, id and issue of every ask on a block of it that who may see, and,
-//     as two arrays, the block id and source ask of every block node of it holding a standing
-//     copied_from tuple.
+//     newest non-null-markdown version's number, stamp and renderer_version (with its markdown
+//     returned only when (number, stamp) is not among cache's bound pairs, or was bumped by this
+//     transaction), as three arrays the block id, id and issue of every ask on a block of it that
+//     who may see, and, as two arrays, the block id and source ask of every block node of it
+//     holding a standing copied_from tuple.
 //  3. The rules each of those parts answered by, in their order, in Go: a document with no stored
 //     row drops its entries from cache; a reader is answered nothing for a document no row holds or
 //     one it may not see; a stored text is needed where none is queued (cache's snapshot on a hit,
@@ -280,13 +281,14 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	}
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
+	var queuedRenderer *int
 	if pending != nil {
-		markdown, queued = pending.PendingMarkdown(doc)
+		markdown, queuedRenderer, queued = pending.PendingMarkdown(doc)
 	}
 	var blocks []pmdoc.QuestionBlock
 	if queued {
 		cache.recordParse()
-		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
+		if blocks = pmdoc.QuestionBlocks(markdown, pmdoc.StampReadsMath(queuedRenderer)); len(blocks) == 0 {
 			return QuestionMapMeta{}, nil
 		}
 	}
@@ -303,21 +305,23 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		latestJoin    string
 	)
 	if queued {
-		latestSelect = `null::integer, 0::bigint, false, null::text`
+		latestSelect = `null::integer, 0::bigint, false, null::integer, null::text`
 	} else {
 		cachedNumbers, cachedStamps, cachedByNum = cache.snapshot(cacheKey)
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
-		latestSelect = `v.number, coalesce(vs.stamp, 0)::bigint, coalesce(vs.own, false),
+		latestSelect = `v.number, coalesce(vs.stamp, 0)::bigint, coalesce(vs.own, false), v.renderer_version,
 			case when v.number is null or not dv.visible then null::text
 			     when not coalesce(vs.own, false) and exists (
 			         select 1 from unnest(` + numParam + `::int[], ` + stampParam + `::bigint[]) as cached(number, stamp)
 			         where cached.number = v.number and cached.stamp = coalesce(vs.stamp, 0)
 			     ) then null::text
 			     else v.markdown end`
+		// The version's renderer_version is selected beside its markdown, from the same row, so
+		// its blocks are read in the grammar that markdown was written in.
 		latestJoin = `
 		left join lateral (
-			select av.number, av.markdown
+			select av.number, av.markdown, av.renderer_version
 			from artifact_versions av
 			where av.artifact_id = d.id and av.markdown is not null
 			order by av.number desc
@@ -366,6 +370,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		versionNumber                *int32
 		versionStamp                 int64
 		versionOwn                   bool
+		versionRenderer              *int
 		storedMarkdown               *string
 		blockIDs, askIDs             []string
 		issueKeys                    []*string
@@ -374,7 +379,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	if err := q.QueryRow(ctx, query, args.values...).Scan(
 		&visible, &stored, &project, &slug, &docIssueKey,
 		&docRev, &ownerRev, &projectRev,
-		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
+		&versionNumber, &versionStamp, &versionOwn, &versionRenderer, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
 	); err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", doc, err)
@@ -406,7 +411,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			return meta, nil
 		}
 		var err error
-		if blocks, err = cache.versionBlocks(cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, cachedByNum); err != nil {
+		if blocks, err = cache.versionBlocks(cacheKey, *versionNumber, versionStamp, storedMarkdown, pmdoc.StampReadsMath(versionRenderer), !versionOwn && stored, cachedByNum); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {

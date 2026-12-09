@@ -1,0 +1,165 @@
+[
+  {
+    "name": "a formula holding a `~~~` line before an ask block, read in the math grammar",
+    "markdown": "$$\n~~~\n$$\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a formula holding a `~~~` line before an ask block, read in the base grammar",
+    "markdown": "$$\n~~~\n$$\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": false,
+    "ids": []
+  },
+  {
+    "name": "a formula holding an ask block's opening line, read in the math grammar",
+    "markdown": "$$\n:::ask{#phantom}\nWhich?\n:::\n$$\n\n:::ask{#real}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "real"
+    ]
+  },
+  {
+    "name": "a formula holding an ask block's opening line, read in the base grammar",
+    "markdown": "$$\n:::ask{#phantom}\nWhich?\n:::\n$$\n\n:::ask{#real}\nWhich?\n:::\n",
+    "math": false,
+    "ids": [
+      "phantom",
+      "real"
+    ]
+  },
+  {
+    "name": "a formula that interrupts a paragraph, read in the math grammar",
+    "markdown": "Some text.\n$$\n~~~\n$$\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a formula that interrupts a paragraph, read in the base grammar",
+    "markdown": "Some text.\n$$\n~~~\n$$\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": false,
+    "ids": []
+  },
+  {
+    "name": "a formula closed only by a run of dollars at least as long as its opener's, read in the math grammar",
+    "markdown": "$$$\n$$\n:::ask{#hidden}\nWhich?\n:::\n$$$\n\n:::ask{#shown}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "shown"
+    ]
+  },
+  {
+    "name": "a formula closed only by a run of dollars at least as long as its opener's, read in the base grammar",
+    "markdown": "$$$\n$$\n:::ask{#hidden}\nWhich?\n:::\n$$$\n\n:::ask{#shown}\nWhich?\n:::\n",
+    "math": false,
+    "ids": [
+      "hidden",
+      "shown"
+    ]
+  },
+  {
+    "name": "a formula whose run of dollars four columns in closes nothing, read in the math grammar",
+    "markdown": "$$\n    $$\n:::ask{#hidden}\nWhich?\n:::\n$$\n\n:::ask{#shown}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "shown"
+    ]
+  },
+  {
+    "name": "a formula whose run of dollars four columns in closes nothing, read in the base grammar",
+    "markdown": "$$\n    $$\n:::ask{#hidden}\nWhich?\n:::\n$$\n\n:::ask{#shown}\nWhich?\n:::\n",
+    "math": false,
+    "ids": [
+      "hidden",
+      "shown"
+    ]
+  },
+  {
+    "name": "a formula opened with spaces after its dollars and within three columns, read in the math grammar",
+    "markdown": "   $$  \n~~~\n  $$\t\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a formula opened with spaces after its dollars and within three columns, read in the base grammar",
+    "markdown": "   $$  \n~~~\n  $$\t\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": false,
+    "ids": []
+  },
+  {
+    "name": "a formula in a quote that ends, read in the math grammar",
+    "markdown": "> $$\n> ~~~\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a formula in a quote that ends, read in the base grammar",
+    "markdown": "> $$\n> ~~~\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": false,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a formula in a list item before an ask block in the item, read in the math grammar",
+    "markdown": "- $$\n  ~~~\n  $$\n\n  :::ask{#after}\n  Which?\n  :::\n",
+    "math": true,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a formula in a list item before an ask block in the item, read in the base grammar",
+    "markdown": "- $$\n  ~~~\n  $$\n\n  :::ask{#after}\n  Which?\n  :::\n",
+    "math": false,
+    "ids": []
+  },
+  {
+    "name": "a run of dollars with text after it opens no formula, read in the math grammar",
+    "markdown": "$$ x $$\n~~~\n:::ask{#hidden}\nWhich?\n:::\n",
+    "math": true,
+    "ids": []
+  },
+  {
+    "name": "a run of dollars with text after it opens no formula, read in the base grammar",
+    "markdown": "$$ x $$\n~~~\n:::ask{#hidden}\nWhich?\n:::\n",
+    "math": false,
+    "ids": []
+  },
+  {
+    "name": "a lone dollar opens no formula, read in the math grammar",
+    "markdown": "$\n~~~\n$\n\n:::ask{#hidden}\nWhich?\n:::\n",
+    "math": true,
+    "ids": []
+  },
+  {
+    "name": "a lone dollar opens no formula, read in the base grammar",
+    "markdown": "$\n~~~\n$\n\n:::ask{#hidden}\nWhich?\n:::\n",
+    "math": false,
+    "ids": []
+  },
+  {
+    "name": "a run of dollars four columns in opens no formula, read in the math grammar",
+    "markdown": "Text.\n\n    $$\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": true,
+    "ids": [
+      "after"
+    ]
+  },
+  {
+    "name": "a run of dollars four columns in opens no formula, read in the base grammar",
+    "markdown": "Text.\n\n    $$\n\n:::ask{#after}\nWhich?\n:::\n",
+    "math": false,
+    "ids": [
+      "after"
+    ]
+  }
+]

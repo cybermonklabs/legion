@@ -552,24 +552,26 @@ const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
  * Each line of `markdown` that opens an ask block, from the opener's first colon on, as pmdoc's
  * parser reads the canonical rendering a text route serves: a typed block named `ask` (three
  * colons or more, `ask{`, and a line that ends with `}`, as TYPED_OPENER frames it), outside
- * fenced and indented code and outside the front matter a document opens with. It reads the
- * document's blocks with readAskBlocks (dispatch-block-reader.ts), the one reader of a document's
- * blocks, which follows goldmark and pmdoc. packages/envoy-client's askgate-new-asks.ts reads its
- * ask blocks with the same reader.
+ * fenced and indented code, outside the front matter a document opens with, and, where `math` is
+ * set, outside a display formula. `math` is the grammar of the text (BlockReading.math): true for
+ * a stored version stamped at or above MATH_RENDERER_VERSION, false for one in the base grammar.
+ * It reads the document's blocks with readAskBlocks (dispatch-block-reader.ts), the one reader of
+ * a document's blocks, which follows goldmark and pmdoc. packages/envoy-client's
+ * askgate-new-asks.ts reads its ask blocks with the same reader.
  *
  * The web's reader of a live text of the release before, and the CLI's reader of a live text and
  * its check of a version for open ask blocks before an approval request, all read openers here.
  * So none takes a line that a document's writer quoted for a state or an answer that Dispatch
  * recorded. Go's twin is pmdoc.QuestionBlocks.
  */
-export function askOpenerLines(markdown: string): string[] {
+export function askOpenerLines(markdown: string, math: boolean): string[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
   const typedOpener = (text: string) => {
     // Both groups are in each match, so they are undefined only where `text` does not match.
     const [, colons, name] = TYPED_OPENER.exec(text) ?? [];
     return colons === undefined || name === undefined ? undefined : { colons: colons.length, name };
   };
-  return readAskBlocks(lines, { frontMatter: true, bodies: false, typedOpener }).map(
+  return readAskBlocks(lines, { frontMatter: true, bodies: false, math, typedOpener }).map(
     (block) => block.opener
   );
 }

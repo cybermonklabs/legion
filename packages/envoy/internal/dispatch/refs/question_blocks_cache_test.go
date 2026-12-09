@@ -464,7 +464,7 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 		return at >= start && at < end
 	}
 
-	parsed := pmdoc.QuestionBlocks(markdown)
+	parsed := pmdoc.QuestionBlocks(markdown, false)
 	if len(parsed) != 2 || parsed[0].ID != "q1" || parsed[1].ID != "q2" || parsed[1].CopiedFrom == "" {
 		t.Fatalf("control: the markdown parses to %#v, want q1 and q2 copying an ask", parsed)
 	}
@@ -477,7 +477,7 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	}
 
 	cache := NewQuestionBlocksCache()
-	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
+	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, false, true, nil)
 	if err != nil {
 		t.Fatalf("read the version's blocks: %v", err)
 	}

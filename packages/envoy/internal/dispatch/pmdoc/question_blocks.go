@@ -18,14 +18,17 @@ type QuestionBlock struct {
 // id: each typed block named ask that holds an id, where this package's parser opens one. A fenced
 // example of a directive is code to the parser, and a line of front matter is no markdown to it,
 // so a `copied_from` either carries names no question of this document. refs' question map reads
-// a document's question blocks with it (refs.QuestionMap).
+// a document's question blocks with it (refs.QuestionMap). math is the grammar markdown is read
+// in, as ParseRendered's: a stored version's StampReadsMath of its renderer_version, so a display
+// formula of a version written in the math grammar is formula source, which opens no block, and
+// a line of `$$` in one written in the base grammar is text.
 //
 // It reads the document's blocks line by line as goldmark (github.com/yuin/goldmark v1.8.6) and
 // this package's own block parsers read them, and builds no tree: ParseRendering of an 848 kB
 // document took 224 ms, and this read of it 5 ms, measured on one machine. It stands beside the
 // parsers whose rules it copies by name (emptyItemGuard, frontmatterAttempt,
-// interruptsOpenBlock), so a change to one of them is made here too. The CLI and the web read ask
-// openers with a TypeScript twin of this reader (readAskBlocks, packages/contracts'
+// interruptsOpenBlock, mathBlockParser), so a change to one of them is made here too. The CLI and
+// the web read ask openers with a TypeScript twin of this reader (readAskBlocks, packages/contracts'
 // dispatch-block-reader.ts). The rules:
 //
 //   - A line first goes past the containers it continues: a quote's `>` and one column after it, a
@@ -44,6 +47,11 @@ type QuestionBlock struct {
 //   - A fence is three or more backticks or tildes, and a backtick fence's info string holds no
 //     backtick. A run of the same character at least as long closes it, within three columns of its
 //     containers and with only spaces and tabs after it. A container that ends ends the fence in it.
+//   - Where math is set, a dollar fence is a line of two or more `$` and nothing else but spaces
+//     and tabs (mathBlockParser.Open), within three columns of its containers, and it interrupts a
+//     paragraph. Every line after it is formula source, up to a line of at least as many `$` and
+//     nothing else but spaces and tabs within three columns of the containers, which closes it
+//     (mathBlockParser.Continue). A container that ends ends the formula in it, as it ends a fence.
 //   - A typed block's opening line is read by ParseTypedDirectiveOpen. The block closes at a
 //     line of as many colons or more, whatever block inside it the line would otherwise continue.
 //   - A line that a container does not continue, and that opens no block, continues the paragraph
@@ -53,7 +61,7 @@ type QuestionBlock struct {
 //     block opens at the document's level (frontmatterAttempt).
 //
 // HTML blocks, which the server refuses in a write, are not read.
-func QuestionBlocks(markdown string) []QuestionBlock {
+func QuestionBlocks(markdown string, math bool) []QuestionBlock {
 	lines := strings.Split(markdown, "\n")
 	for index, line := range lines {
 		lines[index] = strings.TrimSuffix(line, "\r")
@@ -62,6 +70,7 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 	scan := blockScan{
 		lines:               lines[start:],
 		unclosedFrontMatter: unclosed,
+		math:                math,
 		blocks:              []QuestionBlock{},
 		seen:                map[string]struct{}{},
 	}
@@ -113,6 +122,8 @@ type blockScan struct {
 	// unclosedFrontMatter is that the markdown opens with a front-matter opener that no later line
 	// closes (frontMatterEnd).
 	unclosedFrontMatter bool
+	// math is that a dollar fence opens a display formula (QuestionBlocks).
+	math bool
 	// blocks is each question block found so far, and seen holds their ids.
 	blocks []QuestionBlock
 	seen   map[string]struct{}
@@ -133,7 +144,7 @@ const (
 	scanList
 	scanItem
 	scanTyped
-	// scanFence is fenced code.
+	// scanFence is fenced code, or a display formula's dollar fence where the scan reads math.
 	scanFence
 )
 
@@ -154,7 +165,7 @@ type scanBlock struct {
 	// block.
 	blankBefore bool
 	// char is the character a list continues only with (its bullet, or its ordered delimiter), or
-	// a fence's character.
+	// a fence's character (`$` for a display formula's).
 	char byte
 	// run is how many colons a typed block opened with, or how many characters a fence's run holds:
 	// only a line of as many or more closes it.
@@ -365,10 +376,11 @@ func (scan *blockScan) frontMatterHolds(parent *scanBlock) bool {
 // parent's, and children is whether that block holds the blocks the rest of the line opens. It
 // tries goldmark's block parsers and Dispatch's own in goldmark's order of priority: setext heading
 // (100), thematic break (200), list (300), list item (400), indented code (500), ATX heading (600),
-// fenced code (700), blockquote (800), Dispatch's refused directive (900) and typed block (950),
-// footnote definition (999), paragraph (1000). Where interrupting, the line would interrupt the
-// paragraph opened last, which indented code and a paragraph do not (CanInterruptParagraph). No
-// block but indented code opens four columns or more past parent (CanAcceptIndentedLine).
+// display formula (650, mathBlockParser, where the scan reads math), fenced code (700), blockquote
+// (800), Dispatch's refused directive (900) and typed block (950), footnote definition (999),
+// paragraph (1000). Where interrupting, the line would interrupt the paragraph opened last, which
+// indented code and a paragraph do not (CanInterruptParagraph). No block but indented code opens
+// four columns or more past parent (CanAcceptIndentedLine).
 func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at int, interrupting bool) (*scanBlock, bool) {
 	if width > 3 {
 		if interrupting {
@@ -403,6 +415,18 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 		if run := runOf(text, '#'); run <= 6 && (run == len(text) || text[run] == ' ' || text[run] == '\t') {
 			return scan.leaf(parent, line), false
 		}
+	case '$':
+		// A display formula's fence holds two or more dollars and nothing else but spaces and tabs
+		// (mathBlockParser.Open). Its later lines open no block (NoChildren), and it closes as a
+		// fence of its own character does (continueBlock).
+		run := runOf(text, '$')
+		if !scan.math || run < 2 || !blankText(text[run:]) {
+			break
+		}
+		line.takeAll()
+		formula := scan.block(scanFence, parent)
+		formula.char, formula.run = '$', run
+		return formula, false
 	case '`', '~':
 		run := runOf(text, char)
 		// A backtick fence's info string holds no backtick: such a line is inline code.
@@ -624,6 +648,8 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
 		}
 		return scanChildren
 	case scanFence:
+		// A run of the fence's character at least as long, with only spaces and tabs after it,
+		// closes a code fence and a display formula's dollar fence alike (mathBlockParser.Continue).
 		width, at := line.indent()
 		if run := runOf(line.text[at:], block.char); width < 4 && run >= block.run && blankText(line.text[at+run:]) {
 			line.takeAll()
