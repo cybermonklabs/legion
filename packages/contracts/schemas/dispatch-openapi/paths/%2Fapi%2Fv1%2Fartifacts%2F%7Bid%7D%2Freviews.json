@@ -48,7 +48,7 @@
     "x-auth": "any"
   },
   "post": {
-    "description": "Approve or request changes on a document's latest settled version; answers the open approval ask when present, preserving its thread, and reviews every document that ask named. An approval is 409 SPEC_FORM when a text of a covered document that it reviews breaks the form of The Spec. Its changes_reason is the text that a request for changes sends to the author. The form check does not refuse a request for changes. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Approve or request changes on a document's latest settled version; answers the open approval ask when present, preserving its thread, and reviews every document that ask named. An approval is 409 SPEC_FORM when a text of a covered document that it reviews breaks the form of The Spec. Its changes_reason is the text that a request for changes sends to the author. The form check does not refuse a request for changes.",
     "operationId": "postApiV1ArtifactsByIdReviews",
     "parameters": [
       {
@@ -94,7 +94,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ArtifactReviewWithRecipients"
+              "$ref": "#/components/schemas/ArtifactReview"
             }
           }
         }

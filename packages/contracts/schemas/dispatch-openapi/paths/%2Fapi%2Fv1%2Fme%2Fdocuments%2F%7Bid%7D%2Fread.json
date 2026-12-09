@@ -48,7 +48,7 @@
     ]
   },
   "put": {
-    "description": "Record the caller's last read version of a document {version}: the Spec tab marks each block that changed since it. Answers the stored read; a version that is missing, negative or above 2147483647 (the largest version number the store holds) is 400 INVALID_STATE. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Record the caller's last read version of a document {version}: the Spec tab marks each block that changed since it. Answers the stored read; a version that is missing, negative or above 2147483647 (the largest version number the store holds) is 400 INVALID_STATE.",
     "operationId": "putApiV1MeDocumentsByIdRead",
     "parameters": [
       {
@@ -94,7 +94,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/DocumentReadWithRecipients"
+              "$ref": "#/components/schemas/DocumentRead"
             }
           }
         }

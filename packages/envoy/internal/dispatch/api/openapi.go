@@ -123,6 +123,10 @@ type openAPIEmitter struct {
 	// whose required set is the fields that tag themselves required rather than the fields Go's
 	// marshaller always writes (openAPIRequestBodyTypes).
 	requestBodies map[reflect.Type]bool
+	// writeAnswers are the components a write's success answer names, each of which declares the
+	// optional write_recipients member in place (recipientAnswer), though no field of its Go type
+	// writes it: the write's handler adds it to the encoded answer (writeRecipientWriter).
+	writeAnswers map[string]bool
 	// failures are the refusals gathered so far, each a whole sentence.
 	failures []string
 }
@@ -140,6 +144,7 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
+		writeAnswers:  map[string]bool{},
 	}
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
@@ -783,7 +788,19 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 		e.fail("render schema %s: %v", name, err)
 		return
 	}
-	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
+	components := e.reflector.SpecEns().ComponentsEns()
+	// Reflecting another root can redeclare a shared write-answer component.
+	if properties, ok := simple["properties"].(map[string]any); ok {
+		if previous, ok := components.Schemas[name]["properties"].(map[string]any); ok {
+			if recipients, present := previous["write_recipients"]; present {
+				properties["write_recipients"] = recipients
+			}
+		}
+	}
+	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
+		simple["description"] = writeRecipientAnswerDescription
+	}
+	components.WithSchemasItem(name, simple)
 }
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
@@ -1560,7 +1577,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			return err
 		}
 		if reportsWriteRecipients(route) && status >= 200 && status < 300 {
-			schema, err = e.recipientAnswer(route, schema)
+			schema, err = e.recipientAnswer(schema)
 			if err != nil {
 				return err
 			}
@@ -1578,7 +1595,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			schema = openAPINullable(schema)
 		}
 		if reportsWriteRecipients(route) {
-			schema, err = e.recipientAnswer(route, schema)
+			schema, err = e.recipientAnswer(schema)
 			if err != nil {
 				return nil, err
 			}
@@ -1607,7 +1624,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			return nil, err
 		}
 		if reportsWriteRecipients(route) && also.Status >= 200 && also.Status < 300 {
-			schema, err = e.recipientAnswer(route, schema)
+			schema, err = e.recipientAnswer(schema)
 			if err != nil {
 				return nil, err
 			}

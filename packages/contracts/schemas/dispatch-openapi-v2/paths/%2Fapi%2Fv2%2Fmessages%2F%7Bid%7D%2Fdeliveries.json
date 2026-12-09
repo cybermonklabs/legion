@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a bearer names its session in actor. It resumes the attempt a stopped send left owed, carrying that attempt's urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as its send settled. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a bearer names its session in actor. It resumes the attempt a stopped send left owed, carrying that attempt's urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an attempt of its own, carrying none, as it does when none is owed. Answers 201 the attempt as its send settled. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
     "operationId": "postApiV2MessagesByIdDeliveries",
     "parameters": [
       {
@@ -46,7 +46,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/MessageDeliveryWithRecipients"
+              "$ref": "#/components/schemas/MessageDelivery"
             }
           }
         }

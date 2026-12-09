@@ -36,6 +36,9 @@
         "array",
         "null"
       ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

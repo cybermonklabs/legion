@@ -567,16 +567,6 @@ func (route apiRoute) shape() routeShape {
 		if shape.Status == http.StatusNoContent {
 			shape.Also = append(slices.Clone(shape.Also), routeAnswer{Status: http.StatusOK, Body: writeEmptyResponse{}})
 		}
-		switch shape.Response.(type) {
-		case shapedAsk:
-			shape.Response = askWriteResponse{}
-		case askWriteV2:
-			shape.Response = askWriteResponseV2{}
-		case shapedMessage:
-			shape.Response = messageWriteResponse{}
-		case shapedComment:
-			shape.Response = commentWriteResponse{}
-		}
 	}
 	if !route.columns {
 		return shape

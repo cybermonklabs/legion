@@ -20,7 +20,7 @@ import (
 const recipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
-const writeRecipientAnswerDescription = " The optional write_recipients member names receiving people, sessions and addressed roles. " +
+const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
@@ -30,22 +30,6 @@ const writeRecipientAnswerDescription = " The optional write_recipients member n
 // Broadcast responses already use recipients for their delivery-copy array.
 type writeRecipientFields struct {
 	Recipients *model.WriteRecipients `json:"write_recipients,omitempty"`
-}
-
-type askWriteResponse struct {
-	shapedAsk
-	writeRecipientFields
-}
-
-// askV2 embeds askWriteV2 for reads, so its recipient field must live outside that shared row.
-type askWriteResponseV2 struct {
-	askWriteV2
-	writeRecipientFields
-}
-
-type messageWriteResponse struct {
-	shapedMessage
-	writeRecipientFields
 }
 
 type writeEmptyResponse struct {
@@ -105,8 +89,8 @@ func partialWriteRecipients(ctx context.Context) {
 
 // reportsWriteRecipients is whether route's answer names who its write reaches: every route but a
 // GET, a test hook and a computation that stores nothing (apiRoute.storesNothing). The handler
-// chain (routeHandler), the route's description (routes) and its OpenAPI answer (apiRoute.shape,
-// openAPIEmitter.responses) each ask it, so the answers and the documents agree.
+// chain (routeHandler) and its OpenAPI answer (openAPIEmitter.responses) each ask it, so the
+// answers and the documents agree.
 func reportsWriteRecipients(route apiRoute) bool {
 	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
 }

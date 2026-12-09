@@ -335,13 +335,10 @@ var resolvedShapeExceptions = map[string]struct {
 		fields: []string{"priority_from"},
 	},
 	// The ask rows of /api/v2, which read their issue's own priority by a statement of their own
-	// (askV2Rows, askV2Columns) rather than the open asks' read that resolves it. An ask write
-	// answers its AskWriteV2 row with the write's recipients beside it (askWriteResponseV2), and
-	// an ask's create with its advice too.
-	"AskV2":              v2AskOwnPriority,
-	"AskWriteV2":         v2AskOwnPriority,
-	"AskWriteResponseV2": v2AskOwnPriority,
-	"AskWriteResponseV2WithWriteAdviceOrSuggestionsOnlyAdvice": v2AskOwnPriority,
+	// (askV2Rows, askV2Columns) rather than the open asks' read that resolves it.
+	"AskV2":      v2AskOwnPriority,
+	"AskWriteV2": v2AskOwnPriority,
+	"AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice": v2AskOwnPriority,
 }
 
 // v2AskOwnPriority holds a /api/v2 ask row to its issue's own priority alone: R2 of
@@ -361,11 +358,9 @@ var v2AskOwnPriority = struct {
 const prioritiesGraphPath = "/api/v1/priorities"
 
 // resolvedShapes are the response shapes of the plan's decision 3: each carries an issue's own
-// priority, and the inventory fails when it finds fewer. A claim is a write, so the claim routes
-// answer ClaimedIssue's row with the write's recipients beside it, as ClaimedIssueWithRecipients
-// (recipientAnswer).
+// priority, and the inventory fails when it finds fewer.
 var resolvedShapes = []string{
-	"ArchitectureTreeIssue", "ClaimedIssueWithRecipients", "DeliveryPR", "InboxRow", "Issue", "IssueDetails",
+	"ArchitectureTreeIssue", "ClaimedIssue", "DeliveryPR", "InboxRow", "Issue", "IssueDetails",
 	"IssueSummary", "LegionBoardCard", "MyReplyRow", "OpenAsk",
 }
 

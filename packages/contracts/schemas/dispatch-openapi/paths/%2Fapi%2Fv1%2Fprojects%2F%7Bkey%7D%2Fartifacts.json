@@ -62,7 +62,7 @@
     "x-auth": "any"
   },
   "post": {
-    "description": "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing.",
     "operationId": "postApiV1ProjectsByKeyArtifacts",
     "parameters": [
       {
@@ -145,24 +145,12 @@
             "schema": {
               "allOf": [
                 {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/ArtifactUploadResponse"
-                    },
-                    {
-                      "properties": {
-                        "advice": {
-                          "$ref": "#/components/schemas/DocumentWriteAdvice"
-                        }
-                      },
-                      "type": "object"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ArtifactUploadResponse"
                 },
                 {
                   "properties": {
-                    "write_recipients": {
-                      "$ref": "#/components/schemas/WriteRecipients"
+                    "advice": {
+                      "$ref": "#/components/schemas/DocumentWriteAdvice"
                     }
                   },
                   "type": "object"

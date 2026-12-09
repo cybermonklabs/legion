@@ -128,7 +128,7 @@
     }
   },
   "post": {
-    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, a named version of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Name a document's current version, a bearer naming its session in actor: a new named version of the live document, and artifact.version appended. Answers 201 the version. 400 INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, a named version of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
     "operationId": "postApiV2ArtifactsByIdVersions",
     "parameters": [
       {
@@ -174,7 +174,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/VersionWithRecipients"
+              "$ref": "#/components/schemas/Version"
             }
           }
         }

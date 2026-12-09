@@ -207,6 +207,9 @@ When the asking runs out after such an answer, the write ends with it as `last`.
 A write's optional `write_recipients` member names receiving people, sessions and addressed roles.
 It belongs to the write answer, not the row returned by a read, nor the answer of a computation that stores nothing: a markdown or file round trip, a related-item check, a result's dry run, a machine-login lookup or the delivery rank.
 The existing `recipients` array of a broadcast still holds its delivery copies.
+The OpenAPI components keep their existing response names and declare the optional member in place, even when reads share the schema.
+Read answers omit it.
+The `WriteRecipients` component states the recipient rule once; individual route descriptions do not repeat it.
 
 `known: true` with an empty `items` list means nobody.
 `known: false` means the audience could not be fully resolved, even when `items` is empty.

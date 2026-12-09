@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Record a plan review's approval of a plan version, any authenticated caller, on an issue's plan.md alone, and only while it is a document (409 NOT_PLAN_DOCUMENT otherwise; for a plan an upload stored as a file or an image, the refusal names its kind, and a Markdown upload under its name makes it a document): version is any settled version from 1 to the latest (400 INVALID_REVIEW otherwise). A plan is never sent to a person for approval, so POST /api/v2/artifacts/{id}/approval-requests refuses it; a later plan version makes this approval stale, as a spec's goes stale. Answers 201 the review. 409 NO_VERSION, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Record a plan review's approval of a plan version, any authenticated caller, on an issue's plan.md alone, and only while it is a document (409 NOT_PLAN_DOCUMENT otherwise; for a plan an upload stored as a file or an image, the refusal names its kind, and a Markdown upload under its name makes it a document): version is any settled version from 1 to the latest (400 INVALID_REVIEW otherwise). A plan is never sent to a person for approval, so POST /api/v2/artifacts/{id}/approval-requests refuses it; a later plan version makes this approval stale, as a spec's goes stale. Answers 201 the review. 409 NO_VERSION, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
     "operationId": "postApiV2ArtifactsByIdPlanReviews",
     "parameters": [
       {
@@ -46,7 +46,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ArtifactReviewWithRecipients"
+              "$ref": "#/components/schemas/ArtifactReview"
             }
           }
         }

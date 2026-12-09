@@ -1,6 +1,7 @@
 kind: Added
 body: |
   Dispatch write answers name receiving people, sessions and addressed roles in an optional `write_recipients` member.
+  OpenAPI keeps existing response schema names, adds the optional field in place and states the recipient rule once on WriteRecipients; read answers remain unchanged.
   The answer uses the publisher's non-publishing destination selection through an API-owned resolver.
   It uses actual event subscriptions and recorded delivery attempts, and distinguishes an unknown audience from nobody.
   Write-recipient lookup keeps role-holder resolution aligned with publishing without sharing the publisher's dedicated database pool.
