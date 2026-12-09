@@ -510,8 +510,9 @@ PR-authored Dockerfile. This job's permissions must cover every scope `.github/w
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's merge_group call,
 .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
-write, for the image's GitHub attestation). The release note, which needs contents: write,
-and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
+write, for the image's GitHub attestation).
+worker_image_release needs contents: write for `gh release edit`, which writes the release note.
+It needs packages: write for the legion version tag on ghcr.io.
 
 ## Why the image attestation is a second call of worker-image.yaml
 
@@ -527,6 +528,9 @@ the `if:` of a job calling worker-image.yaml as an image gate and refuses one th
 job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish skips and the
 image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
 which that `github.ref` comparison takes for main, publish skips and the image is not attested.
+
+This call needs the same scopes as worker_image.
+The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
 
 ## Why the attest call is handed the image repository
 
@@ -561,6 +565,7 @@ workflow and runs the verify step against a stub gh.
 It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
 release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
 Dockerfile worker_image ran.
+The job restores no cache because it holds a credential.
 
 ## Why worker_image_release checks the run's commit out
 

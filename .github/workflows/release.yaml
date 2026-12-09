@@ -1239,8 +1239,6 @@ jobs:
     needs: [worker_image, publish]
     if: always() && needs.worker_image.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
-    # The same scopes as worker_image, for the same reason: the grant must cover every
-    # `permissions:` block worker-image.yaml declares, the build's this call skips included.
     permissions:
       contents: read
       packages: write
@@ -1266,10 +1264,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # gh release edit
-      packages: write # the legion version tag on ghcr.io
-      attestations: read # gh attestation verify
-    # No cache is restored in a job that holds a credential.
+      contents: write
+      packages: write
+      attestations: read
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
