@@ -61,7 +61,7 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job pi-legion: the package's test script, two `bun run`s, each a lane
+# Job pi-legion (unit pi-legion/pi-legion): the package's test script, two `bun run`s, each a lane
 # below: `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the
 # script to those two, so a command the script gains fails here rather than running in no target;
 # then it commits its copy (below).
@@ -137,7 +137,7 @@ bun_test(
     ],
 )
 
-# Job pi-legion-build: the typecheck (`bun run typecheck`:
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:
 # contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
@@ -146,7 +146,7 @@ bun_script_test(
     ],
 )
 
-# Job pi-legion-build: the skills' guard (`bun test
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the skills' guard (`bun test
 # src/skills-guard.test.ts`, under Bun's own per-test guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
@@ -154,6 +154,18 @@ bun_test(
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
+)
+
+# Job pi-legion-build (unit pi-legion-build/pi-legion-build): the release's pack
+# (scripts/pack-check.sh): the tarball goes to the target's undeclared outputs, from which the job
+# uploads pi-legion-pr.
+bun_script_test(
+    name = "pack",
+    command = [
+        "bash",
+        "scripts/pack-check.sh",
+    ],
+    data = _PACK_DATA,
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -228,7 +240,8 @@ exports_files(
 all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -239,7 +252,8 @@ filegroup(
 )
 
 # The context_files of every package under this directory, for the image targets whose builds copy
-# it whole: bazel/tree-aggregates.sh writes the list.
+# it whole: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "context_tree",
@@ -247,6 +261,18 @@ filegroup(
         ":context_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
+# of //.github/ci/jobs.
+# keep
+exports_files(
+    [
+        "scripts/skill-scenarios/rig.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test: graphstore's scan
