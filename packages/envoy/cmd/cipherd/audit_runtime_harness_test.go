@@ -2,12 +2,6 @@
 
 package main
 
-//ci:reads packages/envoy/scripts/audit-check.sh runAuditScenario runs the shared build, manifest and property/control runner
-//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch runAuditScenario's build mode builds each control from its own retained source
-//ci:reads packages/envoy/scripts/testdata/audit-seeds/*.seed runAuditScenario's build mode declares each seeded fault against the head binary
-//ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image runAuditScenario's build mode retains the pinned previous-image identity, separate from BASELINE_SHA
-//ci:builds packages/envoy ./cmd/cipherd ./cmd/cipher CGO_ENABLED=0 runAuditScenario runs the shared audit-check.sh build when CI gave no prebuilt binaries
-
 // The parent invokes the script. The child drives the supplied target binaries
 // and writes safe evidence. A child never invokes the script or starts another parent.
 import (
@@ -28,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -158,11 +153,7 @@ func (e *auditEvidence) unknown(property auditProperty, caseName string, expecte
 }
 func auditScriptsDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "scripts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", "..", "scripts"))
 }
 
 func runAuditScenario(t *testing.T, mode string) {

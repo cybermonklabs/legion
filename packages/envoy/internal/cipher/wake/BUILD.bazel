@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wake",
+    srcs = ["envoy.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/wake",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "wake_test",
+    srcs = ["envoy_test.go"],
+    embed = [":wake"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/listenerwire",
+    ],
+)

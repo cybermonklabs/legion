@@ -2,8 +2,6 @@
 
 package main
 
-//ci:reads packages/envoy/internal/cipher/store/audit_writer_test.go fieldsSourceCatalog reuses the independent complete producer inventory
-
 import (
 	"bytes"
 	"context"
