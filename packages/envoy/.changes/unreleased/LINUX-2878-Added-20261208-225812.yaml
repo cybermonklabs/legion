@@ -18,10 +18,10 @@ body: |-
   passes it on. `analyze` bounds each transaction by the sample times at which its backend held
   its virtual transaction id, never by its reported `xact_start`: it is past 5 s only where one
   unbroken run of sightings spans more than 5 s, 5 s or less only where its upper bound is, and
-  otherwise indeterminate. It judges a run against the baseline expectation (each
-  long-transaction group past 5 s) or the head expectation (no transaction past 5 s or
-  indeterminate, no R3 line, each path driven), and `--match-run` holds a head run to the
-  baseline run's exact inputs. packages/envoy/loadtest/README.md, "The transaction recipe", is its
+  otherwise indeterminate. It judges a run against the baseline expectation (each R1 group
+  reproduced) or the head expectation (no transaction of an R1 group past 5 s or indeterminate,
+  each driven by evidence of its work), and `--match-run` holds a head run to the baseline run's
+  exact inputs. packages/envoy/loadtest/README.md, "The transaction recipe", is its
   manual. Invalid numeric seed arguments name their flag without printing the supplied value.
 time: 2026-12-08T22:58:12Z
 custom:

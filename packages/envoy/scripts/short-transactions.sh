@@ -25,7 +25,9 @@
 #                   empty directory, whose cluster postgres-start then starts for a drive
 #   drive           copy the fixture, start the named server on the copy through
 #                   packages/dispatch/e2e/acceptance/lib-baseline.sh, restart it at the window's
-#                   start, sample pg_stat_activity, drive the load, and analyze the run
+#                   start, sample pg_stat_activity, drive the load, then hold each lock the head
+#                   moves out of its transaction while the request or pass that takes it waits,
+#                   and analyze the run
 #   analyze         analyze a run directory again, against the baseline or the head expectation
 #
 # Every database the recipe writes is one it creates, named by the caller, on the server the
@@ -58,12 +60,14 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
        short-transactions.sh restore --archive FILE --sha256 HEX --dir DIR --port N
        short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
                                    --database NAME --server-commit SHA [--server-binary PATH]
-                                   --loadgen-binary PATH --out DIR --mode loaded|idle-search
+                                   --loadgen-binary PATH --out DIR
                                    [--rate kind=r,...] [--concurrency N] [--duration-s N]
                                    [--sample-interval-ms N] [--match-run DIR] [--r3-reader PATH]
-                                   [--expect baseline|head|none] [--listen-limit S]
+                                   [--expect baseline|head|none]
+                                   [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
                                    [--keep-database]
        short-transactions.sh analyze --run DIR [--expect baseline|head|none]
+                                     [--historical-fixes GROUP=COMMIT,...]
 
 --admin-dsn-env and --app-dsn-env name environment variables holding loopback PostgreSQL DSNs:
 the administrative role creates and drops the recipe's databases, and the application role, the
@@ -993,7 +997,7 @@ CONF
 
 st_drive() {
   local admin_env="" app_env="" fixture_dir="" database="" commit="" binary="" loadgen="" out=""
-  local mode="" rates="" concurrency="" duration="" interval="" match="" r3="" expect=none
+  local rates="" concurrency="" duration="" interval="" match="" r3="" expect=none fixes=""
   local listen_limit=3600 keep=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1005,7 +1009,7 @@ st_drive() {
       --server-binary) binary=${2:-}; st_value "$1" "$binary"; shift 2 ;;
       --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
       --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
-      --mode) mode=${2:-}; st_value "$1" "$mode"; shift 2 ;;
+      --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       --rate) rates=${2:-}; st_value "$1" "$rates"; shift 2 ;;
       --concurrency) concurrency=${2:-}; st_value "$1" "$concurrency"; shift 2 ;;
       --duration-s) duration=${2:-}; st_value "$1" "$duration"; shift 2 ;;
@@ -1018,8 +1022,8 @@ st_drive() {
       *) st_refuse "drive does not take $1" ;;
     esac
   done
-  [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$database" && -n "$commit" && -n "$loadgen" && -n "$out" && -n "$mode" ]] ||
-    st_refuse "drive needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --database, --server-commit, --loadgen-binary, --out and --mode"
+  [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$database" && -n "$commit" && -n "$loadgen" && -n "$out" ]] ||
+    st_refuse "drive needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --database, --server-commit, --loadgen-binary and --out"
   require_commands bun cmp curl diff openssl psql python3 sha256sum
   st_database_name --database "$database"
   st_commit --server-commit "$commit"
@@ -1067,8 +1071,9 @@ st_drive() {
   [[ "$(st_sha256 "$st_work/query-vectors.json")" == "$query_vectors_sha" ]] ||
     st_refuse "$fixture_dir/query-vectors.json is not the file fixture.json records (query_vectors_sha256)"
 
-  local inputs_args=(--mode "$mode" --fixture-fingerprint "$fingerprint" --loadgen-sha256 "$fixture_loadgen"
+  local inputs_args=(--fixture-fingerprint "$fingerprint" --loadgen-sha256 "$fixture_loadgen"
     --stub-port "$stub_port" --query-vectors-sha256 "$query_vectors_sha" --recipe-sha256 "$(st_recipe_sha256)")
+  [[ -z "$r3" ]] || inputs_args+=(--r3-reader-sha256 "$(st_sha256 "$r3")")
   [[ -z "$rates" ]] || inputs_args+=(--rate "$rates")
   [[ -z "$concurrency" ]] || inputs_args+=(--concurrency "$concurrency")
   [[ -z "$duration" ]] || inputs_args+=(--duration-s "$duration")
@@ -1080,8 +1085,7 @@ st_drive() {
     cmp -s "$st_out/inputs.json" "$match/inputs.json" ||
       st_refuse "the inputs differ from --match-run's: $(diff "$match/inputs.json" "$st_out/inputs.json" | tr '\n' ' ')"
   fi
-  local load_start interval_ms duration_s
-  load_start="$(bun "$st_ts" get --file "$st_out/inputs.json" --key load_start)" || st_die "could not read the inputs"
+  local interval_ms duration_s
   interval_ms="$(bun "$st_ts" get --file "$st_out/inputs.json" --key sample_interval_ms)" || st_die "could not read the inputs"
   duration_s="$(bun "$st_ts" get --file "$st_out/inputs.json" --key duration_s)" || st_die "could not read the inputs"
 
@@ -1136,23 +1140,30 @@ st_drive() {
   st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
   st_log_names["measured"]=measured.log
   st_reboot measured
-  if [[ "$load_start" == after-boot-recount ]]; then
-    st_log "idle search waits for the boot's recount to end"
-    waited=0
-    until grep -q -e 'coverage counts recounted' -e 'coverage counts recount failed' "$baseline_work/logs/measured.log"; do
-      kill -0 "$baseline_pid" 2>/dev/null || st_die "the server exited during its recount"
-      [[ "$waited" -lt 900 ]] || st_die "the boot's recount did not end within 900 s"
-      sleep 1
-      waited=$((waited + 1))
-    done
-  fi
-  st_log "the load runs for ${duration_s} s"
+  st_log "the load runs for ${duration_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --out "$st_out/load" ||
     st_die "the load failed"
   local load_start_us load_end_us
   load_start_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_start_us)" || st_die "could not read the load's summary"
   load_end_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_end_us)" || st_die "could not read the load's summary"
+  # The lock-wait phase, after the load and inside the window: each lock the head moves out of its
+  # transaction is held by a session of the recipe's own while the real edit or sweep pass that
+  # takes it waits (short-transactions.ts lock-waits). It writes lock-waits.json whatever it finds;
+  # a wait it could not drive whole fails the analysis rather than the drive, so the run's
+  # evidence is kept whole. The window and R3's span run to the tail after it.
+  local lock_start_us lock_end_us lock_status=0
+  lock_start_us="$(st_now_us)"
+  st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (lock-waits.json)"
+  ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
+    bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
+    --fixture "$fixture_json" --out "$st_out/lock-waits.json" >"$st_out/logs/lock-waits.log" 2>&1 ||
+    lock_status=$?
+  lock_end_us="$(st_now_us)"
+  [[ "$lock_status" -ne 2 ]] ||
+    st_die "the lock-wait phase refused its inputs: $(tail -n 5 "$st_out/logs/lock-waits.log")"
+  st_log "the lock-wait phase exited $lock_status (logs/lock-waits.log, lock-waits.json)"
   sleep "$st_tail_s"
   st_psql "$stats_conninfo" -tA -v name="$database" >"$st_out/statements.json" <<'SQL' ||
 select coalesce(json_agg(json_build_object('queryid', queryid::text, 'calls', calls,
@@ -1182,15 +1193,16 @@ SQL
   fi
 
   # R3's reading program over both boots' logs, judging the measured boot from its observer's
-  # start record (the window's start where it wrote none) to the end of the tail: the restart
-  # between the two boots is a stretch no process covers, which the reader never passes. It writes
-  # its verdict as JSON (r3.json) and as text (r3.txt), and exits 0 only on a pass.
+  # start record (the window's start where it wrote none) to the end of the tail after the
+  # lock-wait phase: the restart between the two boots is a stretch no process covers, which the
+  # reader never passes. It writes its verdict as JSON (r3.json) and as text (r3.txt), and exits 0
+  # only on a pass.
   local r3_status=""
   if [[ -n "$r3" ]]; then
     local from to observed
     observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
     from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
-    to="$(date -u -d "@$(((load_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
+    to="$(date -u -d "@$(((lock_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
     r3_status=0
     env -i PATH="$PATH" HOME=/nonexistent "$r3" long-transactions --from "$from" --to "$to" --format json \
       --process "$st_out/logs/measured.log" \
@@ -1203,7 +1215,6 @@ SQL
   fi
 
   bun "$st_ts" manifest --out "$st_out/run.json" -- \
-    "mode:s=$mode" \
     "server_commit:s=$commit" \
     "server_binary_sha256:s=$(st_sha256 "$baseline_binary")" \
     "recipe_commit:s=$(git -C "$st_root" rev-parse HEAD 2>/dev/null || printf 'none')" \
@@ -1216,6 +1227,9 @@ SQL
     "window_start_us:n=$window_start" \
     "load_start_us:n=$load_start_us" \
     "load_end_us:n=$load_end_us" \
+    "lock_waits_start_us:n=$lock_start_us" \
+    "lock_waits_end_us:n=$lock_end_us" \
+    "lock_waits_status:n=$lock_status" \
     "tail_s:n=$st_tail_s" \
     "logs.boot1:s=logs/boot1.log" \
     "logs.measured:s=logs/measured.log" \
@@ -1226,8 +1240,9 @@ SQL
     st_die "could not write run.json"
 
   st_log "analysing the run against the $expect expectation"
-  local analysis_status=0
-  bun "$st_ts" analyze --run "$st_out" --expect "$expect" || analysis_status=$?
+  local analysis_status=0 analyze_args=(--run "$st_out" --expect "$expect")
+  [[ -z "$fixes" ]] || analyze_args+=(--historical-fixes "$fixes")
+  bun "$st_ts" analyze "${analyze_args[@]}" || analysis_status=$?
   st_log "run $st_out: analysis exited $analysis_status (analysis.md, analysis.json)"
   return "$analysis_status"
 }
@@ -1235,17 +1250,20 @@ SQL
 # --- analyze ---------------------------------------------------------------------------------------
 
 st_analyze() {
-  local run="" expect=none
+  local run="" expect=none fixes=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --run) run=${2:-}; st_value "$1" "$run"; shift 2 ;;
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
+      --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       *) st_refuse "analyze does not take $1" ;;
     esac
   done
   [[ -n "$run" ]] || st_refuse "analyze needs --run"
   require_commands bun
-  exec bun "$st_ts" analyze --run "$run" --expect "$expect"
+  local analyze_args=(--run "$run" --expect "$expect")
+  [[ -z "$fixes" ]] || analyze_args+=(--historical-fixes "$fixes")
+  exec bun "$st_ts" analyze "${analyze_args[@]}"
 }
 
 st_command="${1:-}"

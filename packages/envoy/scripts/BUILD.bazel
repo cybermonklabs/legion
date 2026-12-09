@@ -1,17 +1,18 @@
+load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
-# Each holds this directory's files (:files) and what its lines name outside it, not the whole of
-# packages/envoy. Each target's comment names the job and the unit that run it; each harness takes
-# its paths from its own (BASH_SOURCE[0]).
+# The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs,
+# and the Bun test of short-transactions.ts (bun_test). Each holds this directory's files (:files)
+# and what its lines name outside it, not the whole of packages/envoy. Each target's comment names
+# the job and the unit that run it; each harness takes its paths from its own (BASH_SOURCE[0]).
 #
 # Not a target: dev-airlock-lease.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
 # The scripts of this directory and their lib/ and fixtures/, which the harnesses here source, run
-# and read: every file but the harnesses, each of which is its own target's src.
+# and read: every file but the tests, each of which is its own target's src.
 filegroup(
     name = "files",
     srcs = glob(
@@ -19,6 +20,7 @@ filegroup(
         exclude = [
             "BUILD.bazel",
             "*.test.sh",
+            "*.test.ts",
         ],
     ),
 )
@@ -208,6 +210,20 @@ harness_test(
     name = "restore_dispatch_dump_test",
     src = "restore-dispatch-dump.test.sh",
     data = [":files"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): `bun test
+# scripts/short-transactions.test.ts` from packages/envoy, the verdict test of the transaction
+# recipe's analysis. Each case writes a run directory and runs `bun scripts/short-transactions.ts
+# analyze` on it as a process; it imports node: and bun: alone (no install, database or network).
+bun_test(
+    name = "bun_test",
+    srcs = ["short-transactions.test.ts"],
+    bun_args = ["scripts/short-transactions.test.ts"],
+    data = ["short-transactions.ts"],
+    directory = "packages/envoy",
+    install = False,
+    script = None,
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for

@@ -6,14 +6,16 @@
 // through packages/dispatch/e2e/acceptance/lib-baseline.sh and runs the subcommands below; the
 // recipe's section of packages/envoy/loadtest/README.md, "The transaction recipe", is its manual.
 //
-//   inputs     writes the canonical load inputs (mode, rates, concurrency, length, sampling) that a
-//              baseline run and a head run must share byte for byte
+//   inputs     writes the canonical load inputs (rates, concurrency, length, sampling, the lock-wait
+//              plan) that a baseline run and a head run must share byte for byte
 //   query-vectors  writes the stub embedder's -query-vectors file: each search query of the
 //              fixture answered with one vector the seed wrote
 //   docs       creates the fixture's editable documents through Dispatch's API
 //   preflight  reads the server's /healthz commit and asks each driven route once, writing nothing
 //   sample     samples pg_stat_activity of one database at a fixed interval into gzipped NDJSON
 //   load       drives the HTTP load the inputs name at its fixed rates and concurrency
+//   lock-waits holds each lock the head moves out of its transaction from a session of the
+//              recipe's own while the real request or pass waits for it
 //   analyze    reads one run directory and judges it against the baseline or the head expectation
 //
 // No subcommand reads a credential from its command line: a database connection string and the
@@ -46,23 +48,26 @@ const KINDS: Kind[] = [
 
 const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
 
-  inputs    --mode loaded|idle-search [--rate kind=r,...] [--concurrency N] [--duration-s N]
-            [--sample-interval-ms N] --fixture-fingerprint SHA256 --loadgen-sha256 SHA256
-            --stub-port N --query-vectors-sha256 SHA256 --recipe-sha256 SHA256
+  inputs    [--rate kind=r,...] [--concurrency N] [--duration-s N] [--sample-interval-ms N]
+            --fixture-fingerprint SHA256 --loadgen-sha256 SHA256 --stub-port N
+            --query-vectors-sha256 SHA256 --recipe-sha256 SHA256 [--r3-reader-sha256 SHA256]
   query-vectors --queries FILE --vector FILE --out FILE
   docs      --url URL --token-env NAME --project KEY --count N --large-every N --out FILE
   preflight --url URL --token-env NAME --fixture FILE --commit SHA --out FILE
   sample    --database-env NAME --interval-ms N --out FILE --ready FILE
   load      --url URL --token-env NAME --inputs FILE --fixture FILE --out DIR
-  analyze   --run DIR [--expect baseline|head|none]
+  lock-waits --url URL --token-env NAME --database-env NAME --stats-env NAME --inputs FILE
+            --fixture FILE --out FILE
+  analyze   --run DIR [--expect baseline|head|none] [--historical-fixes GROUP=COMMIT,...]
   manifest  --out FILE [--fingerprint yes] -- KEY:TYPE=VALUE...
             TYPE is s (string), n (number), lines (a file's lines), json (a file's JSON) or
             json-member (FILE:MEMBER, one member of a file's JSON object); a dotted KEY nests
   get       --file FILE --key KEY [--join FIELD]
 
 Kinds of load: ${KINDS.join(", ")}.
-Exit status: 0 done (analyze: the expectation holds), 1 failed (analyze: it does not, or the
-evidence cannot judge it), 2 a bad or missing input.`;
+Exit status: 0 done (analyze: the expectation holds; lock-waits: every wait was reached and
+completed), 1 failed (analyze: it does not, or the evidence cannot judge it), 2 a bad or missing
+input.`;
 
 /** A refusal of the caller's input: printed with the usage, exit status 2. */
 class InputError extends Error {}
@@ -80,6 +85,7 @@ function main(argv: string[]): Promise<number> {
     preflight: runPreflight,
     sample: runSample,
     load: runLoad,
+    "lock-waits": runLockWaits,
     analyze: runAnalyze,
     manifest: runManifest,
     get: runGet,
@@ -236,53 +242,46 @@ function sha256(text: string): string {
 
 // --- inputs ---------------------------------------------------------------------------------------
 
-type Mode = "loaded" | "idle-search";
-
 /** Inputs are what a baseline run and a head run must share: the shell compares their bytes. */
 interface Inputs {
-  mode: Mode;
   rates: Record<Kind, number>;
   concurrency: number;
   duration_s: number;
   sample_interval_ms: number;
-  load_start: "after-listening" | "after-boot-recount";
+  /** The lock-wait phase that follows the load (LockPlan). */
+  lock_waits: LockPlan;
   fixture_fingerprint: string;
   loadgen_sha256: string;
   stub_port: number;
   /** The digest of the stub embedder's -query-vectors file, which the fixture records. */
   query_vectors_sha256: string;
-  /** The digest of the recipe's own files (short-transactions.sh, .ts and lib-baseline.sh). */
+  /**
+   * The digest of the drive recipe's own files (short-transactions.sh, .ts and lib-baseline.sh)
+   * as this run read them. The fixture's own record (fixture.json, its fingerprint) names what
+   * made the fixture; this names what drove the run.
+   */
   recipe_sha256: string;
+  /** The digest of R3's reading program, or "" for a run that reads no R3 log. */
+  r3_reader_sha256: string;
 }
 
 /**
- * The defaults of each mode, in requests per second. Loaded: the HTTP side of the R1 groups (the
- * edit route's version insert, and the document versions the block index windows) beside the read
- * routes whose statement bounds are above 5 s. Idle: meaning search alone, one at a time, which is
- * the search's own cost with no other client. The caller tunes them and every run records them.
+ * The default rates, in requests per second: the HTTP side of the R1 groups (the edit route's
+ * version insert, and the document versions the block index windows) beside the reads that load
+ * the database as production's traffic does (search, search coverage and the Inbox). The caller
+ * tunes them and every run records them.
  */
-const DEFAULT_RATES: Record<Mode, Record<Kind, number>> = {
-  loaded: {
-    edit: 2,
-    upload: 0.2,
-    search: 0.5,
-    coverage: 0.2,
-    inbox: 0.2,
-    "inbox-read": 0.05,
-    "inbox-dismiss": 0,
-  },
-  "idle-search": {
-    edit: 0,
-    upload: 0,
-    search: 0.2,
-    coverage: 0,
-    inbox: 0,
-    "inbox-read": 0,
-    "inbox-dismiss": 0,
-  },
+const DEFAULT_RATES: Record<Kind, number> = {
+  edit: 2,
+  upload: 0.2,
+  search: 0.5,
+  coverage: 0.2,
+  inbox: 0.2,
+  "inbox-read": 0.05,
+  "inbox-dismiss": 0,
 };
 
-const DEFAULT_CONCURRENCY: Record<Mode, number> = { loaded: 16, "idle-search": 1 };
+const DEFAULT_CONCURRENCY = 16;
 
 /** The shortest load the recipe runs: the verification asks for at least 10 minutes. */
 const MIN_DURATION_S = 600;
@@ -296,8 +295,8 @@ const MAX_GAP_US = 100_000;
 /** R2's bound: a transaction seen open longer than this is a long transaction. */
 const LONG_US = 5_000_000;
 
-function parseRates(text: string | undefined, mode: Mode): Record<Kind, number> {
-  const rates = { ...DEFAULT_RATES[mode] };
+function parseRates(text: string | undefined): Record<Kind, number> {
+  const rates = { ...DEFAULT_RATES };
   if (text === undefined) return rates;
   for (const part of text.split(",")) {
     const match = /^([a-z-]+)=([0-9]+(?:\.[0-9]+)?)$/.exec(part.trim());
@@ -316,7 +315,6 @@ function parseRates(text: string | undefined, mode: Mode): Record<Kind, number> 
 
 async function runInputs(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
-    "--mode",
     "--rate",
     "--concurrency",
     "--duration-s",
@@ -326,30 +324,19 @@ async function runInputs(flags: Flags): Promise<number> {
     "--stub-port",
     "--query-vectors-sha256",
     "--recipe-sha256",
+    "--r3-reader-sha256",
   ]);
-  const mode = required(flags, "--mode");
-  if (mode !== "loaded" && mode !== "idle-search") {
-    throw new InputError("--mode must be loaded or idle-search");
-  }
-  const rates = parseRates(optional(flags, "--rate"), mode);
-  if (mode === "idle-search") {
-    for (const kind of KINDS) {
-      if (kind !== "search" && rates[kind] !== 0) {
-        throw new InputError(`idle-search sends search alone; --rate ${kind} must be 0`);
-      }
-    }
-    if (rates.search === 0) throw new InputError("idle-search needs a search rate above 0");
-  }
+  const rates = parseRates(optional(flags, "--rate"));
   if (KINDS.every((kind) => rates[kind] === 0)) throw new InputError("every rate is 0");
   const concurrency = optional(flags, "--concurrency");
   const duration = optional(flags, "--duration-s");
   const interval = optional(flags, "--sample-interval-ms");
+  const reader = optional(flags, "--r3-reader-sha256");
   const inputs: Inputs = {
-    mode,
     rates,
     concurrency:
       concurrency === undefined
-        ? DEFAULT_CONCURRENCY[mode]
+        ? DEFAULT_CONCURRENCY
         : integer(concurrency, "--concurrency", 1, 256),
     duration_s:
       duration === undefined ? 720 : integer(duration, "--duration-s", MIN_DURATION_S, 7200),
@@ -357,7 +344,7 @@ async function runInputs(flags: Flags): Promise<number> {
       interval === undefined
         ? 50
         : integer(interval, "--sample-interval-ms", 10, MAX_SAMPLE_INTERVAL_MS),
-    load_start: mode === "idle-search" ? "after-boot-recount" : "after-listening",
+    lock_waits: LOCK_PLAN,
     fixture_fingerprint: hex(required(flags, "--fixture-fingerprint"), "--fixture-fingerprint", 64),
     loadgen_sha256: hex(required(flags, "--loadgen-sha256"), "--loadgen-sha256", 64),
     stub_port: integer(required(flags, "--stub-port"), "--stub-port", 1024, 65535),
@@ -367,6 +354,7 @@ async function runInputs(flags: Flags): Promise<number> {
       64
     ),
     recipe_sha256: hex(required(flags, "--recipe-sha256"), "--recipe-sha256", 64),
+    r3_reader_sha256: reader === undefined ? "" : hex(reader, "--r3-reader-sha256", 64),
   };
   process.stdout.write(canonical(inputs));
   return 0;
@@ -997,16 +985,7 @@ async function runSample(flags: Flags): Promise<number> {
   );
   const out = required(flags, "--out");
   const ready = required(flags, "--ready");
-  const sql = new SQL({
-    hostname: conninfo.host,
-    port: conninfo.port,
-    username: conninfo.user,
-    password: conninfo.password,
-    database: conninfo.dbname,
-    max: 1,
-    idleTimeout: 0,
-    connectionTimeout: 30,
-  });
+  const sql = connect(conninfo);
   let stopping = false;
   const stop = () => {
     stopping = true;
@@ -1297,20 +1276,13 @@ async function runLoad(flags: Flags): Promise<number> {
       const state = docs[index % docs.length] as DocState;
       return withDoc(state, async () => {
         const answer = await send("edit", index, scheduledUs, {
-          method: "POST",
-          path: `/api/v1/artifacts/${state.doc.artifact_id}/edits`,
+          ...editRequest(
+            state.doc,
+            state.revision,
+            `short-transactions edit r${state.revision + 1}`,
+            "short-transactions-load"
+          ),
           credential: bearer,
-          body: {
-            ops: [
-              {
-                op: "replace",
-                find: revisionToken(state.revision),
-                with: revisionToken(state.revision + 1),
-              },
-            ],
-            summary: `short-transactions edit r${state.revision + 1}`,
-            actor: actor("short-transactions-load"),
-          },
           target: state.doc.key,
         });
         if (answer.status >= 200 && answer.status < 300) {
@@ -1466,112 +1438,713 @@ function quantiles(values: number[]): Record<string, number | null> {
   return { p50: at(0.5), p90: at(0.9), p99: at(0.99), max: sorted[sorted.length - 1] ?? null };
 }
 
+// --- lock-waits -----------------------------------------------------------------------------------
+
+/**
+ * WaitID is a lock wait the head moves out of its transaction, which the lock-wait phase drives
+ * after the load: a session of the recipe's own holds the lock, the real request or background
+ * pass that takes it is driven, and the holder keeps the lock until the watch sees that work reach
+ * it, then for hold_after_reached_s more, so a wait inside a transaction there is one open past
+ * 5 s.
+ *
+ * - owner-lock: the owner lock of an editable document's issue (store.LockOwner's advisory key:
+ *   OwnerLockNamespace and the hashtext of `issue:<key>`), held at session level, which an edit of
+ *   the document (POST /api/v1/artifacts/{id}/edits) takes first.
+ * - room-lock: the document's room lock (the hashtext of its id, docs.lockDocumentRoom), held at
+ *   session level, which the same edit takes after the owner lock.
+ * - suggestion-cursor: the suggestion outcome cursor's one row, held `for update` in a
+ *   transaction of the holder's, which the next pass of the suggestion outcome sweep takes; an
+ *   edit's event wakes the sweep.
+ */
+type WaitID = "owner-lock" | "room-lock" | "suggestion-cursor";
+
+const WAIT_IDS: WaitID[] = ["owner-lock", "room-lock", "suggestion-cursor"];
+
+/** LockPlan is the lock-wait phase every run of a comparison runs, which inputs.json holds. */
+interface LockPlan {
+  /** The waits, in the order the phase drives them. */
+  waits: WaitID[];
+  /** How long the holder keeps the lock after the watch saw the work reach it. */
+  hold_after_reached_s: number;
+  /** The longest the holder waits for the work to reach the lock before it gives up. */
+  reach_limit_s: number;
+  /** The longest the phase waits, after the release, for the work to complete. */
+  complete_limit_s: number;
+  /** The interval of the watch's reads of what waits on the holder. */
+  poll_ms: number;
+}
+
+/**
+ * The plan. The sweep's passes start at least a minute apart (api's suggestionOutcomeSchedule),
+ * so a pass can take a minute to reach the cursor, and it judges an event no sooner than a minute
+ * after it was written, so its cursor can take two minutes past the release to pass the event that
+ * woke it. Eight seconds past the reach keeps a waiter inside a transaction open past R2's 5 s and
+ * R3's first read of it.
+ */
+const LOCK_PLAN: LockPlan = {
+  waits: WAIT_IDS,
+  hold_after_reached_s: 8,
+  reach_limit_s: 150,
+  complete_limit_s: 240,
+  poll_ms: 100,
+};
+
+const WAIT_TITLES: Record<WaitID, string> = {
+  "owner-lock": "owner lock (store.LockOwner) an edit waits for",
+  "room-lock": "document room lock (docs.lockDocumentRoom) an edit waits for",
+  "suggestion-cursor":
+    "suggestion outcome cursor (suggestion_outcome_cursor) the sweep's pass waits for",
+};
+
+/** Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same at 605c67fb. */
+const OWNER_LOCK_NAMESPACE = 0x4f574e52;
+
+/** The cursor's row lock, as pg_stat_statements holds the statement that takes it (an ARE). */
+const CURSOR_LOCK_STATEMENT = "from\\s+suggestion_outcome_cursor\\s+for\\s+(no\\s+key\\s+)?update";
+
+/** The application names of the lock-wait phase's own sessions. */
+const HOLDER_APPLICATION = "short-transactions-holder";
+const WATCH_APPLICATION = "short-transactions-watch";
+
+/** RecipeSession is a backend of the recipe's own, whose transactions are none of the server's. */
+interface RecipeSession {
+  role: "holder" | "watch";
+  pid: number;
+  backend_start_us: number;
+  application_name: string;
+}
+
+/** Mark is one moment of a wait, on the wall clock and on the phase's monotonic clock. */
+interface Mark {
+  what: string;
+  t_us: number;
+  mono_ms: number;
+}
+
+/**
+ * Waiter is one transaction the watch saw waiting on the holder (pg_blocking_pids names it): its
+ * backend and the vxid it held at that read, and the first and last reads that saw it there.
+ */
+interface Waiter {
+  pid: number;
+  backend_start_us: number;
+  vxid: string;
+  application_name: string;
+  wait_event: string;
+  query: string;
+  first_us: number;
+  last_us: number;
+  sightings: number;
+}
+
+/** WaitRecord is what lock-waits.json keeps of one wait. */
+interface WaitRecord {
+  id: WaitID;
+  title: string;
+  /** The holder's statement and its arguments, and the transaction it holds a row lock in. */
+  holder: { statement: string; args: (string | number)[]; vxid: string };
+  /** The real request the wait sends, and the document revision it replaces. */
+  request: { method: string; path: string; target: string; from_revision: number | null };
+  /** held, sent, answered, reached, released and completed, in the order they happened. */
+  marks: Mark[];
+  /**
+   * How the watch saw the work reach the lock: a transaction queued behind the holder, or (the
+   * cursor alone) a call of the cursor's lock statement that ended while the holder held the row,
+   * which took nothing and went on without waiting.
+   */
+  reached: { how: "blocked waiter" | "skipped attempt"; t_us: number; mono_ms: number } | null;
+  /** From the hold to the release, on the monotonic clock. */
+  held_ms: number | null;
+  /** pg_stat_statements' calls of the cursor's lock statement at the hold and the release. */
+  cursor_calls: { at_hold: number; at_release: number } | null;
+  waiters: Waiter[];
+  polls: number;
+  answer: { status: number; code?: string; error?: string; sent_us: number; end_us: number } | null;
+  /** Whether the work finished as it does today, read once the lock was released. */
+  completion: { ok: boolean; detail: string; t_us: number } | null;
+  /** What went wrong that the fields above do not show. */
+  failures: string[];
+}
+
+interface LockWaitsFile {
+  version: number;
+  plan: LockPlan;
+  database: string;
+  started_us: number;
+  ended_us: number;
+  sessions: RecipeSession[];
+  document: { key: string; artifact_id: string };
+  waits: WaitRecord[];
+  failures: string[];
+}
+
+const LOCK_WAITS_VERSION = 1;
+
+/** connect opens a pool of one connection on conninfo, so every statement runs on one backend. */
+function connect(conninfo: Conninfo): SQL {
+  return new SQL({
+    hostname: conninfo.host,
+    port: conninfo.port,
+    username: conninfo.user,
+    password: conninfo.password,
+    database: conninfo.dbname,
+    max: 1,
+    idleTimeout: 0,
+    connectionTimeout: 30,
+  });
+}
+
+/** nameSession names sql's backend application for role and answers its identity. */
+async function nameSession(
+  sql: SQL,
+  role: RecipeSession["role"],
+  application: string
+): Promise<RecipeSession> {
+  await sql`select set_config('application_name', ${application}, false)`;
+  const session = await sessionOf(sql);
+  if (session.application_name !== application) {
+    throw new Error(`the ${role} session is named ${JSON.stringify(session.application_name)}`);
+  }
+  return { ...session, role };
+}
+
+async function sessionOf(sql: SQL): Promise<Omit<RecipeSession, "role">> {
+  const rows: { pid: number; backend_start_us: number; application_name: string }[] = await sql`
+    select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+           coalesce(application_name, '') as application_name
+    from pg_stat_activity where pid = pg_backend_pid()`;
+  const row = rows[0];
+  if (row === undefined) throw new Error("pg_stat_activity holds no row of this session");
+  return row;
+}
+
+/** editRequest is the edit the load and the lock waits send: one revision line to the next. */
+function editRequest(
+  doc: FixtureDoc,
+  revision: number,
+  summary: string,
+  session: string
+): { method: string; path: string; body: unknown } {
+  return {
+    method: "POST",
+    path: `/api/v1/artifacts/${doc.artifact_id}/edits`,
+    body: {
+      ops: [{ op: "replace", find: revisionToken(revision), with: revisionToken(revision + 1) }],
+      summary,
+      actor: actor(session),
+    },
+  };
+}
+
+/** documentRevision is the revision a document's text holds now, or null where it cannot say. */
+async function documentRevision(
+  url: string,
+  credential: Credential,
+  doc: FixtureDoc
+): Promise<number | null> {
+  const answer = await call(url, "GET", `/api/v1/artifacts/${doc.artifact_id}/text`, credential);
+  if (answer.status !== 200) return null;
+  const match = REVISION_PATTERN.exec(stringMember(parseJSON(answer.text), "markdown") ?? "");
+  return match === null ? null : Number(match[1]);
+}
+
+/**
+ * waitProblems is why a wait's record does not show its work reaching the held lock while the
+ * holder held it more than 5 s, and that work then answering and completing as it does today. It
+ * is empty for a wait that was driven whole. The phase's status and the analysis both read it.
+ */
+function waitProblems(record: WaitRecord, plan: LockPlan): string[] {
+  const problems = [...record.failures];
+  if (record.reached === null) {
+    problems.push(`no work reached the lock within ${plan.reach_limit_s} s of its hold`);
+  }
+  if (record.held_ms === null || record.held_ms <= LONG_US / 1000) {
+    problems.push(
+      `the holder held the lock ${record.held_ms === null ? "for no measured time" : `${Math.round(record.held_ms)} ms`}, not more than 5 s`
+    );
+  }
+  const status = record.answer?.status ?? 0;
+  if (status < 200 || status >= 300) {
+    problems.push(
+      `its request answered ${record.answer === null ? "nothing" : `${status}${record.answer.code ? ` ${record.answer.code}` : ""}${record.answer.error ? ` (${record.answer.error})` : ""}`}, not 2xx`
+    );
+  }
+  if (record.completion?.ok !== true) {
+    problems.push(`its work did not complete: ${record.completion?.detail ?? "nothing was read"}`);
+  }
+  return problems;
+}
+
+/** What every wait of one phase shares. */
+interface Phase {
+  url: string;
+  bearer: Credential;
+  doc: FixtureDoc;
+  plan: LockPlan;
+  holder: SQL;
+  watch: SQL;
+  stats: SQL;
+  sessions: RecipeSession[];
+  database: string;
+}
+
+/**
+ * runLockWaits drives each wait of the inputs' plan in turn (driveWait) on one editable document
+ * of the fixture, an ordinary one, from two sessions of its own on the run's database: the holder,
+ * which takes each lock, and the watch, which reads what waits on the holder. The statement
+ * statistics come from --stats-env's database, where pg_stat_statements is installed. It writes
+ * lock-waits.json whole once every wait has ended, and exits 0 only when every wait was driven
+ * whole (waitProblems).
+ */
+async function runLockWaits(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--url",
+    "--token-env",
+    "--database-env",
+    "--stats-env",
+    "--inputs",
+    "--fixture",
+    "--out",
+  ]);
+  const url = required(flags, "--url").replace(/\/+$/, "");
+  const bearer = { bearer: secretFrom(flags, "--token-env") };
+  const database = parseConninfo(secretFrom(flags, "--database-env"));
+  const statistics = parseConninfo(secretFrom(flags, "--stats-env"));
+  const inputs = readJSON<Inputs>(required(flags, "--inputs"));
+  const fixture = readJSON<Fixture>(required(flags, "--fixture"));
+  const out = required(flags, "--out");
+  if (fixture.fingerprint !== inputs.fixture_fingerprint) {
+    throw new InputError("the inputs name another fixture than --fixture holds");
+  }
+  const doc = fixture.docs.find((candidate) => candidate.band === "ordinary") ?? fixture.docs[0];
+  if (doc === undefined) throw new InputError("the fixture holds no editable document");
+  const plan = inputs.lock_waits;
+  const holder = connect(database);
+  const watch = connect(database);
+  const stats = connect(statistics);
+  try {
+    const sessions = [
+      await nameSession(holder, "holder", HOLDER_APPLICATION),
+      await nameSession(watch, "watch", WATCH_APPLICATION),
+    ];
+    const named: { name: string }[] = await watch`select current_database() as name`;
+    const file: LockWaitsFile = {
+      version: LOCK_WAITS_VERSION,
+      plan,
+      database: named[0]?.name ?? "",
+      started_us: nowMicros(),
+      ended_us: 0,
+      sessions,
+      document: { key: doc.key, artifact_id: doc.artifact_id },
+      waits: [],
+      failures: [],
+    };
+    const phase: Phase = {
+      url,
+      bearer,
+      doc,
+      plan,
+      holder,
+      watch,
+      stats,
+      sessions,
+      database: file.database,
+    };
+    for (const id of plan.waits) {
+      const record = await driveWait(phase, id);
+      file.waits.push(record);
+      const problems = waitProblems(record, plan);
+      console.log(
+        `${problems.length === 0 ? "ok  " : "FAIL"} ${id}: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
+      );
+    }
+    // The analysis leaves these backends' transactions out of the server's, so they must still be
+    // the backends they were named as.
+    for (const [index, sql] of [holder, watch].entries()) {
+      const named = sessions[index];
+      const now = await sessionOf(sql);
+      if (
+        named !== undefined &&
+        (now.pid !== named.pid || now.backend_start_us !== named.backend_start_us)
+      ) {
+        file.failures.push(`the ${named.role} session's backend changed during the phase`);
+      }
+    }
+    file.ended_us = nowMicros();
+    writeFileSync(out, canonical(file));
+    return file.failures.length === 0 &&
+      file.waits.every((record) => waitProblems(record, plan).length === 0)
+      ? 0
+      : 1;
+  } finally {
+    await Promise.all([holder.close(), watch.close(), stats.close()]);
+  }
+}
+
+/**
+ * driveWait drives one wait: it reads the document's revision, takes the lock on the holder,
+ * sends the edit, and for the cursor reads the newest event once the edit is answered, the event
+ * that wakes the sweep. The watch then reads every poll_ms which transactions of the run's
+ * database wait on the holder (pg_blocking_pids), and for the cursor how many calls of its lock
+ * statement pg_stat_statements counts, until the work reached the lock or reach_limit_s passed;
+ * the holder keeps the lock hold_after_reached_s more, still watched, and releases it. The wait
+ * completes when the edit is answered and the document holds its next revision, or for the cursor
+ * when the cursor passes the event that woke the sweep, within complete_limit_s. No sleep stands
+ * for the reach: the watch reads it.
+ */
+async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
+  const { url, bearer, doc, plan, holder, watch } = phase;
+  const record: WaitRecord = {
+    id,
+    title: WAIT_TITLES[id],
+    holder: { statement: "", args: [], vxid: "" },
+    request: {
+      method: "POST",
+      path: `/api/v1/artifacts/${doc.artifact_id}/edits`,
+      target: doc.key,
+      from_revision: null,
+    },
+    marks: [],
+    reached: null,
+    held_ms: null,
+    cursor_calls: null,
+    waiters: [],
+    polls: 0,
+    answer: null,
+    completion: null,
+    failures: [],
+  };
+  const mark = (what: string): Mark => {
+    const at = { what, t_us: nowMicros(), mono_ms: performance.now() };
+    record.marks.push(at);
+    return at;
+  };
+  const holderPid = phase.sessions.find((session) => session.role === "holder")?.pid ?? 0;
+  const waiters = new Map<string, Waiter>();
+  // One read of the transactions of the run's database that wait on the holder, each with the
+  // vxid it holds at that read. It answers whether it saw any.
+  const poll = async (): Promise<boolean> => {
+    const rows: (Omit<Waiter, "first_us" | "last_us" | "sightings"> & { t_us: number })[] =
+      await watch`
+        select a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+               coalesce((select l.virtualxid from pg_locks l
+                          where l.pid = a.pid and l.locktype = 'virtualxid'
+                            and l.mode = 'ExclusiveLock' and l.granted limit 1), '') as vxid,
+               coalesce(a.application_name, '') as application_name,
+               coalesce(a.wait_event_type, '') || ':' || coalesce(a.wait_event, '') as wait_event,
+               left(coalesce(a.query, ''), 2000) as query,
+               (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
+        from pg_stat_activity a
+        where a.datname = current_database() and a.pid <> pg_backend_pid()
+          and a.backend_type = 'client backend'
+          and ${holderPid}::int = any(pg_blocking_pids(a.pid))`;
+    record.polls++;
+    for (const { t_us, ...row } of rows) {
+      const atUs = Math.round(t_us);
+      const key = `${row.pid}:${row.backend_start_us}:${row.vxid}`;
+      const known = waiters.get(key);
+      if (known === undefined) {
+        waiters.set(key, { ...row, first_us: atUs, last_us: atUs, sightings: 1 });
+      } else {
+        known.last_us = atUs;
+        known.sightings++;
+      }
+    }
+    return rows.length > 0;
+  };
+  const cursorCalls = async (): Promise<number> => {
+    const rows: { calls: number }[] = await phase.stats`
+      select coalesce(sum(calls), 0)::float8 as calls from pg_stat_statements
+      where dbid = (select oid from pg_database where datname = ${phase.database})
+        and query ~* ${CURSOR_LOCK_STATEMENT}`;
+    return Number(rows[0]?.calls ?? 0);
+  };
+  let release: (() => Promise<boolean>) | null = null;
+  let pending: Promise<Answer> | null = null;
+  const answered = async (): Promise<void> => {
+    if (pending === null || record.answer !== null) return;
+    const answer = await pending;
+    const ok = answer.status >= 200 && answer.status < 300;
+    record.answer = {
+      status: answer.status,
+      code: ok ? undefined : stringMember(parseJSON(answer.text), "code"),
+      error: answer.error,
+      sent_us: answer.startUs,
+      end_us: answer.endUs,
+    };
+    mark("answered");
+  };
+  try {
+    const revision = await documentRevision(url, bearer, doc);
+    if (revision === null) {
+      record.failures.push(`the document ${doc.key} could not be read before the wait`);
+      return record;
+    }
+    record.request.from_revision = revision;
+    if (id === "suggestion-cursor") {
+      record.holder.statement = "begin; select event_id from suggestion_outcome_cursor for update";
+      await holder.unsafe("begin");
+      release = async () => {
+        await holder.unsafe("rollback");
+        return true;
+      };
+      const rows: unknown[] =
+        await holder`select event_id from suggestion_outcome_cursor for update`;
+      if (rows.length !== 1) throw new Error(`suggestion_outcome_cursor holds ${rows.length} rows`);
+      const own: { vxid: string }[] = await holder`
+        select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
+                          and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
+      record.holder.vxid = own[0]?.vxid ?? "";
+    } else if (id === "owner-lock") {
+      const key = `issue:${doc.key}`;
+      record.holder.statement = "select pg_advisory_lock($1, hashtext($2::text))";
+      record.holder.args = [OWNER_LOCK_NAMESPACE, key];
+      await holder`select pg_advisory_lock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${key}::text))`;
+      release = async () => {
+        const rows: { freed: boolean }[] = await holder`
+          select pg_advisory_unlock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${key}::text)) as freed`;
+        return rows[0]?.freed === true;
+      };
+    } else {
+      record.holder.statement = "select pg_advisory_lock(hashtext($1))";
+      record.holder.args = [doc.artifact_id];
+      await holder`select pg_advisory_lock(hashtext(${doc.artifact_id}::text))`;
+      release = async () => {
+        const rows: { freed: boolean }[] = await holder`
+          select pg_advisory_unlock(hashtext(${doc.artifact_id}::text)) as freed`;
+        return rows[0]?.freed === true;
+      };
+    }
+    const held = mark("held");
+    const callsAtHold = id === "suggestion-cursor" ? await cursorCalls() : null;
+    const edit = editRequest(
+      doc,
+      revision,
+      `short-transactions lock wait ${id} r${revision + 1}`,
+      "short-transactions-lock-waits"
+    );
+    pending = call(url, edit.method, edit.path, bearer, edit.body);
+    mark("sent");
+    let wakingEvent: number | null = null;
+    if (id === "suggestion-cursor") {
+      await answered();
+      const rows: { id: number | null }[] = await watch`select max(id)::float8 as id from events`;
+      wakingEvent = rows[0]?.id ?? null;
+    }
+    const reachBy = held.mono_ms + plan.reach_limit_s * 1000;
+    while (record.reached === null && performance.now() < reachBy) {
+      if (await poll()) {
+        record.reached = { how: "blocked waiter", ...mark("reached") };
+      } else if (callsAtHold !== null && (await cursorCalls()) > callsAtHold) {
+        record.reached = { how: "skipped attempt", ...mark("reached") };
+      } else {
+        await Bun.sleep(plan.poll_ms);
+      }
+    }
+    if (record.reached !== null) {
+      const holdUntil = record.reached.mono_ms + plan.hold_after_reached_s * 1000;
+      while (performance.now() < holdUntil) {
+        await poll();
+        await Bun.sleep(plan.poll_ms);
+      }
+    }
+    if (callsAtHold !== null) {
+      record.cursor_calls = { at_hold: callsAtHold, at_release: await cursorCalls() };
+    }
+    const freed = await release();
+    release = null;
+    const released = mark("released");
+    record.held_ms = released.mono_ms - held.mono_ms;
+    if (!freed) record.failures.push("the holder's session no longer held the lock it released");
+    await answered();
+    const status = record.answer?.status ?? 0;
+    if (status < 200 || status >= 300) {
+      record.completion = { ok: false, detail: "the edit was not answered 2xx", t_us: nowMicros() };
+    } else if (id === "suggestion-cursor") {
+      const completeBy = released.mono_ms + plan.complete_limit_s * 1000;
+      let cursor: number | null = null;
+      while (performance.now() < completeBy) {
+        const rows: { event_id: number | null }[] =
+          await watch`select event_id::float8 as event_id from suggestion_outcome_cursor`;
+        cursor = rows[0]?.event_id ?? null;
+        if (cursor !== null && wakingEvent !== null && cursor >= wakingEvent) break;
+        await Bun.sleep(1000);
+      }
+      record.completion = {
+        ok: cursor !== null && wakingEvent !== null && cursor >= wakingEvent,
+        detail: `the cursor stands at event ${cursor ?? "none"}; the edit that woke the sweep wrote up to event ${wakingEvent ?? "none"}`,
+        t_us: nowMicros(),
+      };
+    } else {
+      const after = await documentRevision(url, bearer, doc);
+      record.completion = {
+        ok: after === revision + 1,
+        detail: `the document holds revision ${after ?? "unreadable"}, the edit wrote ${revision + 1}`,
+        t_us: nowMicros(),
+      };
+    }
+    if (record.completion.ok) mark("completed");
+  } catch (error) {
+    record.failures.push(`the wait failed: ${messageOf(error)}`);
+  } finally {
+    if (release !== null) {
+      try {
+        await release();
+      } catch (error) {
+        record.failures.push(`the holder could not release the lock: ${messageOf(error)}`);
+      }
+    }
+    try {
+      await answered();
+    } catch (error) {
+      record.failures.push(`the edit failed: ${messageOf(error)}`);
+    }
+  }
+  record.waiters = [...waiters.values()];
+  return record;
+}
+
 // --- analyze --------------------------------------------------------------------------------------
 
 /**
- * PathDef is one code path the analysis names a transaction or a statement by. A transaction takes
- * the first path in this order whose pattern matches any statement seen in it; a statement takes
- * the first that matches its own text. The patterns are fragments of the statements at 8684184e:
- * the coverage recount's window statement (embedqueue recountStatement), the counts lock
- * (embedqueue countsLock), the block index's window write (refs windowsStatement, which calls
- * embeddings_enqueue_window), the embedding commit (embedqueue commitEmbeddings), the version
+ * Role is what a path is to the expectations: an R1 group, which the baseline must reproduce and
+ * the head keep within 5 s; a lock wait the head moves out of its transaction, which the same
+ * holds for; or a path of the census, whose long transactions the analysis lists and fails
+ * nothing on.
+ */
+type Role = "r1" | "moved-wait" | "census";
+
+/**
+ * PathDef is one code path the analysis names a transaction or a statement by. An R1 group or a
+ * census path names a transaction by its statements: the first such path in this order whose
+ * pattern matches any statement seen in it, so an R1 group comes before every census path; a
+ * statement takes the first that matches its own text. The patterns are fragments of the
+ * statements at 605c67fb and at the head: the coverage recount's window statement (embedqueue
+ * recountStatement over the window classes) and, at the head, the recount of its window parts
+ * (search_coverage_window_parts), the block index's window write (refs windowsStatement, which
+ * calls embeddings_enqueue_window), the embedding commit (embedqueue commitEmbeddings), the version
  * insert of an edit or upload (docs/mutation.go), the object pass's read of documents (graphcensus
- * objectKinds), the meaning search's vector distance and the keyword search's
- * websearch_to_tsquery (api/search.go), and the coverage reads of search_coverage_*. A transaction
- * of no such statement is "other": it counts against R2 all the same.
+ * objectKinds), and for the census the counts lock (embedqueue countsLock), the meaning search's
+ * vector distance and the keyword search's websearch_to_tsquery (api/search.go) and the coverage
+ * reads of search_coverage_*.
+ *
+ * A moved lock wait names a transaction by a sighting of it waiting on a heavyweight lock
+ * (wait_event_type Lock) in a statement that takes that lock: the owner lock (public.owner_lock
+ * at 605c67fb, owner_lock and owner_lock_hold at the head), the room lock
+ * (pg_advisory_xact_lock(hashtext($1)), and the session form a head takes before its
+ * transaction) and the cursor's row lock. It takes a transaction that no R1 statement names, and
+ * a transaction the lock-wait phase saw wait on its holder takes its wait's path whatever its
+ * statements. A transaction of none of these is "other", a census path.
  */
 interface PathDef {
   id: string;
   title: string;
-  /** r1: a group R1 found to be a real long transaction, which the baseline must reproduce. */
-  r1: boolean;
-  /** bounded: a path whose statement bound at 8684184e is above 5 s. */
-  bounded: boolean;
+  role: Role;
   patterns: RegExp[];
-  /** The load's kinds whose answered requests drive the path. */
+  /** The lock-wait phase's wait of a moved-wait path. */
+  wait?: WaitID;
+  /** The load's kinds whose answered requests reach the path, which the report counts. */
   kinds: Kind[];
 }
 
 const PATHS: PathDef[] = [
   {
     id: "recount",
-    title: "coverage counts recount (embedqueue.recountGroups, windowClasses)",
-    r1: true,
-    bounded: false,
+    title:
+      "coverage counts recount (embedqueue.recountGroups: windowClasses, and the window parts)",
+    role: "r1",
     patterns: [
       /with\s+counted\s*\(\s*kind\s*,\s*model\s*,\s*matched\s*,\s*dead\s*,\s*items\s*\)(?=[\s\S]*\bwindows\s*\.\s*position\b)/i,
+      /\bsearch[-_]coverage[-_]window[-_]parts\b/i,
     ],
-    kinds: [],
-  },
-  {
-    id: "counts-lock",
-    title: "coverage counts advisory lock (embedqueue.countsLock)",
-    r1: false,
-    bounded: false,
-    patterns: [/pg_advisory_xact_lock\s*\(\s*hashtext\s*\(\s*'search-coverage-counts'\s*\)\s*\)/i],
     kinds: [],
   },
   {
     id: "window-write",
     title: "block index window write (refs.WriteDocumentWindows, windowsStatement)",
-    r1: true,
-    bounded: false,
+    role: "r1",
     patterns: [/embeddings_enqueue_window\s*\(/i, /insert\s+into\s+embedding_window_states\b/i],
     kinds: ["edit", "upload"],
   },
   {
     id: "embedding-commit",
     title: "embedding commit (embedqueue.commitEmbeddings)",
-    r1: true,
-    bounded: false,
+    role: "r1",
     patterns: [/update\s+embeddings\s+e\s+set\s+embedding\s*=\s*v\.embedding/i],
     kinds: [],
   },
   {
     id: "version-insert",
     title: "edit or upload version insert (POST .../edits, POST /api/v1/issues/{key}/artifacts)",
-    r1: true,
-    bounded: false,
+    role: "r1",
     patterns: [/insert\s+into\s+artifact_versions\b/i],
     kinds: ["edit", "upload"],
   },
   {
     id: "object-pass-read",
     title: "object pass read of documents (graphcensus.readObjectNodes, artifacts)",
-    r1: true,
-    bounded: false,
+    role: "r1",
     patterns: [/from\s+artifacts\s+a\s+where\s+a\.ref_key\s*>\s*\$1/i],
+    kinds: [],
+  },
+  {
+    id: "owner-lock",
+    title: WAIT_TITLES["owner-lock"],
+    role: "moved-wait",
+    wait: "owner-lock",
+    patterns: [/\bowner_lock(?:_hold)?\b/i],
+    kinds: [],
+  },
+  {
+    id: "room-lock",
+    title: WAIT_TITLES["room-lock"],
+    role: "moved-wait",
+    wait: "room-lock",
+    patterns: [
+      /\bpg_(?:try_)?advisory_(?:xact_)?lock\s*\(\s*hashtext\s*\(\s*\$1(?:::text)?\s*\)\s*\)/i,
+    ],
+    kinds: [],
+  },
+  {
+    id: "suggestion-cursor",
+    title: WAIT_TITLES["suggestion-cursor"],
+    role: "moved-wait",
+    wait: "suggestion-cursor",
+    patterns: [/\bfrom\s+suggestion_outcome_cursor\s+for\s+(?:no\s+key\s+)?update\b/i],
+    kinds: [],
+  },
+  {
+    id: "counts-lock",
+    title: "coverage counts advisory lock (embedqueue.countsLock)",
+    role: "census",
+    patterns: [/pg_advisory_xact_lock\s*\(\s*hashtext\s*\(\s*'search-coverage-counts'\s*\)\s*\)/i],
     kinds: [],
   },
   {
     id: "meaning-search",
     title: "meaning search (GET /api/v1/search, 15 s statement bound)",
-    r1: false,
-    bounded: true,
+    role: "census",
     patterns: [/<=>/],
     kinds: ["search"],
   },
   {
     id: "keyword-search",
     title: "keyword search (GET /api/v1/search, 15 s statement bound)",
-    r1: false,
-    bounded: true,
+    role: "census",
     patterns: [/websearch_to_tsquery/i],
     kinds: ["search"],
   },
   {
     id: "search-coverage",
     title: "search coverage (GET /api/v1/search/coverage, 10 s statement bound)",
-    r1: false,
-    bounded: true,
+    role: "census",
     patterns: [/\bsearch_coverage_(?:counts|deltas|issues|filled)\b/i],
     kinds: ["coverage"],
   },
   {
     id: "other",
     title: "every other transaction of the server",
-    r1: false,
-    bounded: false,
+    role: "census",
     patterns: [],
     kinds: [],
   },
@@ -1579,9 +2152,21 @@ const PATHS: PathDef[] = [
 
 const OTHER_PATH = PATHS.length - 1;
 
+/** classify is the R1 group or census path a statement's text names (PathDef). */
 function classify(text: string): number {
-  const found = PATHS.findIndex((path) => path.patterns.some((pattern) => pattern.test(text)));
+  const found = PATHS.findIndex(
+    (path) => path.role !== "moved-wait" && path.patterns.some((pattern) => pattern.test(text))
+  );
   return found < 0 ? OTHER_PATH : found;
+}
+
+/** lockWaitPath is the moved wait whose lock a statement waits on, given its wait event type. */
+function lockWaitPath(text: string, waitType: string): number | null {
+  if (waitType !== "Lock") return null;
+  const found = PATHS.findIndex(
+    (path) => path.role === "moved-wait" && path.patterns.some((pattern) => pattern.test(text))
+  );
+  return found < 0 ? null : found;
 }
 
 /** pathID names path index, for a report line. */
@@ -1589,23 +2174,50 @@ function pathID(index: number): string {
   return PATHS[index]?.id ?? "other";
 }
 
-/** The fields of longtx.Verdict used here. The reader alone decides whether R3 passes. */
+/** R3Transaction is the part of a longtx.Transaction the analysis reads. */
+interface R3Transaction {
+  Source: string;
+  Process: string;
+  Tx: string;
+  Path: string;
+  PID: number;
+  VXID: string;
+  AgeMs: number;
+  Ended: boolean;
+  LengthMs: number;
+  LengthMinMs: number;
+}
+
+/**
+ * The fields of longtx.Verdict used here, as `envoy-dispatch long-transactions --format json`
+ * writes them. The reader's Pass says whether its span holds no long transaction and no coverage
+ * record; the analysis reads its records apart, by path.
+ */
 interface R3Verdict {
+  From: string;
+  To: string;
   Pass: boolean;
   Records: { Kind: string; [key: string]: unknown }[] | null;
-  Transactions: unknown[] | null;
-  Coverage: unknown[] | null;
-  Gaps: unknown[] | null;
+  Transactions: R3Transaction[] | null;
+  Coverage: { Reason?: string; Tx?: string; Path?: string; [key: string]: unknown }[] | null;
+  Gaps: { Reason?: string; Process?: string; From?: string; To?: string }[] | null;
+  Acknowledgements?: number;
 }
 
 /** Run is run.json, which the shell half writes into each run directory. */
 interface Run {
-  mode: Mode;
   server_commit: string;
+  server_binary_sha256?: string;
+  recipe_commit?: string;
+  fixture?: string;
+  fixture_fingerprint?: string;
+  r3_reader_sha256?: string;
   boot1_start_us: number;
   window_start_us: number;
   load_start_us: number;
   load_end_us: number;
+  lock_waits_start_us?: number;
+  lock_waits_end_us?: number;
   tail_s: number;
   logs: { boot1: string; measured: string; stub: string };
   inputs: Inputs;
@@ -1624,12 +2236,13 @@ interface LoadSummary {
 /**
  * RowActivity is what one sample row of a transaction's backend reports beside its vxid, read
  * from pg_stat_activity: its statement's text and the path that names, its state, wait event,
- * backend_xid and xact_start.
+ * backend_xid and xact_start, and the moved wait whose lock the row waits on (lockWaitPath).
  */
 interface RowActivity {
   text: { path: number; snippet: string } | undefined;
   state: string;
   wait: string;
+  lockWait: number | null;
   xid: string;
   xactStartUs: number | null;
 }
@@ -1638,6 +2251,8 @@ interface RowActivity {
 interface Activity {
   rows: number;
   path: number;
+  /** The moved waits whose locks some of the rows wait on. */
+  lockWaits: Set<number>;
   statements: Map<string, string>;
   states: Set<string>;
   waits: Set<string>;
@@ -1650,6 +2265,7 @@ function newActivity(): Activity {
   return {
     rows: 0,
     path: OTHER_PATH,
+    lockWaits: new Set(),
     statements: new Map(),
     states: new Set(),
     waits: new Set(),
@@ -1662,6 +2278,7 @@ function foldActivity(activity: Activity, row: RowActivity): void {
   activity.rows++;
   activity.states.add(row.state);
   if (row.wait !== "") activity.waits.add(row.wait);
+  if (row.lockWait !== null) activity.lockWaits.add(row.lockWait);
   if (row.xid !== "") activity.xids.add(row.xid);
   if (row.xactStartUs !== null) {
     activity.xactStartUs = Math.min(activity.xactStartUs ?? row.xactStartUs, row.xactStartUs);
@@ -1728,6 +2345,8 @@ interface Transaction {
 interface Unidentified {
   pid: number;
   backendType: string;
+  backendStartUs: number | null;
+  application: string;
   migration: boolean;
   vxid: string;
   atUs: number;
@@ -1788,11 +2407,11 @@ function readLines(path: string): string[] {
 interface PathReport {
   id: string;
   title: string;
-  r1: boolean;
-  bounded: boolean;
+  role: Role;
   transactions: number;
   over_5s: number;
   indeterminate: number;
+  r3_confirmed: number;
   longest: Record<string, unknown> | null;
   statements: Record<string, unknown>;
   driven: {
@@ -1805,25 +2424,138 @@ interface PathReport {
   driven_by_evidence: boolean;
 }
 
+/** WaitReport is one moved wait as the lock-wait phase drove it and the samples and R3 saw it. */
+interface WaitReport {
+  id: WaitID;
+  path: string;
+  title: string;
+  /** Whether the phase drove it whole (waitProblems) and a sample saw the waiter it reached. */
+  driven: boolean;
+  problems: string[];
+  /** The phase's whole record: the holder and its statement, the request, every mark, each waiter. */
+  phase: WaitRecord | null;
+  /** Each transaction the phase saw wait on the holder, as the samples and R3 saw it. */
+  waiting_transactions: Record<string, unknown>[];
+  sampled_over_5s: number;
+  r3_confirmed: number;
+  /** The waiting transactions both seen past 5 s in the samples and confirmed long by R3. */
+  confirmed_long: number;
+  longest: Record<string, unknown> | null;
+}
+
+/** CensusPath is one path's part of the census: its long transactions, which fail nothing. */
+interface CensusPath {
+  path: string;
+  title: string;
+  sampled_over_5s: number;
+  unresolved: number;
+  r3_confirmed: number;
+  longest_open_at_least_ms: number | null;
+  longest_r3_age_ms: number | null;
+}
+
 /** The most of each list of transactions analysis.json holds; its counts cover them all. */
 const LISTED = 200;
 
 /** The most failure lines of one kind a head analysis writes, before a count of the rest. */
 const FAILURE_LINES = 50;
 
+/**
+ * parseHistoricalFixes reads --historical-fixes: the R1 groups that c-cause-named accepts through
+ * the commit that removed their cause before this baseline, each with that commit.
+ */
+function parseHistoricalFixes(text: string | undefined): Map<string, string> {
+  const fixes = new Map<string, string>();
+  if (text === undefined) return fixes;
+  const groups = PATHS.filter((path) => path.role === "r1").map((path) => path.id);
+  for (const part of text.split(",")) {
+    const match = /^([a-z-]+)=([0-9a-f]{40})$/.exec(part.trim());
+    const group = groups.find((id) => id === match?.[1]);
+    if (match === null || group === undefined) {
+      throw new InputError(
+        `--historical-fixes takes GROUP=COMMIT pairs of the R1 groups ${groups.join(", ")}, each commit 40 lower-case hexadecimal digits`
+      );
+    }
+    if (fixes.has(group)) throw new InputError(`--historical-fixes names ${group} twice`);
+    fixes.set(group, match[2] ?? "");
+  }
+  return fixes;
+}
+
+/**
+ * readLockWaits reads a run's lock-waits.json, adding to failures what makes it no evidence of
+ * the run's lock-wait phase: no file, another version, another plan than the run's inputs, its
+ * sessions not named as the phase names them, or a failure the phase recorded of its own. It
+ * answers the file, or null where there is none to read.
+ */
+function readLockWaits(dir: string, plan: LockPlan, failures: string[]): LockWaitsFile | null {
+  const path = `${dir}/lock-waits.json`;
+  if (!existsSync(path)) {
+    failures.push("lock-waits.json is missing: the run holds no lock-wait phase");
+    return null;
+  }
+  let file: LockWaitsFile;
+  try {
+    file = readJSON<LockWaitsFile>(path);
+  } catch (error) {
+    failures.push(`lock-waits.json cannot be read: ${messageOf(error)}`);
+    return null;
+  }
+  if (file.version !== LOCK_WAITS_VERSION) {
+    failures.push(`lock-waits.json is of version ${file.version}, not ${LOCK_WAITS_VERSION}`);
+    return null;
+  }
+  if (canonical(file.plan) !== canonical(plan)) {
+    failures.push("lock-waits.json ran another plan than the run's inputs name");
+  }
+  for (const [role, application] of [
+    ["holder", HOLDER_APPLICATION],
+    ["watch", WATCH_APPLICATION],
+  ] as const) {
+    if (!file.sessions.some((s) => s.role === role && s.application_name === application)) {
+      failures.push(`lock-waits.json names no ${role} session named ${application}`);
+    }
+  }
+  failures.push(...file.failures.map((failure) => `the lock-wait phase: ${failure}`));
+  return file;
+}
+
+/** rfc3339Micros reads an RFC 3339 time, its fraction to the microsecond, or NaN. */
+function rfc3339Micros(text: string): number {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(text);
+  if (match === null) return Number.NaN;
+  const fraction = Number((match[2] ?? "").padEnd(6, "0").slice(0, 6));
+  return Date.parse(`${match[1]}${match[3]}`) * 1000 + fraction;
+}
+
 async function runAnalyze(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--run", "--expect"]);
+  refuseUnknown(flags, ["--run", "--expect", "--historical-fixes"]);
   const dir = required(flags, "--run").replace(/\/+$/, "");
   const expect = optional(flags, "--expect") ?? "none";
   if (!["baseline", "head", "none"].includes(expect)) {
     throw new InputError("--expect must be baseline, head or none");
   }
+  const historicalFixes = parseHistoricalFixes(optional(flags, "--historical-fixes"));
   const run = readJSON<Run>(`${dir}/run.json`);
   const windowStart = run.window_start_us;
-  const windowEnd = run.load_end_us + run.tail_s * 1_000_000;
+  // The window holds the load and the lock-wait phase after it, and the tail after both.
+  const windowEnd =
+    Math.max(run.load_end_us, run.lock_waits_end_us ?? run.load_end_us) + run.tail_s * 1_000_000;
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
+  // The lock-wait phase: its sessions, whose transactions are the recipe's own, and each
+  // transaction it saw wait on its holder, which takes its wait's path.
+  const lockWaits = readLockWaits(dir, run.inputs.lock_waits, evidenceFailures);
+  const recipeSessions = lockWaits?.sessions ?? [];
+  const waiterPaths = new Map<string, number>();
+  for (const record of lockWaits?.waits ?? []) {
+    const index = PATHS.findIndex((path) => path.wait === record.id);
+    for (const waiter of record.waiters) {
+      if (waiter.vxid === "" || index < 0) continue;
+      waiterPaths.set(`${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`, index);
+    }
+  }
 
   // Samples: the window's coverage, every transaction any sample saw, the rows that name none,
   // and every statement seen in the window.
@@ -1962,6 +2694,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
           unidentified.push({
             pid,
             backendType,
+            backendStartUs: typeof backendStart === "number" ? backendStart : null,
+            application: String(row.get("application_name") ?? ""),
             migration,
             vxid,
             atUs: tUs,
@@ -1974,6 +2708,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
         text,
         state,
         wait,
+        lockWait: text === undefined ? null : lockWaitPath(text.snippet, waitType),
         xid: String(row.get("backend_xid") ?? ""),
         xactStartUs: xactStart,
       };
@@ -2078,7 +2813,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
 
-  // The logs: the recount's and the block index's lines, the stub's batches and R3's lines.
+  // The logs: the recount's and the block index's lines, and the stub's batches.
   const measured = readLines(`${dir}/${run.logs.measured}`);
   const loggedIn = (line: string, from: number) => {
     const t = logTime(line);
@@ -2110,10 +2845,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
     0
   );
   if (run.inputs.rates.search > 0 && queryVectorAnswers === 0) {
-    evidenceFailures.push(
-      "the stub answered no search query from the fixture's query vectors, so no meaning search ran in the seeded vectors' space"
+    notes.push(
+      "the stub answered no search query from the fixture's query vectors: the load's meaning searches read outside the seeded vectors' space, and cost less than the fixture's queries do"
     );
   }
+
+  // R3's reading program's verdict, which the drive keeps as the reader wrote it (r3.json).
   const r3Status = existsSync(`${dir}/r3.status`)
     ? readFileSync(`${dir}/r3.status`, "utf8").trim()
     : "";
@@ -2123,10 +2860,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
       const verdict = readJSON<R3Verdict>(`${dir}/r3.json`);
       if (
         typeof verdict.Pass === "boolean" &&
+        !Number.isNaN(rfc3339Micros(verdict.From)) &&
+        !Number.isNaN(rfc3339Micros(verdict.To)) &&
         [verdict.Records, verdict.Transactions, verdict.Coverage, verdict.Gaps].every(
           (entries) => entries === null || Array.isArray(entries)
         ) &&
-        (verdict.Records ?? []).every((record) => typeof record?.Kind === "string")
+        (verdict.Records ?? []).every((record) => typeof record?.Kind === "string") &&
+        (verdict.Transactions ?? []).every((tx) => typeof tx?.Tx === "string")
       )
         r3Verdict = verdict;
     } catch {
@@ -2136,6 +2876,63 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const r3Lines = (r3Verdict?.Records ?? [])
     .filter((record) => ["open", "end", "coverage"].includes(record.Kind))
     .map((record) => JSON.stringify(record));
+  // Each long transaction R3 confirmed, by the identity the samples name a transaction by: R3's
+  // tx is the backend's pid, its start in microseconds and the vxid (longtx.TxID).
+  const r3ByKey = new Map<string, R3Transaction>();
+  const r3Unnamed: R3Transaction[] = [];
+  for (const tx of r3Verdict?.Transactions ?? []) {
+    const identity = /^(\d+)@(-?\d+)#(.+)$/.exec(tx.Tx);
+    if (identity === null) r3Unnamed.push(tx);
+    else r3ByKey.set(`${identity[1]}:${identity[2]}:${identity[3]}`, tx);
+  }
+  // What R3 says of the run's observation, whatever path its records name: a coverage record or
+  // a gap is observation left incomplete, and a span that does not hold the load's start through
+  // the tail after the lock-wait phase judged less than the run.
+  const r3Problems: string[] = [];
+  if (r3Status === "") {
+    r3Problems.push(
+      "R3's reading program was not run: give the drive --r3-reader, and a server that writes R3's log"
+    );
+  } else if (r3Status !== "0" && r3Status !== "1") {
+    r3Problems.push(`R3's reading program could not read the logs (exit ${r3Status})`);
+  } else if (r3Verdict === null) {
+    r3Problems.push("R3's reading program produced no readable verdict (r3.json)");
+  } else {
+    const coverageRecords = r3Verdict.Coverage ?? [];
+    const gaps = r3Verdict.Gaps ?? [];
+    if (coverageRecords.length > 0) {
+      r3Problems.push(
+        `R3 reports ${coverageRecords.length} coverage records, observation it left incomplete: ${coverageRecords
+          .slice(0, 5)
+          .map((record) => `${record.Reason ?? "no reason"}${record.Tx ? ` (${record.Tx})` : ""}`)
+          .join("; ")}`
+      );
+    }
+    if (gaps.length > 0) {
+      r3Problems.push(
+        `R3's coverage does not hold its span: ${gaps
+          .slice(0, 5)
+          .map(
+            (gap) =>
+              `${gap.Process ?? ""} ${gap.From ?? ""} to ${gap.To ?? ""}: ${gap.Reason ?? ""}`
+          )
+          .join("; ")}`
+      );
+    }
+    if (
+      rfc3339Micros(r3Verdict.From) > run.load_start_us ||
+      rfc3339Micros(r3Verdict.To) < windowEnd
+    ) {
+      r3Problems.push(
+        `R3 judged ${r3Verdict.From} to ${r3Verdict.To}, which does not hold the load's start (${isoOf(run.load_start_us)}) through the tail after the lock-wait phase (${isoOf(windowEnd)})`
+      );
+    }
+    if ((r3Status === "0") !== r3Verdict.Pass) {
+      r3Problems.push(
+        `R3's reading program exited ${r3Status} on a verdict of Pass ${r3Verdict.Pass}`
+      );
+    }
+  }
 
   // pg_stat_statements over the window: whether each path's statements ran at all.
   const statementRows = existsSync(`${dir}/statements.json`)
@@ -2151,16 +2948,42 @@ async function runAnalyze(flags: Flags): Promise<number> {
       (tx.beforeUs ?? Number.NEGATIVE_INFINITY) < windowEnd &&
       (tx.afterGoneUs ?? Number.POSITIVE_INFINITY) > windowStart
   );
-  const counted = (pid: number, backendType: string, migration: boolean) =>
-    backendType === "client backend" && !listeners.has(pid) && !migration;
-  const included = all.filter((tx) => counted(tx.pid, tx.backendType, tx.migration));
+  // A backend of the lock-wait phase's own, named as the phase named it, is the recipe's.
+  const recipeBackend = (pid: number, backendStartUs: number | null, application: string) =>
+    recipeSessions.some(
+      (session) =>
+        session.pid === pid &&
+        session.backend_start_us === backendStartUs &&
+        session.application_name === application
+    );
+  // Why a transaction is none of R2's, or null for one of the server's.
+  const excludedAs = (
+    pid: number,
+    backendType: string,
+    migration: boolean,
+    backendStartUs: number | null,
+    application: string
+  ): string | null => {
+    if (backendType !== "client backend") return `a ${backendType || "backend of no type"}`;
+    if (listeners.has(pid)) return "a listen session";
+    if (migration) return "the migration runner";
+    if (recipeBackend(pid, backendStartUs, application)) return "a session of the recipe's own";
+    return null;
+  };
+  const txExcludedAs = (tx: Transaction) =>
+    excludedAs(tx.pid, tx.backendType, tx.migration, tx.backendStartUs, tx.application);
+  const included = all.filter((tx) => txExcludedAs(tx) === null);
   const excluded = {
     listen_sessions: all.filter((tx) => listeners.has(tx.pid)).length,
     migration_runner: all.filter((tx) => tx.migration && !listeners.has(tx.pid)).length,
     not_client_backends: all.filter((tx) => tx.backendType !== "client backend").length,
+    recipe_sessions: all.filter((tx) => recipeBackend(tx.pid, tx.backendStartUs, tx.application))
+      .length,
   };
-  const unidentifiedCounted = unidentified.filter((row) =>
-    counted(row.pid, row.backendType, row.migration)
+  const unidentifiedCounted = unidentified.filter(
+    (row) =>
+      excludedAs(row.pid, row.backendType, row.migration, row.backendStartUs, row.application) ===
+      null
   );
   const suspects = unidentifiedCounted.filter(
     (row) => row.vxid !== "" || (row.xactStartUs !== null && row.atUs - row.xactStartUs > LONG_US)
@@ -2171,10 +2994,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
     msPerTick === null || first === null || last === null || sightings < 2
       ? "unknown"
       : (last - first) * msPerTick;
-  // Each transaction's bounds (Transaction), its verdict on 5 s and its activity. Past 5 s takes
-  // a lower bound above 5 s from sightings with no gap; 5 s or less takes an upper bound of at
-  // most 5 s; anything else, gaps, an unknown end or bounds either side of 5 s, is
-  // indeterminate. The reported xact_start bounds nothing and is reported apart.
+  const txKey = (tx: Transaction) => `${tx.pid}:${tx.backendStartUs}:${tx.vxid}`;
+  // Each transaction's bounds (Transaction), its verdict on 5 s, its activity and its path. Past
+  // 5 s takes a lower bound above 5 s from sightings with no gap; 5 s or less takes an upper bound
+  // of at most 5 s; anything else, gaps, an unknown end or bounds either side of 5 s, is
+  // indeterminate. The reported xact_start bounds nothing and is reported apart. Its path is the
+  // wait whose holder the lock-wait phase saw it wait on, else the R1 group its statements name,
+  // else the moved wait whose lock a sighting of it waited on, else the census path its
+  // statements name (PathDef).
   interface Judged {
     tx: Transaction;
     lowerUs: number;
@@ -2183,6 +3010,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     why: string | null;
     activity: Activity;
     activityFrom: string;
+    path: number;
   }
   const judge = (tx: Transaction): Judged => {
     const lowerUs =
@@ -2216,9 +3044,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
       if (tx.samples > 1) foldActivity(activity, tx.latest);
       activityFrom = "its first and last sightings, which can report a neighbouring transaction";
     }
-    return { tx, lowerUs, upperUs, verdict, why, activity, activityFrom };
+    const lockWait = activity.lockWaits.size === 0 ? null : Math.min(...activity.lockWaits);
+    const path =
+      waiterPaths.get(txKey(tx)) ??
+      (PATHS[activity.path]?.role === "r1" ? activity.path : (lockWait ?? activity.path));
+    return { tx, lowerUs, upperUs, verdict, why, activity, activityFrom, path };
   };
   const judged = included.map(judge);
+  const judgedByKey = new Map(judged.map((judgement) => [txKey(judgement.tx), judgement]));
+  // A target is a transaction of an R1 group or a moved wait: the head keeps each within 5 s.
+  const target = (judgement: Judged) => PATHS[judgement.path]?.role !== "census";
   const describe = (judgement: Judged) => {
     const { tx, activity } = judgement;
     const beside = new Set<string>();
@@ -2228,7 +3063,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
         other.tx.firstSeenUs <= tx.lastSeenUs &&
         other.tx.lastSeenUs >= tx.firstSeenUs
       ) {
-        beside.add(pathID(other.activity.path));
+        beside.add(pathID(other.path));
       }
     }
     return {
@@ -2244,6 +3079,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       samples_lacking_it_between: tx.gaps,
       open_at_least_ms: judgement.lowerUs / 1000,
       open_at_most_ms: judgement.upperUs === null ? null : judgement.upperUs / 1000,
+      r3_age_ms: r3ByKey.get(txKey(tx))?.AgeMs ?? null,
       reported_xact_start: activity.xactStartUs === null ? null : isoOf(activity.xactStartUs),
       reported_xact_age_ms:
         activity.xactStartUs === null ? null : (tx.lastSeenUs - activity.xactStartUs) / 1000,
@@ -2271,12 +3107,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     values.filter((value): value is number => value !== null).map((value) => value / 1000);
 
   const paths: PathReport[] = PATHS.map((def, index) => {
-    const mine = judged.filter((judgement) => judgement.activity.path === index);
+    const mine = judged.filter((judgement) => judgement.path === index);
     let longest: Judged | null = null;
     for (const judgement of mine) {
       if (longest === null || judgement.lowerUs > longest.lowerUs) longest = judgement;
     }
-    const myStatements = statementList.filter((statement) => statement.path === index);
+    // A moved wait's statements are those that take its lock; another path's, those it names.
+    const ofPath = (text: string) =>
+      def.role === "moved-wait"
+        ? def.patterns.some((pattern) => pattern.test(text))
+        : index !== OTHER_PATH && classify(text) === index;
+    const myStatements = statementList.filter((statement) =>
+      def.role === "moved-wait" ? ofPath(statement.snippet) : statement.path === index
+    );
     let longestStatement: Statement | null = null;
     for (const statement of myStatements) {
       const lower = statementLowerUs(statement);
@@ -2288,15 +3131,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     const longestUpper = longestStatement === null ? null : statementUpperUs(longestStatement);
-    const calls = statementRows.filter(
-      (row) => index !== OTHER_PATH && classify(row.query) === index
-    );
+    const calls = statementRows.filter((row) => ofPath(row.query));
     const httpOk: Record<string, number> = {};
     for (const kind of def.kinds) httpOk[kind] = load.kinds[kind]?.ok ?? 0;
     const logLines: Record<string, number> = {
       recount: recountLines,
       "window-write": windowLines,
-      "embedding-commit": stubBatches,
     };
     const driven = {
       sampled_transactions: mine.length,
@@ -2309,11 +3149,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     return {
       id: def.id,
       title: def.title,
-      r1: def.r1,
-      bounded: def.bounded,
+      role: def.role,
       transactions: mine.length,
       over_5s: mine.filter((judgement) => judgement.verdict === "over 5 s").length,
       indeterminate: mine.filter((judgement) => judgement.verdict === "indeterminate").length,
+      r3_confirmed: mine.filter((judgement) => r3ByKey.has(txKey(judgement.tx))).length,
       longest: longest === null ? null : describe(longest),
       statements: {
         seen: myStatements.length,
@@ -2339,11 +3179,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
               },
       },
       driven,
+      // A path's work ran on evidence of that work: a sampled transaction of it, a call of its
+      // statements or a log line of its own. A request answered 2xx is no such evidence alone.
       driven_by_evidence:
-        driven.sampled_transactions > 0 ||
-        driven.statement_calls > 0 ||
-        driven.log_lines > 0 ||
-        Object.values(httpOk).some((count) => count > 0),
+        driven.sampled_transactions > 0 || driven.statement_calls > 0 || driven.log_lines > 0,
     };
   });
   const long = judged
@@ -2353,41 +3192,228 @@ async function runAnalyze(flags: Flags): Promise<number> {
     .filter((judgement) => judgement.verdict === "indeterminate")
     .sort((a, b) => b.lowerUs - a.lowerUs);
 
+  // Each moved wait as the lock-wait phase drove it, with every transaction the phase saw wait on
+  // its holder as the samples and R3 saw it.
+  const waits: WaitReport[] = WAIT_IDS.map((id) => {
+    const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
+    const problems =
+      record === null
+        ? [`the lock-wait phase holds no record of it${lockWaits === null ? " (no phase)" : ""}`]
+        : waitProblems(record, run.inputs.lock_waits);
+    const waiting = (record?.waiters ?? []).map((waiter) => {
+      const key = `${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`;
+      return { waiter, judgement: judgedByKey.get(key), r3: r3ByKey.get(key) };
+    });
+    if (
+      record?.reached?.how === "blocked waiter" &&
+      !waiting.some(({ judgement }) => judgement !== undefined)
+    ) {
+      problems.push("no sample saw a transaction of a waiter the holder blocked");
+    }
+    let longest: Judged | undefined;
+    for (const { judgement } of waiting) {
+      if (judgement !== undefined && (longest === undefined || judgement.lowerUs > longest.lowerUs))
+        longest = judgement;
+    }
+    const over = waiting.filter(({ judgement }) => judgement?.verdict === "over 5 s");
+    return {
+      id,
+      path: id,
+      title: WAIT_TITLES[id],
+      driven: problems.length === 0,
+      problems,
+      phase: record,
+      waiting_transactions: waiting.map(({ waiter, judgement, r3 }) => ({
+        pid: waiter.pid,
+        backend_start: isoOf(waiter.backend_start_us),
+        vxid: waiter.vxid,
+        application_name: waiter.application_name,
+        first_blocked: isoOf(waiter.first_us),
+        last_blocked: isoOf(waiter.last_us),
+        sampled: judgement?.verdict ?? "no sample saw it",
+        open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
+        open_at_most_ms:
+          judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
+        r3: r3 === undefined ? null : { tx: r3.Tx, age_ms: r3.AgeMs, path: r3.Path },
+      })),
+      sampled_over_5s: over.length,
+      r3_confirmed: waiting.filter(({ r3 }) => r3 !== undefined).length,
+      confirmed_long: over.filter(({ r3 }) => r3 !== undefined).length,
+      longest: longest === undefined ? null : describe(longest),
+    };
+  });
+
+  // The census: every transaction of a census path that the samples saw open past 5 s or could
+  // not judge against it, and every one R3 confirmed long that is no target, each with its path,
+  // identity and age. It fails nothing; the issues filed after the roll start from it.
+  interface CensusEntry {
+    path: string | null;
+    excluded_as: string | null;
+    pid: number;
+    backend_start: string;
+    vxid: string;
+    application_name: string;
+    sampled: Verdict | null;
+    indeterminate_because: string | null;
+    open_at_least_ms: number | null;
+    open_at_most_ms: number | null;
+    first_seen: string;
+    last_seen: string;
+    wait_events: string[];
+    statements: string[];
+    r3: {
+      tx: string;
+      age_ms: number;
+      ended: boolean;
+      length_ms: number;
+      length_min_ms: number;
+      path: string;
+    } | null;
+  }
+  const censusEntry = (
+    tx: Transaction,
+    judgement: Judged | undefined,
+    r3: R3Transaction | undefined
+  ): CensusEntry => ({
+    path: judgement === undefined ? null : pathID(judgement.path),
+    excluded_as: judgement === undefined ? (txExcludedAs(tx) ?? "outside the window") : null,
+    pid: tx.pid,
+    backend_start: isoOf(tx.backendStartUs),
+    vxid: tx.vxid,
+    application_name: tx.application,
+    sampled: judgement?.verdict ?? null,
+    indeterminate_because: judgement?.why ?? null,
+    open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
+    open_at_most_ms:
+      judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
+    first_seen: isoOf(tx.firstSeenUs),
+    last_seen: isoOf(tx.lastSeenUs),
+    wait_events: judgement === undefined ? [] : [...judgement.activity.waits],
+    statements:
+      judgement === undefined ? [] : [...judgement.activity.statements.keys()].slice(0, 3),
+    r3:
+      r3 === undefined
+        ? null
+        : {
+            tx: r3.Tx,
+            age_ms: r3.AgeMs,
+            ended: r3.Ended,
+            length_ms: r3.LengthMs,
+            length_min_ms: r3.LengthMinMs,
+            path: r3.Path,
+          },
+  });
+  const census: CensusEntry[] = [];
+  const inCensus = new Set<string>();
+  for (const judgement of [...long, ...indeterminate]) {
+    if (target(judgement)) continue;
+    const key = txKey(judgement.tx);
+    inCensus.add(key);
+    census.push(censusEntry(judgement.tx, judgement, r3ByKey.get(key)));
+  }
+  const r3Unmatched: R3Transaction[] = [...r3Unnamed];
+  for (const [key, r3] of r3ByKey) {
+    const judgement = judgedByKey.get(key);
+    const tx = transactions.get(key);
+    if (tx === undefined) {
+      r3Unmatched.push(r3);
+    } else if ((judgement === undefined || !target(judgement)) && !inCensus.has(key)) {
+      inCensus.add(key);
+      census.push(censusEntry(tx, judgement, r3));
+    }
+  }
+  const censusPaths: CensusPath[] = [];
+  for (const def of PATHS) {
+    const entries = census.filter((entry) => entry.path === def.id);
+    if (entries.length === 0) continue;
+    const atLeast = entries.flatMap((entry) => entry.open_at_least_ms ?? []);
+    const r3Ages = entries.flatMap((entry) => entry.r3?.age_ms ?? []);
+    censusPaths.push({
+      path: def.id,
+      title: def.title,
+      sampled_over_5s: entries.filter((entry) => entry.sampled === "over 5 s").length,
+      unresolved: entries.filter((entry) => entry.sampled === "indeterminate").length,
+      r3_confirmed: entries.filter((entry) => entry.r3 !== null).length,
+      longest_open_at_least_ms: atLeast.length === 0 ? null : Math.max(...atLeast),
+      longest_r3_age_ms: r3Ages.length === 0 ? null : Math.max(...r3Ages),
+    });
+  }
+
   failures.push(...evidenceFailures);
-  if (expect === "baseline" && run.mode === "loaded") {
-    for (const path of paths.filter((report) => report.r1)) {
-      if (path.longest === null) {
-        failures.push(`R1 group ${path.id} was not seen in any sample`);
-      } else if (path.over_5s === 0) {
+  // Each kind of failure lists its first FAILURE_LINES and counts the rest, which analysis.json
+  // lists.
+  const listFailures = (lines: string[], what: string) => {
+    failures.push(...lines.slice(0, FAILURE_LINES));
+    if (lines.length > FAILURE_LINES) {
+      failures.push(`and ${lines.length - FAILURE_LINES} more ${what}`);
+    }
+  };
+  if (expect === "baseline") {
+    // The base, with the head's R3 log applied, reproduces each R1 group and each moved wait: a
+    // transaction of it that the samples see open past 5 s and that R3 confirms long. A group
+    // --historical-fixes names is accepted through the commit that removed its cause, and must
+    // not reproduce here; its control is the base with that commit's change reverted.
+    failures.push(...r3Problems);
+    for (const [index, def] of PATHS.entries()) {
+      if (def.role !== "r1") continue;
+      const over = long.filter((judgement) => judgement.path === index);
+      const confirmed = over.filter((judgement) => r3ByKey.has(txKey(judgement.tx)));
+      const longest = paths[index]?.longest ?? null;
+      const commit = historicalFixes.get(def.id);
+      if (commit !== undefined) {
+        if (over.length > 0) {
+          failures.push(
+            `R1 group ${def.id} has ${over.length} transactions open past 5 s here, so ${commit}, which --historical-fixes names, did not remove its cause before this build`
+          );
+        } else {
+          notes.push(
+            `R1 group ${def.id} is accepted through ${commit}, the commit that removed its cause: its control is this base with that commit's change reverted, driven the same way`
+          );
+        }
+      } else if (longest === null) {
+        failures.push(`R1 group ${def.id} was not seen in any sample`);
+      } else if (over.length === 0) {
         failures.push(
-          `R1 group ${path.id}: no transaction of it held one vxid across more than 5 s of samples; its longest was open at least ${path.longest.open_at_least_ms} ms`
+          `R1 group ${def.id}: no transaction of it held one vxid across more than 5 s of samples; its longest was open at least ${longest.open_at_least_ms} ms`
+        );
+      } else if (confirmed.length === 0) {
+        failures.push(
+          `R1 group ${def.id}: ${over.length} transactions held one vxid across more than 5 s of samples, and R3 confirmed none of them long`
+        );
+      }
+    }
+    for (const wait of waits) {
+      if (!wait.driven) {
+        failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
+      } else if (wait.confirmed_long === 0) {
+        failures.push(
+          `moved wait ${wait.id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${wait.sampled_over_5s} seen past 5 s, ${wait.r3_confirmed} confirmed by R3)`
         );
       }
     }
   }
   if (expect === "head") {
-    // Each kind of failure lists its first FAILURE_LINES and counts the rest, which
-    // analysis.json lists.
-    const listFailures = (lines: string[], what: string) => {
-      failures.push(...lines.slice(0, FAILURE_LINES));
-      if (lines.length > FAILURE_LINES) {
-        failures.push(`and ${lines.length - FAILURE_LINES} more ${what}`);
-      }
-    };
-    const longLines: string[] = [];
-    const indeterminateLines: string[] = [];
-    for (const { tx, activity, verdict, why, lowerUs, upperUs } of [...long, ...indeterminate]) {
-      const name = `a ${pathID(activity.path)} transaction (pid ${tx.pid}, vxid ${tx.vxid}, first seen ${isoOf(tx.firstSeenUs)})`;
-      if (verdict === "over 5 s") {
-        longLines.push(`${name} was open at least ${lowerUs / 1000} ms`);
-      } else {
-        indeterminateLines.push(
+    // The head keeps every transaction of an R1 group and of a moved wait within 5 s, in the
+    // samples and in R3's records, with R3's observation complete over the run; each of them is
+    // driven; and a transaction whose sightings disagree, or a row that names none, is evidence
+    // that cannot be judged on any path. A census path's long transaction fails nothing.
+    const targetLines: string[] = [];
+    const evidenceLines: string[] = [];
+    for (const judgement of [...long, ...indeterminate]) {
+      const { tx, verdict, why, lowerUs, upperUs } = judgement;
+      const name = `a ${pathID(judgement.path)} transaction (pid ${tx.pid}, vxid ${tx.vxid}, first seen ${isoOf(tx.firstSeenUs)})`;
+      if (tx.gaps > 0) {
+        evidenceLines.push(`${name} cannot be judged against 5 s: ${why}`);
+      } else if (target(judgement) && verdict === "over 5 s") {
+        targetLines.push(`${name} was open at least ${lowerUs / 1000} ms`);
+      } else if (target(judgement)) {
+        targetLines.push(
           `${name} cannot be judged against 5 s: ${why}; open at least ${lowerUs / 1000} ms, at most ${upperUs === null ? "unknown" : `${upperUs / 1000} ms`}`
         );
       }
     }
-    listFailures(longLines, "transactions open past 5 s");
-    listFailures(indeterminateLines, "transactions that cannot be judged");
+    listFailures(targetLines, "transactions of an R1 group or a moved wait past 5 s or not judged");
+    listFailures(evidenceLines, "transactions whose sightings disagree");
     listFailures(
       suspects.map(
         (row) =>
@@ -2399,24 +3425,32 @@ async function runAnalyze(flags: Flags): Promise<number> {
       ),
       "rows that name no transaction"
     );
-    if (r3Status === "")
-      failures.push("R3's reading program was not run: give the drive --r3-reader");
-    else if (r3Status !== "0" && r3Status !== "1")
-      failures.push(`R3's reading program could not read the logs (exit ${r3Status})`);
-    else if (r3Verdict === null || typeof r3Verdict.Pass !== "boolean")
-      failures.push("R3's reading program produced no readable verdict (r3.json)");
-    else if (r3Status !== "0" || !r3Verdict.Pass)
-      failures.push(
-        `R3's reading program did not pass: ${r3Verdict.Transactions?.length ?? 0} long transactions, ` +
-          `${r3Verdict.Coverage?.length ?? 0} coverage records, ${r3Verdict.Gaps?.length ?? 0} gaps`
+    failures.push(...r3Problems);
+    const r3TargetLines: string[] = [];
+    for (const [key, r3] of r3ByKey) {
+      const judgement = judgedByKey.get(key);
+      if (judgement !== undefined && target(judgement)) {
+        r3TargetLines.push(
+          `R3 confirmed a ${pathID(judgement.path)} transaction long: ${r3.Tx}, ${r3.AgeMs} ms`
+        );
+      }
+    }
+    for (const r3 of r3Unmatched) {
+      r3TargetLines.push(
+        `R3 confirmed ${r3.Tx} long (${r3.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`
       );
+    }
+    listFailures(r3TargetLines, "long transactions R3 confirmed");
     for (const report of paths) {
-      const definition = PATHS.find((path) => path.id === report.id);
-      const mustDrive =
-        (report.r1 && run.mode === "loaded") ||
-        (report.bounded && (definition?.kinds ?? []).some((kind) => run.inputs.rates[kind] > 0));
-      if (mustDrive && !report.driven_by_evidence) {
-        failures.push(`path ${report.id} shows no evidence that the run drove it`);
+      if (report.role === "r1" && !report.driven_by_evidence) {
+        failures.push(
+          `R1 group ${report.id} shows no evidence that the run drove its work: no sampled transaction, no call of its statements and no log line of it`
+        );
+      }
+    }
+    for (const wait of waits) {
+      if (!wait.driven) {
+        failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
       }
     }
     for (const [kind, tally] of Object.entries(load.kinds)) {
@@ -2432,12 +3466,27 @@ async function runAnalyze(flags: Flags): Promise<number> {
   }
 
   const verdict = expect === "none" ? "recorded" : failures.length === 0 ? "pass" : "fail";
+  const withPath = (judgement: Judged) => ({
+    path: pathID(judgement.path),
+    role: PATHS[judgement.path]?.role ?? "census",
+    ...describe(judgement),
+  });
   const analysis = {
     run: dir,
     expect,
-    mode: run.mode,
     server_commit: run.server_commit,
+    // What a compared run must share with this one, beside inputs.json's bytes (--match-run):
+    // inputs_sha256 is the sha256 of those inputs' canonical form.
+    comparison: {
+      server_commit: run.server_commit,
+      server_binary_sha256: run.server_binary_sha256 ?? null,
+      recipe_commit: run.recipe_commit ?? null,
+      fixture: run.fixture ?? null,
+      fixture_fingerprint: run.inputs.fixture_fingerprint,
+      inputs_sha256: sha256(canonical(run.inputs)),
+    },
     inputs: run.inputs,
+    historical_fixes: Object.fromEntries(historicalFixes),
     verdict,
     failures,
     notes,
@@ -2447,15 +3496,15 @@ async function runAnalyze(flags: Flags): Promise<number> {
       excluded,
       over_5s: long.length,
       indeterminate: indeterminate.length,
+      target_over_5s: long.filter(target).length,
+      target_indeterminate: indeterminate.filter(target).length,
+      census_over_5s: long.filter((judgement) => !target(judgement)).length,
+      census_unresolved: indeterminate.filter((judgement) => !target(judgement)).length,
       rows_naming_none: unidentifiedCounted.length,
       rows_naming_none_unsettled: suspects.length,
     },
-    long_transactions: long
-      .slice(0, LISTED)
-      .map((judgement) => ({ path: pathID(judgement.activity.path), ...describe(judgement) })),
-    indeterminate_transactions: indeterminate
-      .slice(0, LISTED)
-      .map((judgement) => ({ path: pathID(judgement.activity.path), ...describe(judgement) })),
+    long_transactions: long.slice(0, LISTED).map(withPath),
+    indeterminate_transactions: indeterminate.slice(0, LISTED).map(withPath),
     rows_naming_none_unsettled: suspects.slice(0, LISTED).map((row) => ({
       pid: row.pid,
       at: isoOf(row.atUs),
@@ -2463,15 +3512,25 @@ async function runAnalyze(flags: Flags): Promise<number> {
       reported_xact_start: row.xactStartUs === null ? null : isoOf(row.xactStartUs),
     })),
     paths,
+    lock_waits: waits,
+    census: { paths: censusPaths, transactions: census },
     r3: {
       reader_status: r3Status === "" ? null : Number(r3Status),
+      span: r3Verdict === null ? null : { from: r3Verdict.From, to: r3Verdict.To },
+      pass: r3Verdict?.Pass ?? null,
+      problems: r3Problems,
+      long_transactions: r3Verdict?.Transactions?.length ?? null,
+      coverage_records: r3Verdict?.Coverage?.length ?? null,
+      gaps: r3Verdict?.Gaps?.length ?? null,
+      acknowledgements: r3Verdict?.Acknowledgements ?? null,
+      unmatched_transactions: r3Unmatched,
       log_lines: r3Lines.slice(0, 200),
     },
     stub: { batches: stubBatches, query_vector_answers: queryVectorAnswers },
     load: load.kinds,
   };
   writeFileSync(`${dir}/analysis.json`, canonical(analysis));
-  const markdown = analysisMarkdown(analysis, paths);
+  const markdown = analysisMarkdown(analysis, paths, waits, censusPaths);
   writeFileSync(`${dir}/analysis.md`, markdown);
   process.stdout.write(markdown);
   if (expect === "none") return evidenceFailures.length === 0 ? 0 : 1;
@@ -2481,23 +3540,28 @@ async function runAnalyze(flags: Flags): Promise<number> {
 function analysisMarkdown(
   analysis: {
     expect: string;
-    mode: string;
     server_commit: string;
+    comparison: Record<string, unknown>;
     verdict: string;
     failures: string[];
+    notes: string[];
     samples: Record<string, unknown>;
     transactions: Record<string, unknown>;
   },
-  paths: PathReport[]
+  paths: PathReport[],
+  waits: WaitReport[],
+  censusPaths: CensusPath[]
 ): string {
+  const roles: Record<Role, string> = { r1: "R1", "moved-wait": "moved wait", census: "census" };
   const lines = [
     `# Transaction recipe analysis: ${analysis.verdict}`,
     "",
-    `- expectation: ${analysis.expect}; mode: ${analysis.mode}; server commit: ${analysis.server_commit}`,
+    `- expectation: ${analysis.expect}; server commit: ${analysis.server_commit}`,
+    `- comparison: ${JSON.stringify(analysis.comparison)}`,
     `- samples: ${JSON.stringify(analysis.samples)}`,
     `- transactions: ${JSON.stringify(analysis.transactions)}`,
     "",
-    "| path | R1 | bound > 5 s | transactions | over 5 s | indeterminate | longest open, at least (ms) | longest statement, at least (ms) | driven by |",
+    "| path | role | transactions | over 5 s | indeterminate | confirmed by R3 | longest open, at least (ms) | longest statement, at least (ms) | driven by |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const path of paths) {
@@ -2511,16 +3575,50 @@ function analysisMarkdown(
     ].filter((item) => item !== "");
     const statement = member(path.statements, "longest");
     lines.push(
-      `| ${path.id} | ${path.r1 ? "yes" : ""} | ${path.bounded ? "yes" : ""} | ${path.transactions} | ${path.over_5s} | ${path.indeterminate} | ${
+      `| ${path.id} | ${roles[path.role]} | ${path.transactions} | ${path.over_5s} | ${path.indeterminate} | ${path.r3_confirmed} | ${
         path.longest === null ? "not seen" : path.longest.open_at_least_ms
       } | ${statement === null || statement === undefined ? "not seen" : member(statement, "at_least_ms")} | ${
         path.driven_by_evidence ? evidence.join("; ") : "no evidence"
       } |`
     );
   }
+  lines.push(
+    "",
+    "| moved wait | driven | reached | held (ms) | answered | completed | waiting transactions | seen past 5 s | confirmed by R3 | longest waiting, at least (ms) |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+  );
+  for (const wait of waits) {
+    const held = wait.phase?.held_ms;
+    lines.push(
+      `| ${wait.id} | ${wait.driven ? "yes" : "no"} | ${wait.phase?.reached?.how ?? "never"} | ${
+        held === null || held === undefined ? "-" : Math.round(held)
+      } | ${wait.phase?.answer?.status ?? "-"} | ${wait.phase?.completion?.ok ? "yes" : "no"} | ${
+        wait.waiting_transactions.length
+      } | ${wait.sampled_over_5s} | ${wait.r3_confirmed} | ${
+        wait.longest === null ? "not seen" : wait.longest.open_at_least_ms
+      } |`
+    );
+  }
+  lines.push(
+    "",
+    "Census (fails nothing):",
+    "",
+    "| path | seen past 5 s | unresolved | confirmed by R3 | longest, at least (ms) | longest R3 age (ms) |",
+    "| --- | --- | --- | --- | --- | --- |"
+  );
+  for (const entry of censusPaths) {
+    lines.push(
+      `| ${entry.path} | ${entry.sampled_over_5s} | ${entry.unresolved} | ${entry.r3_confirmed} | ${
+        entry.longest_open_at_least_ms ?? "-"
+      } | ${entry.longest_r3_age_ms ?? "-"} |`
+    );
+  }
   lines.push("");
   if (analysis.failures.length > 0) {
     lines.push("Failures:", "", ...analysis.failures.map((failure) => `- ${failure}`), "");
+  }
+  if (analysis.notes.length > 0) {
+    lines.push("Notes:", "", ...analysis.notes.map((note) => `- ${note}`), "");
   }
   return `${lines.join("\n")}\n`;
 }

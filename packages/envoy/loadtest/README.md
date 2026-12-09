@@ -5239,12 +5239,15 @@ leaves half:
 
 `packages/envoy/scripts/short-transactions.sh` reproduces the long database transactions of
 Dispatch's server on a production-sized local fixture, and measures every transaction the server
-holds open while a fixed HTTP load runs. One recipe runs a baseline build and a head build on the
-same fixture with the same rates, concurrency and length, and judges each run against its own
-expectation. Its Bun half, `short-transactions.ts` beside it, writes the editable documents,
-samples `pg_stat_activity`, sends the load and analyses a run. It does not use `stack.sh`: the
-server is the bare `envoy-dispatch` started by the repository's e2e harness,
-`packages/dispatch/e2e/acceptance/lib-baseline.sh`, on a PostgreSQL of the recipe's own.
+holds open while a fixed HTTP load runs and while a session of the recipe's own holds each lock the
+head moves out of its transaction. One recipe runs a baseline build and a head build on the same
+fixture with the same rates, concurrency and length, and judges each run against its own
+expectation: the R1 groups and the moved lock waits decide it, and every other path's long
+transactions are listed as a census that fails nothing. Its Bun half, `short-transactions.ts`
+beside it, writes the editable documents, samples `pg_stat_activity`, sends the load, drives the
+lock waits and analyses a run. It does not use `stack.sh`: the server is the bare `envoy-dispatch`
+started by the repository's e2e harness, `packages/dispatch/e2e/acceptance/lib-baseline.sh`, on a
+PostgreSQL of the recipe's own.
 
 A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
 Job, never in an issue pod. The Job needs PostgreSQL 18 with pgvector, `btree_gin`,
@@ -5256,7 +5259,10 @@ recipe starts:
 - each server under test, built from its commit and stamped with it, as the image build stamps
   it: `go build -ldflags "-X main.buildCommit=<commit>" -o <bin> ./cmd/dispatch`. The recipe
   refuses a server whose `/healthz` reports another commit, or none. Without `--server-binary`,
-  `lib-baseline.sh` builds and stamps the commit itself from the checkout's history;
+  `lib-baseline.sh` builds and stamps the commit itself from the checkout's history. The baseline
+  expectation reads R3's log, so the baseline server is the base with the head's R3 log applied;
+- R3's reading program, `envoy-dispatch long-transactions` of the head (`--r3-reader`), the same
+  binary for every run of a comparison;
 - `dispatch-seed` and `loadgen` (`go build ./cmd/dispatch-seed`, `go build -o loadgen ./loadtest`
   in `packages/envoy`), both from one commit, the tooling commit. Both arms use the same two
   binaries: a drive refuses a `loadgen` whose sha256 is not the fixture's.
@@ -5278,27 +5284,30 @@ $S fixture --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --database st_f
   --out "$OUT/fixture" [--scale 1] [--embedded-fraction 0.99] [--editable-docs 64] [--large-every 8] \
   [--stub-port 18443] [--settle-timeout 7200] [--listen-limit 3600]
 
-# The baseline under load, then the head on the same inputs. Runs on other clusters or machines
-# each drive a restore of one archive of the fixture instead (One fixture for every run, below).
+# The baseline, then the head on the same inputs. The baseline server is the base with the head's
+# R3 log applied. Runs on other clusters or machines each drive a restore of one archive of the
+# fixture instead (One fixture for every run, below).
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
-  --database st_base_loaded --server-commit "$BASE" --server-binary "$BIN/dispatch-base" \
-  --loadgen-binary "$BIN/loadgen" --mode loaded --expect baseline \
-  --r3-reader "$BIN/dispatch-head" --out "$OUT/base-loaded" \
+  --database st_base --server-commit "$BASE" --server-binary "$BIN/dispatch-base-r3" \
+  --loadgen-binary "$BIN/loadgen" --expect baseline \
+  --r3-reader "$BIN/dispatch-head" --out "$OUT/base" \
   [--rate edit=2,upload=0.2,search=0.5,coverage=0.2,inbox=0.2,inbox-read=0.05] \
-  [--concurrency 16] [--duration-s 720] [--sample-interval-ms 50] [--keep-database]
+  [--concurrency 16] [--duration-s 720] [--sample-interval-ms 50] \
+  [--historical-fixes GROUP=COMMIT,...] [--keep-database]
 $S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
-  --database st_head_loaded --server-commit "$HEAD" --server-binary "$BIN/dispatch-head" \
-  --loadgen-binary "$BIN/loadgen" --mode loaded --match-run "$OUT/base-loaded" --expect head \
-  --r3-reader "$BIN/dispatch-head" --out "$OUT/head-loaded"
+  --database st_head --server-commit "$HEAD" --server-binary "$BIN/dispatch-head" \
+  --loadgen-binary "$BIN/loadgen" --match-run "$OUT/base" --expect head \
+  --r3-reader "$BIN/dispatch-head" --out "$OUT/head"
 
-# Meaning search with no other client, on each build.
-$S drive ... --database st_base_idle --server-commit "$BASE" ... --mode idle-search \
-  --expect baseline --out "$OUT/base-idle"
-$S drive ... --database st_head_idle --server-commit "$HEAD" ... --mode idle-search \
-  --match-run "$OUT/base-idle" --expect head --out "$OUT/head-idle"
+# An R1 group accepted through the commit that removed its cause: its control is the base with
+# that commit's change reverted (and the head's R3 log applied), on the same inputs, held to the
+# baseline expectation.
+$S drive ... --database st_reverted --server-commit "$REVERTED" \
+  --server-binary "$BIN/dispatch-reverted-r3" --match-run "$OUT/base" --expect baseline \
+  --r3-reader "$BIN/dispatch-head" --out "$OUT/reverted"
 
 # A run's analysis again, after the fact.
-$S analyze --run "$OUT/head-loaded" --expect head
+$S analyze --run "$OUT/head" --expect head
 $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$SCRATCH/pg"
 ```
 
@@ -5480,21 +5489,21 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
    again through the harness's own boot, with the same bearer and signing key. That boot recounts
    the coverage counts at once and runs the object pass at its first block-index tick, inside the
    window, so no restart happens during the load.
-3. The load starts once the server listens (`loaded`), or once the boot's recount has ended
-   (`idle-search`, so the searches measure the search alone, not the recount beside it). It runs
-   `--duration-s` (720 by default, 600 at least, which also covers the recount scheduled 580 s after
-   the first). The window ends 5 s after the load, its tail, and the sampling goes on 6 s past
-   that, so every transaction open at the window's end is seen to end or to pass 5 s.
-4. The statement statistics, the server's logs, the stub's log and PostgreSQL's own log are kept,
-   R3's reading program (`--r3-reader`, a head `envoy-dispatch`) reads both boots' logs from the
-   first boot to the end of the tail, and the run is analysed. The copy is dropped unless
-   `--keep-database`.
+3. The load starts once the server listens. It runs `--duration-s` (720 by default, 600 at least,
+   which also covers the recount scheduled 580 s after the first).
+4. The lock-wait phase follows on the same server, inside the same window (The lock-wait phase,
+   below). The window ends 5 s after it, its tail, and the sampling goes on 6 s past that, so every
+   transaction open at the window's end is seen to end or to pass 5 s.
+5. The statement statistics, the server's logs, the stub's log and PostgreSQL's own log are kept,
+   R3's reading program (`--r3-reader`, a head `envoy-dispatch`) reads both boots' logs and judges
+   the measured boot from its observer's start to the end of the tail, and the run is analysed.
+   The copy is dropped unless `--keep-database`.
 
 The load sends each kind at its own fixed rate, on a schedule fixed from the load's start, through
 one pool of `--concurrency` requests. Every request is recorded with its scheduled and sent times,
 so a request that waited for a slot or for its document shows that wait.
 
-| Kind | Request | Default rate (loaded) |
+| Kind | Request | Default rate |
 | --- | --- | --- |
 | `edit` | `POST /api/v1/artifacts/{id}/edits`, replacing the document's revision line with the next, round-robin over the editable documents | 2/s |
 | `upload` | `GET /api/v1/artifacts/{id}/text`, then `POST /api/v1/issues/{key}/artifacts` of the whole document with the next revision, under its document token | 0.2/s |
@@ -5504,28 +5513,78 @@ so a request that waited for a slot or for its document shows that wait.
 | `inbox-read` | `POST /api/v1/me/inbox/read` with `read_through` now, one project at a time, as the person | 0.05/s |
 | `inbox-dismiss` | `POST /api/v1/me/inbox/dismiss` with `dismiss_through` now, one project at a time, as the person | 0 |
 
-`idle-search` sends `search` alone, at 0.2/s with a concurrency of 1 by default, and refuses any
-other kind. A document's edits and uploads go one at a time, so each knows the revision it
-replaces; an edit that fails, or gets no answer, is followed by a read of the document, recorded as
-`resync`, before the next. Nothing is retried in silence, and a failed request stays a failure in
-the records and the summary.
+A document's edits and uploads go one at a time, so each knows the revision it replaces; an edit
+that fails, or gets no answer, is followed by a read of the document, recorded as `resync`, before
+the next. Nothing is retried in silence, and a failed request stays a failure in the records and
+the summary.
 
-`inputs.json` holds the mode, every rate, the concurrency, the length, the sampling interval, the
-fixture's fingerprint, `loadgen`'s sha256, the stub's port, `query-vectors.json`'s sha256 and the
-sha256 of the recipe's three files. `--match-run <run dir>` refuses a drive whose `inputs.json`
-differs from that run's by one byte, which is how the head arm runs on the baseline arm's exact
-inputs, its query vectors and the fixture's embedded rows among them.
+`inputs.json` holds every rate, the concurrency, the length, the sampling interval, the lock-wait
+plan, the fixture's fingerprint, `loadgen`'s sha256, the stub's port, `query-vectors.json`'s
+sha256, the sha256 of the recipe's three files as this drive read them, and the sha256 of R3's
+reader. `--match-run <run dir>` refuses a drive whose `inputs.json` differs from that run's by one
+byte, which is how the head arm and a reverted control run on the baseline arm's exact inputs:
+the same drive recipe, reader, rates, concurrency, length and lock waits, and the same fixture
+with its query vectors and embedded rows. The recipe's sha256 names what drove the run; what made
+the fixture is the fixture's own record, `fixture.json` and its fingerprint, which no drive
+rewrites. A drive checks only that record, its loadgen, its query vectors and its comment, so a
+fixture sealed by an earlier version of the recipe is driven as it was sealed.
+
+### The lock-wait phase
+
+After the load, `drive` runs `short-transactions.ts lock-waits` on the same server, inside the
+same window. It takes the first ordinary editable document of the fixture and drives three waits,
+in turn, each on a lock the head moves out of its transaction:
+
+| Wait | What the holder takes | What waits for it |
+| --- | --- | --- |
+| `owner-lock` | `pg_advisory_lock(1331121746, hashtext('issue:<key>'))`, the owner lock of the document's issue (`store.LockOwner`), at session level | an edit of the document, `POST /api/v1/artifacts/{id}/edits`, which takes the owner lock first |
+| `room-lock` | `pg_advisory_lock(hashtext('<document id>'))`, the document's room lock (`docs.lockDocumentRoom`), at session level | the same edit, which takes the room lock after the owner lock |
+| `suggestion-cursor` | `select event_id from suggestion_outcome_cursor for update`, in a transaction of the holder's | the next pass of the suggestion outcome sweep, which the edit's event wakes |
+
+Each wait:
+
+1. reads the document's revision, and the holder takes its lock;
+2. sends the edit; for the cursor it waits for the edit's answer and reads the newest event id,
+   the event that wakes the sweep;
+3. reads, every 100 ms from a second session, the watch, which transactions of the run's database
+   wait on the holder (`pg_blocking_pids`), each with its backend and the `vxid` it holds, and for
+   the cursor how many calls of the cursor's lock statement `pg_stat_statements` counts. The work
+   has reached the lock once a transaction waits on the holder, or, for the cursor, once a call of
+   that statement ended while the holder held the row: a pass that takes the row `skip locked`
+   takes nothing and goes on without waiting. No sleep stands for the reach. Work that has not
+   reached the lock 150 s after the hold fails the wait;
+4. keeps the lock 8 s past the reach, still watched, and then releases it, so the holder holds it
+   more than 5 s and a waiter inside a transaction is open past 5 s;
+5. completes once the edit is answered 2xx and the document holds its next revision, or, for the
+   cursor, once the cursor passes the event that woke the sweep, at most 240 s after the release:
+   the sweep's passes start at least a minute apart and judge an event no sooner than a minute
+   after it was written.
+
+The holder and the watch are sessions of the recipe's own, named `short-transactions-holder` and
+`short-transactions-watch`. The analysis leaves their transactions out of the server's by backend
+(pid and `backend_start`) and by that name: the holder's transaction of the cursor is open past
+5 s by design and is none of the server's. `lock-waits.json` holds the plan, both sessions, and for
+each wait the holder's statement and arguments, the request, each moment of it (held, sent,
+answered, reached, released, completed) on the wall clock and on the phase's monotonic clock, how
+the work reached the lock, how long the holder held it, every transaction that waited on the
+holder with its first and last sighting, the answer and the completion. The phase exits 1 when a
+wait was not driven whole, and the drive goes on to the analysis, which fails it.
+
+The phase and the analysis's moved waits are these three locks. Another lock the head takes before
+its transaction is neither held by the phase nor a moved wait of the analysis: a transaction long
+while it waits on such a lock goes into the census.
 
 ### What a run directory holds
 
 | File | What it is |
 | --- | --- |
-| `run.json` | The mode, the server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window and the load (microseconds since the epoch), and the inputs |
+| `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, the load and the lock-wait phase (microseconds since the epoch), the phase's exit status, R3's reader and its sha256, and the inputs |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read |
 | `samples.ndjson.gz` | The raw samples: a header line (version 3), then one line per sample (`t_us` from `clock_timestamp()`, and per backend its pid, backend type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, the virtual transaction id (`vxid`) it holds the lock of in `pg_locks`, wait event, `backend_xid`, `backend_xmin`, `query_id`, whether it held the migration runner's advisory key, and its CPU ticks), and one `text` line with each statement's whole text the first time its backend (pid and `backend_start`) and `query_start` are seen |
 | `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample and widest gap |
 | `load/requests.ndjson.gz`, `load/summary.json` | Every request (an error's body, every search answer whole, and a summary of every other answer), and per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness |
 | `statements.json` | `pg_stat_statements` of the run's database over the window |
+| `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
 | `logs/stub-embed.log`, `logs/sampler.log`, `logs/postgresql.log` | The stub's batches, each with how many of its texts it answered from the query vectors, the sampler's output, and PostgreSQL's log with the slow statements and their plans |
 | `r3.json`, `r3.txt`, `r3.status` | R3's reader verdict as JSON, its text report, and its exit status (0 pass, 1 nonpassing evidence, 2 unreadable) |
@@ -5545,9 +5604,11 @@ process named `postgres` has that pid, its CPU is recorded as unknown, never gue
 - **The evidence.** The samples must be of version 3, begin before the window, end after its tail
   with at least two samples past it, and never be more than 100 ms apart inside the window or in
   the gap on either side of it, with no sampler error. The load must have run its whole length
-  with every kind of a rate above 0 answered 2xx at least once, and where `search` has a rate the
-  stub must have answered at least one query from the fixture's query vectors
-  (`stub.query_vector_answers`). Without these no expectation passes.
+  with every kind of a rate above 0 answered 2xx at least once, and `lock-waits.json` must hold
+  the run's plan and both of the phase's sessions. Without these no expectation passes. Where
+  `search` has a rate and the stub answered no query from the fixture's query vectors
+  (`stub.query_vector_answers`), a note says that the load's meaning searches cost less than the
+  fixture's queries do.
 - **The transactions.** A transaction is a backend, its pid and `backend_start`, and the virtual
   transaction id it held, which every transaction holds from its start to its end and `pg_locks`
   gives whole. Each sample reads `pg_locks` and `pg_stat_activity` once, at two instants apart,
@@ -5571,35 +5632,67 @@ process named `postgres` has that pid, its CPU is recorded as unknown, never gue
   `xact_start` is more than 5 s old, is unsettled (`rows_naming_none_unsettled`). A transaction
   counts where it can have been open in the window, from the sample before its first sighting to
   the one after its end. R2's transactions are the client backends' other than the `listen`
-  sessions (a backend seen with a `listen` statement) and the migration runner (a backend holding
-  its advisory key in that sample); the left-out ones are counted apart.
-- **The paths.** A transaction takes the first path whose statement fragment any of its statements
-  holds: the coverage recount's window statement, the counts lock, the block index's window write,
-  the embedding commit, the version insert of an edit or upload, the object pass's read of
-  documents, the meaning search (`<=>`), the keyword search, the search coverage reads, and
-  otherwise `other`, which counts against R2 like any path. Each path reports its transactions,
-  those over 5 s and those indeterminate, its longest with its statements, states, wait events,
-  CPU and the paths open beside it, and its statements' lengths within bounds: at least to the
-  last sample that saw a statement active, and at most to the `state_change` of the first that
-  saw its backend out of it, which the backend reports after the statement's work and its answer;
-  neither is when the database ended the statement, and either is unknown where no sample saw it.
-  A request's sent and answered times in the load's records bound the server's work on it the
-  same way. CPU is the backend's ticks between its first and last sample, unknown with one sample
-  or none.
-- **Driven or not.** A path counts as driven only on evidence: a sampled transaction, a call in
-  `pg_stat_statements`, a log line (the recount's, the block index's windows, the stub's batches)
-  or a 2xx of a kind that drives it. A path with none is reported as not driven, never as proven.
-- **`--expect baseline`**, in `loaded` mode: each R1 group (the recount, the window write, the
-  embedding commit, the version insert and the object pass's read) must have a transaction whose
-  verdict is `over 5 s`. In `idle-search` mode it records the search's cost and judges the evidence.
-- **`--expect head`**: no included transaction is `over 5 s` or `indeterminate`, and no row is
-  unsettled. R3's reader must exit 0 and return `Pass: true` in `r3.json`.
-  It reads both logs and judges the measured process from its observer's start through the load's tail.
-  Its verdict requires full process coverage, no long transaction and no coverage failure.
-  The analysis keeps the verdict's transaction and coverage records as JSON strings in `r3.log_lines`.
-  In `loaded` mode each R1 group is driven, and each path bounded above 5 s at the baseline
-  (the meaning and keyword search, search coverage) whose kind has a rate is driven.
-  No request got a 5xx or no answer.
+  sessions (a backend seen with a `listen` statement), the migration runner (a backend holding
+  its advisory key in that sample) and the lock-wait phase's two sessions; the left-out ones are
+  counted apart.
+- **The paths.** Each path is an R1 group, a moved lock wait or a path of the census. The R1
+  groups are the coverage recount (its window statement, and at the head the recount of its
+  window parts, `search_coverage_window_parts`), the block index's window write, the embedding
+  commit, the version insert of an edit or upload and the object pass's read of documents. The
+  moved waits are the owner lock (`public.owner_lock`, and the head's `owner_lock` and
+  `owner_lock_hold`), the room lock (`pg_advisory_xact_lock(hashtext($1))` and its session form)
+  and the suggestion cursor's row lock. The census paths are the counts lock, the meaning search
+  (`<=>`), the keyword search, the search coverage reads and `other`. A transaction takes the
+  wait of the lock-wait phase's holder it waited on, else the first R1 group whose statement
+  fragment any of its statements holds, else the moved wait whose lock a sighting of it waited on
+  (`wait_event_type` `Lock` in a statement that takes that lock), else the first census path its
+  statements name. Each path reports its transactions, those over 5 s, those indeterminate and
+  those R3 confirmed long, its longest with its statements, states, wait events, CPU and the paths
+  open beside it, and its statements' lengths within bounds: at least to the last sample that saw
+  a statement active, and at most to the `state_change` of the first that saw its backend out of
+  it, which the backend reports after the statement's work and its answer; neither is when the
+  database ended the statement, and either is unknown where no sample saw it. A request's sent and
+  answered times in the load's records bound the server's work on it the same way. CPU is the
+  backend's ticks between its first and last sample, unknown with one sample or none.
+- **R3's records.** The analysis reads R3's verdict, `r3.json` as the reader wrote it, record by
+  record. Each long transaction R3 confirmed is the sampled transaction of the same identity: R3
+  names a transaction by its pid, its backend's start in microseconds and its `vxid`. A coverage
+  record or a gap is observation R3 left incomplete, on whatever path, and a span that does not
+  hold the load's start through the tail after the lock-wait phase judged less than the run: each
+  fails every expectation that reads R3. `r3.log_lines` keeps the verdict's transaction and
+  coverage records as JSON strings.
+- **Driven or not.** An R1 group counts as driven only on evidence of its work: a sampled
+  transaction, a call of its statements in `pg_stat_statements` or a log line of its own (the
+  recount's, the block index's windows). The 2xx answers of the kinds that reach it are reported,
+  and are no such evidence. A moved wait counts as driven when the lock-wait phase drove it whole
+  (its steps 3 to 5, with the lock held more than 5 s) and, where a transaction queued behind the
+  holder, a sample saw that transaction. A path with no evidence is reported as not driven, never
+  as proven.
+- **`--expect baseline`**: the base with the head's R3 log applied reproduces each R1 group and
+  each moved wait. Each has a transaction the samples see `over 5 s` that R3 confirms long under
+  the same identity, each moved wait is driven, and R3's observation is complete.
+  `--historical-fixes GROUP=COMMIT,...` names the R1 groups accepted through the commit that removed
+  their cause before this build. Such a group must have no transaction past 5 s here, and the
+  analysis names its commit. Its control is a drive of the base with that commit's change
+  reverted, on the same inputs, held to the baseline expectation without the flag.
+- **`--expect head`**: no transaction of an R1 group or of a moved wait is `over 5 s` or
+  `indeterminate`, and R3 confirms none of them long. R3's reader read the run, its observation
+  is complete and its span holds the load and the lock-wait phase. A long transaction R3 confirmed
+  that no sample saw fails, since its path cannot be told apart from the targets. A transaction
+  whose sightings disagree (a sample between them lacked its `vxid`) and an unsettled row fail on
+  any path. Each R1 group and each moved wait is driven. No request of the load got a 5xx or no
+  answer. A transaction of a census path past 5 s, or one not judged against 5 s, fails nothing:
+  it goes into the census.
+- **The census.** `census.transactions` lists every transaction of a census path that the samples
+  saw past 5 s or could not judge against 5 s, and every one R3 confirmed long that is no target.
+  Each entry has its path (or why R2 leaves it out), its pid, `backend_start` and `vxid`, its
+  bounds, its first and last sighting, its statements and R3's record. `census.paths` counts them
+  by path with the longest. The census fails no expectation.
+- **The waits and the comparison.** `lock_waits` holds each moved wait's whole record from the
+  phase, every transaction that waited on its holder as the samples and R3 saw it, and the longest
+  of those. `comparison` names the fixture's fingerprint and `inputs_sha256`, the sha256 of the
+  inputs' canonical form, which two runs share exactly when `--match-run` holds between them. It
+  also names the server commit and binary's sha256, which tell a baseline from a head.
 - **`--expect none`** records the analysis and fails only on missing evidence.
 
 `drive` and `analyze` exit 0 when the expectation holds, 1 when it does not or the evidence cannot
