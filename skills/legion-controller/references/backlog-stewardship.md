@@ -14,7 +14,9 @@ Run the pass at most once a turn, after the wake's work, as the last step before
 
 1. Read the `read_state` summary's admission lines, the newest weekly plan, and the open roots, and make [the owner audit](#the-owner-audit) on that read.
 2. Change only a rank, an admission or the plan, where it no longer matches the project's priorities. Admit an issue only as the intake your deployment instructions give and `skill://legion-controller/references/admission.md#your-moves-to-todo` allow: a free slot is no reason to admit.
-3. Place each issue you admit at its priority's place, and move it when its priority changes (`dispatch issue-update --issue <KEY> --before <OTHER>` or `--after <OTHER>`). The board order is the delivery order: it decides which conflicting ready pull request merges first.
+3. Place each issue you admit in the shared board order (`dispatch issue-update --issue <KEY> --before <OTHER>` or `--after <OTHER>`).
+   A change of an issue's P0–P3 priority alone does not move the issue on the board.
+   The board order is the delivery order: it decides which conflicting ready pull request merges first.
 4. In the daily form, also [reconcile the weekly plan](#reconcile-the-weekly-plan).
 5. End the pass with exactly one line: `Prioritization pass at <RFC3339>: <what it changed, or none>`.
 
