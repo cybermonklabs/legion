@@ -924,7 +924,8 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			}
 			result := testwait.Receive(t, "the terminal's complete output after slave release", output)
 			if !errors.Is(result.err, unix.EIO) && !errors.Is(result.err, io.EOF) {
-				t.Fatalf("incomplete terminal capture: %v; terminal: %q", result.err, result.out)
+				// The bytes may hold part of the value, so the failure names only their count.
+				t.Fatalf("incomplete terminal capture after %d bytes: %v", len(result.out), result.err)
 			}
 			out := result.out
 			if bytes.Contains(out, []byte("private-value")) {

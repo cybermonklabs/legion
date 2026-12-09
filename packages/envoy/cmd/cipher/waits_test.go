@@ -52,7 +52,7 @@ func endsByItsDeadline[T any](t *testing.T, meter *testwait.StallMeter, what str
 // requireOnTime is onTimeWithin for code in this process (testwait.LateSlack).
 //
 // A command in another process is not timed this way: the machine can starve it without holding
-// this process up, which the meter cannot count. Its tests check the cause and status of its end.
+// this process up, which the meter cannot count.
 func requireOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
 	t.Helper()
 	return onTimeWithin(t, meter, what, start, deadline, testwait.LateSlack)

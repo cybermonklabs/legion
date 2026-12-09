@@ -1017,11 +1017,18 @@ func TestASignalTestThatGivesUpLeavesNoPromptRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fd, err := unix.Dup(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tty := os.NewFile(uintptr(fd), "terminal")
 	control := exec.Command(testBinary(t), "-test.run=^TestPromptSignalHelper$")
 	control.Env = append(os.Environ(), "AGENT_SECRETS_PROMPT_HELPER=1")
-	control.Stdin, control.Stdout, control.Stderr = ttyFile, ttyFile, ttyFile
+	control.Stdin, control.Stdout, control.Stderr = tty, tty, tty
 	control.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	if err := control.Start(); err != nil {
+	err = control.Start()
+	tty.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 	waited := make(chan struct{})

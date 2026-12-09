@@ -69,9 +69,8 @@ const stallTick = 5 * time.Millisecond
 // at a time and counts how much longer each sleep took than that. A loaded machine, a CPU quota or
 // a frozen cgroup holds the whole process up, the code a row times with it, and the meter counts
 // that time; code that is late on its own does not move it. It cannot account for the machine
-// starving another process alone, so it measures code in this process. It keeps each stall too
-// (HeldAround), for a step whose timing depends on a moment this process marks: only hold-ups
-// around that moment delay the mark.
+// starving another process alone. It keeps each stall too (HeldAround), for a step whose timing
+// depends on a moment this process marks: only hold-ups around that moment delay the mark.
 type StallMeter struct {
 	mu       sync.Mutex
 	held     time.Duration

@@ -274,8 +274,9 @@ func (p *createProcess) signal(sig syscall.Signal) {
 
 // endedBy waits for the process and fails the test unless sig ended it, the create never having
 // returned. The wait's one bound is the moment the waits of these tests give up (waitsGaveUp): a
-// process sig did not end fails the test then, and is killed. endedBy itself checks the wait
-// status for sig and that the store call never returned (with heldDeadline set by the row).
+// process sig did not end fails the test then, and is killed. That bound decides only whether the
+// process ended; whether the signal, not the store call's own deadline, ended it is the row's to
+// show (endsAtOnceBy).
 func (p *createProcess) endedBy(sig syscall.Signal) string {
 	p.t.Helper()
 	if _, ok := testwait.Received(p.t, p.waited); !ok {
