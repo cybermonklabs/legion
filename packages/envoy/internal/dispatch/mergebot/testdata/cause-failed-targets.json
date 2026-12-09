@@ -1,1 +1,38 @@
-{"version":1,"complete":true,"global_names":["MODULE.bazel","MODULE.bazel.lock","REPO.bazel","WORKSPACE","WORKSPACE.bazel","WORKSPACE.bzlmod",".bazelversion",".bazelrc","go.work","go.work.sum","go.mod","go.sum"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["",".github/ci/jobs","bazel/tools","tools/bazelci/cmd/bazel-shards"],"targets":[{"label":"//:fail_test","status":"FAILED","inputs":[".github/ci/configurations.json",".github/ci/jobs/BUILD.bazel",".github/ci/jobs/setup.sh","BUILD.bazel","bazel/tools/BUILD.bazel","bazel/tools/with-tools.sh","fail_test.sh","tools/bazelci/cmd/bazel-shards/BUILD.bazel","tools/bazelci/cmd/bazel-shards/main.go"]}]}
+{
+  "version": 1,
+  "complete": true,
+  "global_names": [
+    "MODULE.bazel",
+    "MODULE.bazel.lock",
+    "REPO.bazel",
+    "WORKSPACE",
+    "WORKSPACE.bazel",
+    "WORKSPACE.bzlmod",
+    ".bazelversion",
+    ".bazelrc",
+    "go.work",
+    "go.work.sum",
+    "go.mod",
+    "go.sum"
+  ],
+  "global_suffixes": [".bzl"],
+  "global_dirs": [".github/workflows"],
+  "packages": ["", ".github/ci/jobs", "bazel/tools", "tools/bazelci/cmd/bazel-shards"],
+  "targets": [
+    {
+      "label": "//:fail_test",
+      "status": "FAILED",
+      "inputs": [
+        ".github/ci/configurations.json",
+        ".github/ci/jobs/BUILD.bazel",
+        ".github/ci/jobs/setup.sh",
+        "BUILD.bazel",
+        "bazel/tools/BUILD.bazel",
+        "bazel/tools/with-tools.sh",
+        "fail_test.sh",
+        "tools/bazelci/cmd/bazel-shards/BUILD.bazel",
+        "tools/bazelci/cmd/bazel-shards/main.go"
+      ]
+    }
+  ]
+}
