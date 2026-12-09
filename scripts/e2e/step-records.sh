@@ -11,15 +11,22 @@
 #   - walk-to-the-second-review-with-dispatch-up: planning, implementing and testing complete, a
 #     person's review requests changes, and implementing and testing complete again; each of those
 #     completions reads its handoff record from Dispatch, so Dispatch is up for them;
-#   - a-phase-moves-while-dispatch-is-down: The second review approves, the architect signs off
-#     and the retro completes with Dispatch stopped. `dispatch steps` then exits non-zero naming
-#     the unreachable server, and the daemon's outbox holds unfinished step records. The three
-#     ended records must appear within the outbox's longest backoff and one lease after Dispatch
-#     restarts on the same database. Then the merge runs, with the merger's start reading the
-#     design approval from Dispatch. The merge closes nothing by itself: the issue waits in
-#     verifying for the read of its checks, which closes it, done, since the project runs no
-#     production check and the issue has no check to wait for. The ended merge record must appear
-#     within the same bound after the merge.
+#   - a-phase-moves-while-dispatch-is-down: Dispatch stops, and the second review approves. The
+#     architect's sign-off writes Dispatch before the daemon records it, so with Dispatch stopped
+#     it is refused 502 DISPATCH_FAILED and the daemon's record of the issue stays in accepting.
+#     The refused request uses the architect's grant without another model answer.
+#     Dispatch restarts on the same database and port.
+#     The architect supplies one model answer before the successful sign-off.
+#     Dispatch stops a second time, and the retro completes.
+#     `dispatch steps` then exits non-zero naming the unreachable server, and the daemon's outbox
+#     holds unfinished step records. The ended records of the second review, the acceptance and
+#     the retro must appear within the outbox's longest backoff and one lease after Dispatch
+#     restarts again. The merge has not run yet, so its ended record is not wanted there. Then
+#     the merge runs, with the merger's start reading the design approval from Dispatch. The
+#     merge closes nothing by itself: the issue waits in verifying for the read of its checks,
+#     which closes it, done, since the project runs no production check and the issue has no
+#     check to wait for. The ended merge record must appear within the same bound after the
+#     merge.
 #   - walk-to-done-with-one-failed-review: `dispatch steps --issue <KEY>` prints the header
 #     `<KEY>: 10 steps in 1 tasks`, the line `task default needs …` of the default plan, and one
 #     line for each run (steps 1 to 5, the review and the implementing and testing before it twice,
@@ -49,9 +56,9 @@
 # installed with `go install`. STEP_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
 # or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
-# deployed Dispatch. A run takes two to five minutes, most of it building Dispatch and the driver,
-# and up to a minute and a half waiting for the outbox's backoff after the outage. The run around
-# the driver is lib/live-daemon-proof.sh's.
+# deployed Dispatch. The proof builds Dispatch and the driver.
+# Each outbox wait uses record.RetryBackoffMost + outboxLease.
+# The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

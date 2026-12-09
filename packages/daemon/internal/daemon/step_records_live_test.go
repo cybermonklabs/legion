@@ -8,15 +8,15 @@
 // Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch, as handoff-records.sh's driver starts it), on a database of its own on
 // LEGION_TEST_PG_DSN's server, with NATS off; it is stopped and started again on the same database
-// and port for the outage. The daemon is the whole daemon (run, the function `legion start` calls,
-// through startDaemonLogging) with dispatch_url at that server, so every step record it writes goes
-// through its outbox and its Dispatch client to the real route. The issue walks as the package's
-// whole-daemon tests walk it (stepRecordsRig, step_records_rig_test.go): each role over the worker
-// stream and the daemon's own routes, its handoff record written to Dispatch under its own
-// session, a person's review and the merge as GitHub's envelopes on the broker, and the
-// architect's sign-off through its own route. The reader is the real `dispatch` CLI
-// (packages/envoy-client/bin/dispatch.ts under bun), run as a person of the project with the
-// personal token Dispatch minted for that person.
+// and port for each of the walk's two outages. The daemon is the whole daemon (run, the function
+// `legion start` calls, through startDaemonLogging) with dispatch_url at that server, so every
+// step record it writes goes through its outbox and its Dispatch client to the real route. The
+// issue walks as the package's whole-daemon tests walk it (stepRecordsRig,
+// step_records_rig_test.go): each role over the worker stream and the daemon's own routes, its
+// handoff record written to Dispatch under its own session, a person's review and the merge as
+// GitHub's envelopes on the broker, and the architect's sign-off through its own route. The reader
+// is the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under bun), run as a person of
+// the project with the personal token Dispatch minted for that person.
 //
 // What is stood in for lies outside the records: GitHub's REST API (stepRecordsGitHub), the Apps'
 // tokens (workflowTokenRecorder), Envoy's listener (noticeListener), and the panes, which the
@@ -60,11 +60,13 @@ type stepRecordsLive struct {
 // TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // one issue that walks planning to done with one failed review. The handoff of planning,
 // implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time. The second review, the acceptance and
-// the retro run with Dispatch stopped. Their ended records must appear within the outbox's
-// longest backoff and one lease after Dispatch restarts. The merge then takes the issue to
-// verifying, the read of its checks closes it, and the merge's ended record must appear within
-// the same bound after the merge.
+// once the issue is in reviewing for the second time. The second review then approves with
+// Dispatch stopped, and the architect's sign-off is refused 502 DISPATCH_FAILED and leaves the
+// issue in accepting. Once the same Dispatch is up again, the sign-off is taken. Dispatch stops a
+// second time, and the retro completes. The ended records of the second review, the acceptance
+// and the retro must appear within the outbox's longest backoff and one lease after Dispatch
+// starts again. The merge then takes the issue to verifying, the read of its checks closes it,
+// and the merge's ended record must appear within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
@@ -121,22 +123,47 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage runs the second review, the architect's sign-off and the retro with Dispatch stopped.
-// While it is stopped, dispatch steps must fail naming the unreachable server and the outbox must
-// hold unfinished step records. Verify that the three ended records appear within the outbox's
-// longest backoff and one lease after Dispatch restarts on the same database. The merger's start
-// reads the design approval from Dispatch. Run the merge after verifying the outage records. The
-// merge closes nothing by itself: the issue waits in verifying for the read of its checks, which
-// closes it, since the project runs no production check and the issue has no check to wait for.
-// Then verify that the ended merge record appears within the same bound after the merge.
+// outage runs the second review, the architect's sign-off and the retro across two stops of the
+// same Dispatch, in the order of TestOnlyTheSignOffAndTheMergeWaitForDispatch. Dispatch stops with
+// the issue in reviewing, and the second review approves. The sign-off writes Dispatch before the
+// daemon records it, so while Dispatch is stopped it must be refused 502 DISPATCH_FAILED, and the
+// daemon's record of the issue must stay in accepting. The refused request uses the architect's
+// grant without another model answer. After Dispatch restarts, accept records the one answer
+// required by printedModels before it sends the successful sign-off.
+// Dispatch then stops a second time, and the retro completes. While it is stopped, dispatch steps
+// must fail naming the unreachable server and the outbox must hold unfinished step records. Verify
+// that the ended records of the second review, the acceptance and the retro appear within the
+// outbox's longest backoff and one lease after Dispatch starts again. The merge has not run, so
+// its ended record is not wanted yet. The merger's start reads the design approval from Dispatch,
+// so where the outbox runs it during the second stop it waits too. The merge closes nothing by
+// itself: the issue waits in verifying for the read of its checks, which closes it, since the
+// project runs no production check and the issue has no check to wait for. Then verify that the
+// ended merge record appears within the same bound after the merge.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
 	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
 	l.review("APPROVED", phase.Accepting)
+	l.note("the second review approved with Dispatch stopped: %s in accepting", l.key)
+
+	architect := l.worker(claim.RoleArchitect)
+	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
+	}
+	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
+		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", l.key, got)
+	}
+	l.note("the architect's sign-off of %s with Dispatch stopped: %d %s; the daemon's record of %s stays in accepting", l.key, status, strings.TrimSpace(string(body)), l.key)
+
+	l.dispatch.start()
+	l.note("Dispatch started again on the same database and port")
 	l.accept()
+	l.note("the architect's sign-off of %s taken with Dispatch up: %s in %s", l.key, l.key, l.lastStepInto())
+	l.dispatch.stop()
+	l.note("Dispatch stopped (SIGINT) a second time")
 	l.retro()
-	l.note("the review, the acceptance and the retro ran with Dispatch stopped")
+	l.note("the retro completed with Dispatch stopped")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
@@ -151,14 +178,14 @@ func (l *stepRecordsLive) outage() {
 
 	l.dispatch.start()
 	restarted := time.Now()
-	l.note("Dispatch started again on the same database and port")
-	l.waitEndedSteps(restarted, "Dispatch restarted", stepRecordsTen[6:9])
+	l.note("Dispatch started again on the same database and port, after its second stop")
+	l.waitEndedSteps(restarted, "Dispatch's second start", []stepWant{l.ofTen("step", "reviewer", 2), l.ofTen("step", "acceptance", 1), l.ofTen("retro", "implementer", 1)})
 
 	l.merge()
 	merged := time.Now()
 	l.waitPhase(phase.Done)
 	l.note("the pull request merged with Dispatch up, and the read of %s's checks closed it: done", l.key)
-	l.waitEndedSteps(merged, "the merge", []stepWant{stepRecordsTen[9]})
+	l.waitEndedSteps(merged, "the merge", []stepWant{l.ofTen("merge", "merger", 1)})
 }
 
 // waitEndedSteps checks the ended records that dispatch steps prints within the outbox's longest
@@ -198,6 +225,24 @@ func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []s
 	}
 }
 
+// ofTen is the record of stepRecordsTen of kind, role and attempt, which names one run of the
+// walk, so a check selects a record by what it is and not by its place in the list. It fails the
+// test unless the list holds exactly one such record.
+func (l *stepRecordsLive) ofTen(kind, role string, attempt int) stepWant {
+	l.t.Helper()
+	var found stepWant
+	matches := 0
+	for _, w := range stepRecordsTen {
+		if w.kind == kind && w.role == role && w.attempt == attempt {
+			found, matches = w, matches+1
+		}
+	}
+	if matches != 1 {
+		l.t.Fatalf("stepRecordsTen holds %d records of kind %s, role %s and attempt %d, want exactly one", matches, kind, role, attempt)
+	}
+	return found
+}
+
 // readByIssue is the read of an issue's steps: `dispatch steps` run as a person of the project
 // prints the header `<KEY>: 10 steps in 1 tasks` and one line for each of the walk's ten runs,
 // each ended with its result, each with an agent, and each of kind step with the model that
@@ -229,7 +274,7 @@ func (l *stepRecordsLive) readByIssue() {
 	if err == nil {
 		t.Fatalf("control: the parse of `dispatch steps --issue %s` passed with the failed review's record deleted:\n%s", l.key, out)
 	}
-	if missing := lineName(stepRecordsTen[5]); !strings.Contains(err.Error(), missing) {
+	if missing := lineName(l.ofTen("step", "reviewer", 1)); !strings.Contains(err.Error(), missing) {
 		t.Fatalf("control: the parse with the failed review's record deleted reports %q, want it to name %q", err, missing)
 	}
 	l.note("control: the same parse now fails: %v", err)
