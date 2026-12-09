@@ -23,7 +23,9 @@ func parsedTime(t *testing.T, raw string) time.Time {
 const openPayload = `msg="dispatch: transaction open longer than 5s" process=p1 tx=42@1#3/7 path="dispatch/api.run run.go:12 < caller" pid=42 backend_start=2026-12-06T11:00:00Z vxid=3/7 xact_start=2026-12-06T12:00:00.1Z application="room sync" age_ms=5001`
 
 // A record reads alike from the three forms: a gcloud array, sink entries one per line and a local
-// text log; its own time wins over the entry's timestamp, and the entry's pod is its source.
+// text log; its own time wins over the entry's timestamp, and the entry's pod is its source. In
+// either JSON form a value that is no LogEntry (null, a number, an array, a field of another type)
+// is skipped, and the entry after it still reads.
 func TestReadInputFormsAndTimePrecedence(t *testing.T) {
 	t.Parallel()
 	const at = "2026-12-06T12:00:05.123Z"
@@ -42,6 +44,8 @@ func TestReadInputFormsAndTimePrecedence(t *testing.T) {
 	for _, row := range []struct{ name, input, source string }{
 		{"array", "[" + string(encoded) + "]", "dispatch-pod"},
 		{"json lines", string(encoded) + "\n" + `{"textPayload":"unrelated"}` + "\n", "dispatch-pod"},
+		{"array after values that are no entry", `[null,17,[],{"textPayload":5},` + string(encoded) + "]", "dispatch-pod"},
+		{"json lines after values that are no entry", "{}\nnull\n17\n[]\n" + `{"resource":{"labels":[]}}` + "\n" + string(encoded) + "\n", "dispatch-pod"},
 		{"text", payload + "\n", "local"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -114,7 +118,7 @@ func TestReadSkipsMalformedAndUnrelatedRecords(t *testing.T) {
 			t.Errorf("broken JSON %q returned no error", input)
 		}
 	}
-	for _, input := range []string{"", " \n", "[]", "{}", "[null,17,[],{}]"} {
+	for _, input := range []string{"", " \n", "[]", "{}", "[null,17,[],{}]", "{}\nnull\n17\n[]\n{}"} {
 		if got, err := Read(strings.NewReader(input), "empty", time.Time{}, time.Now()); err != nil || len(got) != 0 {
 			t.Errorf("input %q: got %+v, %v", input, got, err)
 		}
@@ -229,7 +233,7 @@ func TestJudgeCapturedFixtures(t *testing.T) {
 			if span.Judged == nil {
 				continue
 			}
-			verdict, err := Judge([]Log{{Source: name, Data: input}}, span.From, span.To, span.Judged.Expected)
+			verdict, err := Judge([]Log{{Source: name, Reader: bytes.NewReader(input)}}, span.From, span.To, span.Judged.Expected)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -261,7 +265,7 @@ func lifecycle(process string, at time.Time, covered int, stop bool) string {
 	return text.String()
 }
 
-// The verdict's rule on each case Verification names: full coverage with only short work passes;
+// The verdict's rule on each kind of evidence: full coverage with only short work passes;
 // an empty log, a long transaction (open before the span and still open after it, with no record
 // inside it), a coverage record, a process whose records stop with no stop record, a stop that
 // names unresolved transactions, an expected process the log does not hold and a source that
@@ -273,7 +277,7 @@ func TestJudgeHoldsEveryKindOfIncompleteEvidenceToFail(t *testing.T) {
 	covered := lifecycle("p1", start, 12, true)
 	judge := func(text string, expected ...string) Verdict {
 		t.Helper()
-		verdict, err := Judge([]Log{{Source: "local", Data: []byte(text)}}, from, to, expected)
+		verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(text)}}, from, to, expected)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +329,7 @@ func TestJudgeHoldsEveryKindOfIncompleteEvidenceToFail(t *testing.T) {
 	}
 	other := fmt.Sprintf(`{"timestamp":"%s","textPayload":"time=%s level=INFO msg=\"dispatch: request\"","resource":{"labels":{"pod_name":"dispatch-other"}}}`,
 		start.Add(15*time.Second).Format(time.RFC3339Nano), start.Add(15*time.Second).Format(time.RFC3339Nano))
-	verdict, err := Judge([]Log{{Source: "local", Data: []byte(covered)}, {Source: "export", Data: []byte(other)}}, from, to, nil)
+	verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(covered)}, {Source: "export", Reader: strings.NewReader(other)}}, from, to, nil)
 	if err != nil || verdict.Pass || len(verdict.Gaps) != 1 || verdict.Gaps[0].Source != "dispatch-other" || verdict.Gaps[0].Reason != GapUncovered {
 		t.Errorf("a source that wrote in the span with no observer: pass %t, gaps %+v, %v", verdict.Pass, verdict.Gaps, err)
 	}
@@ -343,13 +347,13 @@ func TestJudgeFailsASpanNoProcessCoversWhole(t *testing.T) {
 	start := parsedTime(t, "2026-12-06T12:00:00Z")
 	from, to := start.Add(10*time.Second), start.Add(30*time.Second)
 	later := lifecycle("p1", start.Add(40*time.Second), 5, true)
-	verdict, err := Judge([]Log{{Source: "local", Data: []byte(later)}}, from, to, nil)
+	verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(later)}}, from, to, nil)
 	if err != nil || verdict.Pass || len(verdict.Gaps) != 1 || verdict.Gaps[0].Reason != GapNoProcess ||
 		!verdict.Gaps[0].From.Equal(from) || !verdict.Gaps[0].To.Equal(to) {
 		t.Errorf("a span before every process started: pass %t, gaps %+v, %v; want the whole span no process covers", verdict.Pass, verdict.Gaps, err)
 	}
 	split := lifecycle("p1", start, 4, true) + lifecycle("p2", start.Add(20*time.Second), 7, true)
-	verdict, err = Judge([]Log{{Source: "local", Data: []byte(split)}}, from, to, nil)
+	verdict, err = Judge([]Log{{Source: "local", Reader: strings.NewReader(split)}}, from, to, nil)
 	if err != nil || verdict.Pass || len(verdict.Gaps) != 1 || verdict.Gaps[0].Reason != GapNoProcess ||
 		!verdict.Gaps[0].From.Equal(start.Add(16*time.Second)) || !verdict.Gaps[0].To.Equal(start.Add(20*time.Second)) {
 		t.Errorf("a span split between two processes: pass %t, gaps %+v, %v; want 16 s to 20 s no process covers", verdict.Pass, verdict.Gaps, err)
@@ -374,7 +378,7 @@ func TestJudgeRejectsMissingCoverageFailures(t *testing.T) {
 		coverage int
 		gaps     int
 	}{{log + failure, 1, 0}, {log, 0, 1}} {
-		verdict, err := Judge([]Log{{Source: "local", Data: []byte(row.log)}}, start, start.Add(10*time.Second), nil)
+		verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(row.log)}}, start, start.Add(10*time.Second), nil)
 		if err != nil || verdict.Pass || len(verdict.Coverage) != row.coverage || len(verdict.Gaps) != row.gaps {
 			t.Errorf("coverage failure export: %+v, %v; want coverage=%d gaps=%d",
 				verdict, err, row.coverage, row.gaps)
@@ -403,7 +407,7 @@ func TestJudgeIncludesDelayedTransactionsByTheirEarliestStart(t *testing.T) {
 			message, row.record, row.bound)
 		// Also inspect a broad span, so the older-record fallback's start is checked without
 		// relying on a pass over an interval that the older format cannot prove.
-		verdict, err := Judge([]Log{{Source: "probe", Data: []byte(log)}}, start, start.Add(8*time.Second), nil)
+		verdict, err := Judge([]Log{{Source: "probe", Reader: strings.NewReader(log)}}, start, start.Add(8*time.Second), nil)
 		want := start
 		if row.bound == "" {
 			want = start.Add(2 * time.Second)
@@ -414,7 +418,7 @@ func TestJudgeIncludesDelayedTransactionsByTheirEarliestStart(t *testing.T) {
 		if row.bound == "" {
 			continue
 		}
-		verdict, err = Judge([]Log{{Source: "probe", Data: []byte(log)}}, from, to, nil)
+		verdict, err = Judge([]Log{{Source: "probe", Reader: strings.NewReader(log)}}, from, to, nil)
 		if err != nil || verdict.Pass || len(verdict.Transactions) != 1 || len(verdict.Gaps) != 0 {
 			t.Errorf("delayed %s record: %+v, %v; want the long transaction, no pass or gap", message, verdict, err)
 		}
@@ -436,7 +440,7 @@ func TestJudgeRejectsIncompleteAcknowledgements(t *testing.T) {
 					start.Add(4*time.Second).Format(time.RFC3339Nano), CoveredMessage, start.Format(time.RFC3339Nano), incomplete) +
 				fmt.Sprintf("time=%s msg=%q process=p from=%s failures=0 incomplete=%d\n",
 					start.Add(8*time.Second).Format(time.RFC3339Nano), message, start.Add(4*time.Second).Format(time.RFC3339Nano), incomplete)
-			verdict, err := Judge([]Log{{Source: "local", Data: []byte(log)}},
+			verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(log)}},
 				start.Add(5*time.Second), start.Add(7*time.Second), nil)
 			if err != nil || verdict.Pass != (incomplete == 0) || len(verdict.Coverage) != 0 ||
 				len(verdict.Gaps) != min(incomplete, 1) {
@@ -449,7 +453,7 @@ func TestJudgeRejectsIncompleteAcknowledgements(t *testing.T) {
 	}
 	log := strings.Replace(lifecycle("p", start, 3, true),
 		"observations=0 failures=0", "observations=0 failures=0 incomplete=1", 1)
-	verdict, err := Judge([]Log{{Source: "local", Data: []byte(log)}},
+	verdict, err := Judge([]Log{{Source: "local", Reader: strings.NewReader(log)}},
 		start.Add(5*time.Second), start.Add(7*time.Second), nil)
 	if err != nil || !verdict.Pass {
 		t.Errorf("settled episode before the span: %+v, %v", verdict, err)

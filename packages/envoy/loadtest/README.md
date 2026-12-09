@@ -1261,7 +1261,7 @@ resource:
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
   [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] \
-  [-query-vectors <json>]
+  [-query-vectors <file>]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the

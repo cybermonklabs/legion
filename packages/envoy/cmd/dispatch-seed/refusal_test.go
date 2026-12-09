@@ -18,8 +18,8 @@ func TestRunRefusesASpillingDatabaseURLByTheFlagsName(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "--database-url") {
-		t.Errorf("stderr = %q, want a refusal naming --database-url", stderr.String())
+	if !strings.HasPrefix(stderr.String(), "dispatch-seed: --database-url cannot be read: it holds an \"@\" after its user name and password") {
+		t.Errorf("stderr = %q, want the refusal naming --database-url", stderr.String())
 	}
 	for _, part := range []string{"madeuphead", "zqtail0123"} {
 		if strings.Contains(stderr.String(), part) {
@@ -46,8 +46,8 @@ func TestRunNamesADatabaseURLPgxCannotParseByTheFlag(t *testing.T) {
 			if code != 2 {
 				t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "--database-url") {
-				t.Errorf("stderr = %q, want a refusal naming --database-url", stderr.String())
+			if want := "dispatch-seed: connect to Postgres: --database-url cannot be parsed as a Postgres DSN"; !strings.HasPrefix(stderr.String(), want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
 			}
 			if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "zqsecret") {
 				t.Errorf("stderr = %q, which names DATABASE_URL or holds part of the password", stderr.String())
@@ -65,8 +65,8 @@ func TestRunRefusesAnArgumentWithoutQuotingIt(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "--database-url") {
-		t.Errorf("stderr = %q, want a pointer to --database-url", stderr.String())
+	if want := "dispatch-seed: 1 unexpected argument(s), not printed"; !strings.HasPrefix(stderr.String(), want) || !strings.Contains(stderr.String(), "--database-url") {
+		t.Errorf("stderr = %q, want %q and a pointer to --database-url", stderr.String(), want)
 	}
 	if strings.Contains(stderr.String(), "zqsecret") || strings.Contains(stderr.String(), "db.example") {
 		t.Errorf("stderr = %q, which quotes the argument", stderr.String())
@@ -82,20 +82,20 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 	dsn := "postgres://dispatch:zqsecret0123" + at + "db.test/dispatch?sslmode=disable"
 	for name, row := range map[string]struct {
 		args []string
-		flag string
+		want string
 	}{
-		"a DSN given -scale as its value": {[]string{"--scale", "--database-url=" + dsn}, "-scale"},
-		"three dashes":                    {[]string{"---database-url=" + dsn}, "---database-url"},
-		"a DSN as a flag's name":          {[]string{"-" + dsn}, "argument"},
-		"a DSN given -no-migrate":         {[]string{"-no-migrate=" + dsn}, "-no-migrate"},
+		"a DSN given -scale as its value": {[]string{"--scale", "--database-url=" + dsn}, "dispatch-seed: -scale was given a value it cannot read"},
+		"three dashes":                    {[]string{"---database-url=" + dsn}, `dispatch-seed: "---database-url" has no flag's syntax`},
+		"a DSN as a flag's name":          {[]string{"-" + dsn}, `dispatch-seed: an argument beginning with "-" is no flag dispatch-seed takes`},
+		"a DSN given -no-migrate":         {[]string{"-no-migrate=" + dsn}, "dispatch-seed: -no-migrate was given a value it cannot read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), row.args, &stdout, &stderr); code != 2 {
 				t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), row.flag) {
-				t.Errorf("stderr = %q, want it to identify %q", stderr.String(), row.flag)
+			if !strings.HasPrefix(stderr.String(), row.want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), row.want)
 			}
 			if strings.Contains(stderr.String(), "zqsecret") || strings.Contains(stderr.String(), "db.test") {
 				t.Errorf("stderr = %q, which quotes the argument", stderr.String())

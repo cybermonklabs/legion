@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The real-process proof of Dispatch's transaction log (R3): the logger in a real envoy-dispatch,
+# The real-process proof of Dispatch's transaction log: the logger in a real envoy-dispatch,
 # on real PostgreSQL connections as a login that is no superuser, and the actual reader,
 # `envoy-dispatch long-transactions`, over the process's own stderr log and over the captured
 # Cloud Logging export with that log's lines in it. It runs TestTransactionObserverLive of

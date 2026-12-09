@@ -24,10 +24,12 @@ package longtx
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -294,11 +296,9 @@ func (s *span) readArray(decoder *json.Decoder) error {
 		return invalidJSON(err)
 	}
 	for decoder.More() {
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
+		if err := s.decodeEntry(decoder); err != nil {
 			return invalidJSON(err)
 		}
-		s.readEntry(raw)
 	}
 	if _, err := decoder.Token(); err != nil {
 		return invalidJSON(err)
@@ -315,16 +315,31 @@ func (s *span) readArray(decoder *json.Decoder) error {
 // readEntries reads JSON entries one after another until the log ends.
 func (s *span) readEntries(decoder *json.Decoder) error {
 	for {
-		var raw json.RawMessage
-		err := decoder.Decode(&raw)
+		err := s.decodeEntry(decoder)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
 			return invalidJSON(err)
 		}
-		s.readEntry(raw)
 	}
+}
+
+// decodeEntry decodes the log's next value as one LogEntry and adds its record (readEntry). A
+// value that is JSON but not of a LogEntry's types (null, a number, an array, a field of another
+// type) is skipped: the decoder has read the whole value before it reports the type, so the next
+// value reads from its start.
+func (s *span) decodeEntry(decoder *json.Decoder) error {
+	var e entry
+	err := decoder.Decode(&e)
+	if _, mistyped := errors.AsType[*json.UnmarshalTypeError](err); mistyped {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.readEntry(e)
+	return nil
 }
 
 func invalidJSON(err error) error {
@@ -343,18 +358,10 @@ type entry struct {
 	} `json:"resource"`
 }
 
-// readEntry adds the record of raw, one LogEntry, when it is one and falls in the span. An entry
-// whose fields are not of a LogEntry's types is skipped, and so is a timestamp that does not
-// parse, which leaves the record its own time alone.
-func (s *span) readEntry(raw json.RawMessage) {
-	var e entry
-	if err := json.Unmarshal(raw, &e); err != nil {
-		return
-	}
-	source := s.source
-	if e.Resource.Labels.PodName != "" {
-		source = e.Resource.Labels.PodName
-	}
+// readEntry adds the record of e, one LogEntry, when it is one and falls in the span. A timestamp
+// that does not parse is skipped, which leaves the record its own time alone.
+func (s *span) readEntry(e entry) {
+	source := cmp.Or(e.Resource.Labels.PodName, s.source)
 	var stamped time.Time
 	if parsed, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
 		stamped = parsed
@@ -638,7 +645,8 @@ type Verdict struct {
 	Gaps []Gap
 	// Processes is each process whose lifecycle records the log holds.
 	Processes []ProcessCoverage
-	// Acknowledgements is how many covered records are in the span: normal coverage, no failure.
+	// Acknowledgements is how many covered records are in the span, those that count failures
+	// among them.
 	Acknowledgements int
 	// Pass is whether the span is proven: the processes' coverage holds the whole of it, no gap,
 	// no long transaction and no coverage record.
@@ -656,7 +664,7 @@ func Judge(logs []Log, from, to time.Time, expected []string) (Verdict, error) {
 	var all []Line
 	sources := map[string]bool{}
 	for _, log := range logs {
-		lines, seen, err := read(bytes.NewReader(log.Data), log.Source, time.Time{}, endOfTime, from, to)
+		lines, seen, err := read(log.Reader, log.Source, time.Time{}, endOfTime, from, to)
 		if err != nil {
 			return Verdict{}, fmt.Errorf("%s: %w", log.Source, err)
 		}
@@ -688,7 +696,7 @@ func Judge(logs []Log, from, to time.Time, expected []string) (Verdict, error) {
 	for _, process := range verdict.Processes {
 		covered[process.Source] = true
 	}
-	for _, source := range sortedKeys(sources) {
+	for _, source := range slices.Sorted(maps.Keys(sources)) {
 		if covered[source] {
 			continue
 		}
@@ -702,10 +710,11 @@ func Judge(logs []Log, from, to time.Time, expected []string) (Verdict, error) {
 	return verdict, nil
 }
 
-// Log is one log Judge reads: its bytes, and the source a local log's records name.
+// Log is one log Judge reads: the reader of its text, which Judge reads to its end and does not
+// close, and the source a local log's records name.
 type Log struct {
 	Source string
-	Data   []byte
+	Reader io.Reader
 }
 
 // endOfTime is past every record a log holds.
@@ -902,15 +911,4 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
-}
-
-func sortedKeys(set map[string]bool) []string {
-	keys := make([]string, 0, len(set))
-	for key, in := range set {
-		if in {
-			keys = append(keys, key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
 }

@@ -516,6 +516,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/dispatch/processes:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 

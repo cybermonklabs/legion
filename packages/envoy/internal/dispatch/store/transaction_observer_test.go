@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *t
 	// The second transaction's database age only begins at its first sighting. Its client-clock
 	// lower start bound must still include a span just after the first transaction ended.
 	from, to := epoch.Add(5350*time.Millisecond), epoch.Add(5450*time.Millisecond)
-	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Data: []byte(log.text.String())}}, from, to, nil)
+	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(log.text.String())}}, from, to, nil)
 	if err != nil || verdict.Pass || len(verdict.Transactions) != 1 || verdict.Transactions[0].Tx != second ||
 		open[0].EarliestStart.IsZero() || open[0].EarliestStart.After(from) ||
 		!ended[0].EarliestStart.Equal(open[0].EarliestStart) ||
@@ -198,7 +199,7 @@ func TestFailedObservationsStayIncompleteAcrossAcknowledgements(t *testing.T) {
 		}
 	}
 	from, to := failure.Add(time.Nanosecond), covered[len(covered)-1].Time
-	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Data: []byte(snapshot)}}, from, to, nil)
+	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(snapshot)}}, from, to, nil)
 	if err != nil || verdict.Pass || len(verdict.Coverage) != 0 || len(verdict.Gaps) < 3 {
 		t.Fatalf("later failed-observation span: %+v, %v\n%s", verdict, err, snapshot)
 	}
@@ -421,7 +422,7 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	}
 	// Judge exactly the lifecycle interval, using the timestamps the text log preserves.
 	started, stopped := lines[0].Time, lines[len(lines)-1].Time
-	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Data: []byte(text.String())}}, started, stopped, nil)
+	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(text.String())}}, started, stopped, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +450,7 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	}
 	from := time.Now()
 	testwait.Returns(t, "the held store's pools to close", held.Pool.Close)
-	verdict, err = longtx.Judge([]longtx.Log{{Source: testSource, Data: []byte(text.String())}}, from, time.Now(), nil)
+	verdict, err = longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(text.String())}}, from, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

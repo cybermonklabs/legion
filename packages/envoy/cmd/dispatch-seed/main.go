@@ -30,6 +30,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -246,11 +247,7 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
-	model := options.EmbeddingModel
-	if model == "" {
-		model = defaultEmbeddingModel
-	}
-	_, err = seed(ctx, database, s, share, model, out)
+	_, err = seed(ctx, database, s, share, cmp.Or(options.EmbeddingModel, defaultEmbeddingModel), out)
 	return err
 }
 

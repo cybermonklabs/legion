@@ -87,9 +87,3 @@ Each `<fixture>.spans.json` lists spans of its fixture, every record each span h
 cd packages/envoy/internal/dispatch/longtx/testdata
 python3 expected_spans.py
 ```
-
-## TLS check
-
-`TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing` in package store needs `DISPATCH_TEST_TLS_DATABASE_URL` pointing to a TLS-enabled Postgres test server with SCRAM-SHA-256-PLUS and the endpoint's matching CA settings.
-It creates its own database and requires `channel_binding=require` on the store's connections.
-The issue pod's shared test server has TLS disabled, so this check runs on a separate TLS-enabled test server rather than changing the shared server's settings.

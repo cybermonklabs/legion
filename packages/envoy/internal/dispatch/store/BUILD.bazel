@@ -96,6 +96,7 @@ go_test(
         "census_test.go",
         "check_constraints_test.go",
         "check_results_no_role_migration_test.go",
+        "counts_in_documents_test.go",
         "cursor_fill_test.go",
         "definitions_migration_test.go",
         "deployer_key_test.go",
@@ -240,6 +241,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
+        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
@@ -280,6 +283,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",

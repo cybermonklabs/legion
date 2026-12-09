@@ -9,7 +9,7 @@ body: |-
   connection's session, shared and exclusive; the publish reads each file with no transaction
   open, writes a first build's files in transactions of at most a mebibyte each (a larger file
   occupies one transaction alone), and records the build linked to all of its files in one last
-  transaction. The serving process sets no server-wide whole-transaction timeout.
+  transaction.
 time: 2026-12-09T05:21:37Z
 custom:
     Issue: LINUX-2878

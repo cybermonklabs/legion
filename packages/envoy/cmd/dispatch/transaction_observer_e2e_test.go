@@ -2,7 +2,7 @@
 
 package main
 
-// The real-process proof of R3's transaction log: TestTransactionObserverLive starts the real
+// The real-process proof of Dispatch's transaction log: TestTransactionObserverLive starts the real
 // envoy-dispatch as a login that is no superuser, on a database of the test's own that the boot
 // migrates, drives a controlled transaction on every way and every source of connections the
 // transaction inventory names through the authenticated test hook POST
@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,7 +77,13 @@ type txobsWay struct {
 	name, function, application, ends string
 }
 
-// txobsWays is every way of the transaction inventory that R3 covers.
+// pathPrefix is how every record's path a fixture of the way writes begins: its function in
+// internal/dispatch/store/transaction_fixture.go, then that file's line.
+func (w txobsWay) pathPrefix() string {
+	return "dispatch/store." + w.function + " transaction_fixture.go:"
+}
+
+// txobsWays is every way of the transaction inventory that the transaction log covers.
 var txobsWays = []txobsWay{
 	{"pool-begin", "fixtureBeginOnPool", "", longtx.Commit},
 	{"pool-begin-tx", "fixtureBeginTxOnPool", "", longtx.Commit},
@@ -192,6 +199,9 @@ type txobsRig struct {
 	// registry row's.
 	processID, instance string
 	readings            int
+	// transport is the captured export's genuinely captured transport entries (txobsTransport),
+	// which every live export wraps the process's lines in.
+	transport []map[string]any
 }
 
 // newTxobsRig makes a login that is no superuser and no member of pg_read_all_stats, an empty
@@ -209,6 +219,7 @@ func newTxobsRig(t *testing.T) *txobsRig {
 	if rig.evidence == "" {
 		rig.evidence = t.TempDir()
 	}
+	rig.transport = txobsTransport(t)
 	ctx := context.Background()
 	rig.role = "txobs_" + e2eRandom(t)[:12]
 	password := e2eRandom(t)
@@ -419,20 +430,26 @@ type txobsLog struct {
 // writeLog writes text, and its export, to the evidence directory under name.
 func (rig *txobsRig) writeLog(t *testing.T, name, text string) txobsLog {
 	t.Helper()
-	log := txobsLog{text: text, local: filepath.Join(rig.evidence, name+".log"), export: filepath.Join(rig.evidence, name+".export.json")}
-	if err := os.WriteFile(log.local, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(log.export, txobsExport(t, text), 0o644); err != nil {
+	log := txobsLog{text: text, local: rig.writeLocal(t, name, text), export: filepath.Join(rig.evidence, name+".export.json")}
+	if err := os.WriteFile(log.export, rig.export(t, text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return log
 }
 
-// txobsExport wraps the live process's lines in genuinely captured Cloud Logging transport
-// entries. Synthetic r3-test-* entries stay in the separate exact-span fixture, never in a live
-// export: its deliberately unended transaction would contaminate every later live span.
-func txobsExport(t *testing.T, text string) []byte {
+// writeLocal writes text to the evidence directory under name, as a local log alone, for a reading
+// that needs no export, and answers its path.
+func (rig *txobsRig) writeLocal(t *testing.T, name, text string) string {
+	t.Helper()
+	local := filepath.Join(rig.evidence, name+".log")
+	if err := os.WriteFile(local, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return local
+}
+
+// txobsCapturedEntries is every entry of the captured export, in its order.
+func txobsCapturedEntries(t *testing.T) []map[string]any {
 	t.Helper()
 	captured, err := os.ReadFile(txobsCapturedExport)
 	if err != nil {
@@ -442,8 +459,16 @@ func txobsExport(t *testing.T, text string) []byte {
 	if err := json.Unmarshal(captured, &entries); err != nil || len(entries) == 0 {
 		t.Fatalf("the captured export holds no entries: %v", err)
 	}
+	return entries
+}
+
+// txobsTransport is the captured export's genuinely captured transport entries. Synthetic
+// r3-test-* entries stay in the separate exact-span fixture, never in a live export: its
+// deliberately unended transaction would contaminate every later live span.
+func txobsTransport(t *testing.T) []map[string]any {
+	t.Helper()
 	var transport []map[string]any
-	for _, entry := range entries {
+	for _, entry := range txobsCapturedEntries(t) {
 		id, ok := entry["insertId"].(string)
 		if !ok || id == "" {
 			t.Fatal("a captured transport entry has no insertId")
@@ -455,11 +480,18 @@ func txobsExport(t *testing.T, text string) []byte {
 	if len(transport) != 4 {
 		t.Fatalf("the captured transport has %d entries, want the four documented in longtx/testdata/README.md", len(transport))
 	}
-	entries = transport
-	template, err := json.Marshal(entries[0])
+	return transport
+}
+
+// export wraps the live process's lines of text in the captured transport entries: each line, after
+// them, is an entry in the form of the first.
+func (rig *txobsRig) export(t *testing.T, text string) []byte {
+	t.Helper()
+	template, err := json.Marshal(rig.transport[0])
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries := slices.Clone(rig.transport)
 	for i, line := range strings.Split(text, "\n") {
 		if !strings.HasPrefix(line, "time=") {
 			continue
@@ -550,7 +582,7 @@ func txobsOfLog(line longtx.Line) bool {
 // txobsLinesOf is each record of records that run's fixture wrote: its function first in the
 // path and, where the fixture read its identity, its connection's pid.
 func txobsLinesOf(records []longtx.Line, run txobsRun) []longtx.Line {
-	prefix := "dispatch/store." + run.way.function + " transaction_fixture.go:"
+	prefix := run.way.pathPrefix()
 	var lines []longtx.Line
 	for _, line := range records {
 		if !txobsOfLog(line) || !strings.HasPrefix(line.Path, prefix) {
@@ -879,9 +911,10 @@ type txobsSpan struct {
 	}
 }
 
-// txobsCapturedFaults reads each span of the captured export's expectations from file with the
-// actual reader, and answers how its records and verdicts differ from those written for it.
-func (rig *txobsRig) txobsCapturedFaults(t *testing.T, label, file string, local bool) []string {
+// txobsCapturedFaults reads each span of the captured export's expectations from file, an export,
+// with the actual reader, and answers how its records and verdicts differ from those written for
+// it.
+func (rig *txobsRig) txobsCapturedFaults(t *testing.T, label, file string) []string {
 	t.Helper()
 	data, err := os.ReadFile(txobsCapturedSpans)
 	if err != nil {
@@ -897,7 +930,7 @@ func (rig *txobsRig) txobsCapturedFaults(t *testing.T, label, file string, local
 		if span.Judged != nil {
 			expected = span.Judged.Expected
 		}
-		verdict := rig.read(t, fmt.Sprintf("%s captured span %d", label, i), file, span.From, span.To, local, expected...)
+		verdict := rig.read(t, fmt.Sprintf("%s captured span %d", label, i), file, span.From, span.To, false, expected...)
 		if !reflect.DeepEqual(verdict.Records, span.Lines) {
 			faults = append(faults, fmt.Sprintf("span %s to %s: records %+v, want %+v", span.From, span.To, verdict.Records, span.Lines))
 		}
@@ -922,7 +955,7 @@ func (rig *txobsRig) txobsFabricatedOpen(run txobsRun) string {
 	at := run.sent.Add(5050 * time.Millisecond).UTC()
 	return fmt.Sprintf(`time=%s level=WARN msg=%q process=%s tx=%s path=%q pid=%d backend_start= vxid=%s xact_start= earliest_start=%s application="" age_ms=5050`,
 		at.Format("2006-01-02T15:04:05.000Z07:00"), longtx.OpenMessage, rig.processID, tx,
-		"dispatch/store."+run.way.function+" transaction_fixture.go:1", pid, vxid, run.sent.UTC().Format(time.RFC3339Nano))
+		run.way.pathPrefix()+"1", pid, vxid, run.sent.UTC().Format(time.RFC3339Nano))
 }
 
 func TestTransactionObserverLive(t *testing.T) {
@@ -937,8 +970,8 @@ func TestTransactionObserverLive(t *testing.T) {
 	unauthenticated := rig.process.send(t, http.MethodPost, txobsHookPath, `{"way":"pool-begin","hold_ms":5100}`, nil)
 	unknown := rig.process.send(t, http.MethodPost, txobsHookPath, `{"way":"no-such-way","hold_ms":100}`, asUser(dispatchTestLogin))
 
-	// withHold is a run of every way R3 covers and of the migration runner's, which it leaves out,
-	// each held hold and failing where fail is set, and of each of more.
+	// withHold is a run of every way the transaction log covers and of the migration runner's,
+	// which it leaves out, each held hold and failing where fail is set, and of each of more.
 	withHold := func(hold time.Duration, fail bool, more ...txobsWay) []txobsRun {
 		var runs []txobsRun
 		for _, way := range append(append(append([]txobsWay{}, txobsWays...), txobsUnwatched), more...) {
@@ -988,6 +1021,16 @@ func TestTransactionObserverLive(t *testing.T) {
 	})
 
 	periodic := rig.runCase(t, "16.2 s periodic", withHold(16200*time.Millisecond, false), nil)
+	// The 16.2 s case's middle span, from 9 s after its last send to 14.5 s after its first: after
+	// each transaction's first line and before its third. Its check and its control read this one
+	// span.
+	lastSent := periodic.from
+	for _, run := range periodic.runs {
+		if run.sent.After(lastSent) {
+			lastSent = run.sent
+		}
+	}
+	middleFrom, middleTo := lastSent.Add(9*time.Second), periodic.from.Add(14500*time.Millisecond)
 
 	contract := rig.runCase(t, "observation contract", []txobsRun{
 		txobsAsk(txobsUnread, 200*time.Millisecond, false, 5700*time.Millisecond),
@@ -1110,8 +1153,8 @@ func TestTransactionObserverLive(t *testing.T) {
 	})
 
 	t.Run("6.2 s into a 7 s transaction its line is in the log before it ends", func(t *testing.T) {
-		snapshot := rig.writeLog(t, "dispatch-at-6.2s", beforeEnd)
-		before := rig.read(t, "7 s before its end", snapshot.local, preEnd.from, beforeEndAt, true, txobsSource)
+		snapshot := rig.writeLocal(t, "dispatch-at-6.2s", beforeEnd)
+		before := rig.read(t, "7 s before its end", snapshot, preEnd.from, beforeEndAt, true, txobsSource)
 		verdict := rig.judge(t, "7 s", final, preEnd.from, preEnd.to)
 		txobsReport(t, txobsStray(verdict.Records, preEnd.runs))
 		for _, run := range preEnd.runs {
@@ -1132,13 +1175,7 @@ func TestTransactionObserverLive(t *testing.T) {
 	t.Run("16.2 s logs a line each 5 s under one id, and the middle span holds the 10 s line alone", func(t *testing.T) {
 		verdict := rig.judge(t, "16.2 s", final, periodic.from, periodic.to)
 		txobsReport(t, txobsStray(verdict.Records, periodic.runs))
-		latest := periodic.from
-		for _, run := range periodic.runs {
-			if run.sent.After(latest) {
-				latest = run.sent
-			}
-		}
-		middle := rig.judge(t, "16.2 s middle", final, latest.Add(9*time.Second), periodic.from.Add(14500*time.Millisecond))
+		middle := rig.judge(t, "16.2 s middle", final, middleFrom, middleTo)
 		for _, run := range periodic.runs {
 			if run.way == txobsUnwatched {
 				txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
@@ -1231,7 +1268,7 @@ func TestTransactionObserverLive(t *testing.T) {
 	})
 
 	t.Run("the reader reads the captured Cloud Logging fixture's exact spans", func(t *testing.T) {
-		txobsReport(t, rig.txobsCapturedFaults(t, "captured export", txobsCapturedExport, false))
+		txobsReport(t, rig.txobsCapturedFaults(t, "captured export", txobsCapturedExport))
 	})
 
 	// ── Negative controls: each changes one input and its check must fail ──────────────────
@@ -1239,29 +1276,21 @@ func TestTransactionObserverLive(t *testing.T) {
 		run := committed.run("pool-begin")
 		positive := rig.judge(t, "control watched positive", final, committed.from, committed.to)
 		txobsReport(t, txobsLong(run, txobsLinesOf(positive.Records, run), 5100*time.Millisecond, longtx.Commit))
-		prefix := "dispatch/store." + run.way.function + " transaction_fixture.go:"
-		withoutPath := rig.writeLog(t, "control-watched-path-removed", txobsWithout(final.text, prefix))
+		withoutPath := rig.writeLog(t, "control-watched-path-removed", txobsWithout(final.text, run.way.pathPrefix()))
 		verdict := rig.judge(t, "control watched path removed", withoutPath, committed.from, committed.to)
 		txobsControl(t, "watched pool-begin path removed", txobsLong(run, txobsLinesOf(verdict.Records, run), 5100*time.Millisecond, longtx.Commit))
 	})
 
 	t.Run("control: suppressing the pre-end and repeated records fails the 6 s and middle cases", func(t *testing.T) {
-		suppressed := rig.writeLog(t, "control-no-pre-end", txobsWithout(beforeEnd, `msg="`+longtx.OpenMessage+`"`))
-		before := rig.read(t, "control pre-end", suppressed.local, preEnd.from, beforeEndAt, true, txobsSource)
+		suppressed := rig.writeLocal(t, "control-no-pre-end", txobsWithout(beforeEnd, `msg="`+longtx.OpenMessage+`"`))
+		before := rig.read(t, "control pre-end", suppressed, preEnd.from, beforeEndAt, true, txobsSource)
 		for _, run := range preEnd.runs {
 			if run.way != txobsUnwatched {
 				txobsControl(t, "pre-end "+run.way.name, txobsOpenBeforeEnd(run, txobsLinesOf(before.Records, run)))
 			}
 		}
-		latest := periodic.from
-		for _, run := range periodic.runs {
-			if run.sent.After(latest) {
-				latest = run.sent
-			}
-		}
-		from, to := latest.Add(9*time.Second), periodic.from.Add(14500*time.Millisecond)
-		repeated := rig.writeLog(t, "control-no-repeat", txobsWithoutBetween(t, final.text, longtx.OpenMessage, from, to))
-		middle := rig.read(t, "control repeated", repeated.local, from, to, true, txobsSource)
+		repeated := rig.writeLocal(t, "control-no-repeat", txobsWithoutBetween(t, final.text, longtx.OpenMessage, middleFrom, middleTo))
+		middle := rig.read(t, "control repeated", repeated, middleFrom, middleTo, true, txobsSource)
 		for _, run := range periodic.runs {
 			if run.way != txobsUnwatched {
 				txobsControl(t, "repeated "+run.way.name, txobsMiddle(run, txobsLinesOf(middle.Records, run)))
@@ -1274,8 +1303,8 @@ func TestTransactionObserverLive(t *testing.T) {
 		for _, run := range short.runs {
 			fabricated += "\n" + rig.txobsFabricatedOpen(run)
 		}
-		log := rig.writeLog(t, "control-short-as-long", fabricated+"\n")
-		verdict := rig.read(t, "control short as long", log.local, short.from, short.to, true, txobsSource)
+		log := rig.writeLocal(t, "control-short-as-long", fabricated+"\n")
+		verdict := rig.read(t, "control short as long", log, short.from, short.to, true, txobsSource)
 		faults := txobsShortWindow(verdict)
 		for _, run := range short.runs {
 			faults = append(faults, txobsNone(run, txobsLinesOf(verdict.Records, run))...)
@@ -1284,23 +1313,32 @@ func TestTransactionObserverLive(t *testing.T) {
 	})
 
 	t.Run("control: removed coverage records fail the idle window", func(t *testing.T) {
-		log := rig.writeLog(t, "control-no-coverage", txobsWithoutBetween(t, final.text, longtx.CoveredMessage, idleFrom.Add(time.Millisecond), idleTo))
-		txobsControl(t, "no coverage", txobsIdle(rig.read(t, "control no coverage", log.local, idleFrom, idleTo, true, txobsSource)))
+		log := rig.writeLocal(t, "control-no-coverage", txobsWithoutBetween(t, final.text, longtx.CoveredMessage, idleFrom.Add(time.Millisecond), idleTo))
+		txobsControl(t, "no coverage", txobsIdle(rig.read(t, "control no coverage", log, idleFrom, idleTo, true, txobsSource)))
 	})
 
 	t.Run("control: a dropped failure, late or straddling record still fails the reader", func(t *testing.T) {
-		dropped := rig.writeLog(t, "control-no-failure-record", txobsWithout(final.text, `msg="`+longtx.CoverageMessage+`"`))
-		for name, window := range map[string]txobsCase{"failed": failed, "late": late, "straddle": straddle} {
-			verdict := rig.read(t, "control dropped "+name, dropped.local, window.from, window.to, true, txobsSource)
+		dropped := rig.writeLocal(t, "control-no-failure-record", txobsWithout(final.text, `msg="`+longtx.CoverageMessage+`"`))
+		for _, row := range []struct {
+			name   string
+			window txobsCase
+			// check is the window's own check, which its subtest above holds the whole log to.
+			check func(run txobsRun, lines []longtx.Line) []string
+		}{
+			{"failed", failed, func(run txobsRun, lines []longtx.Line) []string { return txobsFailed(run, lines, 7*time.Second) }},
+			{"late", late, func(run txobsRun, lines []longtx.Line) []string { return txobsLate(run, lines, 5300*time.Millisecond) }},
+			{"straddle", straddle, func(run txobsRun, lines []longtx.Line) []string { return txobsStraddles(run, lines, run.tx(0)) }},
+		} {
+			verdict := rig.read(t, "control dropped "+row.name, dropped, row.window.from, row.window.to, true, txobsSource)
 			missing := false
 			for _, gap := range verdict.Gaps {
 				missing = missing || gap.Reason == longtx.GapFailureRecord
 			}
 			if verdict.Pass || !missing {
-				t.Errorf("%s with its coverage record dropped: pass %t, gaps %+v; want a missing failure record", name, verdict.Pass, verdict.Gaps)
+				t.Errorf("%s with its coverage record dropped: pass %t, gaps %+v; want a missing failure record", row.name, verdict.Pass, verdict.Gaps)
 			}
-			faults := txobsStraddles(window.runs[0], txobsLinesOf(verdict.Records, window.runs[0]), window.runs[0].tx(0))
-			txobsControl(t, "dropped "+name, faults)
+			run := row.window.runs[0]
+			txobsControl(t, "dropped "+row.name, row.check(run, txobsLinesOf(verdict.Records, run)))
 		}
 	})
 
@@ -1312,8 +1350,8 @@ func TestTransactionObserverLive(t *testing.T) {
 				merged = strings.ReplaceAll(merged, "tx="+run.tx(1), "tx="+run.tx(0))
 			}
 		}
-		log := rig.writeLog(t, "control-merged", merged)
-		verdict := rig.read(t, "control merged", log.local, contract.from, contract.to, true, txobsSource)
+		log := rig.writeLocal(t, "control-merged", merged)
+		verdict := rig.read(t, "control merged", log, contract.from, contract.to, true, txobsSource)
 		txobsControl(t, "merged one message", txobsOneMessageFaults(message, txobsLinesOf(verdict.Records, message)))
 		txobsControl(t, "merged commit and go on", txobsGoesOnFaults(goesOn, txobsLinesOf(verdict.Records, goesOn), 5200*time.Millisecond))
 	})
@@ -1327,8 +1365,8 @@ func TestTransactionObserverLive(t *testing.T) {
 		}
 		from, to := latest.Add(300*time.Millisecond), preEnd.to
 		ended := rig.read(t, "after the 7 s ends", final.local, from, to, true, txobsSource)
-		log := rig.writeLog(t, "control-no-end", txobsWithoutBetween(t, final.text, longtx.EndMessage, preEnd.from, preEnd.to))
-		open := rig.read(t, "control no end", log.local, from, to, true, txobsSource)
+		log := rig.writeLocal(t, "control-no-end", txobsWithoutBetween(t, final.text, longtx.EndMessage, preEnd.from, preEnd.to))
+		open := rig.read(t, "control no end", log, from, to, true, txobsSource)
 		for _, run := range preEnd.runs {
 			tx := run.tx(0)
 			if tx == "" || run.way == txobsUnwatched {
@@ -1343,8 +1381,24 @@ func TestTransactionObserverLive(t *testing.T) {
 		}
 	})
 
-	t.Run("control: a reader of the local log alone fails the Cloud Logging spans", func(t *testing.T) {
-		txobsControl(t, "local log alone", rig.txobsCapturedFaults(t, "local alone", final.local, true))
+	t.Run("control: a long-transaction record dropped from the captured export fails its exact spans", func(t *testing.T) {
+		entries := txobsCapturedEntries(t)
+		first := slices.IndexFunc(entries, func(entry map[string]any) bool {
+			text, _ := entry["textPayload"].(string)
+			return strings.Contains(text, `msg="`+longtx.OpenMessage+`"`)
+		})
+		if first < 0 {
+			t.Fatal("the captured export holds no long-transaction record")
+		}
+		export, err := json.MarshalIndent(slices.Delete(entries, first, first+1), "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dropped := filepath.Join(rig.evidence, "control-captured-no-first-open.export.json")
+		if err := os.WriteFile(dropped, export, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		txobsControl(t, "captured export without its first long-transaction record", rig.txobsCapturedFaults(t, "control captured no first open", dropped))
 	})
 
 	t.Run("control: fixture checks reject early errors and missing work", func(t *testing.T) {
@@ -1451,7 +1505,7 @@ func (rig *txobsRig) writeClassifications(t *testing.T, windows []txobsClassific
 			for _, line := range lines {
 				addID(line.Tx, "actual reader record")
 			}
-			prefix := "dispatch/store." + run.way.function + " transaction_fixture.go:"
+			prefix := run.way.pathPrefix()
 			for _, transaction := range verdict.Transactions {
 				if strings.HasPrefix(transaction.Path, prefix) && (run.pid() == 0 || transaction.PID == run.pid()) {
 					addID(transaction.Tx, "actual reader transaction")

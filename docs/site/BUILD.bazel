@@ -122,6 +122,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/processes:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )

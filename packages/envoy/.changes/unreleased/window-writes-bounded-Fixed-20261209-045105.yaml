@@ -9,9 +9,9 @@ body: |-
   windows, stamps the block state and clears the owed marker. Either guard refuses without
   changing any row, so a concurrent block repair or vector commit leaves the owner owed.
   Between chunks each window is its complete before or after row, with stale vectors retained.
-  The coverage recount logs
-  one summary of drifting parts and per-class drift per pass; per-part warnings remain only
-  for parts that held ledger rows before repair, not the empty ledger's initial fill.
+  The coverage recount logs one summary of drifting parts and per-class drift per pass, and a
+  warning for each drifted class of a part that held ledger rows before its repair, none for the
+  empty ledger's first fill.
 time: 2026-12-09T04:51:05Z
 custom:
     Issue: LINUX-2878

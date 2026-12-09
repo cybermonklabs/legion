@@ -7748,13 +7748,13 @@ The line is one synchronous write to stderr per request, so a log pipe that bloc
 The serving process logs each of its database transactions that Postgres's own view proves open longer than 5 s, and repeats that line at each further 5 s while the transaction stays open:
 
 ```text
-time=2026-12-06T12:56:00.017Z level=WARN msg="dispatch: transaction open longer than 5s" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="dispatch/api.(*server).createIssue issues.go:120 < dispatch/api.Register.func4" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" age_ms=5017
+time=2026-12-06T12:56:00.017Z level=WARN msg="dispatch: transaction open longer than 5s" process=9e6f5480ea59efec tx=1234@1796557400123456#73/1842 path="dispatch/api.(*server).createIssue issues.go:120 < dispatch/api.Register.func4" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" age_ms=5017
 ```
 
 When the transaction has ended, it writes the end line:
 
 ```text
-time=2026-12-06T12:56:01.097Z level=WARN msg="dispatch: long transaction ended" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" length_min_ms=5517 length_ms=6100 end=commit seen=ready
+time=2026-12-06T12:56:01.097Z level=WARN msg="dispatch: long transaction ended" process=9e6f5480ea59efec tx=1234@1796557400123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" length_min_ms=5517 length_ms=6100 end=commit seen=ready
 ```
 
 A transaction is named by its backend session and its virtual transaction id: `tx` joins the backend's `pid`, its start (`backend_start`) and `vxid`, the id of the transaction's own lock in `pg_locks`.

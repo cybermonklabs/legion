@@ -26,9 +26,9 @@ import (
 )
 
 // openServerStore opens the server's database (store.OpenServer): the serving process's store,
-// whose transaction watch and observer write R3's records and lifecycle records. Its pools are at
-// production's sizes, or for a test process given DISPATCH_TEST_POOL_BUDGET within that budget,
-// whose scaled pool sizes (store.PoolSizes) it logs so a test can read them.
+// whose transaction watch and observer write the transaction log's records and lifecycle records.
+// Its pools are at production's sizes, or for a test process given DISPATCH_TEST_POOL_BUDGET
+// within that budget, whose scaled pool sizes (store.PoolSizes) it logs so a test can read them.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	database, err := store.OpenServer(ctx, boot.DatabaseURL, boot.PoolBudget)
 	if err != nil || boot.PoolBudget == 0 {

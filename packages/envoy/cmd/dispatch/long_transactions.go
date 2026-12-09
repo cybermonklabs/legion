@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -34,8 +35,9 @@ func (p *processList) Set(value string) error {
 // readLongTransactions judges the span --from to --to of the logs it is given (longtx.Judge) and
 // prints every record in the span, each long transaction open in it, each coverage record and
 // coverage gap, and the verdict, in text or as JSON. It exits 0 only when the span is proven:
-// some process covered it, no gap, no long transaction and no coverage record. It exits 1 for any
-// other reading, an empty log among them, and 2 for arguments or a log it cannot read.
+// the processes' coverage holds the whole span, no gap, no long transaction and no coverage
+// record. It exits 1 for any other reading, an empty log among them, and 2 for arguments or a log
+// it cannot read. Every file is opened before any log is read, so a missing one exits 2 at once.
 func readLongTransactions(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("long-transactions", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -59,27 +61,17 @@ func readLongTransactions(args []string, stdin io.Reader, stdout, stderr io.Writ
 		return 2
 	}
 	var logs []longtx.Log
-	named := func(name string) string {
-		if *source != "" {
-			return *source
-		}
-		return name
-	}
 	if flags.NArg() == 0 {
-		data, err := io.ReadAll(stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "long-transactions: stdin: %v\n", err)
-			return 2
-		}
-		logs = append(logs, longtx.Log{Source: named("stdin"), Data: data})
+		logs = append(logs, longtx.Log{Source: cmp.Or(*source, "stdin"), Reader: stdin})
 	}
 	for _, name := range flags.Args() {
-		data, err := os.ReadFile(name)
+		file, err := os.Open(name)
 		if err != nil {
 			fmt.Fprintf(stderr, "long-transactions: %v\n", err)
 			return 2
 		}
-		logs = append(logs, longtx.Log{Source: named(name), Data: data})
+		defer file.Close()
+		logs = append(logs, longtx.Log{Source: cmp.Or(*source, name), Reader: file})
 	}
 	verdict, err := longtx.Judge(logs, from, to, processes)
 	if err != nil {

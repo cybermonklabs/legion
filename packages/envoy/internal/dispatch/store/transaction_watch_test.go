@@ -948,9 +948,12 @@ func watched(conn *pgx.Conn) bool {
 	return holdsWatch(conn.Config().Tracer)
 }
 
-// The optional endpoint must enable TLS and SCRAM-SHA-256-PLUS and carry its CA settings.
-// A successful connection with channel_binding=require proves that the frontend observer did
-// not hide pgconn's TLS transport from SCRAM.
+// DISPATCH_TEST_TLS_DATABASE_URL names an optional Postgres test server with TLS and
+// SCRAM-SHA-256-PLUS, with the CA settings that reach it; the test skips without it. The shared
+// test server has TLS off, so this check runs against a TLS server of its own rather than change
+// the shared server's settings. It creates a database of its own there and requires
+// channel_binding=require on the store's connections: a connection that succeeds proves that the
+// frontend observer did not hide pgconn's TLS transport from SCRAM.
 func TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing(t *testing.T) {
 	t.Parallel()
 	server := os.Getenv("DISPATCH_TEST_TLS_DATABASE_URL")

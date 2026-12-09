@@ -2,7 +2,7 @@
 
 - `dispatch-transaction-observer.sh`
 
-  Dispatch's transaction log (R3) in a real `envoy-dispatch`, on real PostgreSQL connections as a login that is no superuser, read by the actual reader, `envoy-dispatch long-transactions`, over the process's own stderr log, live Cloud Logging exports and the full captured Cloud Logging fixture
+  Dispatch's transaction log in a real `envoy-dispatch`, on real PostgreSQL connections as a login that is no superuser, read by the actual reader, `envoy-dispatch long-transactions`, over the process's own stderr log, live Cloud Logging exports and the full captured Cloud Logging fixture
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -179,7 +179,8 @@ The reader's controls change the captured log, not the code.
 
 - `control: a dropped failure, late or straddling record still fails the reader`
 
-  with every coverage record removed, the failed, late and straddling windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held
+  with every coverage record removed, the failed, late and straddling windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held;
+  each window's own check of its records (the failed read's record and the unresolved one, the late record, the straddling record) fails too
 
 - `control: merging the two transactions' identities fails their cases`
 
@@ -189,17 +190,17 @@ The reader's controls change the captured log, not the code.
 
   with the 7 s transactions' end records removed, the span after their ends reads each as a long transaction with no end record and does not pass, where the whole log reads none of them there
 
-- `control: a reader of the local log alone fails the Cloud Logging spans`
+- `control: a long-transaction record dropped from the captured export fails its exact spans`
 
-  the captured export's spans read from the local log alone miss every record written for them
+  the captured export with its first long-transaction record removed fails the exact-span check of `the reader reads the captured Cloud Logging fixture's exact spans`
 
 - `control: fixture checks reject early errors and missing work`
 
   copies of completed authenticated fixture results with an opening error, missing identity, early return or wrong deliberate error must fail the fixture-completion guard
 
-The inventory's own negative control at `main` `8684184e` (`TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory`) is not run here.
+The inventory's own negative control (`TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory`, run on the base this pull request lands on) is not run here.
 
 ## What it does not prove
 
 It runs on a server without TLS: `TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing` in package store proves the watch under TLS with SCRAM channel binding, given `DISPATCH_TEST_TLS_DATABASE_URL`.
-It does not prove production behavior: `c-cause-paths-production` checks the cause paths and moved lock waits against production's log, and records other long transactions for the later whole-server bound work.
+It does not prove production behavior: the spec's production check (`c-cause-paths-production` of dispatch://LINUX-2878/spec) checks the cause paths and moved lock waits against production's log, and records other long transactions for the later whole-server bound work.

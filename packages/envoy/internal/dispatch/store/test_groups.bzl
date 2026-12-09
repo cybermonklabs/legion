@@ -152,6 +152,7 @@ GROUPS = [
         "TestTheDefaultAssigneeBackfillFillsEveryProject",
         "TestTheDeployerTakesTheMigrationKeyThisPackageDefines",
         "TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents",
+        "TestTheDocumentsStateTheCountsThisPackageHolds",
         "TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay",
         "TestTheEmbeddedMigrationsPassEveryCheckLoadMakes",
         "TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnce",
