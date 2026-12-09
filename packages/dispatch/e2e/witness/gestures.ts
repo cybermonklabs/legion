@@ -28,11 +28,25 @@ import {
   type WitnessStep,
   witnessCases,
 } from "./cases";
+import { cellCannotSplit } from "./judge";
 import type { ProducerTrial } from "./record";
 import { type PreparedStep, type StepPlace, type Topology, writerLogins } from "./run";
 import { readStored } from "./shadow";
-import { blockIdOf, editShown, itemReading, paragraphReading, tableHolding } from "./step-edits";
-import { awaitAdmission, type DocumentPage, openDocumentPage, pageTree } from "./surfaces";
+import {
+  apiEditShown,
+  blockIdOf,
+  editShown,
+  itemReading,
+  paragraphReading,
+  tableHolding,
+} from "./step-edits";
+import {
+  awaitAdmission,
+  cellContentRule,
+  type DocumentPage,
+  openDocumentPage,
+  pageTree,
+} from "./surfaces";
 
 /** A producer's input, including the writer's tree before it ran. */
 interface Input {
@@ -170,18 +184,28 @@ const dragText: Gesture = async ({ place, step }) => {
   const target = documentEditor(page).locator("th, td").filter({ hasText: into });
   await expect(target).toHaveCount(1);
   await expect(target).toBeVisible();
-  // The assertion above drew the target cell, whose layout box is now available.
-  const to = await target.boundingBox();
-  if (from === null || to === null) throw new Error("the selected text or target cell has no box");
+  const paragraph = target.locator("p");
+  await expect(paragraph).toHaveCount(1);
+  // Drop beside the cell's text, not its outer border, where posAtCoords can point between
+  // cells and ProseMirror fits the paragraph outside the table instead of into the cell.
+  const to = await paragraph.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const box = range.getBoundingClientRect();
+    return { x: box.right - 1, y: box.y + box.height / 2 };
+  });
+  if (from === null) throw new Error("the selected text has no box");
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(from.x + 5, from.y + 5, { steps: 3 });
-  await page.mouse.move(to.x + to.width - 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.move(to.x, to.y, { steps: 10 });
+  // A second move over the destination lets Chromium dispatch dragover before mouseup/drop.
+  await page.mouse.move(to.x, to.y);
   await page.mouse.up();
 };
 
-/** The three transaction producers execute against the live view already kept by pageTree,
- *  using that page's own schema and node constructors, never a second editor stack in Node. */
+/** The transaction producers execute against the live view already kept by pageTree, using
+ *  that page's own schema and node constructors, never a second editor stack in Node. */
 async function transaction(input: Input): Promise<void> {
   const page = pageOf(input.place);
   await page.evaluate((edit) => {
@@ -193,11 +217,9 @@ async function transaction(input: Input): Promise<void> {
       const matches =
         edit.kind === "paragraph-removed"
           ? node.type.name === "paragraph" && node.textContent === edit.text
-          : edit.kind === "cell-split"
-            ? node.type.name === "table_cell" && node.textContent === edit.text
-            : edit.kind === "list-retyped" &&
-              (node.type.name === "bullet_list" || node.type.name === "ordered_list") &&
-              node.textContent.includes(edit.text);
+          : edit.kind === "list-retyped" &&
+            (node.type.name === "bullet_list" || node.type.name === "ordered_list") &&
+            node.textContent.includes(edit.text);
       if (matches) {
         found.node = node;
         found.pos = pos;
@@ -209,12 +231,6 @@ async function transaction(input: Input): Promise<void> {
     const tr = view.state.tr;
     if (edit.kind === "paragraph-removed") {
       tr.delete(pos, pos + node.nodeSize);
-    } else if (edit.kind === "cell-split") {
-      // create (not createChecked) deliberately makes the off-schema cell the fallback probes:
-      // replacing the cell checks its row's content, not the new cell's own child count.
-      const paragraph = view.state.schema.nodes.paragraph.create();
-      const cell = node.type.create(node.attrs, [...node.children, paragraph], node.marks);
-      tr.replaceWith(pos, pos + node.nodeSize, cell);
     } else if (edit.kind === "list-retyped") {
       tr.setNodeMarkup(pos, view.state.schema.nodes[edit.type], { ...node.attrs, order: 1 });
     } else {
@@ -381,7 +397,15 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
   },
   "programmatic-delete": transaction,
   "programmatic-set-node-markup": transaction,
-  "programmatic-two-paragraphs": transaction,
+  "programmatic-two-paragraphs": async ({ place, step }) => {
+    editOf(step, "cell-split");
+    const rule = await cellContentRule(pageOf(place));
+    if (!cellCannotSplit(rule)) {
+      throw new Error(
+        "the cell schema no longer establishes the two-paragraph step as not producible"
+      );
+    }
+  },
   "table-menu-delete-row": deleteRowFromMenu(false),
   "table-node-selection-delete": tableNodeSelectionDelete,
   "text-drag": dragText,
@@ -410,7 +434,7 @@ function preparedStep(
       await gestures[producer]({ before, place, step });
       if (place.page === undefined) {
         const after = await readStored(place.artifactId);
-        const why = editShown(step, before, after.tree);
+        const why = apiEditShown(step, before, after.tree);
         after.doc.destroy();
         if (why !== undefined) throw new Error(`the API producer did not make its step: ${why}`);
       }

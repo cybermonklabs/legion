@@ -6,7 +6,8 @@
  *  run that stops early still writes every field, empty where it observed nothing, with what
  *  stopped it in `errors`. `missingFields` names each field, and each key a field must hold, that a
  *  record lacks, and `writeWitnessRecord` adds each to `errors` rather than write a record that
- *  reads as complete. A record that holds an error is no measurement, of a loss or of no loss.
+ *  reads as complete. An error is no measurement; a not-producible result is a schema reading,
+ *  distinct from every judgement of content loss or preservation.
  *
  *  No credential reaches a record: what a run records is frames, trees, statuses and Markdown,
  *  never a request's headers, and `writeWitnessRecord` still removes every credential value the
@@ -88,8 +89,8 @@ export interface ProducerTrial {
   readonly why: string | null;
 }
 
-/** The producer that made one writer's step, as the row prepared it, with each candidate it tried
- *  where the step names more than one. */
+/** The producer selected for one writer's step, with each candidate tried where the step names
+ *  more than one. A not-producible result attempts none of the selected steps. */
 export interface ProducerRecord {
   readonly producer: string;
   readonly programmatic: boolean;
@@ -131,7 +132,7 @@ export interface WitnessRecord {
     readonly seed: string;
     readonly control: WitnessCase["control"] | null;
     readonly block: string | null;
-    readonly expected: "no loss";
+    readonly expected: WitnessCase["expected"];
   };
   topology: {
     readonly processes: 1 | 2;
@@ -255,7 +256,11 @@ export function missingFields(record: unknown): string[] {
     if (keys.length === 0) return [];
     if (field === "judgement" && value === null) return [];
     const held = fieldsOf(value);
-    return keys.filter((key) => !Object.hasOwn(held, key)).map((key) => `${field}.${key}`);
+    const required =
+      field === "judgement" && held.verdict === "not producible"
+        ? ["verdict", "reason", "source", "rule"]
+        : keys;
+    return required.filter((key) => !Object.hasOwn(held, key)).map((key) => `${field}.${key}`);
   });
 }
 

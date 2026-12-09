@@ -84,13 +84,60 @@ export interface Extra {
   readonly within: string;
 }
 
-export interface Judgement {
+export interface ContentJudgement {
   readonly verdict: "loss" | "no loss";
   readonly lost: readonly Loss[];
   readonly duplicated: readonly Duplicate[];
   readonly extra: readonly Extra[];
   readonly surfaces: readonly string[];
   readonly expected: FixtureExpectation;
+}
+
+/** What the mounted editor's cell content match admits, read without constructing a cell or
+ *  applying a transaction. */
+export interface CellContentRule {
+  readonly content: string | null;
+  readonly oneParagraph: boolean;
+  readonly twoParagraphs: boolean;
+}
+
+/** A schema result is not a measurement of preserved or lost content. */
+export interface NotProducibleJudgement {
+  readonly verdict: "not producible";
+  readonly reason: string;
+  readonly source: string;
+  readonly rule: "paragraph";
+}
+
+export type Judgement = ContentJudgement | NotProducibleJudgement;
+
+export function cellCannotSplit(rule: CellContentRule): boolean {
+  return rule.content === "paragraph" && rule.oneParagraph && !rule.twoParagraphs;
+}
+
+/** Records the requested cell transaction's impossibility only while every read confirms the
+ *  exact one-paragraph rule. A changed schema must be exercised, not labelled impossible. */
+export function judgeNotProducible(
+  source: string,
+  rules: readonly CellContentRule[]
+): NotProducibleJudgement {
+  if (source === "") throw new Error("a not-producible result needs its source commit");
+  if (rules.length === 0 || !rules.every(cellCannotSplit)) {
+    throw new Error(
+      "the cell schema no longer establishes the two-paragraph step as not producible"
+    );
+  }
+  return {
+    reason:
+      `At source ${source}, table_cell's content rule is exactly one paragraph (\"paragraph\"). ` +
+      "No transaction can make that cell hold two paragraphs under this schema. " +
+      "No transaction or raw Yjs frame was attempted, and no content-loss conclusion is drawn. " +
+      "Sources: @milkdown/preset-gfm/src/node/table/schema.ts; " +
+      "packages/proof-editor/src/table-editing.ts.",
+    rule: "paragraph",
+    source,
+    verdict: "not producible",
+  };
 }
 
 /** One block of text of a tree: its text, and for each character the marks it carries. */
@@ -385,7 +432,7 @@ export function judge(input: {
   readonly deleted: readonly Deletion[];
   readonly added: readonly string[];
   readonly surfaces: readonly SurfaceRead[];
-}): Judgement {
+}): ContentJudgement {
   const want = expected(input.fixture, input.deleted, input.added);
   const lost: Loss[] = [];
   const duplicated: Duplicate[] = [];

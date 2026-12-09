@@ -18,9 +18,10 @@
  *  function written over the `Y` `@legion/proof-editor/sync-wire` hands Node. */
 
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
-import { Y } from "@legion/proof-editor/sync-wire";
+import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 
 import { sql } from "../psql";
+import { updateOf, type WireFrame } from "./doc-wire";
 
 /** The fragment Dispatch's editor binds (`packages/proof-editor/src/lib.ts`). */
 export const FRAGMENT = "prosemirror";
@@ -75,6 +76,45 @@ export function docOf(updates: readonly Uint8Array[]): Y.Doc {
   const doc = new Y.Doc({ gc: false });
   for (const update of updates) Y.applyUpdate(doc, update);
   return doc;
+}
+
+/** The frames needed to apply content over `baseline`, in wire order. A derived-only prefix
+ *  cannot open the barrier, but is kept when later content depends on its client clocks.
+ *  Formatting cleanup transactions cannot erase the update's own content classification. */
+export function contentUpdates(baseline: Uint8Array, frames: readonly WireFrame[]): Uint8Array[] {
+  const doc = docOf([baseline]);
+  const content: Uint8Array[] = [];
+  const prerequisites: Uint8Array[] = [];
+  const origin = Symbol("witness-content-update");
+  try {
+    for (const entry of [...frames].sort((a, b) => a.at - b.at)) {
+      const update = updateOf(entry.frame);
+      if (update === undefined) continue;
+      let changed = false;
+      let applied = false;
+      const read = (transaction: Y.Transaction) => {
+        if (transaction.origin === origin) {
+          applied ||= transaction.changed.size > 0;
+          changed ||= transaction.changed.size > 0 && !changesOnlyDerived(transaction);
+        }
+      };
+      doc.on("afterTransaction", read);
+      try {
+        Y.applyUpdate(doc, update, origin);
+      } finally {
+        doc.off("afterTransaction", read);
+      }
+      if (changed) {
+        content.push(...prerequisites, update);
+        prerequisites.length = 0;
+      } else if (applied || pendingIn(doc)) {
+        prerequisites.push(update);
+      }
+    }
+    return content;
+  } finally {
+    doc.destroy();
+  }
 }
 
 /** Whether `doc` holds every struct `update` inserts and every deletion it names: an update's

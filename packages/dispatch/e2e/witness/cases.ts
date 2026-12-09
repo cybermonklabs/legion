@@ -12,9 +12,10 @@
  *  (`e2e/witness/gestures.ts` drives each), the edit each of them must make, which the writer's
  *  own tree must show before the run takes the producer (`step-edits.ts`), what it deletes on
  *  purpose and the words it adds. The judge (`judge.ts`) holds every surface to the seed's words,
- *  marks and box states less what the steps deleted and with what they added. Every case and
- *  every control expects no loss: no row asserts a loss, and a measured loss on `main` is marked
- *  in `knownLoss` from its record.
+ *  marks and box states less what the steps deleted and with what they added. Content cases and
+ *  controls expect no loss: no row asserts a loss, and a measured loss on `main` is marked in
+ *  `knownLoss` from its record. The two-paragraph cell request and its writer-alone controls
+ *  instead record that the live schema cannot produce the step, with no content-loss conclusion.
  *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
@@ -81,7 +82,7 @@ export type StepEdit =
   | { readonly kind: "cells-cut"; readonly from: string; readonly to: string }
   /** The text `text` dragged out of its paragraph into the cell holding `into`. */
   | { readonly kind: "dragged"; readonly text: string; readonly into: string }
-  /** The cell holding `text` holding two paragraphs, which its schema refuses. */
+  /** The requested two-paragraph cell, recorded as not producible under the one-paragraph rule. */
   | { readonly kind: "cell-split"; readonly text: string }
   /** The list holding the item that reads `text` changed to a list of type `type`. */
   | { readonly kind: "list-retyped"; readonly text: string; readonly type: string }
@@ -94,9 +95,9 @@ export type StepEdit =
   /** The whole document replaced by each corpus fixture of `with`, in order. */
   | { readonly kind: "document-replaced"; readonly with: readonly string[] };
 
-/** A producer as the table knows it: whether a page or an agent's write through the API makes
- *  it, whether it is programmatic, a transaction a row dispatches in the page where no gesture
- *  makes the edit, and the kinds of edit it makes. */
+/** A producer as the table knows it: whether it uses a page or an agent's API write, whether it
+ *  requests a programmatic transaction, and the kinds of edit it targets. A schema-impossible
+ *  transaction request assesses the rule instead of attempting an unchecked edit. */
 export interface ProducerSpec {
   readonly by: "page" | "api";
   readonly programmatic: boolean;
@@ -173,7 +174,7 @@ export interface WitnessCase {
     readonly oneProcess: readonly OrderId[];
     readonly twoProcesses: readonly OrderId[];
   };
-  readonly expected: "no loss";
+  readonly expected: "no loss" | "not producible";
 }
 
 /** The kinds of list item: plain, checked and unchecked. */
@@ -448,8 +449,8 @@ const typeKeptInCell: WitnessStep = {
   writer: "B",
 };
 
-/** The cell producers, each once on one process and once on two, in the order a cell that holds
- *  other than one paragraph is tried for; the transaction last is the programmatic fallback. */
+/** The real cell producers, followed by the programmatic request the one-paragraph cell schema
+ *  cannot produce. That request and its writer-alone controls record the schema, not content loss. */
 const cellSteps: readonly (readonly [string, WitnessStep])[] = [
   [
     "C-enter",
@@ -522,7 +523,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
     {
       adds: [],
       deletes: deleting([]),
-      does: `dispatches a transaction that makes the cell ${CELL} hold two paragraphs`,
+      does: `checks the schema's refusal of a transaction that would make cell ${CELL} hold two paragraphs; attempts no transaction or raw Yjs frame`,
       edit: { kind: "cell-split", text: CELL },
       producers: ["programmatic-two-paragraphs"],
       writer: "A",
@@ -533,7 +534,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
 const cellCases: WitnessCase[] = cellSteps.map(
   ([id, step]): WitnessCase => ({
     className: "cell-producers",
-    expected: "no loss",
+    expected: step.edit.kind === "cell-split" ? "not producible" : "no loss",
     fixture: tableFixture,
     id,
     line: 4,

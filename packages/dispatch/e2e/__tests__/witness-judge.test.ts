@@ -2,7 +2,15 @@ import { expect, test } from "bun:test";
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 
 import { fixture, pmdocFixtures } from "../../web/src/__tests__/pmdoc-fixtures";
-import { type Deletion, expectationOf, judge, NOTHING, type SurfaceRead } from "../witness/judge";
+import {
+  type CellContentRule,
+  type Deletion,
+  expectationOf,
+  judge,
+  judgeNotProducible,
+  NOTHING,
+  type SurfaceRead,
+} from "../witness/judge";
 import { docOf, treeOf } from "../witness/shadow";
 
 // The witness's loss judge (e2e/witness/judge.ts), one row for each line of the plan's "The
@@ -317,4 +325,39 @@ test("the stored read of every fixture's Yjs update is that fixture's tree, bloc
       tree: asYjsHoldsIt(entry.pm_json),
     });
   }
+});
+
+test("an exact one-paragraph cell rule yields not producible, not a content-loss judgement", () => {
+  const rule: CellContentRule = {
+    content: "paragraph",
+    oneParagraph: true,
+    twoParagraphs: false,
+  };
+  const result = judgeNotProducible("merge-base-source", [rule, rule]);
+  expect(result.verdict).toBe("not producible");
+  expect(result.source).toBe("merge-base-source");
+  expect(result.reason).toContain("At source merge-base-source");
+  expect(result.reason).toContain("No transaction or raw Yjs frame was attempted");
+  expect(result.reason).toContain("no content-loss conclusion");
+  expect(Object.hasOwn(result, "lost")).toBe(false);
+  expect(Object.hasOwn(result, "surfaces")).toBe(false);
+});
+
+test("the schema result refuses absent evidence or a rule that can admit two paragraphs", () => {
+  const rule: CellContentRule = {
+    content: "paragraph",
+    oneParagraph: true,
+    twoParagraphs: false,
+  };
+  expect(() => judgeNotProducible("", [rule])).toThrow("source commit");
+  expect(() => judgeNotProducible("source", [])).toThrow("no longer establishes");
+  expect(() =>
+    judgeNotProducible("source", [{ ...rule, content: "paragraph+", twoParagraphs: true }])
+  ).toThrow("no longer establishes");
+  expect(() => judgeNotProducible("source", [rule, { ...rule, twoParagraphs: true }])).toThrow(
+    "no longer establishes"
+  );
+  expect(() => judgeNotProducible("source", [{ ...rule, oneParagraph: false }])).toThrow(
+    "no longer establishes"
+  );
 });

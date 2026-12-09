@@ -1,6 +1,6 @@
 /** What both witness specs drive from the same table. Producer qualification runs before the
- *  concurrent run, whose seed and contexts are fresh. The only assertion is preservation; a
- *  measured loss is never an expected-failure assertion. */
+ *  concurrent run, whose seed and contexts are fresh. Content runs assert preservation, never
+ *  an expected loss; a schema-impossible request instead asserts its distinct schema result. */
 
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
@@ -30,5 +30,9 @@ export async function witnessRow(
     { case: actual, order, steps, topology: topologyOf(actual, processes) }
   );
   expect(record.judgement, "the attached record has no judgement").not.toBeNull();
+  if (witnessCase.expected === "not producible") {
+    expect(record.judgement?.verdict, JSON.stringify(record.judgement, null, 2)).toBe("not producible");
+    return;
+  }
   expect(record.judgement?.verdict, JSON.stringify(record.judgement, null, 2)).toBe("no loss");
 }

@@ -201,9 +201,16 @@ function itemDepth(tree: DocumentJSON, text: string): number | undefined {
   return found?.above.filter((node) => node.type === "list_item").length;
 }
 
-/** Why `after` does not hold the words `before` held as `step` leaves them: a word the step
- *  deletes still there, a word it adds missing, or another word lost. A word is held where a run
- *  of text holds it, inside a longer run or not, as the judge reads a word (`judge.ts`). */
+/** The words that directly show a step: its deleted words absent and its added words present. */
+function stepWordsShown(step: WitnessStep, words: readonly string[]): string | undefined {
+  const holds = (word: string) => words.some((token) => token.includes(word));
+  const kept = step.deletes.words.filter(holds);
+  if (kept.length > 0) return `the tree still holds ${kept.join(", ")}`;
+  const missing = step.adds.filter((word) => !holds(word));
+  return missing.length > 0 ? `the tree holds no ${missing.join(", ")}` : undefined;
+}
+
+/** A page producer's isolated local edit must also keep every word it did not delete. */
 function wordsShown(
   step: WitnessStep,
   before: DocumentJSON,
@@ -211,15 +218,11 @@ function wordsShown(
 ): string | undefined {
   const had = expectationOf(before).words;
   const has = expectationOf(after).words;
-  const holds = (word: string) => has.some((token) => token.includes(word));
-  const kept = step.deletes.words.filter(holds);
-  if (kept.length > 0) return `the tree still holds ${kept.join(", ")}`;
-  const missing = step.adds.filter((word) => !holds(word));
-  if (missing.length > 0) return `the tree holds no ${missing.join(", ")}`;
+  const why = stepWordsShown(step, has);
+  if (why !== undefined) return why;
   const deleted = new Set(step.deletes.words);
-  const lost = had.filter((word) => !deleted.has(word) && !holds(word));
-  if (lost.length > 0) return `the tree lost ${lost.join(", ")}`;
-  return undefined;
+  const lost = had.filter((word) => !deleted.has(word) && !has.some((token) => token.includes(word)));
+  return lost.length > 0 ? `the tree lost ${lost.join(", ")}` : undefined;
 }
 
 /** Why `after` does not show the shape of `step`'s edit over `before`, or undefined. */
@@ -356,4 +359,22 @@ export function editShown(
   after: DocumentJSON
 ): string | undefined {
   return wordsShown(step, before, after) ?? editShapeShown(step, before, after);
+}
+
+/** An API read-back can already include the page's released edit. Check the API's target, not
+ *  equality with its earlier whole tree. Preservation belongs to the final judge, which accounts
+ *  for both writers' intended deletions and records any other missing content as a loss. */
+export function apiEditShown(
+  step: WitnessStep,
+  before: DocumentJSON,
+  after: DocumentJSON
+): string | undefined {
+  const why = stepWordsShown(step, expectationOf(after).words);
+  if (why !== undefined) return why;
+  if (step.edit.kind !== "paragraph-removed") return editShapeShown(step, before, after);
+  const { text } = step.edit;
+  const id = blockIdOf(paragraphReading(before, text), text);
+  return placedNodes(after).some(({ node }) => node.attrs?.blockId === id)
+    ? `the paragraph reading ${text} still has its element`
+    : undefined;
 }

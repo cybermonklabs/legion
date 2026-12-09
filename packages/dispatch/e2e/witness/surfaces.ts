@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
+import type { EditorView } from "@legion/proof-editor/testing";
 
 import { baseUrl, e2eAgentToken } from "../api";
 import { connectedDot, documentEditor } from "../editor";
@@ -34,6 +35,7 @@ import { type Browser, type BrowserContext, expect, type Page } from "../test";
 import { keepDocumentView } from "../unread-caret";
 import { signIn } from "../users";
 import { type DocWire, installDocWire, summariseUpdate, type UpdateSummary } from "./doc-wire";
+import type { CellContentRule } from "./judge";
 
 /** What a hook or a read answered: its status and its body as JSON, or as text where it is none. */
 export interface Answer {
@@ -380,6 +382,29 @@ export async function pageTree(page: Page): Promise<DocumentJSON> {
         | undefined;
       if (view === undefined) throw new Error("no document view is kept on the page");
       return view.state.doc.toJSON() as DocumentJSON;
+    })
+  );
+}
+
+/** The live schema's cell rule, without constructing an invalid cell or dispatching anything.
+ *  A second paragraph is tested through the content match, not by bypassing createChecked. */
+export async function cellContentRule(page: Page): Promise<CellContentRule> {
+  await keepDocumentView(page);
+  return settledValue("the document editor's cell content rule", () =>
+    page.evaluate(() => {
+      const view = window.__unreadCaretView as unknown as EditorView | undefined;
+      if (view === undefined) throw new Error("no document view is kept on the page");
+      const { table_cell: cell, paragraph } = view.state.schema.nodes;
+      if (cell === undefined || paragraph === undefined) {
+        throw new Error("the cell schema is absent");
+      }
+      const one = cell.contentMatch.matchType(paragraph);
+      const two = one?.matchType(paragraph);
+      return {
+        content: cell.spec.content ?? null,
+        oneParagraph: one?.validEnd ?? false,
+        twoParagraphs: two?.validEnd ?? false,
+      };
     })
   );
 }

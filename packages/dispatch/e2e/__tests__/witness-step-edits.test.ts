@@ -3,9 +3,11 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { type WitnessStep, witnessCases, witnessControls } from "../witness/cases";
+import { expectationOf, judge } from "../witness/judge";
 import { emptyRecord } from "../witness/record";
 import { recordHeading } from "../witness/report";
 import {
+  apiEditShown,
   blockIdOf,
   editShown,
   itemReading,
@@ -56,6 +58,44 @@ test("paragraph deletion qualifies only when the paragraph element alone is gone
     node.type === "text" && node.text === "DELTA" ? { ...node, marks: [] } : node
   );
   expect(editShown(step, list, lostMark)).toContain("not the one before less the paragraph");
+});
+
+test("API paragraph deletion allows a released peer deletion but still needs its own element gone", () => {
+  const step = caseStep("A-checked-delete-p2", "api");
+  const peer = caseStep("A-checked-delete-p2", "B");
+  const removedBoth = rewrite(removeAlpha, (node) =>
+    node.type === "paragraph" && textOf(node) === "BRAVO" ? null : node
+  );
+  expect(apiEditShown(step, list, removedBoth)).toBeUndefined();
+  expect(editShown(step, list, removedBoth)).toContain("lost BRAVO");
+  expect(apiEditShown(step, list, list)).toContain("still holds ALPHA");
+  const emptied = rewrite(list, (node) =>
+    node.type === "paragraph" && textOf(node) === "ALPHA" ? { ...node, content: [] } : node
+  );
+  expect(apiEditShown(step, list, emptied)).toContain("still has its element");
+  const lostOther = rewrite(removedBoth, (node) =>
+    node.type === "text" && node.text?.includes("CHARLIE") ? null : node
+  );
+  expect(apiEditShown(step, list, lostOther)).toBeUndefined();
+  const judgement = judge({
+    added: [],
+    deleted: [step.deletes, peer.deletes],
+    fixture: expectationOf(list),
+    surfaces: [{ name: "API read-back", tree: lostOther }],
+  });
+  expect(judgement.lost.map((loss) => loss.what)).toContain("CHARLIE");
+});
+
+test("API paragraph deletion checks its target despite a peer typing in another paragraph", () => {
+  const step = caseStep("A-checked-type-p2", "api");
+  const after = rewrite(removeAlpha, (node) =>
+    node.type === "text" && node.text === "BRAVO" ? { ...node, text: "BRAVOKEPT" } : node
+  );
+  expect(apiEditShown(step, list, after)).toBeUndefined();
+  const keptTarget = rewrite(list, (node) =>
+    node.type === "text" && node.text === "BRAVO" ? { ...node, text: "BRAVOKEPT" } : node
+  );
+  expect(apiEditShown(step, list, keptTarget)).toContain("still holds ALPHA");
 });
 
 test("a row deletion needs one fewer row; emptying its cells does not qualify", () => {
@@ -158,15 +198,15 @@ test("block lookups identify the paragraph, item, table and row the API producer
 });
 
 test("a record's first report line identifies a programmatic producer", () => {
-  const entry = witnessCases.find((candidate) => candidate.id === "C-programmatic");
-  if (entry === undefined) throw new Error("no C-programmatic case");
+  const entry = witnessCases.find((candidate) => candidate.id === "K-set-markup");
+  if (entry === undefined) throw new Error("no K-set-markup case");
   const record = emptyRecord(entry, "a-first", "A first", fixture(entry.seed).markdown);
   expect(recordHeading(record)).not.toContain("programmatic (");
   record.producer.A = {
     does: entry.steps[0].does,
     fallback: false,
-    producer: "programmatic-two-paragraphs",
+    producer: "programmatic-set-node-markup",
     programmatic: true,
   };
-  expect(recordHeading(record)).toContain("— programmatic (A: programmatic-two-paragraphs)");
+  expect(recordHeading(record)).toContain("— programmatic (A: programmatic-set-node-markup)");
 });

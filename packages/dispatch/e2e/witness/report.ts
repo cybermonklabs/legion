@@ -66,11 +66,12 @@ function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 
-/** What a record's run lost or duplicated, by surface, or its errors where it met any. */
-function lostOrDuplicated(record: WitnessRecord): string {
+/** Content lost or duplicated, the schema result's explanation, or any harness errors. */
+function resultDetails(record: WitnessRecord): string {
   if (record.errors.length > 0) return record.errors.map(cell).join("; ");
   const judgement = record.judgement;
   if (judgement === null) return "";
+  if (judgement.verdict === "not producible") return cell(judgement.reason);
   const lost = judgement.lost.map((loss) => `lost ${loss.what} (${loss.surface})`);
   const duplicated = judgement.duplicated.map((duplicate) => {
     const { kind, of, surface, text } = duplicate;
@@ -106,6 +107,12 @@ function commitsOf(records: readonly WitnessRecord[]): string[] {
 /** The first line of a record in its document says when a transaction made a step, rather than
  *  a reader's gesture or an agent's API write. */
 export function recordHeading(record: WitnessRecord): string {
+  if (record.judgement?.verdict === "not producible") {
+    return (
+      `## ${record.case.id} ${record.order.id}, ${record.topology.processes} process(es)` +
+      " — not producible (no transaction or raw Yjs frame attempted)"
+    );
+  }
   const transactions = Object.entries(record.producer)
     .filter(([, producer]) => producer?.programmatic)
     .map(([writer, producer]) => `${writer}: ${producer?.producer}`);
@@ -141,12 +148,12 @@ function documentOf(
     `- Job: ${header.job}`,
     `- Command: \`${header.command}\``,
     "",
-    "| Case | Topology | Order | Verdict | Lost or duplicated |",
+    "| Case | Topology | Order | Verdict | Lost, duplicated or schema result |",
     "| --- | --- | --- | --- | --- |",
     ...ordered.map(
       (record) =>
         `| ${cell(record.case.id)} | ${cell(topologyText(record))} | ${record.order.id} | ` +
-        `${verdictOf(record)} | ${lostOrDuplicated(record)} |`
+        `${verdictOf(record)} | ${resultDetails(record)} |`
     ),
     "",
     ...ordered.flatMap((record) => [

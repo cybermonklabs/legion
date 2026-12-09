@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import { type OrderId, witnessCases } from "../witness/cases";
+import { judgeNotProducible } from "../witness/judge";
 import {
   emptyRecord,
   missingFields,
@@ -12,7 +13,13 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "../witness/record";
-import { DOCUMENT_LIMIT, recordFiles, recordHeading, witnessDocuments } from "../witness/report";
+import {
+  DOCUMENT_LIMIT,
+  recordFiles,
+  recordHeading,
+  verdictOf,
+  witnessDocuments,
+} from "../witness/report";
 
 // The witness record (e2e/witness/record.ts) against the plan's "Witness record" table: every
 // field of the table is written out here, and a record missing any of them, or a key a field must
@@ -208,4 +215,32 @@ test("a report past its bound splits by first child type, then by case, then int
     ).toBe(1);
   }
   expect(witnessDocuments([...records].reverse(), header)).toEqual(documents);
+});
+
+test("a not-producible record is complete and its report draws no content-loss conclusion", async () => {
+  const entry = witnessCases.find((candidate) => candidate.id === "C-programmatic");
+  if (entry === undefined) throw new Error("no C-programmatic case");
+  const record = emptyRecord(entry, "a-first", "A first", "");
+  record.commits = { harness: "harness", processes: {}, source: "merge-base-source" };
+  record.judgement = judgeNotProducible(record.commits.source ?? "", [
+    { content: "paragraph", oneParagraph: true, twoParagraphs: false },
+  ]);
+  expect(missingFields(record)).toEqual([]);
+  for (const key of ["reason", "source", "rule"]) {
+    const judgement = Object.fromEntries(
+      Object.entries(record.judgement).filter(([name]) => name !== key)
+    );
+    expect(missingFields({ ...record, judgement })).toEqual([`judgement.${key}`]);
+  }
+  const written = await writeWitnessRecord(sink("not-producible"), record, []);
+  expect(written.record.errors).toEqual([]);
+  expect(verdictOf(written.record)).toBe("not producible");
+  const [document] = witnessDocuments([written.record], header);
+  expect(document?.text).toContain("| not producible | At source merge-base-source");
+  expect(recordHeading(written.record)).toContain(
+    "not producible (no transaction or raw Yjs frame attempted)"
+  );
+  expect(Object.hasOwn(written.record.judgement ?? {}, "lost")).toBe(false);
+  const failed = { ...written.record, errors: ["a real harness failure"] };
+  expect(verdictOf(failed)).toBe("error");
 });

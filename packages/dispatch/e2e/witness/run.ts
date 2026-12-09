@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
+import { Y } from "@legion/proof-editor/sync-wire";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import type { Actor } from "../../web/src/api/types";
@@ -47,7 +47,7 @@ import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type Page, type TestInfo } from "../test";
 import { type OrderId, ordersOf, type WitnessCase, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
-import { expectationOf, judge, type SurfaceRead } from "./judge";
+import { expectationOf, judge, judgeNotProducible, type SurfaceRead } from "./judge";
 import {
   emptyRecord,
   type PageRead,
@@ -61,6 +61,7 @@ import { openRoomProbe, type RoomProbe } from "./room-probe";
 import {
   applyAndRead,
   containsUpdate,
+  contentUpdates,
   docOf,
   mergedOf,
   readStored,
@@ -75,6 +76,7 @@ import {
   appendParked,
   armAppendPause,
   awaitAdmission,
+  cellContentRule,
   type DocumentPage,
   markdownTree,
   newestVersion,
@@ -234,34 +236,6 @@ function note(driving: Driving, what: string, detail?: unknown): void {
     what,
     ...(detail === undefined ? {} : { detail }),
   });
-}
-
-/** The updates a wire's hold has queued out, in order. */
-function queuedUpdates(wire: DocWire): Uint8Array[] {
-  return wire.queued("out").flatMap((entry) => updateOf(entry.frame) ?? []);
-}
-
-/** The updates of `frames` that change content, applied in order over `baseline`: a frame that
- *  changes nothing (an empty sync reply, a repeat) and one that changes only what the editor
- *  derives (a heading's id, an ordered item's label; `changesOnlyDerived`) are left out. */
-function contentUpdates(baseline: Uint8Array, frames: readonly WireFrame[]): Uint8Array[] {
-  const doc = docOf([baseline]);
-  const content: Uint8Array[] = [];
-  for (const entry of [...frames].sort((a, b) => a.at - b.at)) {
-    const update = updateOf(entry.frame);
-    if (update === undefined) continue;
-    let changed = 0;
-    let derived = false;
-    const read = (transaction: Y.Transaction) => {
-      changed = transaction.changed.size;
-      derived = changesOnlyDerived(transaction);
-    };
-    doc.on("afterTransaction", read);
-    Y.applyUpdate(doc, update);
-    doc.off("afterTransaction", read);
-    if (changed > 0 && !derived) content.push(update);
-  }
-  return content;
 }
 
 /** Whether `words`, a tree's words, hold `word`, inside a longer run of text or not. */
@@ -764,7 +738,6 @@ async function makeSteps(driving: Driving, baseline: Uint8Array): Promise<void> 
     if (writer === "api") continue;
     const page = driving.pages.get(writer);
     if (page === undefined) throw new Error(`no page stands for ${writer}`);
-    const before = queuedUpdates(page.wire).length;
     await prepared.run({
       artifactId: driving.artifactId,
       issueKey: driving.issueKey,
@@ -772,8 +745,8 @@ async function makeSteps(driving: Driving, baseline: Uint8Array): Promise<void> 
       process: page.process,
     });
     await expect
-      .poll(() => queuedUpdates(page.wire).length > before, {
-        message: `${writer}'s step queued an update on its held socket`,
+      .poll(() => contentUpdates(baseline, page.wire.queued("out")).length > 0, {
+        message: `${writer}'s step queued a content update on its held socket`,
         timeout: remaining(driving, 15_000),
       })
       .toBe(true);
@@ -908,6 +881,20 @@ async function observe(driving: Driving): Promise<void> {
 async function drive(driving: Driving): Promise<void> {
   await prepare(driving);
   await seedAndOpen(driving);
+  if (driving.run.case.expected === "not producible") {
+    const source = driving.record.commits.source;
+    if (source === null) throw new Error("a not-producible result needs its source commit");
+    const rules = await Promise.all(
+      [...driving.pages].map(async ([writer, page]) => ({
+        process: page.process,
+        rule: await cellContentRule(page.page),
+        writer,
+      }))
+    );
+    driving.record.judgement = judgeNotProducible(source, rules.map(({ rule }) => rule));
+    note(driving, "read the cell schema without attempting any producer step", { rules });
+    return;
+  }
   if (driving.seed === undefined) throw new Error("no seed was stored");
   const baseline = Y.encodeStateAsUpdate(driving.seed.doc);
   await makeSteps(driving, baseline);

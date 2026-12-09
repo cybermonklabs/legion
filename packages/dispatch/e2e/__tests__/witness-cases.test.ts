@@ -18,9 +18,9 @@ import { expectationOf } from "../witness/judge";
 // The witness's case table (e2e/witness/cases.ts) against the plan's "Witness cases", one row for
 // each of its six lines: the ids each line names are written out here, from the line's own words,
 // and each row fails naming every id the table holds no case for, and every case of the line whose
-// seed, steps, producers or orders differ from what the line says. The last rows hold every case
-// and control to the verdict no loss, and every seed, read from the corpus's fixture table, to the
-// words, marks and box states its case names.
+// seed, steps, producers or orders differ from what the line says. The last rows hold each content
+// case and control to no loss, distinguish the schema-impossible request, and tie each seed read
+// from the corpus's fixture table to the words, marks and box states its case names.
 
 const KINDS = ["plain", "checked", "unchecked"];
 const BLOCKS = [
@@ -242,10 +242,17 @@ test("line 6: each writer alone and a whole-container delete for each shape of l
   });
 });
 
-test("every case and every control expects no loss", () => {
+test("only the two-paragraph request and its writer-alone controls expect a schema result", () => {
   expect(
-    everyCase.filter((entry) => entry.expected !== "no loss").map((entry) => entry.id)
-  ).toEqual([]);
+    everyCase
+      .filter((entry) => entry.expected !== "no loss")
+      .map((entry) => entry.id)
+      .sort()
+  ).toEqual([
+    "C-programmatic",
+    "control:C-programmatic:A-alone",
+    "control:C-programmatic:B-alone",
+  ]);
   expect(everyCase.length).toBeGreaterThan(witnessCases.length);
 });
 
@@ -275,7 +282,7 @@ test("every case names a seed of the corpus, which holds the words, marks and bo
   }
 });
 
-test("every producer can make its step's edit, with API fallback confined to whole-table controls", () => {
+test("every producer targets its step's edit, with API fallback confined to whole-table controls", () => {
   for (const entry of everyCase) {
     for (const step of entry.steps) {
       expect(step.producers.length, `${entry.id} ${step.writer}`).toBeGreaterThan(0);
@@ -348,5 +355,6 @@ test("known losses name measured cases and link their baseline record; controls 
       id
     ).toBe(true);
     expect(link.startsWith("dispatch://") || link.startsWith("https://"), id).toBe(true);
+    expect(witnessCases.find((entry) => entry.id === id)?.expected).toBe("no loss");
   }
 });
