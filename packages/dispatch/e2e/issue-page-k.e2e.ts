@@ -79,8 +79,8 @@ const COLOURS = {
   ink: "rgb(28, 25, 23)",
   /** `page-quiet`, the curves of a row that is not focused. */
   quiet: "rgb(120, 113, 108)",
-  /** `page-step`: a bar's border, the focused row's rule, a card's left edge. */
-  step: "rgb(180, 83, 9)",
+  /** `page-step`: a bar's border, the focused row's rule, a card's left edge (`#a16207`). */
+  step: "rgb(161, 98, 7)",
   /** `page-step-tint`, a bar and the focused row at 761 px and above. */
   stepTint: "rgb(255, 251, 235)",
 } as const;
@@ -555,10 +555,44 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       "a line of the axis stands outside the head row's middle cell"
     ).toEqual([]);
 
-    // The box: 1300 px wide, 22 px under the view row, and 120 px above the page's foot.
+    // The box fills the column up to 1300 px, 22 px under the view row and 120 px above the foot.
     const column = page.getByTestId("issue-column");
+    const columnContentWidth = () =>
+      column.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (
+          element.clientWidth -
+          Number.parseFloat(style.paddingLeft) -
+          Number.parseFloat(style.paddingRight)
+        );
+      });
+    const columnContentLeft = () =>
+      column.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (
+          element.getBoundingClientRect().left +
+          element.clientLeft +
+          Number.parseFloat(style.paddingLeft)
+        );
+      });
+    // Exercise the cap where the sidebar leaves enough room, then read the narrower column.
+    await page.setViewportSize({ ...DESKTOP, width: 1920 });
+    await expect(async () => {
+      expect(
+        await columnContentWidth(),
+        "the issue's column has less than 1300 px of content room at 1920 px"
+      ).toBeGreaterThanOrEqual(1300);
+      expect(
+        (await boxOf(planBody(page), "the view's box at 1920 px")).width,
+        "the view's box is not 1300 px wide at 1920 px"
+      ).toBe(1300);
+    }).toPass({ timeout: 5_000 });
+    await page.setViewportSize(DESKTOP);
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
-    expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);
+    expect(
+      box.width,
+      "the view's box does not fill the column's content width up to 1300 px at 1440 px"
+    ).toBeCloseTo(Math.min(1300, await columnContentWidth()), 0);
     expect(
       Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
       "the view's box is not 22 px under the view row at 1440 px"
@@ -668,8 +702,12 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       "the view's box is not 10 px under the view row at 390 px"
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(phoneBox.width - 342),
-      "the view's box is not 342 px wide at 390 px"
+      Math.abs(phoneBox.width - ((await columnContentWidth()) - 20)),
+      "the view's box is not the column's content width less 20 px at 390 px"
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(phoneBox.x - ((await columnContentLeft()) + 10)),
+      "the view's box does not stand 10 px in from the column's content at 390 px"
     ).toBeLessThanOrEqual(1);
     await assertPageFits(page);
     await planView(page, "chart").click();

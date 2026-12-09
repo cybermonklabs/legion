@@ -211,6 +211,22 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `two pieces of text are drawn over each other at ${width} px`
       ).toEqual([]);
 
+      if (width === 1440) {
+        // Exercise the cap where the sidebar leaves enough room, then restore this width.
+        await page.setViewportSize({ ...DESKTOP, width: 1920 });
+        await expect(async () => {
+          const wide = await verificationFrame(page);
+          expect(
+            wide.body.parent - 48,
+            "the Verification column has less than 1180 px of content room at 1920 px"
+          ).toBeGreaterThanOrEqual(1180);
+          expect(wide.body.width, "the Verification body is not 1180 px wide at 1920 px").toBe(
+            1180
+          );
+        }).toPass({ timeout: 5_000 });
+        await page.setViewportSize(DESKTOP);
+      }
+
       // The view's measure. The document is no wider than the screen. From 761 px up the body is
       // 1180 px wide, or its column less 48 px where that is less, with 22 px above it and 120 px
       // under it, and the table's three columns stand at 38, 36 and 26 per cent of its width; at
@@ -222,7 +238,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         frame.page.viewport
       );
       if (width === 1440 || width === 1024) {
-        const measure = width === 1440 ? 1180 : frame.body.parent - 48;
+        const measure = Math.min(1180, frame.body.parent - 48);
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`

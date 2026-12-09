@@ -397,7 +397,7 @@ test("a Set priority row the server refuses is reported by the header, in the di
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
     expect(patches).toBe(1);
 
@@ -406,7 +406,7 @@ test("a Set priority row the server refuses is reported by the header, in the di
     await page.keyboard.press("3");
     await expect.poll(() => patches).toBe(2);
     await expect(failure).toHaveCount(1);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
   } finally {
     await context.close();
   }
