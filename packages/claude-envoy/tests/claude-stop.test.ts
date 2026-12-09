@@ -1019,6 +1019,52 @@ test("an unidentifiable bridge withdrawal explicitly refuses Stop and answers it
   }
 })
 
+// A Stop whose bridge answer also names an ID this session cannot identify is refused, and its
+// answer names no Send, so Dispatch marks none Not run. A Send the bridge withdrew while it held
+// the Send's line is still known here: its withdrawal is on disk before the refusal, and its
+// answer is owed at once, so the recovery pass that follows posts the Stop's error reply on its
+// attempt while the line is still unanswered, not the Stop's answer window later. The bridge's
+// answer withdrawing the line then finds Dispatch holding the attempt's outcome and posts nothing
+// more, and a frame of the attempt that comes back is never handed to the bridge again.
+test("an unidentifiable bridge withdrawal refuses Stop, and a known Send the bridge withdrew from its line is recorded, answered at once with the Stop's one error reply, and never handed over again", async () => {
+  const id = messageId(308)
+  const key = `${id}#1`
+  const unknown = messageId(398)
+  const reason = `withdrawn by a stop of turn ${TURN}`
+  const rig = await bridge(undefined, undefined, { receipts: true })
+  try {
+    const sent = rig.delivery.enqueue(send(308), openDelivery)
+    const line = await rig.next(0)
+    expect(line.line.message).toBe(id)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id, unknown] })
+    expect(await stopped).toEqual({
+      outcome: "cannot_stop",
+      reason: expect.stringContaining(unknown),
+    })
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[key, ""]])
+    await waitFor(
+      async () => rig.state.receiptConfirmed(key),
+      "the Stop's error reply on the bridge withdrawal no answer named",
+    )
+    expect(rig.recoveries).toEqual([id])
+    expect(rig.replies).toEqual([expect.objectContaining({ id, error: STOP_WITHDREW_SEND })])
+    line.answer({ ok: false, code: "withdrawn", error: reason })
+    expect(await sent).toBe("withdrawn")
+    expect((await readUserTurnState(rig.stateFile)).receipt_states).toEqual([[key, "confirmed"]])
+    // Dispatch holds the attempt's outcome, so a frame of it that comes back is settled with no
+    // request of Dispatch and no line to the bridge.
+    expect(await rig.delivery.enqueue(send(308), openDelivery)).toBe(true)
+    expect(rig.requests).toHaveLength(2)
+    expect(rig.accepted).toEqual([id])
+    expect(rig.recoveries).toEqual([id])
+    expect(rig.replies).toHaveLength(1)
+  } finally {
+    rig.close()
+  }
+})
+
 function terminalStop(
   input: {
     readonly mark?: () => StopQueueMark
