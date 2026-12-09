@@ -16,12 +16,12 @@
 // deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
 // Dispatch's block-schema manifest reads plan_role from version 13, its since, and creates it only
-// from its creatable_since, above the manifest's own version (pmdoc/schema/blocks.json), so the release ships
-// the daemon's read of the roles a stored plan defines, and Dispatch refuses a write that adds a
-// role block. Each test that writes one first has that write refused (planRoleRefused: 400
-// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since at the version Dispatch
-// serves, on the plan_role node of Dispatch's store and waits until Dispatch serves plan_role
-// as creatable (makePlanRoleCreatable), and runs its own assertions on that store. This models a
+// from its creatable_since, above the manifest's own version (pmdoc/schema/blocks.json), so the
+// release ships the daemon's read of the roles a stored plan defines, and Dispatch refuses a write
+// that adds a role block. Each test that writes one first has that write refused (planRoleRefused:
+// 400 INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since at the version Dispatch
+// serves, on the plan_role node of Dispatch's store and waits until Dispatch serves plan_role as
+// creatable (makePlanRoleCreatable), and runs its own assertions on that store. This models a
 // store whose manifest creates plan_role at its own version, not a real build that creates it. The
 // refusal's control, run by hand: set plan_role's creatable_since to the manifest's own version in
 // the newest migration that writes it (20261201193844_graph_supertags_version_15.up.sql or a
