@@ -255,12 +255,9 @@ function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
 }
 
-/** Forgets the control `noted` holds once the focus leaves it, by `event`, the blur of a control
- *  of the bar: for another element, or for the page's body. A window that loses the focus blurs
- *  its control too, with no element the focus goes to, and leaves that control the document's
- *  focused element: it still holds the focus, and stays noted. React hears no blur fired while it
- *  commits, so a control a commit takes away is read after that commit instead (`ControlRow`'s
- *  hand-offs to **More**). */
+/** Forgets a bar control when blur moves focus, but keeps it when only the window blurs.
+ *  React suppresses commit-time blur, so ControlRow rechecks removed controls after each commit
+ *  (see `components/focus-place.ts`). */
 function forgetOnBlur(noted: RefObject<Element | null>, event: FocusEvent): void {
   if (event.target !== noted.current) return;
   if (event.relatedTarget === null && document.activeElement === event.target) return;
@@ -602,15 +599,9 @@ export function ControlRow<TData = unknown>({
     const next = chip === undefined ? triggerNow() : focusableOf(chip);
     if (next !== null) landWhole(next);
   });
-  // An action of the line that held the focus as the bar narrowed has moved into **More**: the
-  // focus goes to **More**'s trigger, where the action now is, only where that narrowing was this
-  // tab's reader's own act (`narrowedByReader`); after any other narrowing it stays on the body.
-  // The module doc of `components/focus-place.ts` states the rule. The hand-off follows an action
-  // the focus is on as the bar narrows, and moves no other focus: a blur forgets the action as the
-  // reader moves the focus off it (`forgetOnBlur`), and a commit that takes the action away while
-  // the bar keeps its width - a live update's, which no blur tells of - forgets it here, so a
-  // focus such an update left on the body stays there when the bar narrows later. So it reads
-  // every commit, and it runs before the slots' hand-off below, which then finds the focus placed.
+  // Follows a reader-owned narrowing to More, forgetting actions lost before that narrowing.
+  // Checks every commit before the slots' hand-off and forgets displaced focus on blur
+  // (`forgetOnBlur`, see `components/focus-place.ts`).
   const wasNarrow = useRef(narrowBar);
   useLayoutEffect(() => {
     const narrowed = narrowBar && !wasNarrow.current;
@@ -623,14 +614,9 @@ export function ControlRow<TData = unknown>({
     }
     controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
   });
-  // An open display menu whose trigger moves into **More** as the bar narrows closes with it -
-  // its panel hung off a trigger that is gone, and opened again it would stand over **More**
-  // unasked. The focus goes to **More**'s trigger, where the menu now is, only where the menu held
-  // it as the bar narrowed, on its trigger or in its panel (`focusedDisplay`), and that narrowing
-  // was this tab's reader's own act (`narrowedByReader`), by the action's rule above: a blur
-  // forgets the menu's control as the reader moves the focus off it, and a commit that takes that
-  // control away while the menu stays in the bar - a live update's - forgets it here, so a focus
-  // such an update left on the body stays there as the menu moves.
+  // Closes a display menu moved into More and returns its focus only for a reader-owned narrowing.
+  // Blur and every commit discard stale focus claims before a later narrowing
+  // (see `components/focus-place.ts`).
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
     const moved = displayInMore && !displayWasInMore.current;

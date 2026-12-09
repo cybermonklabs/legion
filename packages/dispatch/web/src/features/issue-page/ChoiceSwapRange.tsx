@@ -47,30 +47,9 @@ function standsInRange(box: HTMLElement): boolean {
 }
 
 /**
- * Keeps the document's measured scroll range through a change of issue-page layout at the same
- * router entry (point 6 of "Layout", `web/src/AGENTS.md`). The shell replaces both its frame and
- * the issue page, whose destination may first draw only a short loading or failure line.
- *
- * The snapshot reads the document element's scroll height immediately before React changes the
- * DOM, as `ViewportAnchor` measures before a commit. It writes that measured height as a floor
- * on the persistent `<main>` before any destination layout can run, including a child's layout
- * effect. A render-time measurement could be stale by the commit; a layout effect is too late,
- * since a child's layout read could already clamp the window. Nothing scrolls back afterwards.
- * The whole measured document height is held: `<main>` can start higher in the destination
- * shell. The floor bridges both shells, so it lives on their common `<main>`, not on the frame's
- * removed column that carries `DOCUMENT_SCROLL_ATTRIBUTE` for the foot's end room.
- *
- * The page's own blocks are watched, as `ReadingPane`'s `FloorHeld` watches the child without its
- * floor. A growth that covers the reader's place, or a scroll up that leaves the retained room
- * below them (`standsInRange`), releases the floor. A short destination, including its failure
- * UI, keeps only space the reader still stands in; no editor-success handle is needed. A lower
- * floor is written on the next frame, outside the resize notification, and the place is checked
- * again there. There is no readiness timer. A new router entry releases it before that page's
- * layout, and unmounting releases the style and every watch.
- *
- * A same-entry choice made in this tab is held too: its destination has the same layout gap, so
- * letting it clamp buys nothing. The actual choice control lives in Settings, not on an issue;
- * going there or changing the issue's own view is a navigation and ends this hold instead.
+ * Holds measured document height across same-entry layout swaps on persistent `<main>`, which can
+ * move higher in the destination shell. The floor precedes DOM replacement to prevent child-layout
+ * clamping and ends on safe release or navigation (see `components/focus-place.ts`).
  */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
   private readonly floor = new HeldFloor({

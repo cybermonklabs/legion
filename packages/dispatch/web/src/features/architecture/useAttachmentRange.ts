@@ -17,18 +17,9 @@ function isMeasurable(rect: DOMRectReadOnly): boolean {
 }
 
 /**
- * Keeps room below a side list when a completed write no longer owes a focus landing. The outer
- * box holds a measured height; its one child, the section, always draws at its natural height,
- * as ReadingPane's FloorHeld measures its child without clearing the floor. No completed row or
- * control stays mounted. Only a successful, unsolicited removal calls `retain`, before the row
- * leaves the DOM, so a layout read during the removal cannot first clamp a scroll.
- *
- * The release rule is useFootInset's standsInRoom arithmetic, applied to the window and the
- * list's scrolling ancestors: losing the room must leave every current offset in range. Scroll,
- * resize and content growth check it again; none blindly drops room from under the reader. The
- * watches exist only while room is held. A navigation, a change of side list or unmount clears
- * the local floor and stops every watch. A second write measures the same box, not another copy
- * of its room.
+ * Retains measured room before an accepted row removal that owes no focus landing can clamp
+ * scroll. Measures the natural-height child without clearing the floor to preserve the place
+ * required by `components/focus-place.ts`.
  */
 export function useAttachmentRange(list: string) {
   const { key: entry } = useHistoryEntry();

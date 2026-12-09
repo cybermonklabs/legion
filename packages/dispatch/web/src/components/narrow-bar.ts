@@ -3,17 +3,8 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { CONTROL, NARROW_BELOW } from "./control-names";
 import { armHandOff, pressMadeIn } from "./focus-place";
 
-/** Whether the bar's laid-out width is below 640 px, and whether the read that last found it turn
- *  narrow found that narrowing this tab's reader's own act (`narrowedByReader`), by the test the
- *  agent workspace reads of a loss (`lossCaused` in `features/agent-view/workspace-focus.ts`): a
- *  press or a key of theirs still armed in the bar (`pressMadeIn`), as a key that folds a column
- *  beside the bar arms one there (`armBarFor`), or the window answering an actual viewport
- *  resize, as a window resized or a device turned gives one. A viewport other than the one the
- *  `resize` listener last answered is a resize whose event is still to come. From that event on,
- *  the resize lasts until the bar is laid out at the new size, which a new observation of the bar
- *  reports even where the bar kept its width: a narrowing after that is no longer the window's.
- *  A box that changed size alone proves nothing: a sidebar another tab stores, or a live update,
- *  narrows the bar at the same viewport. A bar with no layout (as in a test DOM) is not narrow. */
+/** Reports widths below NARROW_BELOW and whether an armed bar press or viewport resize caused
+ *  the narrowing. A box resize alone grants no permission (see `components/focus-place.ts`). */
 export function useNarrowBar(
   ref: RefObject<HTMLElement | null>
 ): readonly [boolean, RefObject<boolean>] {
@@ -72,14 +63,8 @@ export function useNarrowBar(
   return [narrow, narrowedByReader];
 }
 
-/** Arms the bar's hand-off (`armHandOff`) at the bar that holds `focused`, for a key of the
- *  reader's that folds a column beside the bar while one of its controls holds the focus: the
- *  shell's Shift+S and Shift+M (`app.tsx`). The narrowing that key makes is then their own act
- *  (`useNarrowBar`), and the action it moves into **More** hands its focus there. A page's
- *  landing that answers the reader's own act on a bar's action arms it too, where the bar's first
- *  layout can still move that action into **More** (`PrioritiesPage`'s landing of the first Add):
- *  the action hands its focus there as well (`ControlRow`). A focus outside every bar arms
- *  nothing. */
+/** Arms the containing bar before a reader-owned column fold or initial action landing can move
+ *  its focused control into More. Focus outside a bar arms nothing (see `components/focus-place.ts`). */
 export function armBarFor(focused: Element | null): void {
   const bar = focused?.closest(`[data-control="${CONTROL.controlRow}"]`) ?? null;
   if (focused !== null && bar !== null) armHandOff(focused, bar);

@@ -28,19 +28,9 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
 }
 
-/** Moves focus from inside the form to its hand-off place (`handOffPlace`) instead of letting it
- *  fall to the document body, so j/k/Enter/Escape still start from the same place, with no
- *  scroll. The ask's own row takes it at once. The reading column's stop takes it once the commit
- *  that took the control away is done, only where the column still shows that ask - it draws the
- *  ask's open card or its record (`data-ask-card`, `data-ask-record`) - and the focus is still
- *  where the loss left it, on that control or on the body: a column that shows another ask by
- *  then, or has gone, is no part of the ask's own item. With no hand-off place the focus stays on
- *  the body. A form the reader's own act closed (`byReader`) - their answer recorded, their
- *  Cancel of a change - lands its focus on the nearest focusable ancestor outside the ask's card
- *  (`focusableAroundCard`) at once, wherever that is, as the reader's own act keeps its landing;
- *  the module doc of `components/focus-place.ts` states the rule. A row whose ask was answered or
- *  withdrawn elsewhere stays in the list, with the card's closed state, while it holds the focus,
- *  and the column keeps such an ask too. The Inbox's j, k and Enter answer from either place. */
+/** Lands `byReader` closes outside the card immediately and other losses on the same ask's row or
+ *  column stop. The column stop waits for commit, then rechecks ask identity and focus under
+ *  `components/focus-place.ts`'s rule. */
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost)) return;

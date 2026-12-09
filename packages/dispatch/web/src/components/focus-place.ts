@@ -53,6 +53,12 @@ import { ROW_SELECTOR } from "./row-marker";
  * while the press was armed - a scroll of the window or of a box around it took it out of sight
  * after a read had found it in sight, where a move of the page's own draw with no scroll is none -
  * scrolls nothing and focuses no control (`outOfSight`).
+ *
+ * `useDelayedFocus`, `useFocusGrant` and `useQuoteLanding` start pending landings at the owning act
+ * and expire them on a later unrelated act or focus move. Quote's recognized Retry press or touch
+ * and a navigation's accepted opening stops may continue pending permission, but cannot revive
+ * expired permission. One-shot grants are consumed at most once, and mounting or replaying stored
+ * data grants no new permission.
  */
 
 /** The form controls: the focus reaches one only while it is not `disabled` (`FOCUSABLE`), and a

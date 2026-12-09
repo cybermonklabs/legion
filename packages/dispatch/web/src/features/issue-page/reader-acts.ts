@@ -22,16 +22,9 @@ type ReaderActs = RefObject<AbortController | undefined>;
 const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
 
 /**
- * One watch per following, shared by the stage and Details' portal. The issue page's chooser
- * (`IssuePage.tsx`) owns it above the choice between today's page and the new one, and passes
- * that choice; each page's own provider inherits the watch around it, so drawing the other page
- * at the same address starts no second watch. A page drawn on its own owns its watch.
- *
- * The shell's main stop, the stage's opening stop and Details' address stops belong to that
- * navigation; see the module doc of `components/focus-place.ts`. An address the page puts in
- * place of the one followed goes on with its following (`slots/following.ts`), and so with this
- * watch, the move to another issue's page among them (`ContinuedRedirect`), which today's page
- * makes too.
+ * Shares one following's watch across both issue layouts, nested providers and Details' portal.
+ * Opening stops and continued redirects retain that permission only while it remains live (see
+ * `components/focus-place.ts`).
  */
 export function FollowingReaderActsProvider({
   children,
@@ -55,13 +48,8 @@ export function FollowingReaderActsProvider({
 }
 
 /**
- * Starts the keyed watch before the page's sibling layout effects read its ref. A change of the
- * page choice under the same following - another tab's stored choice, at an unchanged address -
- * ends the watch, live or already ended, and nothing opens it again for that following: the page
- * drawn in the other's place mounts its stage and rows afresh, and a fresh mount is no new
- * following of the address, so it takes no initial landing. The choice is kept from the
- * following's first one, so a reveal after a suspended swap, or a second swap back, finds it
- * changed too. A new following, a move to another address, mounts a new watch.
+ * Starts the keyed watch before sibling layout effects read it. A same-following choice swap
+ * expires it through suspended reveals and swaps back, as required by `components/focus-place.ts`.
  */
 function FollowingReaderActsWatch({
   choice,

@@ -137,16 +137,9 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       ) {
         pendingPaneFocus.narrowing = focused;
       }
-      // A press of the reader's that narrowed the area, Shift+S in this tab, is still live here,
-      // but React commits this width in a task of its scheduler, which can come after that press
-      // has ended (`afterComponents` in `focus-place.ts`). That commit can take the focus from
-      // anywhere in the workspace's root, where the shell arms that press (`app.tsx`): it takes
-      // the right pane away, and disables the controls that need two panes' room, such as the
-      // open column's Open to the side, which stands beside the pane area. So while the focus is
-      // in that root, the live press, if any, is held until the workspace's next commit, where the
-      // focus fallback and the narrowing's own hand-off read it (`useWorkspaceFocusFallback`,
-      // `focusOnNarrowing`). Only a new width is held: a measure that finds the same width (a
-      // change of the area's height alone) brings no commit to let the press go.
+      // Keeps a live narrowing press through React's deferred width commit, covering both panes
+      // and their shared controls. An unchanged-width measurement needs no hold (see
+      // `components/focus-place.ts`).
       if (narrow && changed && box.parentElement?.contains(focused)) {
         narrowingHold.current();
         narrowingHold.current = holdHandOff();
