@@ -1,0 +1,209 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func readFixture[T any](t *testing.T, sub, name string) T {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", sub, name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value T
+	if err := json.Unmarshal(b, &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
+	t.Helper()
+	z := zip.NewWriter(w)
+	f, err := z.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(f).Encode(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/widgets/actions/runs/101/attempts/1":
+			json.NewEncoder(w).Encode(fixture.Run)
+		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
+			json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
+		case "/repos/acme/widgets/actions/runs/101/artifacts":
+			fmt.Fprint(w, `{"artifacts":[{"id":501,"name":"shard-plan","expired":false}]}`)
+		case "/repos/acme/widgets/actions/artifacts/501/zip":
+			zipJSON(t, w, "shard-plan.json", fixture.Plan)
+		case "/repos/acme/widgets/contents/.github/ci/configurations.json":
+			if r.URL.Query().Get("ref") != fixture.Run.HeadSHA {
+				t.Errorf("configuration read at wrong head: %s", r.URL)
+			}
+			b, _ := json.Marshal(fixture.Configurations)
+			json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)})
+		case "/repos/acme/widgets/actions/workflows/cache-upload.yaml/runs":
+			json.NewEncoder(w).Encode(map[string]any{"workflow_runs": []workflowRun{fixture.Upload.Run}})
+		case "/repos/acme/widgets/actions/runs/102/attempts/1/jobs":
+			fmt.Fprint(w, `{"jobs":[{"id":99,"name":"upload"}]}`)
+		case "/repos/acme/widgets/actions/jobs/99/logs":
+			fmt.Fprint(w, fixture.Upload.Log)
+		default:
+			if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs") {
+				fmt.Fprint(w, cacheReadLine)
+				return
+			}
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	record := filepath.Join(t.TempDir(), "live.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("live exit %d: %s", code, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "not readable", http.StatusForbidden) }))
+	defer server.Close()
+	record := filepath.Join(t.TempDir(), "failed.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("failed live read did not keep its recording: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+		t.Fatalf("replay exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+}
+
+func TestWriterLiveUsesQueueReadsRatherThanBeforeCommit(t *testing.T) {
+	fixture := readFixture[writerRecord](t, "writer", "group-sha-not-head")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/widgets/rulesets/12331919":
+			json.NewEncoder(w).Encode(fixture.Ruleset)
+		case "/api/v2/merge-bot/journal":
+			json.NewEncoder(w).Encode(map[string]any{"entries": fixture.Journal})
+		case "/api/v2/merge-bot/shadow":
+			json.NewEncoder(w).Encode(map[string]any{"queue_reads": fixture.QueueReads})
+		case "/search/issues":
+			fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":8338}]}`)
+		case "/graphql":
+			fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-09T01:00:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-09T01:01:00Z","reason":"manual","beforeCommit":{"oid":"9a37e1f1d8f7749a98577071132b136c59617362"}}]}}}}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", fixture.Day, "--github-api", server.URL}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+}
+
+func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
+	fixture := readFixture[goalRecord](t, "goal", "known-failure")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search/issues":
+			fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":1}]}`)
+		case "/repos/acme/widgets/pulls/1":
+			json.NewEncoder(w).Encode(map[string]any{"number": 1, "head": map[string]string{"sha": fixture.PullRequests[0].Head}, "created_at": fixture.PullRequests[0].CreatedAt, "merged_at": fixture.PullRequests[0].MergedAt, "merge_commit_sha": "landed-c"})
+		case "/api/v2/merge-bot/groups":
+			groups := []groupRecord{}
+			for _, g := range fixture.Groups {
+				if g.PassAt.Format("2006-01-02") == r.URL.Query().Get("day") {
+					groups = append(groups, g)
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"groups": groups})
+		case "/api/v2/merge-bot/staging":
+			json.NewEncoder(w).Encode(map[string]any{"stagings": fixture.Stagings})
+		case "/api/v2/merge-bot/tree-checks":
+			checks := []treeCheck{}
+			if r.URL.Query().Get("day") == "2026-12-09" {
+				checks = append(checks, fixture.Landed[0].Check)
+			}
+			json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
+		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
+			json.NewEncoder(w).Encode(map[string]any{"workflow_runs": fixture.Runs})
+		case "/repos/acme/widgets/actions/artifacts":
+			fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
+		case "/repos/acme/widgets/actions/runs/700":
+			fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
+		case "/repos/acme/widgets/actions/runs/201/attempts/1":
+			json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
+		case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
+			jobs := fixture.Landed[0].Evidence.Jobs
+			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
+			json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+		case "/repos/acme/widgets/actions/runs/201/artifacts":
+			fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
+		case "/repos/acme/widgets/actions/artifacts/701/zip":
+			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
+		case "/repos/acme/widgets/actions/artifacts/702/zip":
+			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
+		case "/repos/acme/widgets/git/commits/landed-c", "/repos/acme/widgets/git/commits/staged-c":
+			fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	record := filepath.Join(t.TempDir(), "goal.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "1", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestGithubGroupsRefusesProductionBeforeAnyWrite(t *testing.T) {
+	for _, args := range [][]string{{"github-groups"}, {"github-groups", "--repo", "cybermonklabs/legion"}, {"github-groups", "--repo", "CybermonkLabs/Legion"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr); code != 2 {
+			t.Fatalf("args=%v exit=%d: %s", args, code, &stderr)
+		}
+	}
+}
