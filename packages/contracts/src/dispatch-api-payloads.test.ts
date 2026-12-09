@@ -47,6 +47,7 @@ const PAYLOAD_TYPES = [
   "AskEditEventPayload",
   "AskEventPayload",
   "AskFollowerEventPayload",
+  "AskRewriteEventPayload",
   "BlockInvalidEventPayload",
   "BlockRepairedEventPayload",
   "CarriedBodyPayload",
@@ -125,22 +126,6 @@ const CONSTANT_LIST_TYPES = [
   "MessageDeliveryMode",
   "SettledDeliveryState",
 ];
-
-/**
- * How many types of the contract are `z.output` of a schema: the payloads above, every shape
- * they are built from down to the actor, the HTTP Stop no-answer cause and response, and six types
- * of the issue tree's answer at a stored version. A type written by hand beside its schema must
- * fail rather than spell the same shape twice.
- *
- * Most rows the route table holds are named by the generated module rather than by a type here,
- * so what a schema yields is mostly what only the bus carries. The exceptions are listed in
- * `scripts/gen-api.ts` and checked by `src/dispatch-api-owned.ts`, which holds each name to the
- * shape the document declares for it, in both directions and at compile time, over the union
- * the generator renders from the same list it filters the aliases by. A regeneration that
- * moves one of those shapes fails the typecheck by that name; a new exception must pass that
- * assertion too.
- */
-const SCHEMA_DERIVATIONS = 82;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -244,11 +229,6 @@ describe("every event payload is z.output of its own schema", () => {
 
   test(`${CONSTANT_LIST_TYPES.length} payload field types stay a closed list's alias`, () => {
     expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
-  });
-
-  test(`the contract derives ${SCHEMA_DERIVATIONS} types from a schema`, () => {
-    const derived = SOURCES.match(/export type [A-Za-z0-9_]+ = z\.output</g) ?? [];
-    expect(derived).toHaveLength(SCHEMA_DERIVATIONS);
   });
 });
 

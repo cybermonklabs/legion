@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/historical-tree/* TestHistoricalTreeFieldInventory writes them with -update (updateFixtures) and otherwise holds them to the Go encoding of its example answers
-
 import (
 	"bytes"
 	"encoding/json"

@@ -2,7 +2,7 @@
 title: Shared domain model
 parent: dispatch-server
 depends_on: [contracts, envoy-listener, dispatch-lib]
-paths: [packages/envoy/internal/dispatch/model]
+paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest]
 ---
 `model.HistoricalIssueTreeRead` (`issue_tree_history.go`) is the wire model of the issue tree read at a stored version.
 It is written whole, and each member the version's records cannot give is then taken out of the encoded answer (`asof.OmitAbsent`) and named by its concrete pointer.
