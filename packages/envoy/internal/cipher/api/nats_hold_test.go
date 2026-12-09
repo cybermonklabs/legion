@@ -55,7 +55,7 @@ var holdServices = strings.Join([]string{
 	"operator/-/*=" + holdOperatorAccount,
 	"listener/example-hub/*=" + holdListenerAccount,
 	"dispatch/example-dispatch/*=" + holdDispatchAccount,
-	"daemon/-/*=" + holdDaemonAccount,
+	"daemon/-/-=" + holdDaemonAccount,
 	"measure/-/*=" + holdMeasureAccount,
 	"probe/-/*=" + holdProbeAccount,
 }, " ")

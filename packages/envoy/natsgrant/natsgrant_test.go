@@ -519,16 +519,17 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 // begins _INBOX, as nats.go's and nats.js's default prefix and every prefix this package names do
 // (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
 // moved, and the inboxes it still subscribes outside the root while its client moves
-// (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
-// the edge listener's own machine's prefix, the measurement job's prefix before its move,
-// the JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix
-// (StepDownInbox), the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the
-// Job that makes its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the
-// grant is under the root or one the row names; each one the row names is one the grant subscribes
-// and one the root's export does not reach; and a prefix under the root is reached by the root's
-// export and admitted by the grant. So a kind that subscribes any other inbox outside the root
-// fails, naming it. The control is the edge row's grant checked without its listing, which names
-// the edge's prefix.
+// (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the
+// daemon's two sets (Daemon, an older hub's, and DaemonOfProject, the one a hub renders now), the
+// edge listener's own machine's prefix, the measurement job's prefix before its move, the
+// JetStream reader's prefix (JSReadInbox), the leader step-down service's prefix (StepDownInbox),
+// the OSS Verify find-index runner's prefix (OSSVFindInbox) and the prefix of the Job that makes
+// its durable (OSSVFindConsumersInbox). For each row, every reply inbox of the grant is under the
+// root or one the row names; each one the row names is one the grant subscribes and one the
+// root's export does not reach; and a prefix under the root is reached by the root's export and
+// admitted by the grant. So a kind that subscribes any other inbox outside the root fails, naming
+// it. The control is the edge row's grant checked without its listing, which names the edge's
+// prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
@@ -547,6 +548,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
+		{"daemon of one project", daemonOfProject(t, "ACME"), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
 		// The measurement job's prefix before its move shares the root's characters but not its
@@ -984,7 +986,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
-	grants["DaemonAnswer("+heldAccount+")"] = natsgrant.DaemonAnswer(heldAccount)
+	grants["DaemonOfProject(ACME)"] = daemonOfProject(t, "ACME")
 	grants["WithinProjects(Daemon(), PRIV)"] = heldGrant(t, "PRIV")
 	grants["WithinProjects(Daemon(), OTHER, PRIV)"] = heldGrant(t, "PRIV", "OTHER")
 	grants["MeasureAnswer()"] = natsgrant.MeasureAnswer()

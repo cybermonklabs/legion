@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
@@ -165,8 +166,9 @@ func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 
 // The probe says what the hub answered: a session's own channel served, another session's refused
 // in the server's own words, a connection with no credential not admitted, and a service's grant
-// served: a daemon written with * is answered natsgrant.DaemonAnswer, which subscribes its own
-// account's reply prefix (natsgrant.InboxPrefix) and not _INBOX.>.
+// served: a daemon written with - is answered the daemon's grant held to its exchange projects
+// (natsgrant.WithinProjects), which subscribes its own account's reply prefix
+// (natsgrant.InboxPrefix) and not _INBOX.>.
 //
 // The service's clocktest.Fake holds the stub broker's and service token's stamps, the auth
 // service's checks of them (Deps.Now), and each request's decision budget and the heartbeat
@@ -208,15 +210,16 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 		return path
 	}
-	services, err := config.ParseNATSServices("daemon/-/*=" + daemonAccount)
+	services, err := config.ParseNATSServices("daemon/-/-=" + daemonAccount)
 	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, natscallout.Deps{Introspect: stub.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)})
+	}, testnatscallout.HeldDaemonDeps(natscallout.Deps{Introspect: stub.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)}, daemonAccount, "EXAMPLE"))
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	require.NoError(t, service.Ready(testwait.Context(t)))
+	require.NoError(t, service.HeldAnswersRead(testwait.Context(t)), "the auth service never read Dispatch's first answers about the daemon")
 
 	environment := map[string]string{
 		cipherclient.BrokerURLVar:        stub.server.URL,

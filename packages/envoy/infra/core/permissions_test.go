@@ -421,7 +421,7 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
 		"session":               core.SessionPermissions(),
 		"host":                  core.HostPermissions("example-host-a"),
-		"daemon":                core.DaemonPermissions(),
+		"daemon":                daemonPermissions(t, "ACME"),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
 	}
@@ -538,11 +538,12 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	session := core.SessionPermissions()
 	session.Publish.Allow[0] = "edited"
 	require.Equal(t, "_INBOX.>", core.SessionPermissions().Publish.Allow[0])
-	daemon := core.DaemonPermissions()
+	daemon := daemonPermissions(t, "ACME")
 	daemon.Publish.Allow[0] = "edited"
 	daemon.Subscribe.Allow[0] = "edited"
-	require.Equal(t, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", core.DaemonPermissions().Publish.Allow[0])
-	require.Equal(t, "notifications.envoy.exceptions.notifications.role.>", core.DaemonPermissions().Subscribe.Allow[0])
+	nextDaemon := daemonPermissions(t, "ACME")
+	require.Equal(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch", nextDaemon.Publish.Allow[0])
+	require.Equal(t, "notifications.envoy.exceptions.notifications.role.>", nextDaemon.Subscribe.Allow[0])
 	dispatch := core.DispatchPermissions("example-host-a")
 	dispatch.Publish.Allow[0] = "edited"
 	dispatch.Publish.Deny[0] = "edited"
@@ -582,24 +583,67 @@ func TestASetIsAUsersRules(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The expected daemon grant is written out literally rather than built from Envoy's subject names,
-// so a change to the grant or to the names it is built from fails here until reviewed.
-func TestDaemonPermissions(t *testing.T) {
+// daemonPermissions is core.DaemonPermissions(project), which must take the key.
+func daemonPermissions(t *testing.T, project string) core.Permissions {
+	t.Helper()
+	p, err := core.DaemonPermissions(project)
+	require.NoError(t, err, "DaemonPermissions(%q)", project)
+	return p
+}
+
+// The grant of ACME's daemon is written out literally rather than built from Envoy's subject
+// names, so a change to the grant or to the names it is built from fails here until reviewed: the
+// info, the create on its one filter, the pull and the acknowledgements of each consumer of ACME's
+// table alone, the create of each probe, the delete of ACME's earlier name, and subscriptions to
+// the public role-lane exceptions and _INBOX.>, with no deny list. A project that is no project key
+// is refused, with no grant.
+func TestDaemonPermissionsNameTheProject(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: []string{
-			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-project",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-private-project",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch.notifications.dispatch.issue.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-project.notifications.dispatch.project.*.project.updated",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github.notifications.github.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.notifications.legion.wake",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch.private.ACME.notifications.dispatch.issue.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-project.private.ACME.notifications.dispatch.project.ACME.project.updated",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake.private.ACME.notifications.legion.wake",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-probe.notifications.dispatch.issue.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-project-probe.notifications.dispatch.project.*.project.updated",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch-probe.private.ACME.notifications.dispatch.issue.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-project-probe.private.ACME.notifications.dispatch.project.ACME.project.updated",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-project",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-github",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-wake",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-private-project",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch.>",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-project.>",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-github.>",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.>",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch.>",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-private-project.>",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake.>",
+			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server",
 		}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
 			"_INBOX.>",
 		}},
-	}, core.DaemonPermissions())
+	}, daemonPermissions(t, "ACME"))
+
+	p, err := core.DaemonPermissions("acme")
+	require.Error(t, err)
+	require.Equal(t, core.Permissions{}, p)
 }
 
 // taskBucketCalls are subjects of every call a client makes on the task bucket, one of each: its
@@ -719,7 +763,7 @@ func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 // code that writes the bucket brings the daemon's grant.
 func TestDaemonPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
-	requireNoTaskBucketGrant(t, core.DaemonPermissions())
+	requireNoTaskBucketGrant(t, daemonPermissions(t, "ACME"))
 }
 
 // The task bucket is the daemon's, not one of the buckets the listener keeps and raises, so the

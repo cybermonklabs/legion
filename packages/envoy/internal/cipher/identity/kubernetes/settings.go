@@ -26,6 +26,10 @@ var (
 // AccountForm is how a Kubernetes account is written wherever the broker's settings name one.
 const AccountForm = "system:serviceaccount:<namespace>:<name>"
 
+// ExchangeAccountsVariable is the setting whose entries give a pod's account the person, projects
+// and session its exchanged token carries.
+const ExchangeAccountsVariable = "BROKER_EXCHANGE_ACCOUNTS"
+
 // defaultServiceAccount is the account name Kubernetes gives every namespace and runs every pod
 // whose spec names no account as.
 const defaultServiceAccount = "default"
@@ -54,11 +58,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if c.ExchangeAudience != "" && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods carry it")
 	}
-	if c.Accounts, err = parseAccounts("BROKER_EXCHANGE_ACCOUNTS", getenv("BROKER_EXCHANGE_ACCOUNTS")); err != nil {
+	if c.Accounts, err = parseAccounts(ExchangeAccountsVariable, getenv(ExchangeAccountsVariable)); err != nil {
 		return Config{}, err
 	}
 	if len(c.Accounts) > 0 && c.ExchangeAudience == "" {
-		return Config{}, fmt.Errorf("BROKER_EXCHANGE_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present")
+		return Config{}, fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present", ExchangeAccountsVariable)
 	}
 	if c.Reads, err = parseReadAccounts("BROKER_EXCHANGE_READ_ACCOUNTS", getenv("BROKER_EXCHANGE_READ_ACCOUNTS")); err != nil {
 		return Config{}, err
@@ -237,7 +241,7 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 			mentions = append(mentions, identity.Mention{Variable: "BROKER_EXCHANGE_JOB_ACCOUNTS", Job: entry.Job})
 			continue
 		}
-		mentions = append(mentions, identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS", Person: entry.Person})
+		mentions = append(mentions, identity.Mention{Variable: ExchangeAccountsVariable, Person: entry.Person})
 	}
 	for _, entry := range c.Reads {
 		if entry.Account == account.Address {
@@ -423,7 +427,7 @@ func listingRefusal(accounts []AccountEntry, reads []ReadEntry, jobs []AccountEn
 	// listedBy is the setting that lists each account.
 	listedBy := make(map[string]string, len(accounts))
 	for _, entry := range accounts {
-		listedBy[entry.Account] = "BROKER_EXCHANGE_ACCOUNTS"
+		listedBy[entry.Account] = ExchangeAccountsVariable
 	}
 	// list indexes account by setting, and refuses it when an earlier setting lists it, with
 	// reason, which says why a token of setting cannot share it.

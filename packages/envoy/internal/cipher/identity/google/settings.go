@@ -41,6 +41,10 @@ const AccountTag = "google:"
 // AccountForm is how a Google account is written wherever the broker's settings name one.
 const AccountForm = AccountTag + "<service account email>"
 
+// ExchangeAccountsVariable is the setting whose entries give a VM's service account the person
+// and project its exchanged token carries.
+const ExchangeAccountsVariable = "BROKER_VM_EXCHANGE_ACCOUNTS"
+
 // DefaultIssuer is the issuer of every Google identity token, the one a machine's metadata server
 // has Google sign, and what BROKER_GOOGLE_OIDC_ISSUER is when the environment names none. The
 // variable exists because a dev stack has no Google: cmd/dev-oidc-issuer stands in for it on a
@@ -115,7 +119,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if c.Audience == "" {
-		for _, setting := range []string{"BROKER_VM_SERVICES", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", "BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_SIGNIN_DEVICE_AUDIENCE"} {
+		for _, setting := range []string{"BROKER_VM_SERVICES", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", ExchangeAccountsVariable, "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_SIGNIN_DEVICE_AUDIENCE"} {
 			if strings.TrimSpace(getenv(setting)) != "" {
 				return Config{}, fmt.Errorf("%s needs BROKER_GOOGLE_OIDC_AUDIENCE, whose Google identity tokens it configures", setting)
 			}
@@ -155,14 +159,14 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	grants, err := parseExchangeGrants("BROKER_VM_EXCHANGE_ACCOUNTS", getenv("BROKER_VM_EXCHANGE_ACCOUNTS"))
+	grants, err := parseExchangeGrants(ExchangeAccountsVariable, getenv(ExchangeAccountsVariable))
 	if err != nil {
 		return Config{}, err
 	}
 	granted := map[string]exchangeGrant{}
 	for _, grant := range grants {
 		if _, listed := c.ServicesByAccount[grant.account]; !listed {
-			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_ACCOUNTS names %s, got %q, but BROKER_VM_SERVICES does not list it; a person and a project are given to a listed VM account", grant.account, grant.text)
+			return Config{}, fmt.Errorf("%s names %s, got %q, but BROKER_VM_SERVICES does not list it; a person and a project are given to a listed VM account", ExchangeAccountsVariable, grant.account, grant.text)
 		}
 		granted[grant.account] = grant
 	}
@@ -182,7 +186,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		// person and be a job that names none. New refuses the entry too, but only this refusal
 		// can name both settings.
 		if person, named := granted[grant.Account]; named {
-			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_VM_EXCHANGE_ACCOUNTS both name the service account %s, got %q and %q; one account has one answer, a token that acts for its person or a job's that names none, so name it in one of them", grant.Account, grant.Text, person.text)
+			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_JOB_ACCOUNTS and %s both name the service account %s, got %q and %q; one account has one answer, a token that acts for its person or a job's that names none, so name it in one of them", ExchangeAccountsVariable, grant.Account, grant.Text, person.text)
 		}
 		jobGranted[grant.Account] = grant
 	}
@@ -253,7 +257,7 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 			mentions = append(mentions, identity.Mention{Variable: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", Service: entry.Service, Job: entry.Job})
 			continue
 		}
-		mentions = append(mentions, identity.Mention{Variable: "BROKER_VM_EXCHANGE_ACCOUNTS", Person: entry.Person, Service: entry.Service})
+		mentions = append(mentions, identity.Mention{Variable: ExchangeAccountsVariable, Person: entry.Person, Service: entry.Service})
 	}
 	return mentions
 }

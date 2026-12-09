@@ -91,13 +91,15 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount)
 		require.NoError(t, err)
+		hub, err := natsgrant.DaemonOfProject("PRIV")
+		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
 			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(),
 			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
 			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
-			"Edge":         edge,
-			"DaemonAnswer": natsgrant.DaemonAnswer(daemonAccount), "WithinProjects": held,
+			"Edge":            edge,
+			"DaemonOfProject": hub, "WithinProjects": held,
 			"ListenerAnswer": natsgrant.ListenerAnswer("example-hub"), "WebhookListenerAnswer": natsgrant.WebhookListenerAnswer("example-webhook"),
 			"DispatchAnswer": natsgrant.DispatchAnswer("example-dispatch"), "MeasureAnswer": natsgrant.MeasureAnswer(),
 			"JSReadAnswer": natsgrant.JSReadAnswer(), "OperatorAnswer": natsgrant.OperatorAnswer(natsgrant.OperatorPhaseHeld),

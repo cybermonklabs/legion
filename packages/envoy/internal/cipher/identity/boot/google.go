@@ -10,9 +10,10 @@ import (
 func init() {
 	register(entry{
 		kind: google.Kind, rank: 20, listingRank: 30,
-		zero:         func() identity.ProviderConfig { return google.Config{} },
-		load:         func(getenv func(string) string) (identity.ProviderConfig, error) { return google.LoadConfig(getenv) },
-		parseAccount: google.ParseAccount,
-		accountForm:  google.AccountForm,
+		zero:             func() identity.ProviderConfig { return google.Config{} },
+		load:             func(getenv func(string) string) (identity.ProviderConfig, error) { return google.LoadConfig(getenv) },
+		parseAccount:     google.ParseAccount,
+		accountForm:      google.AccountForm,
+		exchangeAccounts: google.ExchangeAccountsVariable,
 	})
 }

@@ -184,6 +184,7 @@ const (
 	labelTokenTooLong         = "token_too_long"
 	labelServiceNotListed     = "service_not_listed"
 	labelHeldToProjects       = "held_to_projects"
+	labelDaemonAllProjects    = "daemon_all_projects"
 	labelEdgeListener         = "edge_listener"
 	labelNoExchangeEntry      = "no_exchange_entry"
 	labelNoProjects           = "no_exchange_projects"
@@ -221,28 +222,27 @@ func credentialKind(req Request) string {
 // static user. Dispatch's and the listeners' answers add the private form of every project and
 // the private projects bucket's calls to the sets a hub renders (natsgrant.DispatchAnswer,
 // ListenerAnswer, WebhookListenerAnswer); a listener's denies GitHub's lane in both forms, and only
-// the webhook listener's publishes it. A daemon entry written with "*" is answered
-// natsgrant.DaemonAnswer for its account, the daemon's grant with its account's own reply prefix
-// (natsgrant.InboxPrefix) in place of _INBOX.>; one written with "-" gets the daemon's grant
-// (natsgrant.Daemon), which scopeGrant holds to its exchange projects (natsgrant.WithinProjects).
-// The measurement job's and the JetStream reader's answers deny every JetStream API call on the
-// private projects bucket's stream (natsgrant.MeasureAnswer, JSReadAnswer); the JetStream
-// reader's reads every stream's and consumer's names and infos and no message, and is held to no
-// project: config.ParseNATSServices takes a jsread entry only with *, so scopeGrant passes it
-// whole. The leader step-down service's is natsgrant.StepDown, which asks the leader of the
-// notification stream or of one of its consumers to step down and reads nothing, and is held to
-// no project: config.ParseNATSServices takes a stepdown entry only with *, so scopeGrant passes it
-// whole. The OSS Verify find-index runner's is natsgrant.OSSVFind, which reads the info of its one
-// durable of the notification stream, pulls its messages and acknowledges them, and creates no
-// consumer; the Job that makes that durable is answered with natsgrant.OSSVFindConsumers, which
-// creates or updates it and reads its info. Each names a consumer of the notification stream,
-// which serves every project, and is held to no project: config.ParseNATSServices takes an
-// ossv-find or ossv-find-consumers entry only with *, so scopeGrant passes it whole. These three
-// are the sets a hub renders, with nothing added: each names the notification stream in every
-// JetStream call, so none reaches the private projects bucket's stream, and none publishes or
-// subscribes a notification subject or denies a lane. An edge listener's entry has no grant here,
-// since scopeGrant refuses it. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// the webhook listener's publishes it. A daemon entry gets the daemon's grant (natsgrant.Daemon),
+// which scopeGrant holds to its exchange projects (natsgrant.WithinProjects) and never passes
+// whole: a daemon entry is written with - (config.ParseNATSServices refuses *), and scopeGrant
+// refuses one a caller built with AllProjects (daemon_all_projects). The measurement job's and the
+// JetStream reader's answers deny every JetStream API call on the private projects bucket's stream
+// (natsgrant.MeasureAnswer, JSReadAnswer); the JetStream reader's reads every stream's and
+// consumer's names and infos and no message, and is held to no project: config.ParseNATSServices
+// takes a jsread entry only with *, so scopeGrant passes it whole. The leader step-down service's
+// is natsgrant.StepDown, which asks the leader of the notification stream or of one of its
+// consumers to step down and reads nothing, and is held to no project: config.ParseNATSServices
+// takes a stepdown entry only with *, so scopeGrant passes it whole. The OSS Verify find-index
+// runner's is natsgrant.OSSVFind, which reads the info of its one durable of the notification
+// stream, pulls its messages and acknowledges them, and creates no consumer; the Job that makes
+// that durable is answered with natsgrant.OSSVFindConsumers, which creates or updates it and reads
+// its info. Each names a consumer of the notification stream, which serves every project, and is
+// held to no project: config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry
+// only with *, so scopeGrant passes it whole. These three are the sets a hub renders, with nothing
+// added: each names the notification stream in every JetStream call, so none reaches the private
+// projects bucket's stream, and none publishes or subscribes a notification subject or denies a
+// lane. An edge listener's entry has no grant here, since scopeGrant refuses it. The operator's
+// is the hold row's phase's, which decideOperator reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -252,9 +252,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListenerAnswer(entry.MachineID)
 	case config.NATSDaemon:
-		if entry.AllProjects {
-			return natsgrant.DaemonAnswer(entry.Account.Address)
-		}
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
 		return natsgrant.MeasureAnswer()

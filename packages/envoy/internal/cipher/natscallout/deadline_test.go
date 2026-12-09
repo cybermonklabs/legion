@@ -29,12 +29,14 @@ const raisedBudget = 2500 * time.Millisecond
 // releasing the verifier so an early answer cannot hide the missing reply.
 func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 	// Not parallel: the deployed decision budget (decideBudget) must refuse a slow verifier inside the Go client's and the hub's two-second authorization deadlines (testnats.CalloutAuthTimeout).
-	account := "system:serviceaccount:example-ns:example-daemon"
+	account := daemonAccount
 
 	// blockingFor simulates a verifier waiting on a key set. It answers a live token after
-	// wait unless the decision ends first. The control can also release the verifier early.
+	// wait unless the decision ends first, with the exchange list and the Dispatch that hold
+	// exampleServices' daemon to PRIV (withExampleDaemon). The control can also release the
+	// verifier early.
 	blockingFor := func(wait time.Duration, released context.Context) Deps {
-		return Deps{ServiceToken: func(ctx context.Context, _ string) (identity.Caller, error) {
+		return withExampleDaemon(Deps{ServiceToken: func(ctx context.Context, _ string) (identity.Caller, error) {
 			verifying, cancel := context.WithCancel(ctx)
 			defer cancel()
 			stop := context.AfterFunc(released, cancel)
@@ -45,7 +47,7 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 			}
 			now := time.Now()
 			return identity.Caller{Account: inCluster(account), IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
-		}}
+		}})
 	}
 	// connectService connects as that daemon, as a service with a platform token does, and
 	// answers how long the connect took.

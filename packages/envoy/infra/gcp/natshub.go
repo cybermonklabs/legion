@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // natsHubType is the component's token. pulumi-go-provider derives the same one from the NatsHub
@@ -105,6 +106,9 @@ var (
 	// secretIDRule is Secret Manager's rule for a secret id (secrets.create), which also keeps it
 	// whole in the unit's command.
 	secretIDRule = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+	// projectKeyRule is a whole project key (contracts.ProjectKeyPattern), as a daemon user's
+	// daemonProject names one.
+	projectKeyRule = regexp.MustCompile(contracts.ProjectKeyPattern)
 )
 
 // healthCheckRanges are the source ranges of Google Cloud's health checks.
@@ -146,8 +150,11 @@ type NatsHubArgs struct {
 
 // NATSUserArgs are one nkey user of the hub. Exactly one of machineId, listenerMachineId,
 // dispatchMachineId, daemon, and permissions selects the user's grant. githubWebhook goes only
-// with listenerMachineId. nkey is named as aws:User names it, so a consumer running both clouds
-// spells a user alike.
+// with listenerMachineId. daemonProject goes only with daemon, which requires it: the key of the
+// one project whose Legion daemon connects as the user, the project in that daemon's legion.yaml,
+// whose consumers alone the user is granted (core.DaemonPermissions). Each project's daemon takes a
+// user of its own. nkey is named as aws:User names it, so a consumer running both clouds spells a
+// user alike.
 type NATSUserArgs struct {
 	Name              string           `pulumi:"name"`
 	NKey              string           `pulumi:"nkey"`                       // the user's public key; never its seed
@@ -155,7 +162,8 @@ type NATSUserArgs struct {
 	ListenerMachineID *string          `pulumi:"listenerMachineId,optional"` // permissions = core.ListenerHostPermissions(listenerMachineId): a listener's own user, which no session shares
 	GitHubWebhook     bool             `pulumi:"githubWebhook,optional"`     // only with listenerMachineId: permissions = core.WebhookListenerHostPermissions(listenerMachineId), for the listener that receives GitHub's webhook
 	DispatchMachineID *string          `pulumi:"dispatchMachineId,optional"` // permissions = core.DispatchPermissions(dispatchMachineId): Dispatch's user; the id is the listener's beside it
-	Daemon            bool             `pulumi:"daemon,optional"`            // permissions = core.DaemonPermissions()
+	Daemon            bool             `pulumi:"daemon,optional"`            // with daemonProject: permissions = core.DaemonPermissions(daemonProject), one Legion daemon's own user
+	DaemonProject     *string          `pulumi:"daemonProject,optional"`     // only with daemon, which requires it: the project key of that daemon's project
 	Permissions       *PermissionsArgs `pulumi:"permissions,optional"`       // explicit
 }
 
@@ -416,13 +424,13 @@ func resolveListener(args *NatsHubArgs) (*listener, error) {
 // variable of the listener's docker run command, and each named here by the hub's own path, since
 // core's refusal of a seed in one would name core's input and not the hub's; the authCallout's
 // issuer, xkey and serviceUser, for that reason too (calloutSeedFields); and each user's
-// machine id, which the hub turns into that user's rules before core sees them, so core's refusal
-// would name a rule entry the user never wrote. A user's name and rule entries are core's:
-// core.Authorization refuses a seed in either before any refusal of its own quotes it, and the
-// hub's own user refusals name a user by its index alone (authorization). A user's nkey is core's
-// too: it refuses any nkey that is not a user public key, a seed included, without quoting it.
-// tailnetAuthKey and network and subnetwork are Inputs, checked once they resolve
-// (refuseSeedInSecret, refuseSeed).
+// machine id and daemonProject, which the hub turns into that user's rules before core sees them,
+// so core's refusal would name a rule entry the user never wrote (userSeedFields). A user's name
+// and rule entries are core's: core.Authorization refuses a seed in either before any refusal of
+// its own quotes it, and the hub's own user refusals name a user by its index alone
+// (authorization). A user's nkey is core's too: it refuses any nkey that is not a user public key,
+// a seed included, without quoting it. tailnetAuthKey and network and subnetwork are Inputs,
+// checked once they resolve (refuseSeedInSecret, refuseSeed).
 func seededInput(args *NatsHubArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{{"hostname", args.Hostname}, {"tailnetDnsName", args.TailnetDnsName},
@@ -436,12 +444,8 @@ func seededInput(args *NatsHubArgs) (string, bool) {
 	if args.DiskType != nil {
 		fields = append(fields, field{"diskType", *args.DiskType})
 	}
-	for i, u := range args.Users {
-		for _, kind := range userKinds(u) {
-			if kind.id != nil {
-				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
-			}
-		}
+	for _, f := range userSeedFields(args.Users) {
+		fields = append(fields, f)
 	}
 	if args.Listener != nil {
 		fields = append(fields, field{"listener.image", args.Listener.Image}, field{"listener.seedSecret", args.Listener.SeedSecret},
@@ -471,13 +475,32 @@ func seedRefused(input string) error {
 
 // seedInput is the input a seed refusal of path names, for both hubs: an entry of a list of
 // strings, such as tags[0], by the list's own name, as their other refusals of such an entry and
-// core.CheckAllowedHosts name it, and a user's machine id by its path, users[0].machineId, as
-// core.CheckMachineID names it.
+// core.CheckAllowedHosts name it, and a user's machine id or daemonProject by its path,
+// users[0].machineId, as core.CheckMachineID names it.
 func seedInput(path string) string {
 	if i := strings.LastIndexByte(path, '['); i >= 0 && strings.HasSuffix(path, "]") {
 		return path[:i]
 	}
 	return path
+}
+
+// userSeedFields are the paths and values of users' plain strings that the hub turns into a user's
+// rules before core sees them, for both hubs' seed scans: each machine id, of any kind, by its path
+// (users[0].machineId), and each daemonProject, which names a daemon's consumers
+// (users[0].daemonProject).
+func userSeedFields(users []NATSUserArgs) []struct{ path, value string } {
+	var fields []struct{ path, value string }
+	for i, u := range users {
+		for _, kind := range userKinds(u) {
+			if kind.id != nil {
+				fields = append(fields, struct{ path, value string }{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
+			}
+		}
+		if u.DaemonProject != nil {
+			fields = append(fields, struct{ path, value string }{fmt.Sprintf("users[%d].daemonProject", i), *u.DaemonProject})
+		}
+	}
+	return fields
 }
 
 // calloutSeedFields are the paths and values of callout's fields, by the hub's own input name,
@@ -561,7 +584,8 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 // id is that input's machine id for a machine kind and nil for daemon and permissions; set says
 // whether the user selected it; fixed names the durables a machine kind binds beside its
 // listener-<id> one; and grant builds its permissions from the machine id, or ignores the empty
-// string passed to a non-machine kind.
+// string passed to permissions. grant is nil for daemon, whose grant is built from daemonProject
+// and can be refused, which grant cannot be (daemonGrant).
 type userKind struct {
 	input string
 	id    *string
@@ -583,7 +607,7 @@ func userKinds(u NATSUserArgs) [5]userKind {
 		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
 		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
 		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchDurables(), grant: core.DispatchPermissions},
-		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
+		{input: "daemon", set: u.Daemon},
 		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
@@ -604,9 +628,50 @@ func selectedUserKind(where string, u NATSUserArgs) (userKind, error) {
 		selected = kind
 	}
 	if !selected.set {
-		return userKind{}, core.InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, or permissions", where)
+		return userKind{}, core.InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon with daemonProject, for a Legion daemon's, or permissions", where)
 	}
 	return selected, nil
+}
+
+// misplacedDaemonProject refuses, as a core.InputError naming users, the daemonProject of the user
+// at where unless daemon is its one kind: daemonProject names the project a daemon user's grant is
+// built for, and no other kind reads it. It runs before selectedUserKind, so a daemonProject beside
+// another kind is refused naming the field rather than as two kinds. It never quotes the value.
+func misplacedDaemonProject(where string, u NATSUserArgs) error {
+	if u.DaemonProject == nil {
+		return nil
+	}
+	refuse := func(beside string) error {
+		return core.InputErrorf("users", "%s.daemonProject is set %s; it names the project whose grant a daemon: true user takes, so it goes beside daemon: true alone", where, beside)
+	}
+	for _, kind := range userKinds(u) {
+		if kind.set && kind.input != "daemon" {
+			return refuse("beside " + kind.input)
+		}
+	}
+	if !u.Daemon {
+		return refuse("without daemon: true")
+	}
+	return nil
+}
+
+// daemonGrant is the grant of the daemon user at where, core.DaemonPermissions(*project), or its
+// refusal as a core.InputError naming users: no daemonProject, with the form to write, and a
+// daemonProject that is no project key (projectKeyRule). Neither refusal quotes the value, so a
+// seed in it is never echoed: core.DaemonPermissions, whose refusal quotes the key, is called with
+// a key alone. Two users may name one project, as a key rotation lists two users of one daemon.
+func daemonGrant(where string, project *string) (core.Permissions, error) {
+	if project == nil {
+		return core.Permissions{}, core.InputErrorf("users", "%s.daemonProject is required beside daemon: true: a daemon user is granted the consumers of one project, so write daemonProject: <KEY> beside daemon: true, <KEY> the project in that daemon's legion.yaml", where)
+	}
+	if !projectKeyRule.MatchString(*project) {
+		return core.Permissions{}, core.InputErrorf("users", "%s.daemonProject is not a project key, which matches %s (not echoed)", where, contracts.ProjectKeyPattern)
+	}
+	perms, err := core.DaemonPermissions(*project)
+	if err != nil {
+		return core.Permissions{}, core.InputErrorf("users", "%s.daemonProject: %w", where, err)
+	}
+	return perms, nil
 }
 
 // listenerUser is the Envoy listener a hub renders a NATS user for: the input it is declared at
@@ -626,24 +691,29 @@ type listenerUser struct {
 // gcp:ClusteredNatsHub, so the two render one grant for the same users. Each of users is a keyed
 // user with a seed, whose permissions are its host's set when it names a machine id, the
 // listener-host set when it names a listener machine id, Dispatch's set when it names a Dispatch
-// machine id, the daemon's set when daemon is true, and its own when it names permissions. The
-// listener's user follows them, named after the listener's machine id, with the listener's set for
-// that machine and a seed, unless the listener connects by token (byToken): the auth service then
-// admits it, so the hub renders no user for it and auth_users holds no key of it, while its
-// durable stays reserved for it all the same. The session user comes last, with the session's set
-// and no seed, as the authorization's noAuthUser. A hub needs users or a listener: with the session
-// user alone, no client could hold more than a session's grant, and no listener could run. core
-// validates the rest when it renders, a seed in a name or a rule entry first. Each machine id, of
-// any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
-// id whose durable repeats another user's, of any kind, or the hub's own listener's, seeded or by
-// token (bus.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
-// a core.InputError naming the later input. Every other refusal of its own is a core.InputError
-// too: a user's names users (its githubWebhook, for the refusal below), the seeded listener's nkey
-// is named under the listener's path, and the session user's nkey names sessionUser, as
-// authorizationRefusal names core's refusals of the same users. The hub's own refusals name a user
-// by its index alone: they come before core has read the names, so quoting one could quote a seed.
+// machine id, the daemon's set for its daemonProject when daemon is true, and its own when it
+// names permissions. The listener's user follows them, named after the listener's machine id, with
+// the listener's set for that machine and a seed, unless the listener connects by token (byToken):
+// the auth service then admits it, so the hub renders no user for it and auth_users holds no key
+// of it, while its durable stays reserved for it all the same. The session user comes last, with
+// the session's set and no seed, as the authorization's noAuthUser. A hub needs users or a
+// listener: with the session user alone, no client could hold more than a session's grant, and no
+// listener could run. core validates the rest when it renders, a seed in a name or a rule entry
+// first. Each machine id, of any kind, passes core's shared machine-id rule and names a listener
+// durable and queue group. An id whose durable repeats another user's, of any kind, or the hub's
+// own listener's, seeded or by token (bus.ListenerDurable turns a space into a hyphen, so "a b"
+// and "a-b" collide) is refused as a core.InputError naming the later input. Every other refusal
+// of its own is a core.InputError too: a user's names users (its githubWebhook, for the refusal
+// below), the seeded listener's nkey is named under the listener's path, and the session user's
+// nkey names sessionUser, as authorizationRefusal names core's refusals of the same users. The
+// hub's own refusals name a user by its index alone: they come before core has read the names, so
+// quoting one could quote a seed.
 // A listener machine id with githubWebhook takes the webhook listener's set (userKinds);
-// githubWebhook beside any other kind is refused as a core.InputError naming it.
+// githubWebhook beside any other kind is refused as a core.InputError naming it. A daemonProject
+// beside another kind or with no daemon is refused before the kinds are counted
+// (misplacedDaemonProject), and a daemon user with no daemonProject or with one that is no project
+// key right after (daemonGrant), each as a core.InputError naming users that names the field and
+// never its value.
 // callout and privateProjects pass to core as they are: core derives auth_users from the users
 // above, the seeded listener's and the session user's included. So beside a callout the seeded
 // listener's user is admitted by its nkey alone, as every user of users is, and a client presenting
@@ -669,9 +739,19 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		if u.NKey == "" {
 			return core.Authorization{}, core.InputErrorf("users", "%s: nkey is required", where)
 		}
+		if err := misplacedDaemonProject(where, u); err != nil {
+			return core.Authorization{}, err
+		}
 		kind, err := selectedUserKind(where, u)
 		if err != nil {
 			return core.Authorization{}, err
+		}
+		// The daemon kind has no grant function (userKind.grant), since its grant can be refused.
+		var perms core.Permissions
+		if kind.grant == nil {
+			if perms, err = daemonGrant(where, u.DaemonProject); err != nil {
+				return core.Authorization{}, err
+			}
 		}
 		if u.GitHubWebhook && kind.input != "listenerMachineId" {
 			return core.Authorization{}, core.InputErrorf(where+".githubWebhook",
@@ -696,7 +776,9 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 				durables[durable] = input
 			}
 		}
-		perms := kind.grant(id)
+		if kind.grant != nil {
+			perms = kind.grant(id)
+		}
 		auth.Users = append(auth.Users, core.User{
 			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 		})

@@ -34,9 +34,11 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
-// daemonAccount is the service account the rig's service tokens name, listed as a daemon.
+// daemonAccount is the service account the rig's service tokens name, listed as a daemon held to
+// its exchange projects, daemon/-/-.
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
 // operatorAccount is the service account the operator rig's service tokens name, listed as the
@@ -61,11 +63,11 @@ type rig struct {
 
 // newRig starts a callout hub and the auth service in front of it, deciding sessions with
 // introspect and services with serviceToken, the one service listed being a daemon on
-// daemonAccount.
+// daemonAccount, held to the project EXAMPLE (testnatscallout.HeldDaemonDeps).
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
 	serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
 	t.Helper()
-	return startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken})
+	return startRig(t, "daemon/-/-="+daemonAccount, testnatscallout.HeldDaemonDeps(natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken}, daemonAccount, "EXAMPLE"))
 }
 
 // newOperatorRig starts a callout hub and the auth service in front of it, deciding services with
@@ -124,7 +126,9 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 }
 
 // startService starts the auth service in front of the rig's hub, on the hub's keys and the
-// rig's answers, closed when the test ends, and returns once the hub sends it each connection.
+// rig's answers, closed when the test ends, and returns once the hub sends it each connection and
+// the service holds Dispatch's first answers about the daemon (natscallout.Service.HeldAnswersRead),
+// before which the daemon is refused.
 func (r *rig) startService(t *testing.T) {
 	t.Helper()
 	service, err := natscallout.Start(t.Context(), r.settings, r.deps)
@@ -133,6 +137,7 @@ func (r *rig) startService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, service.Ready(ctx))
+	require.NoError(t, service.HeldAnswersRead(ctx), "the auth service never read Dispatch's first answers about the daemon")
 	r.service = service
 }
 
