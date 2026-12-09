@@ -7,6 +7,7 @@ paths:
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/githubauthority
+  - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/modelpace
   - packages/envoy/internal/dispatch/prompttags

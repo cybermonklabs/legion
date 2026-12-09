@@ -151,6 +151,7 @@ packages/envoy:
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/githubauthority
+      - internal/dispatch/githuboauth
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
       - internal/dispatch/legion/legiontest
