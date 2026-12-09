@@ -78,8 +78,8 @@ type searchTaskOriginRecord struct {
 	SnippetTree      json.RawMessage `json:"snippet_tree"`
 	StatementSnippet string          `json:"statement_snippet"`
 	StatementTree    json.RawMessage `json:"statement_snippet_tree"`
-	TaskComments []int `json:"snippet_tree_task_comments,omitempty"`
-	TaskCommentsHeld bool `json:"-"`
+	TaskComments     []int           `json:"snippet_tree_task_comments,omitempty"`
+	TaskCommentsHeld bool            `json:"-"`
 }
 
 // This is a capture mode, like TestSearchReadSplitScript, not a golden updater for the
@@ -351,17 +351,17 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 		capture.Records = append(capture.Records, record)
 	}
 	if out != "" {
-	var data bytes.Buffer
-	encoder := json.NewEncoder(&data)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(capture); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(out, data.Bytes(), 0644); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("wrote %s: %d real PostgreSQL baseline records", out, len(capture.Records))
+		var data bytes.Buffer
+		encoder := json.NewEncoder(&data)
+		encoder.SetEscapeHTML(false)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(capture); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, data.Bytes(), 0644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("wrote %s: %d real PostgreSQL baseline records", out, len(capture.Records))
 	}
 	// Write every observed response before checking intended boundaries, so a failed
 	// boundary reports actual evidence rather than losing the other fixture records.

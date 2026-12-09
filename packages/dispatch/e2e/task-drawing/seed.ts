@@ -25,13 +25,7 @@ import { request } from "node:http";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import {
-  baseUrl,
-  createIssue,
-  e2eAgentToken,
-  getArtifactText,
-  getArtifactVersion,
-} from "../api";
+import { baseUrl, createIssue, e2eAgentToken, getArtifactText, getArtifactVersion } from "../api";
 import { harnessPorts } from "../harness-ports";
 import { harnessProcessCount } from "../harness-processes";
 import { FRAGMENT } from "../witness/shadow";
@@ -122,7 +116,9 @@ export async function storeVersion(
 ): Promise<number> {
   const ports = harnessPorts();
   const port = harnessProcessCount === 1 ? ports.dispatch.port : ports.dispatchA.port;
-  const body = JSON.stringify(yjs === undefined ? { markdown } : { markdown, yjs_update_v1_b64: yjs });
+  const body = JSON.stringify(
+    yjs === undefined ? { markdown } : { markdown, yjs_update_v1_b64: yjs }
+  );
   const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
   const { promise, reject, resolve } = Promise.withResolvers<{ status: number; text: string }>();
   const call = request(
@@ -158,7 +154,8 @@ export async function storeVersion(
   }
   const stored = JSON.parse(answer.text) as { version?: { number?: unknown } };
   const number = stored.version?.number;
-  if (typeof number !== "number") throw new Error(`POST ${path} answered no version: ${answer.text}`);
+  if (typeof number !== "number")
+    throw new Error(`POST ${path} answered no version: ${answer.text}`);
   return number;
 }
 

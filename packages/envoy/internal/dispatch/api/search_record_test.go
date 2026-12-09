@@ -825,7 +825,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		answered.Results[index] = model.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
-			Snippet: markSnippet(denseCut.Markdown, markStart, markEnd),
+			Snippet:     markSnippet(denseCut.Markdown, markStart, markEnd),
 			SnippetTree: model.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals}
 	}
 	trace := newSearchTrace()

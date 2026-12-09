@@ -87,7 +87,10 @@ export function askFixtures(): DrawingFixture[] {
 
 /** Probes `context`, a context of this tree's page (Dispatch A's), for the trees its drawing
  *  functions are handed, keeping those that hold one of `words`. */
-export async function probeContext(context: BrowserContext, words: readonly string[]): Promise<void> {
+export async function probeContext(
+  context: BrowserContext,
+  words: readonly string[]
+): Promise<void> {
   await probePaintInputs(context, webDistOf("a"), words);
 }
 
@@ -169,7 +172,9 @@ export function expectKept(tree: DocumentJSON, fixture: DrawingFixture, what: st
       value: occurrence.value,
     })),
     what
-  ).toEqual(fixture.occurrences.map((occurrence) => ({ qualifies: false, value: occurrence.value })));
+  ).toEqual(
+    fixture.occurrences.map((occurrence) => ({ qualifies: false, value: occurrence.value }))
+  );
 }
 
 /** Asserts an editor's state draws `fixture` as the rule says - each `html` node as the predicate
@@ -220,7 +225,9 @@ export async function expectQuestionTrees(
   await answers.settled();
   return asks.map(({ fixture, id }) => {
     const trees = answers.answers.flatMap(({ body }) => treesOf(body, id, "question_tree"));
-    expect(trees.length, `${fixture.name}: an answer carried the question's tree`).toBeGreaterThan(0);
+    expect(trees.length, `${fixture.name}: an answer carried the question's tree`).toBeGreaterThan(
+      0
+    );
     for (const tree of trees) expectKept(tree, fixture, `${fixture.name}: question_tree`);
     return { label: fixture.name, tree: trees[0] };
   });
@@ -295,14 +302,26 @@ export async function seedReferencedDocuments(): Promise<{
 export async function seedBodies(): Promise<{
   readonly fixture: DrawingFixture;
   readonly issueKey: string;
-  readonly written: readonly { readonly kind: string; readonly id: string; readonly tree: unknown }[];
+  readonly written: readonly {
+    readonly kind: string;
+    readonly id: string;
+    readonly tree: unknown;
+  }[];
 }> {
   const fixture = formFixtures()[0];
   await createProject({ key: PROJECT, name: "Drawing" });
   const issue = await createIssue({ project: PROJECT, title: "Drawn bodies" });
   const trees = { headers: WITH_TREES };
-  const comment = await createComment(issue.key, { body: fixture.markdown }, { ...asker, ...trees });
-  const message = await createMessage(issue.key, { body: fixture.markdown }, { ...asker, ...trees });
+  const comment = await createComment(
+    issue.key,
+    { body: fixture.markdown },
+    { ...asker, ...trees }
+  );
+  const message = await createMessage(
+    issue.key,
+    { body: fixture.markdown },
+    { ...asker, ...trees }
+  );
   await setLiveSessions([plannerSession]);
   const broadcast = await createBroadcast(
     { body: fixture.markdown, delivery: "aside", session_ids: [plannerSession.session_id] },
@@ -332,7 +351,8 @@ export async function searchHit(
 ): Promise<SearchHit> {
   await answers.settled();
   const hits = answers.answers.flatMap(({ body }) => {
-    const results = body !== null && typeof body === "object" && "results" in body ? body.results : [];
+    const results =
+      body !== null && typeof body === "object" && "results" in body ? body.results : [];
     return (Array.isArray(results) ? (results as SearchHit[]) : []).filter(
       (result) => result.kind === kind && result.id === id
     );
@@ -347,7 +367,9 @@ export async function searchHit(
 export function answerTrees(name: string, hit: SearchHit): Carried[] {
   const ask = hit.ask;
   const answer =
-    ask !== null && typeof ask === "object" && "answer" in ask ? (ask.answer as unknown) : undefined;
+    ask !== null && typeof ask === "object" && "answer" in ask
+      ? (ask.answer as unknown)
+      : undefined;
   const tree =
     answer !== null && typeof answer === "object" && answer !== undefined && "text_tree" in answer
       ? answer.text_tree
@@ -404,7 +426,10 @@ export async function expectSearchHit(
   for (const occurrence of htmlOccurrences(tree)) {
     if (occurrence.ordinal !== null && eligible.includes(occurrence.ordinal)) continue;
     const at = text.indexOf(occurrence.value, from);
-    expect(at, `${name}: the snippet shows ${occurrence.value} after offset ${from}`).toBeGreaterThanOrEqual(0);
+    expect(
+      at,
+      `${name}: the snippet shows ${occurrence.value} after offset ${from}`
+    ).toBeGreaterThanOrEqual(0);
     from = at + occurrence.value.length;
   }
   expect(commentsShown(text), `${name}: the snippet hides exactly the eligible comments`).toBe(

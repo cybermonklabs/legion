@@ -31,12 +31,11 @@ func (s *server) beginSnippetScan(ctx context.Context, scan []string, bound time
 var searchOriginLateralSQL = `  left join lateral (select r.id as id) origin_hit on true
   left join lateral (
     select txt.text as text,
-           case when r.kind = 'ask' then (select `+askSearchPiecesOf("origin_ask")+` from asks origin_ask where origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)) end as pieces
+           case when r.kind = 'ask' then (select ` + askSearchPiecesOf("origin_ask") + ` from asks origin_ask where origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)) end as pieces
      where current_setting('dispatch.search_snippet_sources', true) = 'on'
        and r.kind not in ('comment', 'message')
        and strpos(src.text, '<!-- -->') > 0
        and case when r.kind <> 'ask' or nullif(current_setting('dispatch.search_snippet_cut', true), '') is null then true
-                else not exists (`+asof.AsksWordingUnknownSQL("array[origin_hit.id]::text[]", "nullif(current_setting('dispatch.search_snippet_cut', true), '')::timestamptz")+`) end
+                else not exists (` + asof.AsksWordingUnknownSQL("array[origin_hit.id]::text[]", "nullif(current_setting('dispatch.search_snippet_cut', true), '')::timestamptz") + `) end
   ) origin on true
 `
-

@@ -862,6 +862,73 @@
       }
     },
     {
+      "name": "task-before-ask-reconciliation-control",
+      "set": "corpus",
+      "parser": "main",
+      "live_pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": true,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "CONTROL"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "ask",
+                    "attrs": {
+                      "urgency": "high",
+                      "multiple": false,
+                      "state": "open",
+                      "shaped": null,
+                      "blockId": "ask-1"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000004"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "CHARLIE"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "task-emptied-browser",
       "set": "corpus",
       "parser": "head",

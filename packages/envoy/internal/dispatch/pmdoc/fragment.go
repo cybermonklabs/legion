@@ -58,12 +58,12 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // A headline read alone has no source provenance.
 type SearchCut struct {
 	Markdown string
-	pieces []sourcePiece
+	pieces   []sourcePiece
 	// Whole/token-widened returns retain the placement without allocating a piece ledger
 	// unless an origin-aware reader needs it.
 	placement headlineSetBack
-	from, to int
-	placed bool
+	from, to  int
+	placed    bool
 }
 
 func (cut SearchCut) sourcePieces() []sourcePiece {

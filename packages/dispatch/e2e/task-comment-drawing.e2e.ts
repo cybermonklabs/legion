@@ -146,11 +146,17 @@ test("task drawing/live: the live editor hides only the task form's comment and 
       const { root, state } = await openLiveDocument(page, seeded.issueKey);
       // The drawing writes nothing: the editor's tree is the stored Yjs tree of the document.
       await expect
-        .poll(async () => {
-          const stored = await readStored(seeded.artifactId);
-          const ids = blockIdsOf(stored.tree);
-          return JSON.stringify(comparable(stored.tree, ids)) === JSON.stringify(comparable(state.doc, ids));
-        }, { message: `${fixture.name}: the editor's tree is the stored live tree` })
+        .poll(
+          async () => {
+            const stored = await readStored(seeded.artifactId);
+            const ids = blockIdsOf(stored.tree);
+            return (
+              JSON.stringify(comparable(stored.tree, ids)) ===
+              JSON.stringify(comparable(state.doc, ids))
+            );
+          },
+          { message: `${fixture.name}: the editor's tree is the stored live tree` }
+        )
         .toBe(true);
       evidence.add({
         fixture: fixture.name,
@@ -231,7 +237,10 @@ test("task drawing/version-tree: a stored version drawn from its server tree hid
           ? []
           : [(body as { markdown_tree: DocumentJSON }).markdown_tree]
       );
-      expect(carried.length, `${fixture.name}: the page read the version with its tree`).toBeGreaterThan(0);
+      expect(
+        carried.length,
+        `${fixture.name}: the page read the version with its tree`
+      ).toBeGreaterThan(0);
       for (const tree of carried) {
         expect(
           treeDifferences(tree, state.doc),
@@ -240,12 +249,20 @@ test("task drawing/version-tree: a stored version drawn from its server tree hid
       }
       evidence.add({
         fixture: fixture.name,
-        input: { mode: "VersionView setDocumentJSON of markdown_tree (DisplayVersion)", response: version.tree },
+        input: {
+          mode: "VersionView setDocumentJSON of markdown_tree (DisplayVersion)",
+          response: version.tree,
+        },
         mount: "/issues/<key>/artifacts/spec?v=<n>",
         provenance: seeded.provenance,
         render: "completed",
         version: seeded.version,
-        ...(await expectEditorDrawing(root, state, fixture, `${fixture.name} in version ${seeded.version}`)),
+        ...(await expectEditorDrawing(
+          root,
+          state,
+          fixture,
+          `${fixture.name} in version ${seeded.version}`
+        )),
       });
     }
   } finally {
@@ -278,21 +295,35 @@ test("task drawing/version-browser-parse: a version drawn from its own Markdown 
       const read = answers.answers.map(({ body }) => body as Record<string, unknown>);
       expect(read.length, `${fixture.name}: the page read the version`).toBeGreaterThan(0);
       for (const body of read) {
-        expect(body.markdown_tree, `${fixture.name}: the answer's tree was taken out`).toBeUndefined();
+        expect(
+          body.markdown_tree,
+          `${fixture.name}: the answer's tree was taken out`
+        ).toBeUndefined();
         expect(typeof body.markdown, `${fixture.name}: the answer kept its Markdown`).toBe(
           "string"
         );
       }
       const counts = await readParseCounts(page);
-      expect(counts.editor, `${fixture.name}: the version view parsed with setMarkdown`).toBeGreaterThan(0);
+      expect(
+        counts.editor,
+        `${fixture.name}: the version view parsed with setMarkdown`
+      ).toBeGreaterThan(0);
       expect(rewrittenParseCallSites(alice)).toBeGreaterThan(0);
       evidence.add({
         fixture: fixture.name,
-        input: { mode: "VersionView setMarkdown, trees stripped (serveWithoutDisplayTrees)", parses: counts },
+        input: {
+          mode: "VersionView setMarkdown, trees stripped (serveWithoutDisplayTrees)",
+          parses: counts,
+        },
         mount: "/issues/<key>/artifacts/spec?v=<n>",
         provenance: seeded.provenance,
         render: "completed",
-        ...(await expectEditorDrawing(root, state, fixture, `${fixture.name} parsed by setMarkdown`)),
+        ...(await expectEditorDrawing(
+          root,
+          state,
+          fixture,
+          `${fixture.name} parsed by setMarkdown`
+        )),
       });
       await page.close();
     }
@@ -333,9 +364,13 @@ test("task drawing/block-small: an ask card's question body draws the form's box
     const carried = await expectQuestionTrees(answers, asks);
     const scopes = expectConsumed(await paintInputs(page), "paintBlock", carried);
     for (const { label } of carried) {
-      expect(scopes.get(label), `${label} was drawn as its text whole`).toContainEqual({ kind: "whole" });
+      expect(scopes.get(label), `${label} was drawn as its text whole`).toContainEqual({
+        kind: "whole",
+      });
     }
-    evidence.add({ input: { carried, function: "paintBlock", scopes: Object.fromEntries(scopes) } });
+    evidence.add({
+      input: { carried, function: "paintBlock", scopes: Object.fromEntries(scopes) },
+    });
   } finally {
     await alice.close();
   }
@@ -366,7 +401,8 @@ test("task drawing/block-sliced: a question of over 500 nodes draws through the 
     expectConsumed(inputs, "buildBlockInSlices", carried);
     expect(
       inputs.filter(
-        (input) => input.name === "paintBlock" && treeDifferences(carried[0].tree, input.before).length === 0
+        (input) =>
+          input.name === "paintBlock" && treeDifferences(carried[0].tree, input.before).length === 0
       ),
       "the long question was not drawn in one piece"
     ).toEqual([]);
@@ -441,21 +477,27 @@ test("task drawing/tooltip: the Inbox short row's title and control name project
       expect(projected.title, `${fixture.name}: the preview's title`).not.toBeNull();
       expect(projected.control, `${fixture.name}: the mark checkbox's name`).not.toBeNull();
       for (const words of [projected.title ?? "", projected.control ?? ""]) {
-        if (isForm(fixture)) expect(markerAbsence(words, formOf(fixture)), fixture.name).toEqual([]);
+        if (isForm(fixture))
+          expect(markerAbsence(words, formOf(fixture)), fixture.name).toEqual([]);
         else expectCommentsShown(words, fixture, `${fixture.name}'s projection`);
       }
       evidence.add({
         fixture: fixture.name,
-        mount: "/ short row: MarkdownPreview title (usePlainHeadline) and MarkCheckbox name (useControlName)",
+        mount:
+          "/ short row: MarkdownPreview title (usePlainHeadline) and MarkCheckbox name (useControlName)",
         projected,
       });
     }
     const carried = await expectQuestionTrees(answers, asks);
     const scopes = expectConsumed(await paintInputs(page), "plainLines", carried);
     for (const { label } of carried) {
-      expect(scopes.get(label), `${label} was projected as its text whole`).toContainEqual({ kind: "whole" });
+      expect(scopes.get(label), `${label} was projected as its text whole`).toContainEqual({
+        kind: "whole",
+      });
     }
-    evidence.add({ input: { carried, function: "plainLines", scopes: Object.fromEntries(scopes) } });
+    evidence.add({
+      input: { carried, function: "plainLines", scopes: Object.fromEntries(scopes) },
+    });
   } finally {
     await alice.close();
   }
@@ -609,7 +651,10 @@ test("task drawing/inline-fragment: a reference's hover card draws the target's 
           const tree = (body as { markdown_tree?: DocumentJSON }).markdown_tree;
           return tree === undefined ? [] : [tree];
         });
-      expect(trees.length, `${target.fixture.name}: the card read the spec with its tree`).toBeGreaterThan(0);
+      expect(
+        trees.length,
+        `${target.fixture.name}: the card read the spec with its tree`
+      ).toBeGreaterThan(0);
       expectKept(trees[0], target.fixture, `${target.fixture.name}: /text`);
       carried.push({ label: target.fixture.name, tree: trees[0] });
       evidence.add({
@@ -623,7 +668,9 @@ test("task drawing/inline-fragment: a reference's hover card draws the target's 
     }
     const scopes = expectConsumed(await paintInputs(page), "paintInlineMarkdown", carried);
     for (const { label } of carried) {
-      expect(scopes.get(label), `${label} was drawn as its text whole`).toContainEqual({ kind: "whole" });
+      expect(scopes.get(label), `${label} was drawn as its text whole`).toContainEqual({
+        kind: "whole",
+      });
     }
   } finally {
     await alice.close();
@@ -649,13 +696,16 @@ test("task drawing/headline: the reference picker's ask row projects its matched
       const { label } = await openPickerAskRow(page, host.key, ORIGIN_QUERY, PICKER_WORDS[name]);
       const hit = await searchHit(answers, "ask", id);
       const { eligible } = originCase(name);
-      expect(hit.snippet_tree_task_comments ?? [], `${name}: the eligible ordinals`).toEqual(eligible);
+      expect(hit.snippet_tree_task_comments ?? [], `${name}: the eligible ordinals`).toEqual(
+        eligible
+      );
       const tree = hit.snippet_tree as DocumentJSON;
       carried.push({ label: name, tree });
       const projected = await shownText(label, `${name}'s picker row`);
-      expect(commentsShown(projected), `${name}: the row's words leave out exactly the eligible comments`).toBe(
-        exactComments(tree) - eligible.length
-      );
+      expect(
+        commentsShown(projected),
+        `${name}: the row's words leave out exactly the eligible comments`
+      ).toBe(exactComments(tree) - eligible.length);
       evidence.add({
         case: name,
         input: { eligible, snippet_tree: tree },
@@ -708,14 +758,27 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
         await expectCompleted(body, `the ${turn} body`);
         const text = await shownText(body, `the ${turn} body`);
         expect(markerAbsence(text, form), turn).toEqual([]);
-        evidence.add({ mount: `Conversation ${turn}`, render: await renderMode(body), shown: text, stripped });
+        evidence.add({
+          mount: `Conversation ${turn}`,
+          render: await renderMode(body),
+          shown: text,
+          stripped,
+        });
       }
       await page.goto("/agents/broadcasts");
-      const body = page.locator(".dispatch-markdown").filter({ hasText: form.block?.text ?? "" }).first();
+      const body = page
+        .locator(".dispatch-markdown")
+        .filter({ hasText: form.block?.text ?? "" })
+        .first();
       await expectCompleted(body, "the broadcast body");
       const text = await shownText(body, "the broadcast body");
       expect(markerAbsence(text, form), "broadcast").toEqual([]);
-      evidence.add({ mount: "/agents/broadcasts", render: await renderMode(body), shown: text, stripped });
+      evidence.add({
+        mount: "/agents/broadcasts",
+        render: await renderMode(body),
+        shown: text,
+        stripped,
+      });
     } finally {
       await alice.close();
     }
@@ -760,12 +823,22 @@ test("task drawing/pending-source: a preview whose parse is owed holds its exact
     expect(held.split(COMMENT).length - 1, "with its comment").toBe(1);
     expect(await renderMode(preview)).toBe("pending-source");
     expect(asked, "the page asked for the parse worker's chunk").toBe(true);
-    evidence.add({ fixture: fixture.name, mode: "pending-source", mount: "/ short row", source: held });
+    evidence.add({
+      fixture: fixture.name,
+      mode: "pending-source",
+      mount: "/ short row",
+      source: held,
+    });
     releaseWorker();
     await expectCompleted(preview, "the recovered short row");
     const text = await shownText(preview, "the recovered short row");
     expect(markerAbsence(text, formOf(fixture))).toEqual([]);
-    evidence.add({ fixture: fixture.name, mode: "completed", mount: "/ short row", shown: text.slice(0, 200) });
+    evidence.add({
+      fixture: fixture.name,
+      mode: "completed",
+      mount: "/ short row",
+      shown: text.slice(0, 200),
+    });
   } finally {
     releaseWorker();
     await alice.close();
@@ -807,7 +880,12 @@ test("task drawing/failed-source: a preview whose drawing module failed to load 
     expect(held.split(COMMENT).length - 1, "with its comment").toBe(1);
     expect(await renderMode(preview)).toBe("failed-source");
     expect(refused, "the page asked for the drawing engine's chunk").toBeGreaterThan(0);
-    evidence.add({ fixture: fixture.name, mode: "failed-source", mount: "/ short row", source: held });
+    evidence.add({
+      fixture: fixture.name,
+      mode: "failed-source",
+      mount: "/ short row",
+      source: held,
+    });
   } finally {
     await alice.close();
   }
@@ -835,7 +913,10 @@ test("task drawing/source-bytes: the command line, the version diff and the raw 
   const written = await publishedWrite(PROJECT, "Two comments", source);
   if (!written.accepted) throw new Error(`the two-comment source was refused: ${written.refusal}`);
   const first = await storedVersion(written.artifactId, 1);
-  expect(commentLines(first.markdown), "the stored source holds two comments in distinct lines").toHaveLength(2);
+  expect(
+    commentLines(first.markdown),
+    "the stored source holds two comments in distinct lines"
+  ).toHaveLength(2);
   expect(new Set(commentLines(first.markdown)).size, "the two comments' lines differ").toBe(2);
   await editArtifact(
     written.artifactId,
@@ -849,19 +930,25 @@ test("task drawing/source-bytes: the command line, the version diff and the raw 
 
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
-  const read = await runDispatch(["doc-read", "--issue", written.issueKey, "--artifact", "spec"], home);
+  const read = await runDispatch(
+    ["doc-read", "--issue", written.issueKey, "--artifact", "spec"],
+    home
+  );
   expect(read.code, `${read.stdout}${read.stderr}`).toBe(0);
   const trailer = read.stdout.indexOf("Document token:");
   expect(trailer, read.stdout).toBeGreaterThan(-1);
-  expect(read.stdout.slice(0, trailer), "doc-read prints the current text as stored").toBe(`${current.markdown}\n\n`);
+  expect(read.stdout.slice(0, trailer), "doc-read prints the current text as stored").toBe(
+    `${current.markdown}\n\n`
+  );
   const past = await runDispatch(
     ["doc-read", "--issue", written.issueKey, "--artifact", "spec", "--version", "1"],
     home
   );
   expect(past.code, `${past.stdout}${past.stderr}`).toBe(0);
-  expect(past.stdout.slice(0, first.markdown.length), "doc-read --version 1 prints the version as stored").toBe(
-    first.markdown
-  );
+  expect(
+    past.stdout.slice(0, first.markdown.length),
+    "doc-read --version 1 prints the version as stored"
+  ).toBe(first.markdown);
   evidence.add({ cli: { current: read.stdout, version1: past.stdout } });
 
   const alice = await asUser(browser, "alice");
@@ -877,7 +964,10 @@ test("task drawing/source-bytes: the command line, the version diff and the raw 
     }
     const blocks = await settledValue("the diff's source blocks", () =>
       diff.locator("pre[data-change]").evaluateAll((pres) =>
-        pres.map((pre) => ({ change: pre.getAttribute("data-change"), text: pre.textContent ?? "" }))
+        pres.map((pre) => ({
+          change: pre.getAttribute("data-change"),
+          text: pre.textContent ?? "",
+        }))
       )
     );
     const before = blocks.filter((block) => block.change !== "added");
@@ -897,12 +987,18 @@ test("task drawing/source-bytes: the command line, the version diff and the raw 
     const excerpt = snippetSegments(raw)
       .map((segment) => segment.text)
       .join("");
-    expect(excerpt, "the raw excerpt is the stored text, both comments kept").toBe(current.markdown);
-    expect(hit.snippet_tree_task_comments ?? [], "only the task's comment is eligible").toEqual([1]);
+    expect(excerpt, "the raw excerpt is the stored text, both comments kept").toBe(
+      current.markdown
+    );
+    expect(hit.snippet_tree_task_comments ?? [], "only the task's comment is eligible").toEqual([
+      1,
+    ]);
     const cli = await runDispatch(["search", "--query", ORIGIN_QUERY], home);
     expect(cli.code, `${cli.stdout}${cli.stderr}`).toBe(0);
     // The command prints the snippet as `snippetText` writes it, each match in `**`.
-    expect(cli.stdout, "the command's search line holds the raw excerpt").toContain(snippetText(raw));
+    expect(cli.stdout, "the command's search line holds the raw excerpt").toContain(
+      snippetText(raw)
+    );
     evidence.add({ cliSearch: cli.stdout, excerpt, snippet: raw });
   } finally {
     await alice.close();

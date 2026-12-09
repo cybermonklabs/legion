@@ -1625,8 +1625,9 @@ test("an ask hit's row reads as nothing only the comments the server names as th
   await user.click(comment);
   await user.keyboard(`${BRACKETS}relay`);
   await waitFor(() => {
-    const words = hits.map((hit) =>
-      document.getElementById(hitRowId("ask", hit.href))?.querySelector("span span")?.textContent
+    const words = hits.map(
+      (hit) =>
+        document.getElementById(hitRowId("ask", hit.href))?.querySelector("span span")?.textContent
     );
     expect(words).toEqual([
       "Heading CHARLIE",

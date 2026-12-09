@@ -208,7 +208,10 @@ function insertionFor(target: ProbeTarget, code: string, from: number, chunk: st
   }
   const parameters = match[1].split(",");
   const at = match.index + match[0].length;
-  if (parameters.length !== target.parameters || !code.slice(at, at + 4_000).includes(target.body)) {
+  if (
+    parameters.length !== target.parameters ||
+    !code.slice(at, at + 4_000).includes(target.body)
+  ) {
     throw new Error(
       `${chunk}: the header at ${match.index} for ${target.name} takes ${parameters.length} ` +
         `parameters, or its body holds no ${target.body}: ${JSON.stringify(match[0])}`
@@ -304,7 +307,9 @@ export async function probePaintInputs(
   plans.set(dist, plan);
   const install: ProbeInstall = {
     mismatched: [],
-    probed: [...new Set([...plan.values()].flatMap((chunk) => chunk.insertions.map((i) => i.name)))],
+    probed: [
+      ...new Set([...plan.values()].flatMap((chunk) => chunk.insertions.map((i) => i.name))),
+    ],
   };
   installs.set(context, install);
   await context.addInitScript((kept) => {
@@ -334,31 +339,34 @@ export async function probePaintInputs(
       }
     };
   }, words);
-  await context.route((url) => plan.has(url.pathname), async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    const chunk = plan.get(path);
-    if (chunk === undefined) {
-      await route.fallback();
-      return;
+  await context.route(
+    (url) => plan.has(url.pathname),
+    async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const chunk = plan.get(path);
+      if (chunk === undefined) {
+        await route.fallback();
+        return;
+      }
+      const response = await route.fetch();
+      const served = await response.text();
+      const headers = { ...response.headers() };
+      // The body is the decoded one, so what the response said about its encoding and its length
+      // no longer holds.
+      delete headers["content-encoding"];
+      delete headers["content-length"];
+      if (served !== chunk.code) {
+        install.mismatched.push(path);
+        await route.fulfill({ body: served, headers, status: response.status() });
+        return;
+      }
+      await route.fulfill({
+        body: probed(served, chunk.insertions),
+        headers,
+        status: response.status(),
+      });
     }
-    const response = await route.fetch();
-    const served = await response.text();
-    const headers = { ...response.headers() };
-    // The body is the decoded one, so what the response said about its encoding and its length
-    // no longer holds.
-    delete headers["content-encoding"];
-    delete headers["content-length"];
-    if (served !== chunk.code) {
-      install.mismatched.push(path);
-      await route.fulfill({ body: served, headers, status: response.status() });
-      return;
-    }
-    await route.fulfill({
-      body: probed(served, chunk.insertions),
-      headers,
-      status: response.status(),
-    });
-  });
+  );
   return install;
 }
 
@@ -370,7 +378,9 @@ export interface PaintInput {
   /** Its JSON read again after the drawing. */
   readonly after: DocumentJSON;
   /** The scope it was drawn under (`TaskCommentScope`). */
-  readonly scope: { readonly kind: "whole" } | { readonly kind: "cut"; readonly eligible: number[] };
+  readonly scope:
+    | { readonly kind: "whole" }
+    | { readonly kind: "cut"; readonly eligible: number[] };
 }
 
 /** Every document `page`'s probed functions were handed since it opened, and any error a probe

@@ -16,9 +16,9 @@ import (
 // document has one piece; an ask has question, label, description, answer and selected pieces.
 // None of these values are stored in a display tree or its cache.
 type SearchSource struct {
-	Text string
+	Text        string
 	WindowStart int
-	Pieces []string
+	Pieces      []string
 }
 
 type htmlSourceSpan struct {
@@ -30,10 +30,10 @@ type htmlSourceSpan struct {
 // goldmark's original parent relations before drawing, then only the atoms the driver actually
 // converts. It changes neither the parse nor a Node. Ordinary display reads do not construct it.
 type htmlSourceRead struct {
-	body int
-	qualify bool
+	body       int
+	qualify    bool
 	candidates map[*ast.RawHTML]bool
-	comments []htmlSourceSpan
+	comments   []htmlSourceSpan
 }
 
 func (read *htmlSourceRead) spans(body int, _ []textRange) { read.body = body }
@@ -69,7 +69,7 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 				return ast.WalkContinue, nil
 			}
 			span.start = html.Segments.At(0).Start
-			span.stop = html.Segments.At(html.Segments.Len()-1).Stop
+			span.stop = html.Segments.At(html.Segments.Len() - 1).Stop
 			span.form = read.candidates[html]
 		case *displayHTML:
 			if html.value != TaskFormComment {
@@ -200,7 +200,7 @@ func contiguousSource(pieces []sourcePiece, from, to int) (int, bool) {
 	if index < len(pieces) {
 		piece := pieces[index]
 		if piece.from <= from && to <= piece.to {
-			return piece.at + from-piece.from, true
+			return piece.at + from - piece.from, true
 		}
 	}
 	return 0, false
@@ -208,15 +208,15 @@ func contiguousSource(pieces []sourcePiece, from, to int) (int, bool) {
 
 type searchOriginPiece struct {
 	from, to int
-	read bool
-	forms map[int]bool
+	read     bool
+	forms    map[int]bool
 }
 
 type searchOrigins struct {
-	source SearchSource
+	source      SearchSource
 	windowStart int
-	alignment []sourcePiece
-	pieces []searchOriginPiece
+	alignment   []sourcePiece
+	pieces      []searchOriginPiece
 }
 
 func runeByteAt(text string, character int) (int, bool) {
@@ -237,7 +237,7 @@ func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error
 		return nil, fmt.Errorf("search snippet origin: invalid PostgreSQL character start %d", source.WindowStart)
 	}
 	end, _ := runeByteAt(source.Text[start:], 4000)
-	raw := source.Text[start:start+end]
+	raw := source.Text[start : start+end]
 	origins := &searchOrigins{source: source, windowStart: start}
 	// search_text inserts spaces only. Match the original bytes in order and record runs
 	// of bytes that really came from raw; unmatched normalized spaces map nowhere.
@@ -268,7 +268,7 @@ func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error
 		if at+len(text) > len(source.Text) || source.Text[at:at+len(text)] != text {
 			return nil, fmt.Errorf("search snippet origin: authored pieces do not reconstruct the statement's source")
 		}
-		origins.pieces = append(origins.pieces, searchOriginPiece{from: at, to: at+len(text)})
+		origins.pieces = append(origins.pieces, searchOriginPiece{from: at, to: at + len(text)})
 		at += len(text)
 	}
 	if at != len(source.Text) {

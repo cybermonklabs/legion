@@ -241,15 +241,15 @@ func askSearchTextOf(ask string) string {
 // Separators are pieces of their own, so joining fields cannot manufacture a task or comment.
 // The pmdoc reader verifies their byte-for-byte concatenation against txt.text before using them.
 func askSearchPiecesOf(ask string) string {
-	return `(with answer as (select `+asks.NodeAnswerJSONOf(ask)+` as value),
+	return `(with answer as (select ` + asks.NodeAnswerJSONOf(ask) + ` as value),
 	options as (
-	  select value, ord from jsonb_array_elements(case when jsonb_typeof(`+ask+`.options) = 'array' then `+ask+`.options else '[]'::jsonb end) with ordinality as o(value, ord)
+	  select value, ord from jsonb_array_elements(case when jsonb_typeof(` + ask + `.options) = 'array' then ` + ask + `.options else '[]'::jsonb end) with ordinality as o(value, ord)
 	), selected as (
 	  select s.value, row_number() over (order by s.ord) as ord
 	  from answer, jsonb_array_elements_text(case when jsonb_typeof(answer.value->'selected') = 'array' then answer.value->'selected' else '[]'::jsonb end) with ordinality as s(value, ord)
 	  where s.value is not null
 	), pieces as (
-	  select 0 as section, 0::bigint as n, 0 as part, `+ask+`.question as value
+	  select 0 as section, 0::bigint as n, 0 as part, ` + ask + `.question as value
 	  union all select 1, 0, 0, ' '
 	  union all select 2, ord, 0, case when ord > 1 then ' ' else '' end from options
 	  union all select 2, ord, 1, value->>'label' from options

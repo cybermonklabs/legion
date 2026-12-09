@@ -226,6 +226,17 @@
       "differences": []
     },
     {
+      "name": "task-before-ask-reconciliation-control",
+      "differences": [
+        {
+          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
+          "path": "content.0.content.0.content.1.attrs.state",
+          "before": "open",
+          "after": null
+        }
+      ]
+    },
+    {
       "name": "task-emptied-browser",
       "differences": [
         {

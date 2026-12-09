@@ -1237,9 +1237,9 @@ type SearchResult struct {
 	// content of a boolean task's first paragraph in its full authored source. Present only
 	// with Dispatch-Trees: 1 and a nonempty list; absence means cut context with no eligible
 	// occurrences, never permission to infer ancestry from the cut tree.
-	SnippetTreeTaskComments []int `json:"snippet_tree_task_comments,omitempty"`
-	Rank        float64     `json:"rank"`
-	Href        string      `json:"href"`
+	SnippetTreeTaskComments []int   `json:"snippet_tree_task_comments,omitempty"`
+	Rank                    float64 `json:"rank"`
+	Href                    string  `json:"href"`
 	// EditedAt is the time a comment's or a message's author last edited it, absent on a hit of
 	// another kind and on a post never edited.
 	EditedAt *time.Time `json:"edited_at,omitempty"`

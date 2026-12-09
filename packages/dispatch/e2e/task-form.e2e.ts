@@ -8,8 +8,8 @@ import {
   type PmdocFixture,
   pmdocFixtures,
   type TaskFormNearFixture,
-  taskFormNearFixtures,
   type TaskFormPasteDifference,
+  taskFormNearFixtures,
   taskFormPasteOracles,
 } from "../web/src/__tests__/pmdoc-fixtures";
 import {
@@ -284,7 +284,10 @@ function pasteComparable(
 
 /** Apply only the fixture's recorded hard-break, DOM and placement differences.
  *  Each before-value must match before the next recorded change is applied. */
-function recordedPaste(entry: Entry, schema: BlockSchema): {
+function recordedPaste(
+  entry: Entry,
+  schema: BlockSchema
+): {
   tree: Node;
   sourceIds: ReadonlySet<string>;
   differences: readonly TaskFormPasteDifference[];
@@ -1050,7 +1053,8 @@ for (const entry of entries) {
         });
       } else {
         record.reads.latest = {
-          not_applicable: "the fixture is a stored version; its uncreatable live tree was not seeded",
+          not_applicable:
+            "the fixture is a stored version; its uncreatable live tree was not seeded",
         };
       }
       await checked(record, "version-blocks", async () => {
@@ -1148,9 +1152,7 @@ for (const entry of entries) {
       const form = wants.get(entry.name);
       if (form !== undefined) {
         await checked(record, "bodies", async () => {
-          const comment = await answered(() =>
-            createComment(issue.key, { body: entry.markdown })
-          );
+          const comment = await answered(() => createComment(issue.key, { body: entry.markdown }));
           const replyParent = isRefusal(comment)
             ? await createComment(issue.key, { body: fixture("paragraphs").markdown })
             : comment;
@@ -1158,9 +1160,7 @@ for (const entry of entries) {
           const reply = await answered(() =>
             createComment(issue.key, { body: entry.markdown, reply_to: replyParent.id })
           );
-          const message = await answered(() =>
-            createMessage(issue.key, { body: entry.markdown })
-          );
+          const message = await answered(() => createMessage(issue.key, { body: entry.markdown }));
           const bodyRows = [
             {
               name: "comment",

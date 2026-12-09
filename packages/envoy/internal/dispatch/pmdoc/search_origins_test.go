@@ -13,19 +13,19 @@ import (
 const searchOriginBaselines = "../api/testdata/search_task_origins"
 
 type searchOriginBaseline struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	RawSource string `json:"raw_source"`
-	WindowStart int `json:"window_start"`
-	NormalizedWindow string `json:"normalized_window"`
-	Headline string `json:"ts_headline"`
-	Start string `json:"start_sel"`
-	Stop string `json:"stop_sel"`
-	PairFree bool `json:"pair_free"`
-	Marked string `json:"marked_markdown"`
-	Tree json.RawMessage `json:"statement_snippet_tree"`
-	Unknown bool `json:"source_unknown"`
-	Ask json.RawMessage `json:"authored_ask"`
+	Name             string          `json:"name"`
+	Kind             string          `json:"kind"`
+	RawSource        string          `json:"raw_source"`
+	WindowStart      int             `json:"window_start"`
+	NormalizedWindow string          `json:"normalized_window"`
+	Headline         string          `json:"ts_headline"`
+	Start            string          `json:"start_sel"`
+	Stop             string          `json:"stop_sel"`
+	PairFree         bool            `json:"pair_free"`
+	Marked           string          `json:"marked_markdown"`
+	Tree             json.RawMessage `json:"statement_snippet_tree"`
+	Unknown          bool            `json:"source_unknown"`
+	Ask              json.RawMessage `json:"authored_ask"`
 }
 
 func readSearchOriginJSON(t *testing.T, name string, into any) {
@@ -43,12 +43,12 @@ func baselineAskPieces(t *testing.T, raw json.RawMessage) []string {
 	t.Helper()
 	var ask struct {
 		Question string `json:"question"`
-		Options []struct {
-			Label *string `json:"label"`
+		Options  []struct {
+			Label       *string `json:"label"`
 			Description *string `json:"description"`
 		} `json:"options"`
 		Answer *struct {
-			Text *string `json:"text"`
+			Text     *string  `json:"text"`
 			Selected []string `json:"selected"`
 		} `json:"answer"`
 	}
@@ -91,7 +91,7 @@ func baselineAskPieces(t *testing.T, raw json.RawMessage) []string {
 func TestSearchTaskCommentOrigins(t *testing.T) {
 	t.Parallel()
 	var baseline struct {
-		Base string `json:"base"`
+		Base    string                 `json:"base"`
 		Records []searchOriginBaseline `json:"records"`
 	}
 	readSearchOriginJSON(t, "main.json", &baseline)
@@ -223,8 +223,10 @@ func requireSearchCutPieces(t *testing.T, cut SearchCut, source string) {
 func exactSearchCommentNodes(t *testing.T, raw json.RawMessage) int {
 	t.Helper()
 	type node struct {
-		Type string `json:"type"`
-		Attrs struct { Value string `json:"value"` } `json:"attrs"`
+		Type  string `json:"type"`
+		Attrs struct {
+			Value string `json:"value"`
+		} `json:"attrs"`
 		Content []*node `json:"content"`
 	}
 	var root node

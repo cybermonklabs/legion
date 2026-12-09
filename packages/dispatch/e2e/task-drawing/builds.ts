@@ -52,7 +52,10 @@ export const notPinned: string | undefined =
       "run with DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web";
 
 /** A context signed in as alice whose every request, page and socket goes to `build`. */
-export async function buildContext(browser: Browser, build: DispatchProcess): Promise<BrowserContext> {
+export async function buildContext(
+  browser: Browser,
+  build: DispatchProcess
+): Promise<BrowserContext> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: build }]);
   await signIn(context, "alice");
@@ -81,7 +84,9 @@ export async function expectPageBuild(page: Page, build: DispatchProcess): Promi
 export async function expectPinnedB(): Promise<void> {
   expect(commitOfB, "B's COMMIT").toBe(PINNED_COMMIT);
   expect((await servingBuild("b")).commit, "B's /healthz commit").toBe(PINNED_COMMIT);
-  expect(entryChunkOf(webDistOf("b")), "B's page is not A's").not.toBe(entryChunkOf(webDistOf("a")));
+  expect(entryChunkOf(webDistOf("b")), "B's page is not A's").not.toBe(
+    entryChunkOf(webDistOf("a"))
+  );
 }
 
 /** What a reference route took out of one answer: its path, the field and the atom's path. */
@@ -110,7 +115,8 @@ export function formAtom(tree: DocumentJSON): TreePath {
 export function ordinalAtom(ordinal: number): (tree: DocumentJSON) => TreePath {
   return (tree) => {
     const found = htmlOccurrences(tree).find((occurrence) => occurrence.ordinal === ordinal);
-    if (found === undefined) throw new Error(`the cut holds no exact comment at ordinal ${ordinal}`);
+    if (found === undefined)
+      throw new Error(`the cut holds no exact comment at ordinal ${ordinal}`);
     return found.path;
   };
 }
@@ -146,7 +152,11 @@ export async function serveReference(
         if (value === null || typeof value !== "object") return;
         const object = value as Record<string, unknown>;
         const tree = object[target.field];
-        if ((target.id === undefined || object.id === target.id) && tree !== null && typeof tree === "object") {
+        if (
+          (target.id === undefined || object.id === target.id) &&
+          tree !== null &&
+          typeof tree === "object"
+        ) {
           const atom = target.atom(tree as DocumentJSON);
           object[target.field] = withoutCommentAt(tree as DocumentJSON, atom);
           taken.push({ atom, field: target.field, path });

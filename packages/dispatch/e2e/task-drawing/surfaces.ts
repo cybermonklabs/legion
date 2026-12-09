@@ -90,39 +90,42 @@ export async function keepEditor(page: Page, of: EditorOf): Promise<void> {
 
 /** The kept editor's state now (`EditorState`). */
 function editorState(page: Page, of: EditorOf): Promise<EditorState> {
-  return page.evaluate((key) => {
-    const view = (window as unknown as Record<string, unknown>)[key] as
-      | {
-          state: {
-            doc: {
-              toJSON(): unknown;
-              descendants(visit: (node: PmNode, position: number) => boolean | undefined): void;
+  return page.evaluate(
+    (key) => {
+      const view = (window as unknown as Record<string, unknown>)[key] as
+        | {
+            state: {
+              doc: {
+                toJSON(): unknown;
+                descendants(visit: (node: PmNode, position: number) => boolean | undefined): void;
+              };
+              selection: { toJSON(): unknown };
             };
-            selection: { toJSON(): unknown };
-          };
-          nodeDOM(position: number): Node | null;
-        }
-      | undefined;
-    type PmNode = { type: { name: string }; attrs: Record<string, unknown> };
-    if (view === undefined) throw new Error(`no editor view is kept on the page as ${key}`);
-    const html: { position: number; value: string; shown: boolean }[] = [];
-    view.state.doc.descendants((node, position) => {
-      if (node.type.name !== "html") return true;
-      const dom = view.nodeDOM(position);
-      const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
-      const shown =
-        element !== null &&
-        element.getClientRects().length > 0 &&
-        getComputedStyle(element).display !== "none";
-      html.push({ position, shown, value: String(node.attrs.value ?? "") });
-      return false;
-    });
-    return {
-      doc: view.state.doc.toJSON(),
-      html,
-      selection: view.state.selection.toJSON(),
-    };
-  }, of === "document" ? "__unreadCaretView" : VERSION_VIEW) as Promise<EditorState>;
+            nodeDOM(position: number): Node | null;
+          }
+        | undefined;
+      type PmNode = { type: { name: string }; attrs: Record<string, unknown> };
+      if (view === undefined) throw new Error(`no editor view is kept on the page as ${key}`);
+      const html: { position: number; value: string; shown: boolean }[] = [];
+      view.state.doc.descendants((node, position) => {
+        if (node.type.name !== "html") return true;
+        const dom = view.nodeDOM(position);
+        const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
+        const shown =
+          element !== null &&
+          element.getClientRects().length > 0 &&
+          getComputedStyle(element).display !== "none";
+        html.push({ position, shown, value: String(node.attrs.value ?? "") });
+        return false;
+      });
+      return {
+        doc: view.state.doc.toJSON(),
+        html,
+        selection: view.state.selection.toJSON(),
+      };
+    },
+    of === "document" ? "__unreadCaretView" : VERSION_VIEW
+  ) as Promise<EditorState>;
 }
 
 /** The editor's state once two reads a poll apart agree. */
@@ -178,10 +181,9 @@ export function expectCommentsShown(text: string, fixture: DrawingFixture, what:
     ).toBeGreaterThanOrEqual(0);
     from = at + occurrence.value.length;
   }
-  expect(
-    fixture.occurrences.length,
-    `${what}: ${fixture.name} holds an html node`
-  ).toBeGreaterThan(0);
+  expect(fixture.occurrences.length, `${what}: ${fixture.name} holds an html node`).toBeGreaterThan(
+    0
+  );
 }
 
 /** Asserts `root`, a full drawing of a task form, shows the form's box ticked as its task is and

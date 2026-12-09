@@ -17,7 +17,7 @@ import (
 func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 	t.Parallel()
 	var baseline struct {
-		Base string `json:"base"`
+		Base    string                   `json:"base"`
 		Records []searchTaskOriginRecord `json:"records"`
 	}
 	searchTaskOriginReadJSON(t, filepath.Join(searchTaskOriginDir, "main.json"), &baseline)
@@ -83,8 +83,8 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	t.Parallel()
 	field := "snippet_tree_task_comments"
 	result := model.SearchResult{Kind: "document", ID: "source",
-		Snippet: "&lt;!-- --&gt; <mark>zqorigin</mark>",
-		SnippetTree: model.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
+		Snippet:                 "&lt;!-- --&gt; <mark>zqorigin</mark>",
+		SnippetTree:             model.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
 		SnippetTreeTaskComments: []int{0}}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -92,10 +92,10 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	}
 	// This reader predates the optional field and deliberately has no place to keep it.
 	var older struct {
-		Kind string `json:"kind"`
-		ID string `json:"id"`
-		Snippet string `json:"snippet"`
-		Tree json.RawMessage `json:"snippet_tree"`
+		Kind    string          `json:"kind"`
+		ID      string          `json:"id"`
+		Snippet string          `json:"snippet"`
+		Tree    json.RawMessage `json:"snippet_tree"`
 	}
 	if err := json.Unmarshal(raw, &older); err != nil || older.ID != result.ID || older.Snippet != result.Snippet || len(older.Tree) == 0 {
 		t.Fatalf("older reader lost existing search fields: %+v, %v", older, err)
@@ -118,8 +118,10 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 		_, document := readOpenAPI(t, version)
 		var schema struct {
 			Properties map[string]struct {
-				Type string `json:"type"`
-				Items struct { Type string `json:"type"` } `json:"items"`
+				Type  string `json:"type"`
+				Items struct {
+					Type string `json:"type"`
+				} `json:"items"`
 			} `json:"properties"`
 			Required []string `json:"required"`
 		}
