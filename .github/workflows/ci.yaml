@@ -1,1006 +1,135 @@
 name: CI
 
-# why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
-
-# why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
+# The INFRA-8352 proof carrier: a scratch branch's ci.yaml that runs only the c-pins,
+# c-native-tools and c-no-fetch proofs, each on the commit its head input names, so the carrier
+# commit C, the source head H and the graph input G stay separate identities in the evidence.
+# Every job copies the carrier's .github/proof scripts aside, checks out H with its full history
+# (B among it), installs nothing but setup-bazel's bootstrap, and keeps its raw logs, build events,
+# execution logs and results.jsonl as an artifact whatever its outcome. No secret is read.
 on:
-  pull_request:
-    types: [opened, reopened, synchronize]
-  merge_group:
-    types: [checks_requested]
-  # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
-  workflow_call:
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
   workflow_dispatch:
     inputs:
-      # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
-      migration-base:
-        description: >-
-          The commit main pointed at before the push this run tests: the base every base-reading
-          check reads (CI_BASE_SHA). A run on main must name it. On another ref, with none,
-          the base is that ref's merge base with main.
+      head:
+        description: H, the full commit every proof checks out and runs.
         type: string
-        required: false
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
-      two-builds-previous:
-        description: >-
-          A commit or tag in this ref's history: the two-build tests take it as the previous
-          build in place of the pinned release. release-envoy-listener.yaml names the release
-          before each one it tags.
+        required: true
+      base:
+        description: B, the full comparison commit of the lint facts.
         type: string
-        required: false
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      audit:
-        description: >-
-          Run every build, test and lint command in the daily audit mode (--config=audit), as the
-          scheduled run does: every action runs again and no result is read from a cache.
-        type: boolean
-        default: false
-      # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
-      formal-models-deep:
-        description: Run formal-models at deep depth on the selected branch.
-        type: boolean
-        default: false
-      formal-models-models:
-        description: Space-separated model IDs for the deep run. Leave empty for every model.
-        type: string
-        required: false
-  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-  schedule:
-    - cron: "37 16 * * *"
+        required: true
 
-# why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
-# why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
-
-# why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
-permissions: {}
-
-env:
-  # One module host and the installed Go, as in every workflow that runs Bazel (R13).
-  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
-  GOPROXY: https://proxy.golang.org
-  GOTOOLCHAIN: local
-
-  # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
-  CI_OK_EXEMPT: |
-    [
-      "cancel-started",
-      "changelog-fragments",
-      "ci-ok",
-      "pr-title",
-      "private-names"
-    ]
+permissions:
+  contents: read
 
 jobs:
-  # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
-  changes:
-    name: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
-    runs-on: ubuntu-24.04-arm
-    # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
-    # earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query.
-    timeout-minutes: 35
-    # why: .github/ci-notes/ci.md#why-the-changes-job-holds-packages-write
-    permissions:
-      contents: read
-      packages: write # mirror-ci-images.sh's crane copy and mirror-ci-tools.sh's push into ghcr.io
-      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
-    outputs:
-      # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-      ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # Each matrix's entries, as the plan writes them less their groups: entry, architecture,
-      # runs_on, and restores where a group's configuration declares one.
-      shard: ${{ steps.plan.outputs.shard }}
-      browser: ${{ steps.plan.outputs.browser }}
-      lint: ${{ steps.plan.outputs.lint }}
-    steps:
-      # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-      - name: Read whether this run's ref is exactly refs/heads/main
-        id: ref
-        timeout-minutes: 1
-        run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # One commit deep: the base script below fetches only the history its answer needs. A
-      # dispatch that names a previous build takes main's whole history and the release tags,
-      # which the plan's check of that commit reads.
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
-      # The one base policy runs before Bazel. Two base readers also depend on the event: the
-      # normalized registry check mode, which its dedicated configuration declares, and
-      # //.github/scripts:dispatch_envoy_boundary, which inherits GITHUB_EVENT_NAME; neither changes
-      # another target's key.
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
-      - name: Find the base every base-reading check uses
-        id: base
-        timeout-minutes: 3
-        env:
-          MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: .github/scripts/ci-find-base.sh
-      # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: ./.github/actions/install-crane
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Copy every image the package does not hold
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        run: .github/scripts/mirror-ci-images.sh
-      - name: Fill the copy of every tool asset the package does not hold
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: .github/scripts/mirror-ci-tools.sh
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: changes
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          # Neither the planner nor the cache helpers read host-Go caches.
-          # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
-          restore-go-caches: 'false'
-      # Event policy changes membership alone; base and normalized mode reach the plan as flags.
-      # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
-      # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
-      - name: Plan the required targets for this run into shard, browser and lint jobs
-        id: plan
-        timeout-minutes: 15
-        env:
-          CI_BASE_SHA: ${{ steps.base.outputs.sha }}
-          REGISTRY_MODE: ${{ steps.base.outputs.registry_mode }}
-          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-        run: |
-          # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
-            --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
-            --workflow .github/workflows/ci.yaml \
-            --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
-            --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
-            --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
-            ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
-          for job in shard browser lint; do
-            echo "$job=$(jq -c --arg job "$job" '[.[$job][] | del(.groups)]' "$RUNNER_TEMP/shard-plan.json")" >> "$GITHUB_OUTPUT"
-          done
-      - name: Collect the planner invocation
-        if: always()
-        env:
-          CACHE_JOB: changes
-          CACHE_INVOCATION: plan-0000
-        run: bash .github/actions/setup-bazel/collect-invocation.sh
-      - name: Stop the cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      - name: Keep the shard plan
-        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
-        timeout-minutes: 1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: shard-plan
-          path: |
-            ${{ runner.temp }}/shard-plan.json
-            ${{ runner.temp }}/shard-plan-labels
-          if-no-files-found: error
-          retention-days: 30
-      - name: Keep the job's invocation results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-results-changes-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-results
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Keep the job's invocation cache
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-cache-changes-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-cache
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 30
-
-  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-  shard:
-    name: shard (${{ matrix.entry.entry }})
-    needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
-    runs-on: ${{ matrix.entry.runs_on }}
-    # The reader role's session lasts one hour, so the job ends within that hour.
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read # the ci-ok-report step reads this run's jobs
-      checks: write # the ci-ok-report step posts ci-ok
-      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
-    strategy:
-      # One entry's failure leaves the others running, so each reports its own targets.
-      fail-fast: false
-      matrix:
-        entry: ${{ fromJSON(needs.changes.outputs.shard) }}
-    # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      nats:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
-        ports: ["4222:4222"]
-        # The image's entrypoint is nats-server, which takes this line as its flags in place of the
-        # image's own command, whose configuration file enables no JetStream.
-        command: --jetstream
-    # Every value the job's env: gives a test is a fixed string, the same in every run of an
-    # architecture, so it keeps each key (.bazelrc's ci configuration and the configurations'
-    # bare --test_env flags name them). The worker image's contract-order stamp varies with the
-    # commit: the run step below passes it, and only //packages/daemon:worker_image inherits it.
-    # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
-    env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
-      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: shard-${{ matrix.entry.entry }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "$POSTGRES_CONTAINER" postgres
-      # why: .github/ci-notes/ci.md#why-every-shard-job-starts-a-second-postgres
-      - name: Start a Postgres that preloads pg_stat_statements
-        timeout-minutes: 3
-        run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
-          for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
-          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
-      - name: Download the shard plan
-        timeout-minutes: 2
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: shard-plan
-          path: ${{ runner.temp }}/shard-plan
-      # The git objects this entry's configuration groups read and the depth-1 checkout lacks,
-      # read off the plan's groups and fetched with no blob before Bazel runs: the plan's
-      # ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's
-      # history and main's, which the contract entries' merge order reads, for one whose workspace
-      # status command is bazel/go/contract-order-status.sh or whose git_reads, the field its
-      # configuration declares, holds order, fetched as worker-image.yaml's contract_order step
-      # fetches it. The fetch with no blob makes origin the checkout's promisor remote, so a blob a
-      # test reads later comes from origin then, and a test's own fetch from origin takes no blob
-      # either, as the move registry's of the commits from the base to HEAD
-      # (tools/moves/registry/registry_test.go). Where a group's git_reads holds stamp, the step
-      # then reads the checked-out commit's contract-order stamp, as that step reads it. The step
-      # names no configuration. The browser and lint jobs run this step too.
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-      # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
-      # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
-      - &git_history
-        name: Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for
-        id: history
-        timeout-minutes: 3
-        env:
-          JOB: ${{ github.job }}
-          ENTRY: ${{ matrix.entry.entry }}
-        run: .github/scripts/ci-entry-history.sh
-      # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
-      # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
-      # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
-      - name: Write the job token where the tool fallback proofs read it
-        timeout-minutes: 1
-        env:
-          JOB_TOKEN: ${{ github.token }}
-        run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
-      # Restore the Go fuzz corpus before its consumer runs, only where the entry's declared
-      # restores name airlock-fuzz. Use the same path text as the deep legs' save:
-      # `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then go-build)
-      # and /fuzz, which setup-bazel's GOCACHE leaves as it is.
-      # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
-      - name: Name the path the Go fuzz corpus is saved from
-        id: fuzz-cache
-        if: contains(matrix.entry.restores, 'airlock-fuzz')
-        run: printf 'path=%s/go-build/fuzz\n' "${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - name: Restore the Go fuzz corpus
-        if: contains(matrix.entry.restores, 'airlock-fuzz')
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.fuzz-cache.outputs.path }}
-          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: 'formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:'
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-      - name: Run this entry's configuration groups
-        env:
-          ENTRY: ${{ matrix.entry.entry }}
-          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-          # Paths under the runner's temporary directory, the same string on every runner of an
-          # architecture; the runner context is a step's, not a job's env.
-          LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
-          LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-          # The stamp the step above read, empty in an entry whose groups' git_reads ask for none.
-          LEGION_CONTRACT_ORDER: ${{ steps.history.outputs.stamp }}
-        # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
-          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
-      - name: Collect the shard driver invocation
-        if: always()
-        env:
-          CACHE_JOB: shard-${{ matrix.entry.entry }}
-          CACHE_INVOCATION: driver-0000
-        run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # Of this job's own steps, this one holds the bucket, region and setup-bazel's credential
-      # outputs in its env:.
-      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
-      - &daily_comparison
-        name: Compare the daily test results with the cache
-        if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
-        env:
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-        run: >-
-          "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
-          --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
-          --request-record "$RUNNER_TEMP/bazel-s3-requests"
-      - name: Stop the cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      - name: Keep the job's invocation results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-results-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-results
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Keep the job's invocation cache
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-cache-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-cache
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
-
-  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-  browser:
-    name: browser (${{ matrix.entry.entry }})
-    needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
-    runs-on: ${{ matrix.entry.runs_on }}
-    # The reader role's session lasts one hour, so the job ends within that hour.
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read # the ci-ok-report step reads this run's jobs
-      checks: write # the ci-ok-report step posts ci-ok
-      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
+  # The eight native checks, the four checkers' resolution and the upstream outage on each host.
+  platform:
+    name: platform (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        entry: ${{ fromJSON(needs.changes.outputs.browser) }}
-    env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: browser-${{ matrix.entry.entry }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-      - name: Download the shard plan
-        timeout-minutes: 2
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: shard-plan
-          path: ${{ runner.temp }}/shard-plan
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-      - *git_history
-      - name: Run this entry's configuration groups
-        env:
-          ENTRY: ${{ matrix.entry.entry }}
-          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-        # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
-          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
-      - name: Collect the browser driver invocation
-        if: always()
-        env:
-          CACHE_JOB: browser-${{ matrix.entry.entry }}
-          CACHE_INVOCATION: driver-0000
-        run: bash .github/actions/setup-bazel/collect-invocation.sh
-      - *daily_comparison
-      - name: Stop the cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      - name: Keep the job's invocation results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-results-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-results
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Keep the job's invocation cache
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-cache-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-cache
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
-
-  # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-  lint:
-    name: lint
-    needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
-    runs-on: ${{ matrix.entry.runs_on }}
-    # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read # the ci-ok-report step reads this run's jobs
-      checks: write # the ci-ok-report step posts ci-ok
-      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
-    strategy:
-      matrix:
-        entry: ${{ fromJSON(needs.changes.outputs.lint) }}
-    env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: lint-${{ matrix.entry.entry }}
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          # Main's newest go-notices entry on every run, with no end condition: the build cache
-          # //.github/scripts:go_release_notices compiles from.
-          # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
-          go-notices: always
-      - name: Download the shard plan
-        timeout-minutes: 2
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: shard-plan
-          path: ${{ runner.temp }}/shard-plan
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-      - *git_history
-      # why: .github/ci-notes/ci.md#what-the-lint-job-runs
-      - name: Collect the committed lint facts before the native actions run
-        env:
-          SHELLCHECK_BASE: ${{ github.event.pull_request.base.sha }}
-        run: .github/scripts/ci-lint-inputs.sh
-      - name: Run this entry's configuration groups
-        env:
-          ENTRY: ${{ matrix.entry.entry }}
-          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-        # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
-          --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
-          --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
-      - name: Collect the lint driver invocation
-        if: always()
-        env:
-          CACHE_JOB: lint-${{ matrix.entry.entry }}
-          CACHE_INVOCATION: driver-0000
-        run: bash .github/actions/setup-bazel/collect-invocation.sh
-      - *daily_comparison
-      # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
-      # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
-      # bazel, so no Runner.Worker is among its parents. Its target passes over that case, and this
-      # step runs it alone.
-      - name: Read the job's start off the real Runner.Worker
-        if: ${{ !cancelled() }}
-        run: .github/scripts/gh-read.test.sh --runner-worker
-      - name: Stop the cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      - name: Keep the job's invocation results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-results-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-results
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Keep the job's invocation cache
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-cache-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-cache
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
-
-  # why: .github/ci-notes/ci.md#the-browser-report-job
-  browser-report:
-    name: browser-report
-    needs: [changes, shard, browser]
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
-    # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
-    runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-browser-report-job
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read # the ci-ok-report step reads this run's jobs
-      checks: write # the ci-ok-report step posts ci-ok
-      id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Bazel
-        id: bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: browser-report
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-      # The results of the entries that run browser targets: the x86-64 shards (the full lane's
-      # shard legs) and the browser jobs.
-      # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
-      - name: Download the x86-64 shards' results
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: bazel-results-shard-x86-64-*
-          path: ${{ runner.temp }}/results-shard
-      - name: Download the browser jobs' results
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: bazel-results-browser-*
-          path: ${{ runner.temp }}/results-browser
-      # The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the
-      # merged report alone, so the merge gates nothing the targets do not.
-      # why: .github/ci-notes/ci.md#the-browser-report-job
-      - name: Merge the browser targets' blob reports and read them
-        env:
-          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-        # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //packages/dispatch:e2e_report_merge --
-          "$RUNNER_TEMP/browser-report" "$RUNNER_TEMP/results-shard" "$RUNNER_TEMP/results-browser"
-      - name: Collect the report invocation
-        if: always()
-        env:
-          CACHE_JOB: browser-report
-          CACHE_INVOCATION: report-0000
-        run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # The database skips of the arm64 shards' Go tests, counted after the browser report and
-      # whatever its outcome, so neither report hides the other.
-      # why: .github/ci-notes/ci.md#the-database-skip-reports
-      - name: Download the arm64 shards' results
-        if: ${{ !cancelled() }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: bazel-results-shard-arm64-*
-          path: ${{ runner.temp }}/results-shard-arm64
-      - name: Download the shard plan
-        if: ${{ !cancelled() }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: shard-plan
-          path: ${{ runner.temp }}/shard-plan
-      - name: Count the database skips of the arm64 shards' Go tests
-        if: ${{ !cancelled() }}
-        env:
-          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
-        # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
-        run: >-
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips
-          --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json
-          --workflow .github/workflows/ci.yaml
-          --results "$RUNNER_TEMP/results-shard-arm64"
-      - name: Collect the skip report invocation
-        if: ${{ !cancelled() }}
-        env:
-          CACHE_JOB: browser-report
-          CACHE_INVOCATION: skips-0000
-        run: bash .github/actions/setup-bazel/collect-invocation.sh
-      - name: Stop the cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      - name: Keep the job's invocation results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-results-browser-report-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-results
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 90
-      - name: Keep the job's invocation cache
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-cache-browser-report-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-cache
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 30
-      # Found by its id by packages/dispatch/e2e/tools/shard-weights.ts, which reads the merged
-      # report by the artifact name this step gives on a run's first attempt.
-      - name: Upload the merged report
-        id: merged-report
-        if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: browser-report-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/browser-report/report-html
-            ${{ runner.temp }}/browser-report/report.json
-          if-no-files-found: ignore
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
-
-  # A formal-models-deep dispatch's one job of its own: the formal models at the depth deep, one leg
-  # for each selected model, with no Bazel and no Bazel cache. Every other run skips it, and its
-  # plan has no target, so shard, browser, lint and browser-report skip on such a dispatch.
-  # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
-  formal-models-deep:
-    needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
-    permissions:
-      contents: read
-      actions: read # the ci-ok-report step reads this run's jobs
-      checks: write # the ci-ok-report step posts ci-ok
-    uses: ./.github/workflows/ci-job-formal-models.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-      models: ${{ inputs.formal-models-models }}
-
-  # Runs on every run, also when `changes` failed.
-  # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
-  priority-conflicts:
-    name: priority-conflicts
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
-    permissions:
-      contents: read
-      pull-requests: read # priority-conflicts.sh's GraphQL read of the open priority pull requests
-      actions: read # the ci-ok-report step reads this run's jobs
-      checks: write # the ci-ok-report step posts ci-ok
-    steps:
-      # The job reads only .github: priority-conflicts.sh and the scripts and action it runs.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
-      # fetch at 3 minutes, leaving the rest of this job's 10 for its other reads.
-      - name: Check this change against every approved or queued priority pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/priority-conflicts.sh
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
-
-  pgvector-textsearch-image:
-    needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    uses: ./.github/workflows/ci-image-build.yaml
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
-    with:
-      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-      context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
-  pr-title:
-    # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-    name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
-    permissions:
-      contents: read
-      issues: read # check-pr-text.sh reads the pull request's issue comments
-      pull-requests: read # the pull request, its reviews and review comments, and each one a merge group lands
-    steps:
-      # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
-          exit 1
-
-      # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+      - name: Check out the carrier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
           persist-credentials: false
-
-      # On a merge group pr-title-check.sh also checks the entries ahead of the group's own; the
-      # step fails when any fails.
-      # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - name: Check the pull request's title, body, branch name, commits, comments and reviews
-        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
-
-  # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
-  private-names:
-    # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check no file names the private deployment repository, company, internal host or tailnet host
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+      - name: Keep the carrier's proof scripts and its commit
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
-
-  # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
-  changelog-fragments:
-    name: changelog-fragments
-    if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          mkdir -p "$RUNNER_TEMP/proof"
+          cp -R .github/proof/. "$RUNNER_TEMP/proof/"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/carrier-commit"
+      - name: Check out H with its full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Warn about added changelog fragments
+      - name: Require the checkout to be H
+        env:
+          HEAD_SHA: ${{ inputs.head }}
         run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
-          .github/scripts/check-changelog-fragments.py "$base" HEAD
-
-  # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
-  cancel-started:
-    name: cancel-started
-    if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      actions: write # cancel-started-act.sh lists this workflow's runs and force-cancels the replaced groups' runs
-    steps:
-      # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$HEAD_SHA" ]; then
+            echo "::error::the checkout is $actual, not the head input $HEAD_SHA"
+            exit 1
+          fi
+      - name: Record the host before the bootstrap
+        run: bash "$RUNNER_TEMP/proof/platform.sh" host
+      # The only install: bazelisk and the Bazel of .bazelversion from their rows. No cache input
+      # (the bazel-remote step has Linux rows only) and no Actions cache restore, so the
+      # repository caches fill from the declared upstreams.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_BRANCH: ${{ github.ref_name }}
-          RUN_ID: ${{ github.run_id }}
-        run: .github/scripts/cancel-started-act.sh
-
-  # why: .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
-  ci-ok:
-    # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
-    needs:
-      - changes
-      - shard
-      - browser
-      - lint
-      - browser-report
-      - formal-models-deep
-      - priority-conflicts
-      - pgvector-textsearch-image
-    if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
-    runs-on: ubuntu-24.04-arm
-    # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
-    # hold does not), with four over for the checkout, the two refusals and the classes' read.
-    timeout-minutes: 189
-    env:
-      JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      actions: read # the hold step reads this run's creation time
-      checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
-    steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
+          restore-cache: "false"
+      - name: Run the platform proof
+        timeout-minutes: 80
         env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEAD_SHA: ${{ inputs.head }}
+          BASE_SHA: ${{ inputs.base }}
+        run: bash "$RUNNER_TEMP/proof/platform.sh" run
+      - name: Keep the platform evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-platform-${{ matrix.runner }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-results
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The network-denied preparation controls, corruption, the invalid lock entry, the full prepared
+  # population with no network, and the synthetic canary.
+  isolation:
+    name: isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out the carrier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep the carrier's proof scripts and its commit
         run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
-          exit 1
-
-      # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
-      - name: Read ci-ok's classes off each job's condition
-        id: classes
-        timeout-minutes: 1
-        run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
-
-      # A formal-models-deep dispatch holds the jobs its own if: runs to success, and the jobs
-      # their if: leaves out of it to a skip; every other run, the other way round.
-      # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
-      # why: .github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if
-      - name: Judge every job of this run
-        id: verdict
-        timeout-minutes: 10
+          mkdir -p "$RUNNER_TEMP/proof"
+          cp -R .github/proof/. "$RUNNER_TEMP/proof/"
+          git rev-parse HEAD > "$RUNNER_TEMP/proof/carrier-commit"
+      - name: Check out H with its full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the checkout to be H
         env:
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
-          NEEDS: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
-          ALWAYS_RUN: ${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}
-          SKIPPED: ${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: .github/scripts/ci-ok.sh
-
-      # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
-      - name: Hold a failing verdict until this group is the front of the queue
-        if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        timeout-minutes: 175
+          HEAD_SHA: ${{ inputs.head }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$HEAD_SHA" ]; then
+            echo "::error::the checkout is $actual, not the head input $HEAD_SHA"
+            exit 1
+          fi
+      - name: Record the host before the bootstrap
+        run: bash "$RUNNER_TEMP/proof/isolation.sh" host
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: "false"
+      - name: Run the isolation proof
+        timeout-minutes: 80
         env:
-          STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          BASE_REF: ${{ github.event.merge_group.base_ref }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          CI_OK_HOLD_AGE_SECONDS: 10200
-          CI_OK_HOLD_RUN_SECONDS: 3330
-        run: .github/scripts/ci-ok-hold.sh
-
-      # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
-      - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
-        timeout-minutes: 10
-        env:
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          CHECK_RUN_ID: ${{ job.check_run_id }}
-          CONCLUSION: ${{ job.status }}
-        run: .github/scripts/ci-ok-reconcile.sh
+          HEAD_SHA: ${{ inputs.head }}
+          BASE_SHA: ${{ inputs.base }}
+        run: bash "$RUNNER_TEMP/proof/isolation.sh" run
+      - name: Keep the isolation evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-isolation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof-results
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 30
