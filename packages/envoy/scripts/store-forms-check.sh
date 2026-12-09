@@ -181,8 +181,7 @@ fi
 # the broker's own answer.
 keys="$work/session-key"
 mkdir -p "$keys"
-if [ -z "${DEV_BROKER_SERVICE:-}" ] || [ -z "${DEV_BROKER_POD_UID:-}" ] ||
-  ! thumbprint="$(agent-secrets keygen --out "$keys" 2>"$work/keygen.err")" ||
+if ! thumbprint="$(agent-secrets keygen --out "$keys" 2>"$work/keygen.err")" ||
   ! dev-airlock-stands enroll-pod --url "$AGENT_SECRETS_URL" --service "$DEV_BROKER_SERVICE" \
     --token-file "$DEV_BROKER_DIR/registrar-token" --pod-token-file "$DEV_BROKER_DIR/pod-token" \
     --pod-uid "$DEV_BROKER_POD_UID" --thumbprint "$thumbprint" >"$work/enroll.json" 2>"$work/enroll.err" ||

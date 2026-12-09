@@ -12,7 +12,7 @@
 #      line says the broker answered its reread;
 #   2. a show that fails (STUB_FAIL=show) prints `FAIL show`, fails each row that reads its effect
 #      back through show, `7 rows ran, 1 passed`, and exits 1;
-#   3. a banner that lacks the exports runs no form: `0 rows ran`, exit 1;
+#   3. a stack that exits after its ready line alone runs no form: `0 rows ran`, exit 1;
 #   4. --control vanished, which removes the secret from the memory file after create, fails on
 #      show;
 #   5. set, retag, delete and restore that change nothing (STUB_NOOP=1) and print only the line of
@@ -185,7 +185,7 @@ judge "$([ "$(cat "$WORK/failed.exit")" = 1 ] && grep -q '^FAIL show: ' "$WORK/f
 
 run no-exports STUB_NO_EXPORTS=1 -- --store memory
 judge "$([ "$(cat "$WORK/no-exports.exit")" = 1 ] && has no-exports 'store-forms-check: 0 rows ran, 0 passed' && echo 0 || echo 1)" \
-  "control 3: a banner without its exports runs no form and fails" "$(seen no-exports)"
+  "control 3: a stack that exits after its ready line alone runs no form and fails" "$(seen no-exports)"
 
 run vanished -- --store memory --control vanished
 judge "$([ "$(cat "$WORK/vanished.exit")" = 1 ] && grep -q '^PASS create: ' "$WORK/vanished.out" && grep -q '^FAIL show: ' "$WORK/vanished.out" && echo 0 || echo 1)" \
@@ -222,9 +222,10 @@ judge "$([ "$(cat "$WORK/no-setsid.exit")" = 2 ] && grep -qxF 'store-forms-check
   "control 8: a machine without setsid is refused naming it, before any stack starts" "exit $(cat "$WORK/no-setsid.exit"), stderr $(tr '\n' '|' <"$WORK/no-setsid.err")"
 
 # Each polling sleep first waits for a published stage, then returns with the next stage held.
-# Only a subsequent poll releases it. The old consumer must see ready before any exports can
-# appear, regardless of whether its first poll preceded the producer. Further polls must also
-# wait through connection and enrollment alone. The 30-second reads are hang guards, not delays.
+# Only a subsequent poll releases it. So, whether or not the check's first poll precedes the
+# stand-in's ready line, its polls find, in this order: the ready line with no exports; the
+# connection exports without the enrollment ones; the enrollment exports without PATH. PATH
+# appears only after all three. The 30-second reads are hang guards, not delays.
 mkdir -p "$WORK/split-bin" "$WORK/split-banner"
 mkfifo "$WORK/split-banner/published" "$WORK/split-banner/advance"
 : >"$WORK/split-banner/observed"

@@ -5,4 +5,4 @@ body: |-
   Inherited session settings do not count as exports from the new stack.
 time: 2026-12-09T01:45:56Z
 custom:
-  Issue: store-forms-banner-readiness
+  Issue: pr8284
