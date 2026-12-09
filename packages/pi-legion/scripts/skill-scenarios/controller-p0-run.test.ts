@@ -30,7 +30,12 @@ const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
 const nats = process.env.LEGION_TEST_NATS_URL;
 const podServices = Boolean(postgres && nats);
-const missing = [!omp && "the pinned Oh My Pi (LEGION_TEST_OMP)"].filter(Boolean);
+const missing = [
+  !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
+  !podServices &&
+    Bun.which("docker") === null &&
+    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL, or Docker)",
+].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
   console.error(
@@ -41,8 +46,10 @@ const workRoot = temporaryDirectory("rig-controller-p0");
 
 function runShell(work: string, args: string[], input?: string) {
   expect(missing).toEqual([]);
-  // The real Docker operations decide whether setup works, not a cached docker info answer.
-  // Keep each call, cleanup included, within rig.sh's existing SKILL_SCENARIOS_DOCKER_TIMEOUT.
+  // A docker absent from PATH is a missing prerequisite, named above.
+  // A docker that is present is judged by the setup's own Docker operations,
+  // each one, cleanup included, within rig.sh's existing SKILL_SCENARIOS_DOCKER_TIMEOUT,
+  // and a failed one is named with its own error.
   const bin = path.join(workRoot, "bin");
   const errors = path.join(workRoot, "docker-errors.txt");
   mkdirSync(bin, { recursive: true });
