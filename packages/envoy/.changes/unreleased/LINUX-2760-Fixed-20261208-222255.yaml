@@ -30,6 +30,9 @@ body: |-
   before it so the Markdown keeps that item.
   Shift+Tab in a writing box also keeps the blocks that follow a moved item in its parent item,
   such as another sublist or a paragraph, in the moved item, as a document does.
+  Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
+  start of its line or in its marker or task box, leave the caret at the start of the item's
+  words, as a document does, also when the key moves nothing.
   In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
   box's newline key does, and the check stays on the words it was on.
 time: 2026-12-08T22:22:55Z

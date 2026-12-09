@@ -51,6 +51,7 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
+With the caret before an item's words on its marker line, such as at the line's start or in the marker or task box, each key leaves the caret at the start of those words, also when it moves nothing, so the words you type next go into the item.
 With a selection, each item the selection touches moves as it does in a document.
 A selection touches an item when it holds part of the item's words.
 An end of a selection in an item's marker, task box, quote prefix or indent before its marker counts as the start of that item's words.

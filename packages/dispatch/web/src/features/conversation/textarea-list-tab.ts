@@ -250,13 +250,15 @@ function probeLine(text: string, line: number, candidate: ListMarker) {
   return found?.parent === undefined ? undefined : { found, original };
 }
 
-/** The list item whose own line starts at `start`, where `candidate` reads that line's marker,
- *  and how an offset of the source it was read from maps onto `text`. */
-function locateLine(
-  text: string,
-  start: number,
-  candidate: ListMarker
-): { readonly found: Located; readonly original: (offset: number) => number } | undefined {
+/** A list item a key finds on its own line, and how an offset of the source it was read from
+ *  maps onto the box's text. */
+interface LineItem {
+  readonly found: Located;
+  readonly original: (offset: number) => number;
+}
+
+/** The list item whose own line starts at `start`, where `candidate` reads that line's marker. */
+function locateLine(text: string, start: number, candidate: ListMarker): LineItem | undefined {
   const line = text.slice(0, start).split("\n").length;
   const found = locate(fromMarkdown(text).children, line);
   if (found !== undefined) return { found, original: sameOffset };
@@ -478,7 +480,10 @@ function joinEdits(
 }
 
 /** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth
- *  and the blocks after its list in its parent item. */
+ *  and the blocks after its list in its parent item. A caret before the item's words on its
+ *  marker line ends at their start (`itemPlace`), where the Proof editor's caret always stands:
+ *  `map` reads the caret as that place, whether the key moves the item or is taken with no
+ *  change, so the words typed next go into the item. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -489,7 +494,20 @@ export function listTabEdit(
   if (candidate === undefined) return undefined;
   const located = locateLine(text, start, candidate);
   if (located === undefined) return undefined;
-  const { found, original } = located;
+  const edit = itemTabEdit(text, start, located, outdent);
+  const place = itemPlace(text, candidate, caret);
+  if (edit === undefined || place === caret) return edit;
+  return { ...edit, map: (position) => edit.map(position === caret ? place : position) };
+}
+
+/** The edit Tab, or Shift+Tab where `outdent`, makes for the item `found` whose own line starts at
+ *  `start`. */
+function itemTabEdit(
+  text: string,
+  start: number,
+  { found, original }: LineItem,
+  outdent: boolean
+): ListTabEdit | undefined {
   const quotes = found.quotes;
   const current = marker(text, found.item, quotes);
   if (current === undefined) return undefined;
@@ -526,26 +544,33 @@ function afterTaskBox(text: string, words: number): number {
   return box.test(text) ? box.lastIndex : words;
 }
 
-/** Maps a selection end before an item's words on its marker line to their start: the editor has
- *  no selectable place in the indent, quote prefix, marker, padding or task box before them.
- *  An empty item has one place, after its marker and box. `items` holds the lines an item starts
- *  on (`itemLines`), so an end on a line that only looks like a marker, such as more of a
- *  paragraph, stays where it is. */
-function toItemWords(text: string, offset: number, items: ReadonlyMap<number, boolean>): number {
-  const start = offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
-  let head = markerLine(text, start);
-  if (head === undefined || !items.has(text.slice(0, start).split("\n").length)) return offset;
-  let words = head.at + head.token.length + head.padding.length;
-  // An end past an item's place, inside the marker of an item on the same line, stands at that
+/** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor: an
+ *  offset before the item's words stands at their start, since the editor has no place in the
+ *  indent, quote prefix, marker, padding or task box before them. An empty item has one place,
+ *  after its marker and box. An offset in or after the words stays where it is. */
+function itemPlace(text: string, head: ListMarker, offset: number): number {
+  let item = head;
+  let words = item.at + item.token.length + item.padding.length;
+  // An offset past an item's place, inside the marker of an item on the same line, stands at that
   // inner item's words.
-  while (!head.empty && offset > words) {
+  while (!item.empty && offset > words) {
     const inner = markerLine(text, words, 0);
     if (inner?.at !== words) break;
-    head = inner;
-    words = head.at + head.token.length + head.padding.length;
+    item = inner;
+    words = item.at + item.token.length + item.padding.length;
   }
-  if (head.empty) return Math.max(offset, head.end);
+  if (item.empty) return Math.max(offset, item.end);
   return Math.max(offset, afterTaskBox(text, words));
+}
+
+/** Maps a selection end before an item's words on its marker line to their start (`itemPlace`).
+ *  `items` holds the lines an item starts on (`itemLines`), so an end on a line that only looks
+ *  like a marker, such as more of a paragraph, stays where it is. */
+function toItemWords(text: string, offset: number, items: ReadonlyMap<number, boolean>): number {
+  const start = offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+  const head = markerLine(text, start);
+  if (head === undefined || !items.has(text.slice(0, start).split("\n").length)) return offset;
+  return itemPlace(text, head, offset);
 }
 
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
@@ -974,7 +999,8 @@ function leftAlone(
 
 /** Runs after reference-picker keys. Tab and Shift+Tab move the caret's list item, or every item
  *  a selection touches (`listSelectionTabEdit`). The browser owns both the edit and its undo
- *  history. */
+ *  history. A key taken with no change only puts a caret before its item's words at their start
+ *  (`listTabEdit`). */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -997,12 +1023,21 @@ export function textareaListKey(
   );
   if (edit === undefined) return false;
   const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
+  if (edit.start === edit.end && edit.replacement === "") {
+    // No command, so no undo step: the caret alone moves.
+    const [from, to] = [edit.map(selectionStart), edit.map(selectionEnd)];
+    if (from !== selectionStart || to !== selectionEnd) {
+      field.setSelectionRange(from, to, selectionDirection);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
   // Native insertText can truncate a replacement at maxLength, so refuse the whole edit.
   const maxLength = field.maxLength;
   if (
-    (edit.start === edit.end && edit.replacement === "") ||
-    (maxLength >= 0 &&
-      field.value.length - (edit.end - edit.start) + edit.replacement.length > maxLength)
+    maxLength >= 0 &&
+    field.value.length - (edit.end - edit.start) + edit.replacement.length > maxLength
   ) {
     event.preventDefault();
     event.stopPropagation();

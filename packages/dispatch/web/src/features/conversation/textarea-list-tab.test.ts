@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
+import { type GfmItem, gfmItems } from "../../__tests__/markdown-list-items";
 import { listTabEdit, textareaListKey } from "./textarea-list-tab";
 import { applyEdit, applyListKey, itemDepth } from "./textarea-list-tab-fixture";
 
@@ -197,5 +199,198 @@ for (const [before, word, later] of [
     expect(after).toBeDefined();
     expect(itemDepth(after ?? "", word)).toBe(1);
     expect(itemDepth(after ?? "", later)).toBe(2);
+  });
+}
+
+// The document editor's caret is always in an item's words: it has no place in the line's indent,
+// quote prefix, marker, padding or task box. A caret there ends at the start of the item's words
+// after the key, as the editor's does, so the words typed next go into the item. That holds where
+// the key is taken with no change too: only the caret moves. An item with no words has one place,
+// after its marker, padding and box. A caret already at the words stays on the same characters.
+for (const { before, caret, outdent, after, place, typed } of [
+  {
+    after: "- Alpha\n  - Bravo",
+    before: "- Alpha\n- Bravo",
+    caret: 8,
+    outdent: false,
+    place: 12,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", "Alpha", 2, null],
+    ],
+  },
+  {
+    after: "- Alpha\n  - Bravo",
+    before: "- Alpha\n- Bravo",
+    caret: 9,
+    outdent: false,
+    place: 12,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", "Alpha", 2, null],
+    ],
+  },
+  {
+    after: "- Alpha\n  - Bravo",
+    before: "- Alpha\n- Bravo",
+    caret: 10,
+    outdent: false,
+    place: 12,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", "Alpha", 2, null],
+    ],
+  },
+  {
+    after: "- Alpha\n- Bravo",
+    before: "- Alpha\n  - Bravo",
+    caret: 8,
+    outdent: true,
+    place: 10,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", null, 1, null],
+    ],
+  },
+  {
+    after: "- Alpha\n- Bravo",
+    before: "- Alpha\n  - Bravo",
+    caret: 9,
+    outdent: true,
+    place: 10,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", null, 1, null],
+    ],
+  },
+  {
+    after: "- [ ] Alpha\n  - [x] Bravo",
+    before: "- [ ] Alpha\n- [x] Bravo",
+    caret: 15,
+    outdent: false,
+    place: 20,
+    typed: [
+      ["Alpha", null, 1, false],
+      ["TypedBravo", "Alpha", 2, true],
+    ],
+  },
+  {
+    after: "> - Alpha\n>   - Bravo",
+    before: "> - Alpha\n> - Bravo",
+    caret: 10,
+    outdent: false,
+    place: 16,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", "Alpha", 2, null],
+    ],
+  },
+  {
+    after: "- Alpha\n- Bravo",
+    before: "- Alpha\n- Bravo",
+    caret: 0,
+    outdent: false,
+    place: 2,
+    typed: [
+      ["TypedAlpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  },
+  {
+    after: "- Alpha\n- Bravo",
+    before: "- Alpha\n- Bravo",
+    caret: 9,
+    outdent: true,
+    place: 10,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["TypedBravo", null, 1, null],
+    ],
+  },
+  {
+    after: "- Alpha\n  - ",
+    before: "- Alpha\n- ",
+    caret: 8,
+    outdent: false,
+    place: 12,
+    typed: [
+      ["Alpha", null, 1, null],
+      ["Typed", "Alpha", 2, null],
+    ],
+  },
+] satisfies readonly {
+  readonly before: string;
+  readonly caret: number;
+  readonly outdent: boolean;
+  readonly after: string;
+  readonly place: number;
+  readonly typed: readonly GfmItem[];
+}[]) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends at the item's words: ${JSON.stringify(before)}`, () => {
+    const edit = listTabEdit(before, caret, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(edit.map(caret)).toBe(place);
+    expect(gfmItems(`${moved.slice(0, place)}Typed${moved.slice(place)}`)).toEqual(typed);
+  });
+}
+
+// At the nesting limit Tab is taken with no change, and a caret at the item's line start still
+// ends at the start of its words.
+test("Tab at the nesting limit moves a caret at the line start to the item's words", () => {
+  const levels = maxBlockNesting / 2;
+  const lines = Array.from(
+    { length: levels },
+    (_, index) => `${"  ".repeat(index)}- Level${index}`
+  );
+  lines.push(`${"  ".repeat(levels - 1)}- Target`);
+  const before = lines.join("\n");
+  const caret = before.lastIndexOf("\n") + 1;
+  const edit = listTabEdit(before, caret, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect(edit.replacement).toBe("");
+  expect(edit.map(caret)).toBe(before.indexOf("Target"));
+});
+
+// The box makes a key's edit with one native insertText, so one undo takes it back, and then puts
+// a caret that stood before the item's words at their start. A key taken with no change makes no
+// command, so it adds no undo step, and moves only the caret.
+for (const { before, caret, after, commands, place } of [
+  {
+    after: "- Alpha\n  - Bravo",
+    before: "- Alpha\n- Bravo",
+    caret: 8,
+    commands: [["insertText", "  - Bravo"]],
+    place: 12,
+  },
+  { after: "- Alpha\n- Bravo", before: "- Alpha\n- Bravo", caret: 0, commands: [], place: 2 },
+] as const) {
+  test(`the box puts a caret at ${caret} at the item's words: ${JSON.stringify(before)}`, () => {
+    const field = document.createElement("textarea");
+    field.value = before;
+    field.setSelectionRange(caret, caret);
+    const made: (readonly [string, string])[] = [];
+    const original = document.execCommand;
+    // happy-dom has no execCommand. This one does what the browser's insertText does with the
+    // text: it takes the selection's place, and the caret goes after it.
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: (command: string, _showUi: boolean, value: string) => {
+        made.push([command, value]);
+        field.setRangeText(value, field.selectionStart, field.selectionEnd, "end");
+        return true;
+      },
+    });
+    try {
+      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Tab", keyCode: 9 });
+      expect(textareaListKey(event, field)).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      expect(made).toEqual(commands);
+      expect(field.value).toBe(after);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([place, place]);
+    } finally {
+      Object.defineProperty(document, "execCommand", { configurable: true, value: original });
+    }
   });
 }
