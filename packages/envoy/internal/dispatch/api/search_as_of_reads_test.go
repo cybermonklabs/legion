@@ -751,13 +751,15 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	recordEmbeddingProjectKeyFill(t, database, true)
 	// explainSearchSamples requires two counted runs of one statement, in one transaction, to agree
 	// on their plan, so no table's planner inputs may change while a statement is sampled.
-	// Autovacuum can change them. A fixture write whose own vacuum could not mark every page
-	// all-visible, because another session held the horizon (cutReadsChangeEvery), is vacuumed again
+	// Autovacuum can change them. A fixture write (cutReadsChangeEvery) whose own vacuum could not
+	// mark every page all-visible, because another session held the horizon, is vacuumed again
 	// later, during whichever statement is sampled then. The second run then plans with the new
 	// relallvisible once the sampling backend reads the invalidation, as a backend does that falls
 	// behind the shared invalidation queue other tests' clones fill. So this private database runs
-	// no autovacuum or autoanalyze. Each fixture write vacuums and analyzes what it wrote before the
-	// next count, and main's statement and the head's are counted under the same inputs.
+	// no autovacuum or autoanalyze, on a table or on its TOAST table, as storetest's
+	// embeddingsStatistics turns them off for embeddings. Each fixture write vacuums and analyzes what
+	// it wrote before the next count, and main's statement and the head's are counted under the same
+	// inputs.
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;
@@ -766,7 +768,7 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 				where c.relkind = 'r' and c.relpersistence = 'p'
 				  and c.relnamespace::regnamespace::text !~ '^pg_' and c.relnamespace <> 'information_schema'::regnamespace
 			loop
-				execute format('alter table %s set (autovacuum_enabled = false)', r.rel);
+				execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', r.rel);
 			end loop;
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
