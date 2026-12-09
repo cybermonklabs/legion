@@ -38,7 +38,7 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The approved target is root spec v47, issue spec v40, Verification v37 and plan v67.
+The approved target is root spec v47, issue spec v40, Verification v38 and plan v70.
 The only production text remains `approved`. The Modules column names configured inputs, not completed results for this candidate.
 INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
 The `checks` leg of `model-plan-workflow` also runs its `shapeTest`.
@@ -75,7 +75,7 @@ The source-backed interruption and repair paths are described in the model READM
 
 Final-head approved-text measurements remain pending for all fourteen corpus plans.
 Every approved-source hold must check all 33 properties, including `noLostWork`, `externalInterruption` and `defectNotice`.
-The source exports 43 witness predicates; the five-job/fifteen-facade/90-fast/22-deep inventory describes the 33-property/43-witness CI after the mapping update.
+The source exports 43 witness predicates; the five-job/fifteen-facade/93-fast/22-deep inventory describes the 33-property/43-witness CI after the mapping update.
 The new owner-7 route and one-credit resume cases, like `composition-interruption-defect`, are whole-model/fixed-test setups rather than new generated facades.
 The earlier v44 evidence archive identified in `../README.md` records the 16-state manual-parent-close counterexample in its whole-model, deep-simulator and isolated composition-readiness holds.
 No generic whole-model hold or complete-domain claim follows from passing fixed-action modules.

@@ -735,11 +735,35 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-fixtures-hold-composition-missing
   job: model-plan-workflow / model-plan-workflow-fixtures
-claim: The 33 listed properties hold in the sampled runs of the fixture composition-missing alone, at its own bounds, in the approved text, at seed 0x6542.
+claim: The 33 listed properties hold in the sampled runs of the fixture composition-missing alone, at its own bounds, in the approved text, at seed 0x6542 and 1,000 samples, the first of the fixture's two seeds.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind hold on the main module of the fixture composition-missing.
-  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Pass seed 0x6542, 1,000 samples and 30 steps.
+  - Check attested done, no own pass, one step per agent, start order, merge order, done stays and no lost work.
+  - Check one fix per head, fix alone, close only when done and restartable.
+  - Check completion on fixtures, only allowed starts on fixtures, one retro per merge on fixtures and attested merge on fixtures.
+  - Check measure decreases, return accounting, verification lifecycle, defect notice, version editable, version owned and version references.
+  - Check identity, composed waits, handover and claims, child waits and readiness, disposition retained and external interruption.
+  - Check attested merge, only allowed starts, one retro per merge, completion and no silent stuck.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A composition rule that takes a need on missing or inaccessible work, so that the candidate is active.
+---
+type: check
+id: plan-workflow-fixtures-hold-composition-missing-seed-0x6543
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-fixtures-hold-composition-missing-seed-0x6543
+  job: model-plan-workflow / model-plan-workflow-fixtures
+claim: The 33 listed properties hold in the sampled runs of the fixture composition-missing alone, at its own bounds, in the approved text, at seed 0x6543 and 1,000 samples, the second of the fixture's two seeds.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the model's directory, run the shared Quint script with the kind hold on the main module of the fixture composition-missing.
+  - Pass seed 0x6543, 1,000 samples and 30 steps.
   - Check attested done, no own pass, one step per agent, start order, merge order, done stays and no lost work.
   - Check one fix per head, fix alone, close only when done and restartable.
   - Check completion on fixtures, only allowed starts on fixtures, one retro per merge on fixtures and attested merge on fixtures.

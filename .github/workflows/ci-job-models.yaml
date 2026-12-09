@@ -847,10 +847,14 @@ jobs:
           - {fixture: composition-cycle, part: typecheck}
           - {fixture: composition-cycle, part: hold}
           - {fixture: composition-missing, part: typecheck}
-          - {fixture: composition-missing, part: hold}
-    # Each leg's limit by the rule of the other legs: its fixture's, but 6 where it only typechecks and 7 at seed 0x6543.
+          # composition-missing's hold is two legs of 1,000 samples, one at each seed, as 2,000 in one took over 240 s.
+          - {fixture: composition-missing, part: hold, seed: '0x6542'}
+          - {fixture: composition-missing, part: hold, seed: '0x6543'}
+    # Each leg's limit by the rule of the other legs: its fixture's, but 6 where it only typechecks and 7 for
+    # composition-interruption-scope at 0x6543.
     timeout-minutes: >-
-      ${{ matrix.part != 'typecheck' && (matrix.seed == '0x6543' && 7 || fromJSON('{"disposition-cancel":7,
+      ${{ matrix.part != 'typecheck' && (matrix.fixture == 'composition-interruption-scope' && matrix.seed == '0x6543'
+      && 7 || fromJSON('{"disposition-cancel":7,
       "disposition-invalid":7,"composition-needs":8,"composition-cycle":8,"composition-missing":9,"composition-handover":8,
       "composition-subset":7,"composition-default-child":7,"composition-legacy":7,"composition-interruption":9,
       "composition-labelled-handover":9,"composition-interruption-scope":9}')[matrix.fixture]) || 6 }}

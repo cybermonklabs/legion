@@ -3,13 +3,14 @@
 A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v47.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
-The issue is dispatch://INFRA-6542, approved spec v40, Verification v37 and execution plan v67.
+The issue is dispatch://INFRA-6542, approved spec v40, Verification v38 and execution plan v70.
 The root's v44 disposition approval remains dispatch://INFRA-3570/ask/f5bc1abb-8287-4c3b-a2df-466a3c8e612c.
 The earlier scope approval remains dispatch://INFRA-6542/comment/f16c07b2-ce44-4fc3-89cf-a7661a7ec2da.
 The current scope approval is dispatch://INFRA-6542/comment/1f6c41e8-3432-4b12-b190-63398a1790a5.
 R32's approval is dispatch://INFRA-6534/ask/cd30e62e-9f3c-48cf-a743-8720f26236d7.
 The own-defect scope and independent Defect notice property are approved in dispatch://INFRA-6542/comment/a7df72c2-b874-4860-ba64-ece0de11bd63 and bound by dispatch://INFRA-6542/comment/05a05084-c8d8-400b-ad61-ef6927a006f3.
 The two-seed interruption-scope hold is approved in dispatch://INFRA-6542/comment/0f5b24ba-52c5-4d6b-a3ad-33ca2efe129f and bound by plan v67.
+The two-seed composition-missing hold is approved in dispatch://INFRA-6542/comment/cd3416d9-a4dd-45a3-ba5a-828af846aaf4 and bound by plan v70.
 This candidate exports 33 properties and 43 witness predicates.
 The CI/declaration update maps both into the job inventory below, which records no passing result.
 
@@ -60,6 +61,7 @@ The Java/TLC parts run only in CI or a build Job, never in the development pod.
 The repository action installs the pinned model-checker JRE and Apalache outside repository images; Bazel's private runtime is outside this restriction under the root's v47 clarification.
 Witness fallback uses the existing 2G heap and one worker in fast jobs.
 The seed is `0x6542`, with 2,000 samples and 30 steps for each fast simulator call, except 50 steps for the `didOwnDefectRecovery` call, since a run that reaches that witness takes more than 30 steps.
+The holds of `composition-interruption-scope` and `composition-missing` are two calls each instead, of 1,000 samples, one at seed `0x6542` and one at `0x6543`.
 Fixed-action test calls use one sample.
 
 ```text
@@ -94,10 +96,13 @@ ALL_PROPERTIES='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder don
 # NAME is the fixture name with hyphens changed to underscores.
 ../../../.github/scripts/quint-check.sh typecheck "fixture_${NAME}_approved.qnt"
 ../../../.github/scripts/quint-check.sh hold "fixture_${NAME}_approved.qnt" --seed 0x6542 --samples 2000 --steps 30 $ALL_PROPERTIES
-# composition-needs, composition-cycle and composition-missing run these two commands in two legs, the typecheck in one and the hold in the other.
+# composition-needs and composition-cycle run these two commands in two legs, the typecheck in one and the hold in the other.
 # composition-interruption-scope holds in two legs instead, of these two calls, the second with no typecheck before it.
 ../../../.github/scripts/quint-check.sh hold fixture_composition_interruption_scope_approved.qnt --seed 0x6542 --samples 1000 --steps 30 $ALL_PROPERTIES
 ../../../.github/scripts/quint-check.sh hold fixture_composition_interruption_scope_approved.qnt --seed 0x6543 --samples 1000 --steps 30 $ALL_PROPERTIES
+# composition-missing runs the typecheck in one leg and holds in two others instead, of these two calls, one to a leg.
+../../../.github/scripts/quint-check.sh hold fixture_composition_missing_approved.qnt --seed 0x6542 --samples 1000 --steps 30 $ALL_PROPERTIES
+../../../.github/scripts/quint-check.sh hold fixture_composition_missing_approved.qnt --seed 0x6543 --samples 1000 --steps 30 $ALL_PROPERTIES
 ```
 
 The `gen` job uses `.github/scripts/bun_test_run.py plan-workflow-gen` around its Bun test command to retain reports.
@@ -108,12 +113,13 @@ A failed conjunction preserves its counterexample, but certifies none of the oth
 The job/leg and declaration counts in the following inventory describe the CI after the v40/v36 mapping update.
 It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
-There are five fast job definitions and 92 fast check declarations.
+There are five fast job definitions and 93 fast check declarations.
 The main job has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
 The other jobs are `model-plan-workflow-tests`, three legs, `model-plan-workflow-composition-tests`, three legs, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
-The fixture job has nineteen matrix legs: one for each fixture, a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each, and a second for each of `composition-needs`, `composition-cycle` and `composition-missing`, which typecheck in one leg, the part `typecheck`, and hold in the other, the part `hold`.
-Each of those two holds is a check of its own, so the fixture holds only where both pass; the two legs took 229 s and 170 s of checker steps in run 48364514902 and 219 s and 173 s in run 48396934736, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
-The three fixtures' typecheck and hold took 250 s, 261 s and 290 s in one leg in run 48364514902, and each hold alone at most 238 s.
+The fixture job has twenty matrix legs: one for each fixture, a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each, a second for each of `composition-needs` and `composition-cycle`, which typecheck in one leg, the part `typecheck`, and hold in the other, the part `hold`, and a second and a third for `composition-missing`, which typechecks in its leg of the part `typecheck` and holds in two legs of the part `hold`, at seed `0x6542` in one and `0x6543` in the other, 1,000 samples and 30 steps each.
+Each hold of those two-seed pairs is a check of its own, so the fixture holds only where both pass; `composition-interruption-scope`'s two legs took 229 s and 170 s of checker steps in run 48364514902 and 219 s and 173 s in run 48396934736, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
+The three fixtures `composition-needs`, `composition-cycle` and `composition-missing` took 250 s, 261 s and 290 s for their typecheck and hold in one leg in run 48364514902, and each hold alone at most 238 s.
+`composition-missing`'s hold at seed `0x6542` and 2,000 samples took 238 s, 232 s and 244 s in runs 48364514902, 48396934736 and 48420153892, the last over 240 s; its two legs of 1,000 samples have no time yet and keep the limit of the leg they came from, 9 minutes.
 All share `BAZEL_UNIT: model-plan-workflow/model-plan-workflow`.
 Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 
@@ -127,7 +133,7 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 | `model-plan-workflow-tests` `workflow`, `rules` and `faults` | `plan-workflow-checks-test-workflow`; `plan-workflow-checks-test-rules`; `plan-workflow-checks-test-faults`. | 10; 10; 7 |
 | `model-plan-workflow-composition-tests` `workflow`, `continuation` and `faults` | `plan-workflow-composition-test-workflow`; `plan-workflow-composition-test-continuation`; `plan-workflow-composition-test-faults`. | 10; 10; 6 |
 | Eleven witness legs | Forty-three `plan-workflow-witnesses-<hyphenated-name>` checks, three or four to a leg. | 10 each |
-| Nineteen fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`; the second `composition-interruption-scope` leg holds `plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543` alone, and the `typecheck` and `hold` legs of `composition-needs`, `composition-cycle` and `composition-missing` each the one check of their part. | 6 to 9, as `ci.md` gives each |
+| Twenty fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`; the second `composition-interruption-scope` leg holds `plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543` alone, the `typecheck` and `hold` legs of `composition-needs` and `composition-cycle` each the one check of their part, and the three legs of `composition-missing` one check each: `plan-workflow-fixtures-typecheck-composition-missing`, `plan-workflow-fixtures-hold-composition-missing` at `0x6542` and `plan-workflow-fixtures-hold-composition-missing-seed-0x6543` at `0x6543`. | 6 to 9, as `ci.md` gives each |
 
 For measured legs, summing each checker step's slowest time over run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f` gives at most 240 s, 20% under the five-minute fast bound, so that a slower runner still fits.
 Each limit is the larger of the earlier one and twice the leg's checker steps, each at its slowest measured time, plus its largest measured setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times in both runs).
@@ -194,7 +200,7 @@ The deep simulator installs no Java and has no TLC fallback.
 | Simulator | `plan-workflow-simulator-hold-approved` |
 
 Each step ID is `check-<check id>` before its matrix suffix.
-Fixture reporting uses `--leg plan-workflow-fixtures --suffix '-<fixture>'`, and a leg of one part `--leg plan-workflow-fixtures-<part>` with the same suffix, so that it takes its part's check alone.
+Fixture reporting uses `--leg plan-workflow-fixtures --suffix '-<fixture>'`, `'-<fixture>-seed-0x6543'` in a leg at `0x6543`, and a leg of one part `--leg plan-workflow-fixtures-<part>` with the same suffix, so that it takes its part's check alone.
 Deep reporting scopes the leg to `plan-workflow-<kind>` before appending its text, shard or corpus suffix.
 The main matrix scopes each result to `--leg plan-workflow-<leg>`, and the legs of the test jobs to the prefix of their one module's check.
 Each witness leg passes its group's check ids as `--checks`, since all witness ids share one prefix.
@@ -2265,7 +2271,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 92 fast and 22 deep declarations, five fast jobs, nineteen fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
+| Current CI configuration | 93 fast and 22 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 

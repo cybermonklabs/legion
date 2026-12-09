@@ -11,10 +11,10 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 
 ## The plan-workflow model
 
-The approved source targets root spec v47 under child spec v40, Verification v37 and plan v67.
+The approved source targets root spec v47 under child spec v40, Verification v38 and plan v70.
 It exports 33 properties and 43 witness predicates; their proof and CI/declaration synchronization are separate from source declarations.
 The job structure and counts below are the CI's after the v40/v36 property and witness mapping, not a passing result.
-The fast check is five jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`, `model-plan-workflow-tests` with the legs `workflow`, `rules` and `faults`, `model-plan-workflow-composition-tests` with the legs `workflow`, `continuation` and `faults`, `model-plan-workflow-witnesses` with a leg for each of eleven witness groups, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases, a second, at seed 0x6543, for `composition-interruption-scope`, and a second for each of `composition-needs`, `composition-cycle` and `composition-missing`, whose typecheck and hold take a leg each.
+The fast check is five jobs under the one `ci.yaml` job: `model-plan-workflow` with the legs `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`, `model-plan-workflow-tests` with the legs `workflow`, `rules` and `faults`, `model-plan-workflow-composition-tests` with the legs `workflow`, `continuation` and `faults`, `model-plan-workflow-witnesses` with a leg for each of eleven witness groups, and `model-plan-workflow-fixtures` with a leg for each of fifteen generated fixture cases, a second, at seed 0x6543, for `composition-interruption-scope`, a second for each of `composition-needs` and `composition-cycle`, whose typecheck and hold take a leg each, and a second and a third for `composition-missing`, whose typecheck takes a leg and whose hold two, one at each seed.
 The approved-source procedure typechecks every main module, runs the model tests, checks all 33 properties, reaches all 43 witnesses, and tests and typechecks the generators.
 Every hold must include `noLostWork`, `externalInterruption` and the independent `defectNotice`; an old 32-property result proves no 33-property conjunction.
 `model-plan-workflow-tests` runs `workflow_test.qnt`, `workflow_rules_test.qnt` and `faults_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt`, `v44_continuation_test.qnt` and `faults_v44_test.qnt`, one test module to a leg, including the disposition, composition, interruption and noticed-owner repair cases.
@@ -25,11 +25,11 @@ Each of the fifteen existing generated fixture facades now declares all 33 prope
 `gen/texts.ts write` writes those modules, and each module's init fails every run, with Quint's status error, where Legion admits no setup of the fixture's name or more than one.
 The fifteen generated fixture facades include `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 `composition-interruption-defect`, `composition-interruption-defect-route` and `composition-interruption-own-defect` are whole-model/fixed-test setups, not additional generated facades or fixture legs.
-The fast simulator, fixture and witness calls use seed 0x6542, 2,000 samples and 30 steps, but the witness call of `didOwnDefectRecovery` runs 50 steps, and `composition-interruption-scope` holds in two legs of 1,000 samples each, at seeds 0x6542 and 0x6543.
+The fast simulator, fixture and witness calls use seed 0x6542, 2,000 samples and 30 steps, but the witness call of `didOwnDefectRecovery` runs 50 steps, and `composition-interruption-scope` and `composition-missing` each hold in two legs of 1,000 samples, at seeds 0x6542 and 0x6543.
 Only the witness legs install pinned Java and Apalache and start the shared server.
 Where a witness's sampler finishes with `ok`, or with a `violation` whose trace has the status `ok`, TLC checks the same invariant; a `violation` with no trace fails with no TLC run.
 For measured legs, summing each checker step's slowest time over run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f` gives at most 240 s, 20% under the 5 minutes within which they must end, which leaves room for a slower runner.
-The legs of `v44_test.qnt` and `v44_continuation_test.qnt` have no hosted time yet.
+The legs of `v44_test.qnt` and `v44_continuation_test.qnt`, and `composition-missing`'s two hold legs, have no hosted time yet; the fixture's one hold at seed 0x6542 and 2,000 samples took 238 s, 232 s and 244 s in runs 48364514902, 48396934736 and 48420153892.
 A run at the final head measures each job.
 Each leg's limit is the larger of its earlier one and twice its checker steps' slowest measured seconds plus its largest measured setup: 8 minutes for `checks-typecheck` and `checks-typecheck-facades`, 10 for each `workflow` leg, the `rules` and `continuation` legs and each witness leg, 7 for the `faults` leg of `model-plan-workflow-tests`, 6 for `checks-test`, `approved` and the `faults` leg of `model-plan-workflow-composition-tests`, 5 for `gen`, and 6 to 9 for the fixture legs.
 The times of those two runs, which [`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives leg by leg, set the legs and their limits; a new leg with no measured time keeps the limit of the leg it came from.
@@ -56,7 +56,7 @@ Old variant measurements do not prove these lists or limits.
 The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
 The setups part has no expected family-plan violation run.
 The retained parts keep their result ids and TLC trace uploads.
-The CI has 92 fast checks and 22 deep checker steps, 114 declarations in total, with the v40/v36 property/witness mapping; that mapping is not a passing result.
+The CI has 93 fast checks and 22 deep checker steps, 115 declarations in total, with the v40/v36 property/witness mapping; that mapping is not a passing result.
 The approved fast leg, each fixture leg and each deep part upload the traces that their runs keep.
 The shared outcomes/results steps read the declarations in [`.dispatch/spec/plan-workflow.yaml`](../../.dispatch/spec/plan-workflow.yaml), each under the check-run name of the job that holds its step, with no matrix leg.
 The target `//.github/ci/jobs:formal-models-deep_steps` holds the model and the Bun setup that writes its shards.
