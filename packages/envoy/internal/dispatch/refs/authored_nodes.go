@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // AcceptedBlockTypes are the types of the blocks whose nodes the transaction that accepts a
@@ -75,7 +76,7 @@ type authoredPass struct {
 // (authoredMembers), stated gone under the supertag it holds and marked changed, as the block index
 // states a block a version drops (planBlockNodes). A gone node keeps its in_document and its
 // part_of, as the block index leaves them. Every read is q's, in the write's read phase.
-func planAuthoredNodes(ctx context.Context, q Queryer, versionAt time.Time, facts TypedFacts, version AuthoredVersion) (authoredPass, error) {
+func planAuthoredNodes(ctx context.Context, q store.Queryer, versionAt time.Time, facts TypedFacts, version AuthoredVersion) (authoredPass, error) {
 	record := version.Record
 	refKey := record.RefKey
 	blocks, _, _ := uniqueBlocks(version.Blocks)
@@ -138,7 +139,7 @@ func planAuthoredNodes(ctx context.Context, q Queryer, versionAt time.Time, fact
 // holds, by id, whose node states its membership of the document now (in_document, read the way
 // the store reads a current relation through heldBlockLinks), one statement through q. A block
 // the store holds no node of states none.
-func heldMembers(ctx context.Context, q Queryer, refKey string, held map[string]heldBlockState) (map[string]struct{}, error) {
+func heldMembers(ctx context.Context, q store.Queryer, refKey string, held map[string]heldBlockState) (map[string]struct{}, error) {
 	if len(held) == 0 {
 		return nil, nil
 	}
@@ -207,7 +208,7 @@ func authoredCover(blocks []model.ArtifactBlock, fits []bool, climb bool) []bool
 // until the block-index reconciliation drops its row and states it gone, as it would without this
 // pass. A block whose address is past the store's bound is no node. The read is q's, one
 // statement.
-func authoredMembers(ctx context.Context, q Queryer, refKey string) ([]string, error) {
+func authoredMembers(ctx context.Context, q store.Queryer, refKey string) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select substr(member.from_id, length($1) + 2) from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = 'artifact' and t.to_id = $1 and t.kind = '`+TupleInDocument+`'`)+`) member
@@ -260,7 +261,7 @@ func authoredMembers(ctx context.Context, q Queryer, refKey string) ([]string, e
 // document that holds none afresh and states what that row projects again: a second assertion of
 // the same relation, which changes no relation the store holds now. Where the document holds rows
 // already, that pass reads the store's statement of it while it owes its block index (PlanBlocks).
-func (d *DecisionIndexing) planAuthoredTuples(ctx context.Context, q Queryer, pass authoredPass, versionAt time.Time, version AuthoredVersion) error {
+func (d *DecisionIndexing) planAuthoredTuples(ctx context.Context, q store.Queryer, pass authoredPass, versionAt time.Time, version AuthoredVersion) error {
 	writer := version.Record.Writer
 	d.stated.Tuples = append(d.stated.Tuples, pass.tuples...)
 	if len(pass.covered) > 0 {
@@ -305,7 +306,7 @@ type pointerLink struct {
 // another type (authoredPass.kept), whose serves would otherwise stand with no row to drop it. A
 // block or a far end past the store's bound is no node, and takes nothing, so a pass that reaches
 // no block that fits reads nothing.
-func (p authoredPass) pointerLinks(ctx context.Context, q Queryer, versionAt time.Time, version AuthoredVersion) ([]graphstore.UncausedTuple, error) {
+func (p authoredPass) pointerLinks(ctx context.Context, q store.Queryer, versionAt time.Time, version AuthoredVersion) ([]graphstore.UncausedTuple, error) {
 	reached := make(map[string]struct{}, len(p.covered)+len(p.gone)+len(p.kept))
 	for id := range p.covered {
 		reached[id] = struct{}{}
@@ -394,7 +395,7 @@ func (l pointerLink) tuple(refKey string, at time.Time, writer model.Actor, asse
 // a current relation (graphstore.CurrentTupleRead): the pointers the authored pass reconciles
 // (pointerLinks), the memberships it reads (heldMembers), and the links an index pass asserts again
 // (unassertedLinks).
-func heldBlockLinks(ctx context.Context, q Queryer, refKey string, addresses, kinds []string) ([]pointerLink, error) {
+func heldBlockLinks(ctx context.Context, q store.Queryer, refKey string, addresses, kinds []string) ([]pointerLink, error) {
 	if len(addresses) == 0 {
 		return nil, nil
 	}

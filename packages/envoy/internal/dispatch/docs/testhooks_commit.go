@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The pauses before a write's commit (PauseBeforeOwnRead, PauseBeforeCommit) let a test prove that
@@ -66,7 +67,7 @@ func (r StoreRowsForTest) Count() int {
 // document artifactID whose ref_key is refKey among them: the same statements whether a write
 // released from PauseBeforeOwnRead runs them in its own transaction or cmd/dispatch runs them on a
 // connection of the test's own, so both reads answer one form.
-func ReadStoreRowsForTest(ctx context.Context, q graphstore.Queryer, artifactID, refKey string, nodes []StoreNodeKey) (StoreRowsForTest, error) {
+func ReadStoreRowsForTest(ctx context.Context, q store.Queryer, artifactID, refKey string, nodes []StoreNodeKey) (StoreRowsForTest, error) {
 	rows := StoreRowsForTest{Read: slices.Clone(nodes)}
 	kinds := make([]string, len(nodes))
 	ids := make([]string, len(nodes))

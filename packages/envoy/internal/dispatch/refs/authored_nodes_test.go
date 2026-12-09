@@ -220,7 +220,7 @@ type authoredRead struct {
 }
 
 // readAuthored reads through q what authoredRead holds of the blocks ids of document.
-func readAuthored(t *testing.T, q Queryer, document parentDocument, ids []string) authoredRead {
+func readAuthored(t *testing.T, q store.Queryer, document parentDocument, ids []string) authoredRead {
 	t.Helper()
 	ctx := context.Background()
 	addresses := make([]string, len(ids))
