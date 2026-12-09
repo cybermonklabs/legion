@@ -1,5 +1,6 @@
 {
   "commit": "cb1e5288a25747e1fc8bd34a7d4742b329712346",
+  "notes": "A16 reads a recording against another view's page by what the recording drew, one rule for the base's inventory and N's. At 390×844 each recording holds exactly one button with a view's name, since the old view chooser names the view it draws. Where that button reads \"Spec\" and the state is not Spec's own, A16 reads the recording against the head's Spec page too, and BASE_PRESS_WENT_TO is keyed by that reading. At 1440×900 every recording holds every view's name, so the rule applies to no state there. No address is recorded. Sources: dispatch://INFRA-6968/comment/9abe432f-94dc-4a49-a599-bcc11e230e2f and dispatch://INFRA-6968/comment/96886b93-fb21-4003-839c-b0ce99cb31d5.",
   "scope": {
     "notes": [
       "N's half reads A16's 9 stock states at 390×844 by touch and 1440×900 with a mouse, and adds no state for N's version control.",

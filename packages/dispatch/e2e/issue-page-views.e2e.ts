@@ -2330,6 +2330,23 @@ const FIXTURES = {
   n: fileURLToPath(new URL("./fixtures/issue-page-views-inventory-n.json", import.meta.url)),
 } as const;
 
+/** The fixtures' `notes`: the rule by which A16 reads a recording against another view's page,
+ *  and its sources. The recorder writes it into each recording. */
+const INVENTORY_NOTES = [
+  "A16 reads a recording against another view's page by what the recording drew,",
+  "one rule for the base's inventory and N's.",
+  "At 390×844 each recording holds exactly one button with a view's name,",
+  "since the old view chooser names the view it draws.",
+  `Where that button reads "${PRESET_NAMES.spec}"`,
+  `and the state is not ${PRESET_NAMES.spec}'s own,`,
+  "A16 reads the recording against the head's Spec page too,",
+  "and BASE_PRESS_WENT_TO is keyed by that reading.",
+  "At 1440×900 every recording holds every view's name, so the rule applies to no state there.",
+  "No address is recorded.",
+  "Sources: dispatch://INFRA-6968/comment/9abe432f-94dc-4a49-a599-bcc11e230e2f and",
+  "dispatch://INFRA-6968/comment/96886b93-fb21-4003-839c-b0ce99cb31d5.",
+].join(" ");
+
 /** Reads a guard as an assertion, as N's recorder reads its own: a value it does not understand
  *  fails the row rather than being taken for "no". */
 function guard(name: string, purpose: string): boolean {
@@ -2344,16 +2361,32 @@ function guard(name: string, purpose: string): boolean {
 /** The sizes the inventory is read at. */
 const INVENTORY_SIZES: readonly ViewSize[] = [PHONE, DESKTOP];
 
-/** The states whose press at the base took the reader to another view, by the key the base
- *  recorded that view's page under, and the view it went to: at 760 px and below the base drew
- *  Plan's chart as a card for each step, and a press of a card opened Spec, so the base's
- *  "plan with a chart row pressed at 390×844" is Spec's page. Design part 6's row "f.1 at 760 px
- *  and below: a card for each step → the chart's row, and the row opened in place" moves the
- *  card: the press opens the row in place, whose statements are links to Spec, so what the base
- *  drew after its press is read against what the head's Spec draws, one press away. */
+/** The view whose page a recording is read against, by the name on the recording's one
+ *  view-name button (`recordedView`), where that view is not the state's own: the press took the
+ *  reader there, and the recording holds that view's page under the state's name. At 760 px and
+ *  below the base drew Plan's chart as a card for each step, and a press of a card opened Spec, so
+ *  the base's "plan with a chart row pressed at 390×844" holds "Spec" and is Spec's page. N's
+ *  head draws the old Plan, so N's recording of that state is Spec's page too. Design part 6's
+ *  row "f.1 at 760 px and below: a card for each step → the chart's row, and the row opened in
+ *  place" moves the card: the press opens the row in place, whose statements are links to Spec,
+ *  so what a recording drew after its press is read against what the head's Spec draws, one
+ *  press away. The fixtures hold no address, so the map is keyed by what the recording drew, one
+ *  rule for the base's inventory and N's (`INVENTORY_NOTES`; the architect's rulings,
+ *  dispatch://INFRA-6968/comment/96886b93-fb21-4003-839c-b0ce99cb31d5 and
+ *  dispatch://INFRA-6968/comment/9abe432f-94dc-4a49-a599-bcc11e230e2f). */
 const BASE_PRESS_WENT_TO: Readonly<Record<string, View>> = {
-  "plan with a chart row pressed at 390×844": "spec",
+  [PRESET_NAMES.spec]: "spec",
 };
+
+/** The name on a recording's one view-name button, since the fixtures hold no address: at
+ *  390×844 the view chooser of the base and of N's head is one button named for the view it
+ *  draws. Undefined where the recording holds none or several, as each recording at 1440×900
+ *  holds every view's name, so the rule of `BASE_PRESS_WENT_TO` applies to no state there. */
+function recordedView(held: StateInventory): string | undefined {
+  const names: readonly string[] = Object.values(PRESET_NAMES);
+  const named = held.controls.filter((one) => one.role === "button" && names.includes(one.name));
+  return named.length === 1 ? named[0]?.name : undefined;
+}
 
 // SLOW(>=2s): the views seed, then at two sizes every state of every view loaded and read whole
 // once the page has stopped changing.
@@ -2385,7 +2418,12 @@ test("A16 records each view's controls, links and words, at 390×844 and 1440×9
       }
     });
   }
-  const fixture: ViewsInventory = { commit, recordedAt: new Date().toISOString(), states };
+  const fixture: ViewsInventory = {
+    commit,
+    notes: INVENTORY_NOTES,
+    recordedAt: new Date().toISOString(),
+    states,
+  };
   const printed = JSON.stringify(fixture, null, 1);
   console.log("VIEWS-INVENTORY-BEGIN");
   for (const line of printed.split("\n")) console.log(line);
@@ -2430,6 +2468,8 @@ test("A16 each control, link and word the views held at the base is in the page 
     );
   }
   const lost: string[] = [];
+  /** The recordings the "went to Spec" rule applies to, for the row's output. */
+  const wentReadings: string[] = [];
   /** What the page offers in `view`'s state `open`, as it is and after each place of each press
    *  (`PART_SIX_PRESSES`); none where the state draws nothing. The state is loaded again before
    *  each press but the first, which presses the page the state's own reading was read on, and
@@ -2491,13 +2531,20 @@ test("A16 each control, link and word the views held at the base is in the page 
           state.name === "loaded"
             ? await readLoaded(page, state.view)
             : await readState(page, state.view, state.open);
-        // Where the base's own press of this state took the reader to another view, the base
-        // recorded that view's page under this state's name: what the head draws there, one
-        // press away from the state (`BASE_PRESS_WENT_TO`), is read for the base's recording.
-        const went = BASE_PRESS_WENT_TO[key];
-        const elsewhere = went === undefined ? [] : await readLoaded(page, went);
+        // Where a recording's one view-name button names another view than the state's own, the
+        // press took the reader there, and the recording holds that view's page under this
+        // state's name: what the head draws there, one press away from the state, is read for
+        // that recording, the base's or N's (`BASE_PRESS_WENT_TO`, keyed by the button's name).
         for (const [name, held] of recorded) {
-          const against = name === "base" ? [...readings, ...elsewhere] : readings;
+          const button = recordedView(held);
+          const went = button === undefined ? undefined : BASE_PRESS_WENT_TO[button];
+          const wentThere = went !== undefined && went !== state.view;
+          if (wentThere) {
+            wentReadings.push(
+              `${name} "${key}" (its one view-name button reads "${button}"; dispatch://INFRA-6968/comment/9abe432f-94dc-4a49-a599-bcc11e230e2f)`
+            );
+          }
+          const against = wentThere ? [...readings, ...(await readLoaded(page, went))] : readings;
           if (against.length === 0) {
             lost.push(`${name} inventory, ${key}: the page draws nothing of this state`);
             continue;
@@ -2508,6 +2555,10 @@ test("A16 each control, link and word the views held at the base is in the page 
         }
       }
     });
+  }
+  // The "went to Spec" rule and its source, named in the row's output.
+  for (const line of wentReadings.length === 0 ? ["none"] : wentReadings) {
+    console.log(`A16 went-to-Spec readings: ${line}`);
   }
   for (const [name, inventory] of inventories) {
     const known = new Set(
@@ -4773,9 +4824,13 @@ test("F6 a failed read's line the reader's Retry takes away hands the focus to t
 // before the press, and Forward brings the entry's node back. "The row of before" is the row the
 // reader had: the address's row, the page's very top where they left it at 0 px, and the row at
 // the column's top where they scrolled away from the row the page focused
-// (`expectBackToReadersPlace`). The base's press focuses the node and writes no entry, so its
-// Back leaves the issue. Each row reaches the press at the base too, through the base's own
-// Outline control, sheet, pane and entries, and fails there on the history's length.
+// (`expectBackToReadersPlace`). Back now also gives that row back where it stood, its top within
+// 4 px of its top before the press, as B9 reads: Back puts the reader's row at its recorded top
+// (design part 3.3; the architect's ruling,
+// dispatch://INFRA-6968/comment/b421325f-5c21-42b5-8388-1ef919cfba66). The base's press focuses
+// the node and writes no entry, so its Back leaves the issue. Each row reaches the press at the
+// base too, through the base's own Outline control, sheet, pane and entries, and fails there on
+// the history's length.
 
 /** Whether `url` opens the seed's issue on Conversation at thread `id`, read as the page reads an
  *  address (`issue-address.ts`'s `issueAddress`). A thread's node id is its first comment's own
@@ -4788,15 +4843,63 @@ function namesThread(url: URL, seed: ViewsSeed, id: string): boolean {
   return preset === "conversation" && target?.kind === "item" && target.id === id;
 }
 
-/** Fails unless the focus is on the row of node `id` and the row stands on the screen. */
-async function expectRowHeld(page: Page, size: ViewSize, id: string, when: string): Promise<void> {
+/** How far, in px, the reader's row may stand from its place before the press once Back gives it
+ *  back (the architect's ruling, dispatch://INFRA-6968/comment/2b0f160d-63d1-4808-b34a-a9d08a398fa8). */
+const BACK_PLACE_PX = 4;
+
+/** The top and the foot of `locator`'s first element on the screen, or null where the page draws
+ *  none, read as `settledTop` reads a top. */
+function settledBox(locator: Locator): Promise<{ bottom: number; top: number } | null> {
+  return settledValue("where an element stands and ends", () =>
+    locator.evaluateAll((elements) => {
+      const first = elements.find((element) => element.checkVisibility());
+      if (first === undefined) return null;
+      const { bottom, top } = first.getBoundingClientRect();
+      return { bottom, top };
+    })
+  );
+}
+
+/** Fails unless the focus is on the row of node `id` and the row's top stands on the screen.
+ *  Where `before` is given, the row's top before the press (null where none was drawn), as the
+ *  Back checks of B1, B2 and B6 give it, the top must also stand within `BACK_PLACE_PX` of it, as
+ *  B9 reads, and a row that covers the whole screen, its top above the screen and its foot below
+ *  it, counts as on the screen too. Back gives the reader's row back at its recorded top (design
+ *  part 3.3), so a row that covered the screen at the press covers it again, its top far above.
+ *  The rule without `before` held the old landing, which put a tall row's start at the column's
+ *  top and moved the reader about 25,000 px at 390 px. With the 4 px clause beside it, the
+ *  covering case lets through only the landing the design asks for (the architect's ruling,
+ *  dispatch://INFRA-6968/comment/b421325f-5c21-42b5-8388-1ef919cfba66). */
+async function expectRowHeld(
+  page: Page,
+  size: ViewSize,
+  id: string,
+  when: string,
+  before?: number | null
+): Promise<void> {
   await expect
     .poll(() => focusedNodeId(page), { message: `${when}, the focus is not on the row of ${id}` })
     .toBe(id);
-  const top = await settledTop(rowOf(page, id));
+  if (before === undefined) {
+    const top = await settledTop(rowOf(page, id));
+    expect(
+      top !== null && top >= 0 && top < size.height,
+      `${when}, the row of ${id} is not on the screen (its top: ${top})`
+    ).toBe(true);
+    return;
+  }
+  const box = await settledBox(rowOf(page, id));
+  const top = box?.top ?? null;
+  const foot = box?.bottom ?? null;
+  const topShown = top !== null && top >= 0 && top < size.height;
+  const covers = top !== null && foot !== null && top < 0 && foot > size.height;
   expect(
-    top !== null && top >= 0 && top < size.height,
-    `${when}, the row of ${id} is not on the screen (its top: ${top})`
+    topShown || covers,
+    `${when}, the row of ${id} is not on the screen (its top: ${top}, its foot: ${foot})`
+  ).toBe(true);
+  expect(
+    top !== null && before !== null && Math.abs(top - before) <= BACK_PLACE_PX,
+    `${when}, the row of ${id} stands at ${top} px, more than ${BACK_PLACE_PX} px from ${before} px, its top before the press`
   ).toBe(true);
 }
 
@@ -4806,7 +4909,8 @@ async function expectRowHeld(page: Page, size: ViewSize, id: string, when: strin
  * on; `open` brings up the sheet or the pane the entry stands in and answers it, and `press`
  * presses the entry as the size's pointer does. The press writes one history entry, whose address
  * names the entry's node; Back comes back to the issue's Conversation, at the address and the row
- * of before the press; Forward brings the entry's node back, its row the one the focus is on.
+ * of before the press, its top within `BACK_PLACE_PX` of where it stood; Forward brings the
+ * entry's node back, its row the one the focus is on.
  */
 async function expectBackAroundEntry(
   page: Page,
@@ -4824,6 +4928,7 @@ async function expectBackAroundEntry(
       message: `at ${where}, the address of the reader's thread left the focus off its row`,
     })
     .toBe(from);
+  const fromTop = await settledTop(rowOf(page, from));
   const scope = await open();
   const historyLength = () => page.evaluate(() => window.history.length);
   const before = { address: page.url(), history: await historyLength() };
@@ -4844,7 +4949,7 @@ async function expectBackAroundEntry(
     page,
     `at ${where}, Back did not keep the reader on the issue's Conversation at the address of before the press`
   ).toHaveURL(before.address);
-  await expectRowHeld(page, size, from, `at ${where}, after Back`);
+  await expectRowHeld(page, size, from, `at ${where}, after Back`, fromTop);
   await settleAfter(page, async () => {
     await page.goForward();
   });
@@ -4923,8 +5028,11 @@ async function pressRowWords(
  * which names no node, so the page opened with the focus on its first row: at the page's very
  * top, where Back gives the top back, and scrolled to the page's middle with that focus left far
  * above, where Back comes back to the row at the column's top, the row the reader had, and not to
- * the focused one. On the preview at 76aa3845 Back from the top gave 595 px at 390 px, 196 px at
- * 768 and 36 px at 1024, and Back from 2,048 to 5,400 px down gave the first row at every width.
+ * the focused one, and gives it back where it stood, its top within `BACK_PLACE_PX` of its top
+ * before the press (the architect's ruling,
+ * dispatch://INFRA-6968/comment/b421325f-5c21-42b5-8388-1ef919cfba66). On the preview at 76aa3845
+ * Back from the top gave 595 px at 390 px, 196 px at 768 and 36 px at 1024, and Back from 2,048 to
+ * 5,400 px down gave the first row at every width.
  */
 async function expectBackToReadersPlace(
   page: Page,
@@ -4947,6 +5055,7 @@ async function expectBackToReadersPlace(
     if (middle) {
       expect(had, `at ${where}, no row stands at the column's top at ${place}`).not.toBeNull();
     }
+    const hadTop = had === null ? null : await settledTop(rowOf(page, had));
     const scope = await open();
     await settleAfter(page, () => press(contentsEntry(scope, entry)));
     await expect(
@@ -4962,7 +5071,7 @@ async function expectBackToReadersPlace(
       );
       expect(top, `at ${where}, Back from ${place} did not give the top back`).toBe(0);
     } else {
-      await expectRowHeld(page, size, had, `at ${where}, after Back from ${place}`);
+      await expectRowHeld(page, size, had, `at ${where}, after Back from ${place}`, hadTop);
     }
   }
 }
@@ -5295,7 +5404,9 @@ test("B3 by touch, an index line tapped in Spec's Outline sheet writes one histo
 // preview's copy of INFRA-1196 at ca42139b, Back from an index line put the page back at its place
 // and left the focus on the pressed statement's row, 7,837 px above the screen at 390 px and
 // 8,484 px at 1440 px, so the reader's next ArrowDown took the page 8,400 px back up to the
-// statement after it.
+// statement after it. Back gives the row the reader had back at its place too, its top within
+// 4 px of its top before the press, as B9 reads (the architect's ruling,
+// dispatch://INFRA-6968/comment/b421325f-5c21-42b5-8388-1ef919cfba66).
 test("B6 an index line pressed in Spec's sheet by touch or its pane with a mouse: Back gives the focus back to the row the reader had, on the screen, as Back from a Contents entry does @views", async ({
   browser,
 }) => {
@@ -5312,6 +5423,7 @@ test("B6 an index line pressed in Spec's sheet by touch or its pane with a mouse
         had,
         `at ${sizeName(size)}, no row stands at the column's top at Spec's middle`
       ).not.toBeNull();
+      const before = await settledTop(rowOf(page, had ?? ""));
       if (size.touch) {
         const sheet = await openSheet(page)();
         await settleAfter(page, () => indexEntry(sheet, pressed).tap());
@@ -5329,7 +5441,8 @@ test("B6 an index line pressed in Spec's sheet by touch or its pane with a mouse
         page,
         size,
         had ?? "",
-        `at ${sizeName(size)}, after Back from Spec's middle`
+        `at ${sizeName(size)}, after Back from Spec's middle`,
+        before
       );
     });
   }
@@ -5442,10 +5555,6 @@ test('B8 the "yours" index line pressed in Decisions\' sheet by touch or its pan
     });
   }
 });
-
-/** How far, in px, the reader's row may stand from its place before the press once Back gives it
- *  back (the architect's ruling, dispatch://INFRA-6968/comment/2b0f160d-63d1-4808-b34a-a9d08a398fa8). */
-const BACK_PLACE_PX = 4;
 
 /** For B9, each view's reader's row and press: where the page is put before the reader presses a
  *  row's words, which rows the press may take, and the line of the sheet or the pane pressed. */

@@ -1804,6 +1804,8 @@ export interface PageReading extends StateInventory {
 /** The fixture the recorder prints: the commit it read, and each state's inventory by its key. */
 export interface ViewsInventory {
   readonly commit: string;
+  /** The rule by which A16 reads a recording against another view's page, and its sources. */
+  readonly notes?: string;
   readonly recordedAt: string;
   readonly states: Readonly<Record<string, StateInventory>>;
 }
