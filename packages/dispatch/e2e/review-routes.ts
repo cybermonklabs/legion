@@ -958,7 +958,10 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       await page.keyboard.press("l");
       await expect(paneScroller(page)).toBeFocused();
     },
-    opened: (page) => inboxPane(page).locator('[data-testid="inbox-pane-scroller"]:focus'),
+    // The column is open while it draws its scroller, which it keeps as long as a row is
+    // selected: `open` checks the focus `l` gives it, and a Tab that moves that focus on closes
+    // nothing, so the witness is the scroller's presence rather than its focus.
+    opened: paneScroller,
     opens: [],
   },
   {
