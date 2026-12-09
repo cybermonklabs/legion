@@ -443,7 +443,7 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v; stdout %q; stderr %q", call, tree, err, out, stderr.String())
+		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (replyContext: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
 	}
 	var last string
 	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {

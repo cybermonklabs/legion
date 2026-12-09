@@ -41,10 +41,10 @@ const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 
 // idleRigDeadlineVariable names, in the same environment, the moment a role process's requests to
 // the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: idleRigRequestSpare before the
-// test binary's deadline, as the rig's own requests end (idleRigRequestContext), after every wait
-// of the rig has given up. The process re-enters the test binary with -test.timeout=0, so it has
-// no deadline of its own to read that from. Under -timeout 0 the variable is unset, and those
-// requests end only with the process.
+// test binary's deadline. The rig's own requests end at that moment, and when the test binary's
+// -timeout is more than 60 s, that is after every wait of the rig has given up. The process
+// re-enters the test binary with -test.timeout=0, so it has no deadline of its own to read that
+// from. Under -timeout 0 the variable is unset, and those requests end only with the process.
 const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
 // idleRigRole is one role process the rig has seen: the claim it registered, the session it
@@ -510,10 +510,10 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	// service ends when it is answered or when this process does, which the rig's launcher ends
 	// when the test ends, so no bound of the rig's decides a request a loaded machine answers
 	// late. A request to the daemon's API ends there too, and also at daemonDeadline (postDaemon),
-	// after every wait of the rig has given up, so it ends before Go's alarm, at no span of its
-	// own. A fixed timeout here would end the process before it registers whenever a loaded
-	// machine's listener answers POST /v1/interests/subscribe later than that timeout, and the pod
-	// would never be ready.
+	// before Go's alarm, at no span of its own; when the test binary's -timeout is more than 60 s,
+	// that is after every wait of the rig has given up. A fixed 20 s timeout is too short here: on
+	// a machine at load5 1,100 to 2,000 the listener answers POST /v1/interests/subscribe later
+	// than that, and the process ends before it registers, so the pod never becomes ready.
 	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
 	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
