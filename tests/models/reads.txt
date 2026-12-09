@@ -3,10 +3,17 @@ go.work
 go.work.sum
 packages/daemon/go.mod
 packages/daemon/go.sum
+packages/daemon/internal/daemon/**
+packages/daemon/internal/record/**
+packages/daemon/internal/workflow/**
 packages/envoy/go.mod
 packages/envoy/go.sum
 packages/envoy/internal/cipher/proxyrules/**
 packages/envoy/internal/fold/**
 packages/envoy/modelreplay/fixturelock/**
 packages/envoy/scripts/airlock-lean-axioms.sh
+packages/pi-envoy/extensions/envoy.ts
+packages/pi-envoy/src/registration-state.ts
+packages/pi-envoy/src/unwritten-frames.ts
+packages/pi-legion/src/**
 tools/go.mod

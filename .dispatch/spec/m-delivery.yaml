@@ -1,0 +1,1208 @@
+---
+type: requirement
+id: role-delivery-keeps-each-wait-and-recipient
+kind: property
+text:
+  - A waiting outbox row records its end, bound and action; keyed events wake it transactionally and held time is excluded.
+  - Role delivery respects the phase start, claim and generation, the current gate move and the recipient's session.
+  - Plugin refusal and persistence rules keep the claimed role and delivered message honest.
+---
+type: check
+id: delivery-hold-every-waiting-row-has-its-bound-and-action
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery everyWaitingRowHasItsBoundAndAction
+  job: formal-models
+claim: Every explored transition preserves everyWaitingRowHasItsBoundAndAction.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-bound-tells-once
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aBoundTellsOnce
+  job: formal-models
+claim: Every explored transition preserves aBoundTellsOnce.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-keyed-row-is-not-polled
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aKeyedRowIsNotPolled
+  job: formal-models
+claim: Every explored transition preserves aKeyedRowIsNotPolled.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-pause-gate-and-line-time-is-not-counted
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery pauseGateAndLineTimeIsNotCounted
+  job: formal-models
+claim: Every explored transition preserves pauseGateAndLineTimeIsNotCounted.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-each-kind-keeps-its-end
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery eachKindKeepsItsEnd
+  job: formal-models
+claim: Every explored transition preserves eachKindKeepsItsEnd.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-hook-prompt-only-after-its-phase-start
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery hookPromptOnlyAfterItsPhaseStart
+  job: formal-models
+claim: Every explored transition preserves hookPromptOnlyAfterItsPhaseStart.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-role-message-waits-for-awake-under-way
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery roleMessageWaitsForAWakeUnderWay
+  job: formal-models
+claim: Every explored transition preserves roleMessageWaitsForAWakeUnderWay.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-only-the-newest-gate-move-is-published
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery onlyTheNewestGateMoveIsPublished
+  job: formal-models
+claim: Only aggregate standing-gate transitions create messages; only the newest such message, at its current version and holder generation, is published.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-gate-move-reaches-its-released-holder
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aGateMoveReachesItsReleasedHolder
+  job: formal-models
+claim: Every explored transition preserves aGateMoveReachesItsReleasedHolder.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-message-wakes-acheck-role
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aMessageWakesACheckRole
+  job: formal-models
+claim: Every explored transition preserves aMessageWakesACheckRole.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-leave-tells-only-arole-in-aturn
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aLeaveTellsOnlyARoleInATurn
+  job: formal-models
+claim: Every explored transition preserves aLeaveTellsOnlyARoleInATurn.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-every-review-reaches-the-branch-holder-or-the-architect
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery everyReviewReachesTheBranchHolderOrTheArchitect
+  job: formal-models
+claim: Every explored transition preserves everyReviewReachesTheBranchHolderOrTheArchitect.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-refusal-holds-only-while-its-holder-lives
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRefusalHoldsOnlyWhileItsHolderLives
+  job: formal-models
+claim: Every explored transition preserves aRefusalHoldsOnlyWhileItsHolderLives.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-refused-role-set-says-so
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRefusedRoleSetSaysSo
+  job: formal-models
+claim: Every explored transition preserves aRefusedRoleSetSaysSo.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-frame-settles-only-after-its-store-write
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aFrameSettlesOnlyAfterItsStoreWrite
+  job: formal-models
+claim: Every explored transition preserves aFrameSettlesOnlyAfterItsStoreWrite.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-store-failure-is-told-once-after-aminute
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aStoreFailureIsToldOnceAfterAMinute
+  job: formal-models
+claim: Every explored transition preserves aStoreFailureIsToldOnceAfterAMinute.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-burst-tells-the-controller-once
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aBurstTellsTheControllerOnce
+  job: formal-models
+claim: Every explored transition preserves aBurstTellsTheControllerOnce.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-held-message-reaches-its-current-launch
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aHeldMessageReachesItsCurrentLaunch
+  job: formal-models
+claim: Every explored transition preserves aHeldMessageReachesItsCurrentLaunch.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-controller-notice-reaches-the-registered-controller
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aControllerNoticeReachesTheRegisteredController
+  job: formal-models
+claim: Every explored transition preserves aControllerNoticeReachesTheRegisteredController.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-an-unseen-end-keeps-its-doubling-retry
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery anUnseenEndKeepsItsDoublingRetry
+  job: formal-models
+claim: Every explored transition preserves anUnseenEndKeepsItsDoublingRetry.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-hold-a-retried-publish-is-stored-once
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRetriedPublishIsStoredOnce
+  job: formal-models
+claim: Every explored transition preserves aRetriedPublishIsStoredOnce.
+procedure_text:
+  - Run the selected model property at the continuous integration depth.
+failing_example:
+  - A transition violates the recorded delivery rule.
+---
+type: check
+id: delivery-witness-a-role-message-waits
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageWaits
+  job: formal-models
+claim: An execution reaches aRoleMessageWaits.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-role-message-arrives-after-its-wake
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageArrivesAfterItsWake
+  job: formal-models
+claim: An execution reaches aRoleMessageArrivesAfterItsWake.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-role-message-ends-with-no-wake
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageEndsWithNoWake
+  job: formal-models
+claim: An execution reaches aRoleMessageEndsWithNoWake.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-role-message-ends-with-no-holder
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageEndsWithNoHolder
+  job: formal-models
+claim: An execution reaches aRoleMessageEndsWithNoHolder.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-role-message-ends-refused
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageEndsRefused
+  job: formal-models
+claim: An execution reaches aRoleMessageEndsRefused.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-role-message-ends-denied
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageEndsDenied
+  job: formal-models
+claim: An execution reaches aRoleMessageEndsDenied.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-role-message-bound-tells
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRoleMessageBoundTells
+  job: formal-models
+claim: An execution reaches aRoleMessageBoundTells.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-pause-debt-reaches-its-role
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aPauseDebtReachesItsRole
+  job: formal-models
+claim: An execution reaches aPauseDebtReachesItsRole.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-retry-stores-one-copy
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRetryStoresOneCopy
+  job: formal-models
+claim: An execution reaches aRetryStoresOneCopy.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-only-the-gate-opening-arrives
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery onlyTheGateOpeningArrives
+  job: formal-models
+claim: An execution reaches onlyTheGateOpeningArrives.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-gate-close-waits-for-its-holder
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aGateCloseWaitsForItsHolder
+  job: formal-models
+claim: An execution reaches aGateCloseWaitsForItsHolder.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-gate-close-arrives
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aGateCloseArrives
+  job: formal-models
+claim: An execution reaches aGateCloseArrives.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-an-old-approved-opening-ends
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery anOldApprovedOpeningEnds
+  job: formal-models
+claim: An execution reaches anOldApprovedOpeningEnds.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-taken-over-gate-holder-ends-its-row
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aTakenOverGateHolderEndsItsRow
+  job: formal-models
+claim: An execution reaches aTakenOverGateHolderEndsItsRow.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-phase-exit-ends-its-gate-row
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aPhaseExitEndsItsGateRow
+  job: formal-models
+claim: An execution reaches aPhaseExitEndsItsGateRow.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-gate-message-waits-past-its-hour
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aGateMessageWaitsPastItsHour
+  job: formal-models
+claim: An execution reaches aGateMessageWaitsPastItsHour.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-hook-waits-in-the-line
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aHookWaitsInTheLine
+  job: formal-models
+claim: An execution reaches aHookWaitsInTheLine.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-hook-follows-its-phase-start
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aHookFollowsItsPhaseStart
+  job: formal-models
+claim: An execution reaches aHookFollowsItsPhaseStart.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-gone-round-ends-its-hook
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aGoneRoundEndsItsHook
+  job: formal-models
+claim: An execution reaches aGoneRoundEndsItsHook.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-hook-ends-at-its-hour
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aHookEndsAtItsHour
+  job: formal-models
+claim: An execution reaches aHookEndsAtItsHour.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-failed-claim-ends-its-hook
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aFailedClaimEndsItsHook
+  job: formal-models
+claim: An execution reaches aFailedClaimEndsItsHook.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-coming-wake-keeps-its-old-hook
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aComingWakeKeepsItsOldHook
+  job: formal-models
+claim: An execution reaches aComingWakeKeepsItsOldHook.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-gate-hold-excludes-time
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aGateHoldExcludesTime
+  job: formal-models
+claim: An execution reaches aGateHoldExcludesTime.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-pause-excludes-time
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aPauseExcludesTime
+  job: formal-models
+claim: An execution reaches aPauseExcludesTime.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-removal-waits-behind-its-gate
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRemovalWaitsBehindItsGate
+  job: formal-models
+claim: An execution reaches aRemovalWaitsBehindItsGate.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-removal-reaches-its-launch
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRemovalReachesItsLaunch
+  job: formal-models
+claim: An execution reaches aRemovalReachesItsLaunch.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-removal-bound-tells-and-waits
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRemovalBoundTellsAndWaits
+  job: formal-models
+claim: An execution reaches aRemovalBoundTellsAndWaits.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-merging-exit-ends-its-removal
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aMergingExitEndsItsRemoval
+  job: formal-models
+claim: An execution reaches aMergingExitEndsItsRemoval.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-retired-claim-ends-its-removal
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRetiredClaimEndsItsRemoval
+  job: formal-models
+claim: An execution reaches aRetiredClaimEndsItsRemoval.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-another-session-does-not-end-its-removal
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery anotherSessionDoesNotEndItsRemoval
+  job: formal-models
+claim: An execution reaches anotherSessionDoesNotEndItsRemoval.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-controller-bound-only-logs
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aControllerBoundOnlyLogs
+  job: formal-models
+claim: An execution reaches aControllerBoundOnlyLogs.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-controller-notice-arrives
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aControllerNoticeArrives
+  job: formal-models
+claim: An execution reaches aControllerNoticeArrives.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-superseded-request-ends
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aSupersededRequestEnds
+  job: formal-models
+claim: An execution reaches aSupersededRequestEnds.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-status-bound-notice-passes-its-older-row
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aStatusBoundNoticePassesItsOlderRow
+  job: formal-models
+claim: An execution reaches aStatusBoundNoticePassesItsOlderRow.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-wait-bound-notice-only-logs
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aWaitBoundNoticeOnlyLogs
+  job: formal-models
+claim: An execution reaches aWaitBoundNoticeOnlyLogs.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-permanent-status-refusal-ends
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aPermanentStatusRefusalEnds
+  job: formal-models
+claim: An execution reaches aPermanentStatusRefusalEnds.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-retry-reaches-its-cap
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRetryReachesItsCap
+  job: formal-models
+claim: An execution reaches aRetryReachesItsCap.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-leave-reaches-its-working-role
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aLeaveReachesItsWorkingRole
+  job: formal-models
+claim: An execution reaches aLeaveReachesItsWorkingRole.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-an-ended-turn-drops-its-leave
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery anEndedTurnDropsItsLeave
+  job: formal-models
+claim: An execution reaches anEndedTurnDropsItsLeave.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-rerun-drops-its-old-leave
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRerunDropsItsOldLeave
+  job: formal-models
+claim: An execution reaches aRerunDropsItsOldLeave.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-leave-with-no-work-tells-nobody
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aLeaveWithNoWorkTellsNobody
+  job: formal-models
+claim: An execution reaches aLeaveWithNoWorkTellsNobody.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-stale-app-review-reaches-its-holder
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aStaleAppReviewReachesItsHolder
+  job: formal-models
+claim: An execution reaches aStaleAppReviewReachesItsHolder.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-review-with-no-holder-reaches-the-architect
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aReviewWithNoHolderReachesTheArchitect
+  job: formal-models
+claim: An execution reaches aReviewWithNoHolderReachesTheArchitect.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-message-brings-the-check-role-back
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aMessageBringsTheCheckRoleBack
+  job: formal-models
+claim: An execution reaches aMessageBringsTheCheckRoleBack.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-refusal-ends-with-its-holder
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRefusalEndsWithItsHolder
+  job: formal-models
+claim: An execution reaches aRefusalEndsWithItsHolder.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-live-holder-keeps-the-refusal
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aLiveHolderKeepsTheRefusal
+  job: formal-models
+claim: An execution reaches aLiveHolderKeepsTheRefusal.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-read-failure-keeps-the-refusal
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aReadFailureKeepsTheRefusal
+  job: formal-models
+claim: An execution reaches aReadFailureKeepsTheRefusal.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-refused-role-set-names-its-holder
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aRefusedRoleSetNamesItsHolder
+  job: formal-models
+claim: An execution reaches aRefusedRoleSetNamesItsHolder.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-successful-role-set-keeps-its-answer
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aSuccessfulRoleSetKeepsItsAnswer
+  job: formal-models
+claim: An execution reaches aSuccessfulRoleSetKeepsItsAnswer.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-flush-settles-its-frame
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aFlushSettlesItsFrame
+  job: formal-models
+claim: An execution reaches aFlushSettlesItsFrame.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-failed-flush-keeps-progress
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aFailedFlushKeepsProgress
+  job: formal-models
+claim: An execution reaches aFailedFlushKeepsProgress.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-later-flush-settles-both-frames
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aLaterFlushSettlesBothFrames
+  job: formal-models
+claim: An execution reaches aLaterFlushSettlesBothFrames.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-manager-without-flush-settles-at-message-end
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aManagerWithoutFlushSettlesAtMessageEnd
+  job: formal-models
+claim: An execution reaches aManagerWithoutFlushSettlesAtMessageEnd.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-full-consumer-offers-no-more
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aFullConsumerOffersNoMore
+  job: formal-models
+claim: An execution reaches aFullConsumerOffersNoMore.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-an-ended-process-hands-back-its-frames
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery anEndedProcessHandsBackItsFrames
+  job: formal-models
+claim: An execution reaches anEndedProcessHandsBackItsFrames.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-store-failure-tells-once
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aStoreFailureTellsOnce
+  job: formal-models
+claim: An execution reaches aStoreFailureTellsOnce.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-quick-recovery-tells-nobody
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aQuickRecoveryTellsNobody
+  job: formal-models
+claim: An execution reaches aQuickRecoveryTellsNobody.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-burst-names-six-to-the-controller
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aBurstNamesSixToTheController
+  job: formal-models
+claim: An execution reaches aBurstNamesSixToTheController.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.
+---
+type: check
+id: delivery-witness-a-new-hour-can-tell-again
+serves: role-delivery-keeps-each-wait-and-recipient
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-delivery aNewHourCanTellAgain
+  job: formal-models
+claim: An execution reaches aNewHourCanTellAgain.
+procedure_text:
+  - Run the selected model witness at the continuous integration depth.
+failing_example:
+  - No execution reaches the stated delivery case.

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    A Quint model of role delivery states the outbox wait, bound and notification
+    rules, role messages and hook prompts, held merger deliveries, gate and leave
+    messages, review forwarding, production-check message wakes and the plugin's
+    refusal and persistence contracts. The model includes transition monitors,
+    reachable-case searches, named branch tests and planted faults in the shared
+    formal-models pipeline, before the daemon changes that make those rules true.
+    Gate messages follow aggregate standing transitions while retaining each
+    document's state; a second closed document emits no duplicate close message.
+time: 2026-12-06T18:43:18Z
+custom:
+    Issue: INFRA-6266

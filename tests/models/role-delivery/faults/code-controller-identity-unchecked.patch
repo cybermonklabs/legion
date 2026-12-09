@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3255,6 +3255,6 @@
+ 		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
+ 	}
+-	if holder != session || state != notify.StateLive {
++	if false {
+ 		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (the listener names %s): sent before then, it reaches no live controller",
+ 			row.Issue, session, role, holderNamed(holder, state))
+ 	}

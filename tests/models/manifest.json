@@ -2,6 +2,381 @@
   "schema": 1,
   "models": [
     {
+      "id": "m-delivery",
+      "kind": "quint",
+      "protocol": "Role delivery: outbox waits, bounds and actions; role messages, hook prompts, held deliveries, gate and leave messages, review forwarding, check-role wakes and plugin delivery contracts.",
+      "owner": "INFRA-6266",
+      "dir": "tests/models/role-delivery",
+      "code": [
+        "packages/daemon/internal/daemon",
+        "packages/daemon/internal/record",
+        "packages/daemon/internal/workflow",
+        "packages/pi-envoy/src/registration-state.ts",
+        "packages/pi-envoy/src/unwritten-frames.ts",
+        "packages/pi-envoy/extensions/envoy.ts",
+        "packages/pi-legion/src"
+      ],
+      "quint": {
+        "main": "ci.qnt",
+        "module": "delivery_ci",
+        "tests": ["branches.qnt", "heldbranches.qnt", "ci.qnt"]
+      },
+      "properties": [
+        { "name": "everyWaitingRowHasItsBoundAndAction", "kind": "hold" },
+        { "name": "aBoundTellsOnce", "kind": "hold" },
+        { "name": "aKeyedRowIsNotPolled", "kind": "hold" },
+        { "name": "pauseGateAndLineTimeIsNotCounted", "kind": "hold" },
+        { "name": "eachKindKeepsItsEnd", "kind": "hold" },
+        { "name": "hookPromptOnlyAfterItsPhaseStart", "kind": "hold" },
+        { "name": "roleMessageWaitsForAWakeUnderWay", "kind": "hold" },
+        { "name": "onlyTheNewestGateMoveIsPublished", "kind": "hold" },
+        { "name": "aGateMoveReachesItsReleasedHolder", "kind": "hold" },
+        { "name": "aMessageWakesACheckRole", "kind": "hold" },
+        { "name": "aLeaveTellsOnlyARoleInATurn", "kind": "hold" },
+        { "name": "everyReviewReachesTheBranchHolderOrTheArchitect", "kind": "hold" },
+        { "name": "aRefusalHoldsOnlyWhileItsHolderLives", "kind": "hold" },
+        { "name": "aRefusedRoleSetSaysSo", "kind": "hold" },
+        { "name": "aFrameSettlesOnlyAfterItsStoreWrite", "kind": "hold" },
+        { "name": "aStoreFailureIsToldOnceAfterAMinute", "kind": "hold" },
+        { "name": "aBurstTellsTheControllerOnce", "kind": "hold" },
+        { "name": "aHeldMessageReachesItsCurrentLaunch", "kind": "hold" },
+        { "name": "aControllerNoticeReachesTheRegisteredController", "kind": "hold" },
+        { "name": "anUnseenEndKeepsItsDoublingRetry", "kind": "hold" },
+        { "name": "aRetriedPublishIsStoredOnce", "kind": "hold" },
+        { "name": "aRoleMessageWaits", "kind": "witness" },
+        { "name": "aRoleMessageArrivesAfterItsWake", "kind": "witness" },
+        { "name": "aRoleMessageEndsWithNoWake", "kind": "witness" },
+        { "name": "aRoleMessageEndsWithNoHolder", "kind": "witness" },
+        { "name": "aRoleMessageEndsRefused", "kind": "witness" },
+        { "name": "aRoleMessageEndsDenied", "kind": "witness" },
+        { "name": "aRoleMessageBoundTells", "kind": "witness" },
+        { "name": "aPauseDebtReachesItsRole", "kind": "witness" },
+        { "name": "aRetryStoresOneCopy", "kind": "witness" },
+        { "name": "onlyTheGateOpeningArrives", "kind": "witness" },
+        { "name": "aGateCloseWaitsForItsHolder", "kind": "witness" },
+        { "name": "aGateCloseArrives", "kind": "witness" },
+        { "name": "anOldApprovedOpeningEnds", "kind": "witness" },
+        { "name": "aTakenOverGateHolderEndsItsRow", "kind": "witness" },
+        { "name": "aPhaseExitEndsItsGateRow", "kind": "witness" },
+        { "name": "aGateMessageWaitsPastItsHour", "kind": "witness" },
+        { "name": "aHookWaitsInTheLine", "kind": "witness" },
+        { "name": "aHookFollowsItsPhaseStart", "kind": "witness" },
+        { "name": "aGoneRoundEndsItsHook", "kind": "witness" },
+        { "name": "aHookEndsAtItsHour", "kind": "witness" },
+        { "name": "aFailedClaimEndsItsHook", "kind": "witness" },
+        { "name": "aComingWakeKeepsItsOldHook", "kind": "witness" },
+        { "name": "aGateHoldExcludesTime", "kind": "witness" },
+        { "name": "aPauseExcludesTime", "kind": "witness" },
+        { "name": "aRemovalWaitsBehindItsGate", "kind": "witness" },
+        { "name": "aRemovalReachesItsLaunch", "kind": "witness" },
+        { "name": "aRemovalBoundTellsAndWaits", "kind": "witness" },
+        { "name": "aMergingExitEndsItsRemoval", "kind": "witness" },
+        { "name": "aRetiredClaimEndsItsRemoval", "kind": "witness" },
+        { "name": "anotherSessionDoesNotEndItsRemoval", "kind": "witness" },
+        { "name": "aControllerBoundOnlyLogs", "kind": "witness" },
+        { "name": "aControllerNoticeArrives", "kind": "witness" },
+        { "name": "aSupersededRequestEnds", "kind": "witness" },
+        { "name": "aStatusBoundNoticePassesItsOlderRow", "kind": "witness" },
+        { "name": "aWaitBoundNoticeOnlyLogs", "kind": "witness" },
+        { "name": "aPermanentStatusRefusalEnds", "kind": "witness" },
+        { "name": "aRetryReachesItsCap", "kind": "witness" },
+        { "name": "aLeaveReachesItsWorkingRole", "kind": "witness" },
+        { "name": "anEndedTurnDropsItsLeave", "kind": "witness" },
+        { "name": "aRerunDropsItsOldLeave", "kind": "witness" },
+        { "name": "aLeaveWithNoWorkTellsNobody", "kind": "witness" },
+        { "name": "aStaleAppReviewReachesItsHolder", "kind": "witness" },
+        { "name": "aReviewWithNoHolderReachesTheArchitect", "kind": "witness" },
+        { "name": "aMessageBringsTheCheckRoleBack", "kind": "witness" },
+        { "name": "aRefusalEndsWithItsHolder", "kind": "witness" },
+        { "name": "aLiveHolderKeepsTheRefusal", "kind": "witness" },
+        { "name": "aReadFailureKeepsTheRefusal", "kind": "witness" },
+        { "name": "aRefusedRoleSetNamesItsHolder", "kind": "witness" },
+        { "name": "aSuccessfulRoleSetKeepsItsAnswer", "kind": "witness" },
+        { "name": "aFlushSettlesItsFrame", "kind": "witness" },
+        { "name": "aFailedFlushKeepsProgress", "kind": "witness" },
+        { "name": "aLaterFlushSettlesBothFrames", "kind": "witness" },
+        { "name": "aManagerWithoutFlushSettlesAtMessageEnd", "kind": "witness" },
+        { "name": "aFullConsumerOffersNoMore", "kind": "witness" },
+        { "name": "anEndedProcessHandsBackItsFrames", "kind": "witness" },
+        { "name": "aStoreFailureTellsOnce", "kind": "witness" },
+        { "name": "aQuickRecoveryTellsNobody", "kind": "witness" },
+        { "name": "aBurstNamesSixToTheController", "kind": "witness" },
+        { "name": "aNewHourCanTellAgain", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "table-without-controller-notice",
+          "patch": "tests/models/role-delivery/faults/table-without-controller-notice.patch",
+          "violates": "everyWaitingRowHasItsBoundAndAction"
+        },
+        {
+          "name": "unnamed-wait",
+          "patch": "tests/models/role-delivery/faults/unnamed-wait.patch",
+          "violates": "everyWaitingRowHasItsBoundAndAction"
+        },
+        {
+          "name": "write-ends-at-bound",
+          "patch": "tests/models/role-delivery/faults/write-ends-at-bound.patch",
+          "violates": "eachKindKeepsItsEnd"
+        },
+        {
+          "name": "told-in-memory",
+          "patch": "tests/models/role-delivery/faults/told-in-memory.patch",
+          "violates": "aBoundTellsOnce"
+        },
+        {
+          "name": "keyed-row-polled",
+          "patch": "tests/models/role-delivery/faults/keyed-row-polled.patch",
+          "violates": "aKeyedRowIsNotPolled"
+        },
+        {
+          "name": "wake-after-commit",
+          "patch": "tests/models/role-delivery/faults/wake-after-commit.patch",
+          "violates": "aKeyedRowIsNotPolled"
+        },
+        {
+          "name": "count-paused-time",
+          "patch": "tests/models/role-delivery/faults/count-paused-time.patch",
+          "violates": "pauseGateAndLineTimeIsNotCounted"
+        },
+        {
+          "name": "count-line-time",
+          "patch": "tests/models/role-delivery/faults/count-line-time.patch",
+          "violates": "pauseGateAndLineTimeIsNotCounted"
+        },
+        {
+          "name": "hook-before-start",
+          "patch": "tests/models/role-delivery/faults/hook-before-start.patch",
+          "violates": "hookPromptOnlyAfterItsPhaseStart"
+        },
+        {
+          "name": "hook-ends-while-waking",
+          "patch": "tests/models/role-delivery/faults/hook-ends-while-waking.patch",
+          "violates": "eachKindKeepsItsEnd"
+        },
+        {
+          "name": "role-message-ends-under-wake",
+          "patch": "tests/models/role-delivery/faults/role-message-ends-under-wake.patch",
+          "violates": "roleMessageWaitsForAWakeUnderWay"
+        },
+        {
+          "name": "role-message-kept",
+          "patch": "tests/models/role-delivery/faults/role-message-kept.patch",
+          "violates": "roleMessageWaitsForAWakeUnderWay"
+        },
+        {
+          "name": "gate-stale-published",
+          "patch": "tests/models/role-delivery/faults/gate-stale-published.patch",
+          "violates": "onlyTheNewestGateMoveIsPublished"
+        },
+        {
+          "name": "gate-notifies-every-step",
+          "patch": "tests/models/role-delivery/faults/gate-notifies-every-step.patch",
+          "violates": "onlyTheNewestGateMoveIsPublished"
+        },
+        {
+          "name": "gate-wakes-holder",
+          "patch": "tests/models/role-delivery/faults/gate-wakes-holder.patch",
+          "violates": "aGateMoveReachesItsReleasedHolder"
+        },
+        {
+          "name": "gate-before-ready",
+          "patch": "tests/models/role-delivery/faults/gate-before-ready.patch",
+          "violates": "aGateMoveReachesItsReleasedHolder"
+        },
+        {
+          "name": "look-message-waits",
+          "patch": "tests/models/role-delivery/faults/look-message-waits.patch",
+          "violates": "aMessageWakesACheckRole"
+        },
+        {
+          "name": "message-moves-look",
+          "patch": "tests/models/role-delivery/faults/message-moves-look.patch",
+          "violates": "aMessageWakesACheckRole"
+        },
+        {
+          "name": "leave-tells-idle",
+          "patch": "tests/models/role-delivery/faults/leave-tells-idle.patch",
+          "violates": "aLeaveTellsOnlyARoleInATurn"
+        },
+        {
+          "name": "leave-reaches-rerun",
+          "patch": "tests/models/role-delivery/faults/leave-reaches-rerun.patch",
+          "violates": "aLeaveTellsOnlyARoleInATurn"
+        },
+        {
+          "name": "leave-wakes-released",
+          "patch": "tests/models/role-delivery/faults/leave-wakes-released.patch",
+          "violates": "aLeaveTellsOnlyARoleInATurn"
+        },
+        {
+          "name": "review-by-app-dropped",
+          "patch": "tests/models/role-delivery/faults/review-by-app-dropped.patch",
+          "violates": "everyReviewReachesTheBranchHolderOrTheArchitect"
+        },
+        {
+          "name": "review-skips-architect",
+          "patch": "tests/models/role-delivery/faults/review-skips-architect.patch",
+          "violates": "everyReviewReachesTheBranchHolderOrTheArchitect"
+        },
+        {
+          "name": "review-stale-unflagged",
+          "patch": "tests/models/role-delivery/faults/review-stale-unflagged.patch",
+          "violates": "everyReviewReachesTheBranchHolderOrTheArchitect"
+        },
+        {
+          "name": "review-lost-with-holder",
+          "patch": "tests/models/role-delivery/faults/review-lost-with-holder.patch",
+          "violates": "everyReviewReachesTheBranchHolderOrTheArchitect"
+        },
+        {
+          "name": "latch-never-clears",
+          "patch": "tests/models/role-delivery/faults/latch-never-clears.patch",
+          "violates": "aRefusalHoldsOnlyWhileItsHolderLives"
+        },
+        {
+          "name": "latch-takes-live-role",
+          "patch": "tests/models/role-delivery/faults/latch-takes-live-role.patch",
+          "violates": "aRefusalHoldsOnlyWhileItsHolderLives"
+        },
+        {
+          "name": "role-set-says-holding",
+          "patch": "tests/models/role-delivery/faults/role-set-says-holding.patch",
+          "violates": "aRefusedRoleSetSaysSo"
+        },
+        {
+          "name": "settle-at-message-end",
+          "patch": "tests/models/role-delivery/faults/settle-at-message-end.patch",
+          "violates": "aFrameSettlesOnlyAfterItsStoreWrite"
+        },
+        {
+          "name": "frames-unbounded",
+          "patch": "tests/models/role-delivery/faults/frames-unbounded.patch",
+          "violates": "aFrameSettlesOnlyAfterItsStoreWrite"
+        },
+        {
+          "name": "frames-dropped-at-exit",
+          "patch": "tests/models/role-delivery/faults/frames-dropped-at-exit.patch",
+          "violates": "aFrameSettlesOnlyAfterItsStoreWrite"
+        },
+        {
+          "name": "store-failure-told-at-once",
+          "patch": "tests/models/role-delivery/faults/store-failure-told-at-once.patch",
+          "violates": "aStoreFailureIsToldOnceAfterAMinute"
+        },
+        {
+          "name": "store-failure-told-repeatedly",
+          "patch": "tests/models/role-delivery/faults/store-failure-told-repeatedly.patch",
+          "violates": "aStoreFailureIsToldOnceAfterAMinute"
+        },
+        {
+          "name": "burst-tells-architects",
+          "patch": "tests/models/role-delivery/faults/burst-tells-architects.patch",
+          "violates": "aStoreFailureIsToldOnceAfterAMinute"
+        },
+        {
+          "name": "burst-told-each-minute",
+          "patch": "tests/models/role-delivery/faults/burst-told-each-minute.patch",
+          "violates": "aBurstTellsTheControllerOnce"
+        },
+        {
+          "name": "held-wakes-through-gate",
+          "patch": "tests/models/role-delivery/faults/held-wakes-through-gate.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-before-registration",
+          "patch": "tests/models/role-delivery/faults/held-before-registration.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-elsewhere-delivered",
+          "patch": "tests/models/role-delivery/faults/held-elsewhere-delivered.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-old-launch-told",
+          "patch": "tests/models/role-delivery/faults/held-old-launch-told.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-floor-ignored",
+          "patch": "tests/models/role-delivery/faults/held-floor-ignored.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-head-ignored",
+          "patch": "tests/models/role-delivery/faults/held-head-ignored.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-callback-ignored",
+          "patch": "tests/models/role-delivery/faults/held-callback-ignored.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "held-unnamed-credited",
+          "patch": "tests/models/role-delivery/faults/held-unnamed-credited.patch",
+          "violates": "aHeldMessageReachesItsCurrentLaunch"
+        },
+        {
+          "name": "removal-outlives-merging",
+          "patch": "tests/models/role-delivery/faults/removal-outlives-merging.patch",
+          "violates": "eachKindKeepsItsEnd"
+        },
+        {
+          "name": "controller-unchecked",
+          "patch": "tests/models/role-delivery/faults/controller-unchecked.patch",
+          "violates": "aControllerNoticeReachesTheRegisteredController"
+        },
+        {
+          "name": "backoff-constant",
+          "patch": "tests/models/role-delivery/faults/backoff-constant.patch",
+          "violates": "anUnseenEndKeepsItsDoublingRetry"
+        },
+        {
+          "name": "backoff-uncapped",
+          "patch": "tests/models/role-delivery/faults/backoff-uncapped.patch",
+          "violates": "anUnseenEndKeepsItsDoublingRetry"
+        },
+        {
+          "name": "keyless-publish",
+          "patch": "tests/models/role-delivery/faults/keyless-publish.patch",
+          "violates": "aRetriedPublishIsStoredOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x626602", "samples": 1000, "steps": 16 },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "2G",
+            "timeout": "60s",
+            "timeouts": { "hold": "150s", "transpile": "90s" }
+          }
+        },
+        "sim": { "limit": "5m" },
+        "deep": {
+          "simulate": {
+            "main": "deep.qnt",
+            "module": "delivery_deep",
+            "samples": 10000,
+            "steps": 48
+          },
+          "exhaustive": {
+            "main": "deep.qnt",
+            "module": "delivery_deep",
+            "workers": 1,
+            "heap": "4G",
+            "timeout": "120s",
+            "timeouts": { "transpile": "90s" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "fixture",
       "kind": "quint",
       "protocol": "This fixture models two clients acquiring and releasing a shared lock.",

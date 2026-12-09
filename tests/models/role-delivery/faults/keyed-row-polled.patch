@@ -1,0 +1,7 @@
+--- a/tests/models/role-delivery/protocol.qnt
++++ b/tests/models/role-delivery/protocol.qnt
+@@ -9,3 +9,3 @@
+   const MAX_EVENTS: int
+-  pure val FAULT = ""
++  pure val FAULT = "keyed-row-polled"
+ 
