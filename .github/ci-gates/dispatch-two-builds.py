@@ -11,7 +11,7 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
                ENVOY, ["./cmd/dispatch"], mode="build"),
     ceiling_run(TWO_BUILDS_JOB),
     ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB)),
-], exact=[
+] + two_builds_broker_runs(), exact=[
     two_builds_go_step(),
     two_builds_same_step(),
     pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [

@@ -1033,6 +1033,18 @@ def two_builds_same_step():
     ], workflow=job_file(TWO_BUILDS_JOB))
 
 
+def two_builds_broker_runs():
+    """The broker both two-build Go steps compile at run time, outside cmd/dispatch's imports.
+    Pin the BuildCommand line so changing its Target requires updating this build closure."""
+    return [
+        script_run(f"{ENVOY}/cmd/dispatch/twobuild_forward_repair_test.go",
+                   'binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-broker", Target: "../cipherd"})',
+                   f"forwardRepairBrokerBuild, called by {at(job, step, job_file(TWO_BUILDS_JOB))}",
+                   ENVOY, ["./cmd/cipherd"], mode="build")
+        for job, step in ((TWO_BUILDS_JOB, TWO_BUILDS_STEP), (TWO_BUILDS_SAME_JOB, TWO_BUILDS_SAME_STEP))
+    ]
+
+
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
