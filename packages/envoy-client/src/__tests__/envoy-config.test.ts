@@ -1061,7 +1061,7 @@ describe("a ! command in envoy.json", () => {
       // A path used as a bearer would redact later tests' paths through the held-secret registry.
       envoy: {
         ...envoyOn,
-        token: `!test "$PWD" = ${JSON.stringify(realpathSync(directory))} && echo ${directorySecret}`,
+        token: `!test "$PWD" = ${shellQuote(realpathSync(directory))} && echo ${directorySecret}`,
       },
     });
     const original = process.cwd();
