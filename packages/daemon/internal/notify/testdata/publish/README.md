@@ -16,10 +16,7 @@ each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
-`TestEveryAnswerOfThePublishRouteHasACapturedFixture`
-(`../../publish_answers_test.go`) holds the fixtures to that list, its `capturedAnswerRules`:
-every answer has its fixture, captured from the listener the list names, and no fixture names
-another answer. `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
+`TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
 each fixture's topic, message, payload and dedupe key through `notify.HTTPPublisher.Publish` and
 checks that the request it sends holds every key of the saved request, each with the same bytes,
 and no other. `TestPublishAnswersTheHolderTheListenerForwardedTo`
@@ -37,8 +34,8 @@ with `Read`, which refuses a member the type does not hold.
 - `<id>.request.json.gz`: the request body of a fixture whose body passes 256 KiB, gzipped, which
   the fixture's `request.body_gzip` names: `413-body` (a 4.5 MiB payload),
   `413-too-large-before-role` (1.5 MiB) and `413-forward-too-large` (just under 1 MiB). Every other
-  fixture's request body is inline. The tests check each body, inline or gzipped, against its
-  `body_sha256`.
+  fixture's request body is inline. Each fixture's `body_sha256` records the SHA-256 of the
+  compacted inline body or the uncompressed gzipped body.
 - `capture.sh`: makes the fixtures (below).
 - `../../publishcapture/main.go`: the capture program, outside `testdata/` so that `go build ./...`
   and `go vet ./...` compile it. It builds an owner-step notice, calls `Publish` of the daemon it
@@ -127,9 +124,8 @@ that band. It reads what the route counts of an envelope from the route's 413 to
 `413-too-large-before-role`'s request, which it sends again for this: the two requests have one
 topic, one message and dedupe keys of one length, and their notices differ in their tasks'
 lengths alone, so the band's task is shorter than that one by what that envelope is past the
-bound. Nothing in the two answers tells them apart but the size each names, so the test's list
-holds each to the 413 and those words, and `notify.HTTPPublisher.Publish` reads both as
-`ErrMessageRefused`.
+bound. The size each answer names is the only response difference between these two cases.
+`notify.HTTPPublisher.Publish` reads both as `ErrMessageRefused`.
 
 Each fixture records the capture program's commit in `base`, the listener's commit in
 `listener`, and the capture command in `command`.
@@ -147,7 +143,7 @@ Run it in a build Job, never in an issue pod: it compiles the listener, and runs
 to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
 be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
 with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
-directory once every run passed:
+directory after every capture run completes:
 
 ```sh
 export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
@@ -161,10 +157,10 @@ It takes the commit of the listener, and answer ids where it makes only those; w
 every answer of a listener that confirms a role message before it answers but the two 413s of a
 message past the server's max payload, which is every answer but those two and
 `504-receipt-timeout`. Each of those three it makes only when it is named, from the listener the
-test's list names for it. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
+provenance above names for it. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
 its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
 each of the three listeners), natscli v0.5.2, and, at the checkout's own commit, the capture
-program and the notify package's test binary (`go test -c`). Every listener and NATS server it
+program. Every listener and NATS server it
 starts listens on loopback alone, and each listener starts under `env -i`, with an explicit
 `PATH`, a `HOME` of its own and the settings the script gives it. The capture program reads each
 bearer from a file in `CAPTURE_WORK` (`-token-file`).
@@ -181,20 +177,23 @@ Its environment:
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
-value of `CAPTURE_RUN`. The capture program and the test binary are built from the checkout's
+value of `CAPTURE_RUN`. The capture program is built from the checkout's
 `packages/daemon`, whose `go.mod` replaces `github.com/sjawhar/envoy` with `../envoy`, so the
 script refuses to start, before it builds anything, when `git status` shows a change under
 `packages/daemon` or `packages/envoy`: `base` would then not be the code that sent the request.
 
-Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`,
-so a capture that writes no fixture leaves none to judge. Each fixture it writes is judged by the
-test's own rules: the test binary runs `TestEveryAnswerOfThePublishRouteHasACapturedFixture`'s
-subtest of the fixture's id with `-test.v` over a directory that holds that fixture alone, which
-`LEGION_TEST_PUBLISH_FIXTURES` names, and writes its judgment to `logs/<id>.judged.log` in
-`CAPTURE_WORK`. The fixture passes only where the binary exits 0 and prints the `--- PASS` line
-of the test and of that subtest, so a test renamed, or a subtest filter that matches nothing, fails
-it. The script exits 0 when every fixture passed; 1 when one did not, or a capture wrote none,
-after it has written every fixture it could (a listener that answers `400-forward-refused`, an
-answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
-`CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
-fails, 1 where the script stops the run itself, else the status of the command that failed.
+Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`.
+The capture program must exit successfully and leave a nonempty `<id>.json`, or the capture fails.
+The program prints the recorded response's status and body excerpt, whatever the listener answered.
+Capture completion does not validate the response contract or mean that a test passed.
+
+`400-forward-refused` is an optional attempt, including in a run with no answer ids.
+When NATS refuses the session record, or the listener answers something else, the evidence stays in
+`logs/400-forward-refused.*` and no fixture for that answer is retained in `CAPTURE_OUT`.
+If the listener gives that 400, the script retains its fixture without rejecting an unlisted answer.
+
+The script exits 0 when the requested capture scenarios complete and their required fixtures exist.
+It exits 1 when a capture fails or writes no required fixture, or when the script stops a setup step.
+It exits 2 when it refuses to start: no listener commit, no `CAPTURE_RUN`, or a change under
+`packages/daemon` or `packages/envoy`.
+Other failing commands retain their exit status.

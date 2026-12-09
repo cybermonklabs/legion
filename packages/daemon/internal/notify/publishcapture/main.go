@@ -7,8 +7,8 @@
 //
 // The request is recorded by an http.RoundTripper of this program's own, which Publish reaches as
 // http.DefaultTransport, so the bytes saved are the bytes Publish sent and the listener read. The
-// program writes the fixture whatever the listener answered, and exits 1 only where no answer came
-// back at all; capture.sh judges whether the answer is the one the fixture is named for.
+// program writes the fixture whatever the listener answered. It exits 1 if capture or writing fails.
+// A completed recording does not validate the listener's response contract.
 //
 // With -print-role it publishes nothing and prints the role token of the owner of -issue's
 // acceptance, the topic its publish names after notify.RoleTopicPrefix, which capture.sh claims
