@@ -1930,7 +1930,6 @@ function InboxBody({
   };
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
-  /** The list's element for a row ID, or null if the ID is absent or the list does not draw it. */
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
       ? null

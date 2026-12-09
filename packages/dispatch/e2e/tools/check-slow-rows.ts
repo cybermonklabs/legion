@@ -77,9 +77,7 @@ const describePattern = /^(?<indent>\s*)test\.describe[.(]/u;
 const testPattern = /^\s*test[.(]/u;
 /** The title of a marked `test(` call, where the call gives it as one plain string literal. */
 const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
-/** A spec's own name for `test`: a `const` bound to `test.extend(...)` or to `stubbed(...)`. */
 const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
-/** The name a line's call starts with, as `paneTest` in `paneTest(` or `paneTest.skip(`. */
 const calleePattern = /^\s*(?<name>\w+)[.(]/u;
 
 export interface Row {
@@ -173,8 +171,6 @@ function blockEnd(code: readonly string[], start: number, indent: string): numbe
   return code.length;
 }
 
-/** `line` with a call of one of `aliases`, the file's own names for `test`, written as the same
- *  call of `test`, so the patterns above read that call's row as they read a `test(` row. */
 function asTestCall(line: string, aliases: ReadonlySet<string>): string {
   const name = calleePattern.exec(line)?.groups?.name;
   return name !== undefined && aliases.has(name) ? line.replace(name, "test") : line;

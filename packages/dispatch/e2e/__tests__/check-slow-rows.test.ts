@@ -171,9 +171,6 @@ test("a finger drives the board", async ({ page }) => {
   ]);
 });
 
-// A spec may give `test` a name of its own, bound to `test.extend(...)` or to `stubbed(...)`, and
-// declare its rows through it. A marker above a call of that name is the row's, as one above
-// `test(` is: by the line the report reads, and by the title where the call names it outright.
 test("a marker above a call of a test alias the file defines marks that row", () => {
   const markers = markersIn("pane.stub.e2e.ts", aliasSource);
   const pane = row("pane.stub.e2e.ts", 8, { title: "j from the pane keeps the focus on a row" });
@@ -183,13 +180,9 @@ test("a marker above a call of a test alias the file defines marks that row", ()
     { kind: "test", line: 7, target: 8, title: "j from the pane keeps the focus on a row" },
     { kind: "test", line: 16, target: 17, targetEnd: 17 },
   ]);
-  // The second call names its title on the line below, so its row is found by its line alone.
   expect(markers[1].title).toBeUndefined();
 });
 
-// Reading a test alias adds no exemption: a slow row of that alias with no marker above it fails
-// the check as a bare `test(` row does, and the marker above one call of the alias is that call's
-// alone.
 test("a slow row of a test alias with no marker above it is still a failure", () => {
   const verdict = judge(
     [
