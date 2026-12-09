@@ -7,9 +7,8 @@
 --     Workspace (access.Invited) until the admin's removal clears it
 --     (access.RemoveRegistration). No sign-in writes it.
 --   - people.invited_sign_in is whether an invitation admitted the row's last sign-in: true for
---     one (store.PgPeopleStore.SignInSubjectIn, which access.Invitations.SignIn calls), false for
---     a sign-in the Workspace's hd or the Cognito group admitted. The hourly check of a sign-in
---     judges it by the rule it records.
+--     one, false for a sign-in the Workspace's hd or the Cognito group admitted. The hourly check
+--     of a sign-in judges it by the rule it records.
 --
 -- A row no sign-in has stamped (signed_in_at null) is one an admin wrote before the person's first
 -- sign-in, so it takes registered_at now(). A signed-in row takes none: nothing tells an admin's
