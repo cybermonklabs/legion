@@ -57,9 +57,10 @@ type stepRecordsRig struct {
 	issues   []walkIssue
 	claims   map[claim.Token]*stepClaimant
 	// root, where set, is the top-level test, whose life the stack's is, as rig.root is: the daemon
-	// a step boots, the API port it listens on and each pane's connection a step dials outlive that
-	// step, which r.t is while it runs, and every failure stays r.t's (stackTest). nil keeps all of
-	// them r.t's.
+	// a step boots, its evidence log, the API port it listens on and each pane's connection a step
+	// dials outlive that step, which r.t is while it runs (stackTest). A boot's or a dial's failure
+	// stays r.t's; the daemon's own reads (daemon.t) and the port's hold fail on root, as the
+	// daemon the top-level test boots does. nil keeps all of them r.t's.
 	root *testing.T
 	// reviews counts the reviews published, which numbers each.
 	reviews int
@@ -356,7 +357,7 @@ func (r *stepRecordsRig) boot() {
 	if r.tune != nil {
 		r.tune(&o)
 	}
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	logger := slog.New(slog.NewMultiHandler(r.logOn(r.stackTest()).Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLoggingFor(r.stackTest(), r.t, r.cfg, o, logger)
 }
 

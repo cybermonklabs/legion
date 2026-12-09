@@ -292,13 +292,20 @@ func (r *admissionProject) snapshot(label string, active ...string) api.State {
 	return state
 }
 
-func (r *admissionProject) permit(key string) record.RunPermit {
+// continuing is key's record, which must hold the permission of its current generation
+// (record.Continues).
+func (r *admissionProject) continuing(key string) record.Issue {
 	r.t.Helper()
 	issue := recordOf(r.t, r.st.Pool(), r.records, key)
 	if !record.Continues(issue) {
 		r.t.Fatalf("%s holds no live permit: %+v", key, issue.RunPermit)
 	}
-	return *issue.RunPermit
+	return issue
+}
+
+func (r *admissionProject) permit(key string) record.RunPermit {
+	r.t.Helper()
+	return *r.continuing(key).RunPermit
 }
 
 func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {

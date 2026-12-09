@@ -473,10 +473,7 @@ func (r *admissionSignalsLive) delivered(c *stepClaimant) {
 	var applied int
 	var delivered shimwire.Prompt
 	admissionWait(r.t, "confirmed phase entry delivery to "+string(c.token), func() bool {
-		issue = recordOf(r.t, r.st.Pool(), r.records, c.issue)
-		if !record.Continues(issue) {
-			r.t.Fatalf("%s holds no live permit: %+v", c.issue, issue.RunPermit)
-		}
+		issue = r.continuing(c.issue)
 		var found bool
 		var err error
 		if held, found, err = r.st.ReadClaim(r.t.Context(), c.token); err != nil || !found {
@@ -518,7 +515,7 @@ func (r *admissionSignalsLive) delivered(c *stepClaimant) {
 		pending = map[string]any{"delivery": p.ID, "generation": p.Generation, "entry": p.Entry, "confirmed": p.ConfirmedAt}
 	}
 	r.trace.put("delivered-task-entry", map[string]any{"issue": c.issue, "claim": c.token, "role": c.role, "phase": issue.Phase,
-		"entry": entry, "task": task, "permit": r.permit(c.issue), "run": run, "source": source, "applied": applied,
+		"entry": entry, "task": task, "permit": *issue.RunPermit, "run": run, "source": source, "applied": applied,
 		"pending": pending, "retired": map[string]any{"generation": held.ServingGeneration, "entry": held.ServedEntry},
 		"delivery": delivered.DeliveryID, "prompt": delivered.Message})
 }
@@ -564,13 +561,8 @@ func (r *admissionSignalsLive) readmittedArchitect(issue scratchIssue) *stepClai
 // launchChanged says whether the daemon's latest launch of c's claim carries a boot token c's pane
 // does not: a launch since the pane last came up (attach).
 func (r *admissionSignalsLive) launchChanged(c *stepClaimant) bool {
-	calls := r.rt.Calls()
-	for i := len(calls) - 1; i >= 0; i-- {
-		if call := calls[i]; (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token {
-			return call.Spec.BootToken != c.bootToken
-		}
-	}
-	return false
+	launches := launchesSince(r.rt, c.token, 0)
+	return len(launches) > 0 && launches[len(launches)-1].Spec.BootToken != c.bootToken
 }
 
 func (r *admissionSignalsLive) restartReal() {
@@ -659,9 +651,7 @@ func (r *admissionSignalsLive) launchedBeside(role claim.Role) {
 	token := r.tokenOf(r.key, role)
 	admissionWait(r.t, "the daemon's launch of "+string(token), func() bool {
 		r.panesComeUp(r.key, token)
-		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
-		})
+		return len(launchesSince(r.rt, token, 0)) > 0
 	})
 }
 
@@ -820,9 +810,7 @@ func (r *admissionSignalsLive) returnAfterRestart() {
 	// follow the resolution; the shared launch wait (awaitLaunch) accepts a launch of any time.
 	token := r.tokenOf(r.returning.Key, claim.RoleImplementer)
 	admissionWait(r.t, "the returning task launches "+string(token), func() bool {
-		return slices.ContainsFunc(r.rt.Calls()[mark:], func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
-		})
+		return len(launchesSince(r.rt, token, mark)) > 0
 	})
 	r.on(r.returning.Key)
 	r.implementer = r.takeTask(claim.RoleImplementer)
@@ -1172,13 +1160,12 @@ func (r *admissionSignalsLive) settings() {
 	held.open()
 	started := r.state("ranked ordinary start with only signals disabled", func(s api.State) bool { return len(s.Admission.Active) == 1 && !s.Admission.Signals.On })
 	actual := r.created[started.Admission.Active[0]]
-	// r.rt outlives restarts, and the shared launch wait (awaitLaunch) takes any launch of the
-	// token: a reopened issue's launch of its earlier generation would pass it before this one.
+	// readmittedArchitect attaches to the token's latest launch, so this start's own launch must
+	// reach r.rt first; the mark keeps a launch of the token from earlier in this boot passing for
+	// it, as the shared launch wait (awaitLaunch), which takes any, would let it.
 	token := r.tokenOf(actual.Key, claim.RoleArchitect)
 	admissionWait(r.t, "the admitted start launches "+string(token), func() bool {
-		return slices.ContainsFunc(r.rt.Calls()[mark:], func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
-		})
+		return len(launchesSince(r.rt, token, mark)) > 0
 	})
 	r.readmittedArchitect(actual)
 	r.delivered(r.worker(claim.RoleArchitect))
