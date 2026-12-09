@@ -200,6 +200,7 @@ docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 `e2e/review-routes.ts` supplies the routes for the axe scan, the focus walk and the visual review.
 Each reviewed entry declares its review states, or gives a reason in `states: { none: "…" }`.
 Each state names its opening actions, its open-state locator and the openers it covers.
+A persistent mode's witness matches while that mode is active, whether or not the witness has focus.
 A state that presses no opener the scan reads (a key, typed text, a server write) gives `covers: { none: "…" }` instead, saying how it opens.
 Shared states run once on a representative page, with `coversOn` naming the other pages they cover.
 Each page's scan rejects a visible opener that no state covers, and a visible `data-picker-field` field once for each picker token its value lists (`references`, `slash-commands` and any other) that no state covers.
@@ -221,10 +222,14 @@ An ask-card menu item's accessible name includes its visible shortcut hint, and 
 The chevron row in `web/src/components/SplitButton.test.tsx` checks both.
 The definition popover is non-modal: Tab reaches its links, then leaves and closes it.
 The Tab rows in `web/src/features/inbox/DefinePopover.test.tsx` check this.
+The popover leaves Tab and Escape from another open `data-anchored-panel` to that panel's handlers.
 The noninteractive `Rewriting…` status keeps full text opacity so its badge colours retain AA contrast while the rewrite runs.
+Named `group/focus-ring` groups tie child focus indicators to the control that owns them.
+The rewrite badge draws its ring only for its own button's keyboard focus, including in forced colours.
 
 The scan and focus rows run in the full browser lane, not the pull-request selection.
 For a changed file, run the scan with `bun run e2e -- e2e/accessibility.e2e.ts --project=chromium`, the focus walk with `bun run e2e -- e2e/focus-not-obscured.e2e.ts --project=chromium`, and the instrument with `bun run e2e -- e2e/focus-obscured.stub.e2e.ts --project=stub`.
+Run the complete `e2e/ask-card-focus-boundaries.e2e.ts` file with `bun run e2e -- e2e/ask-card-focus-boundaries.e2e.ts --project=chromium --workers=1 --retries=0 --reporter=line,json`.
 The `lane:dispatch_browser` label requests the full lane on the next push.
 `CONTRIBUTING.md` and `.github/ci-notes/ci.md` give the label rules.
 Run the whole browser suite in CI.

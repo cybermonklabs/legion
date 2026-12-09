@@ -67,6 +67,7 @@ const GAP = 6;
 const SNAP = 120;
 /** Keys inside the popover belong to its links, not to the card or page behind it. */
 const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
+const PANEL_SELECTOR = `[${PANEL_ATTRIBUTE}]`;
 
 /** Where a selection stands: its words, a copy of its range, which stays on those words when the
  *  reader selects others, its box, and the box of the text column it is in (the root's content
@@ -360,6 +361,10 @@ export function DefinePopover({
       if (inputMethodKey(event)) return;
       const panel = panelRef.current;
       if (panel === null) return;
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      // Keys in another open panel belong to that panel.
+      const owner = event.target instanceof Element ? event.target.closest(PANEL_SELECTOR) : null;
+      if (owner !== null && owner !== panel) return;
       const active = document.activeElement;
       const inside = panel.contains(active);
       if (event.key === "Escape") {
@@ -369,7 +374,7 @@ export function DefinePopover({
         close.current();
         return;
       }
-      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
       const controls = focusableIn(panel);
       if (!inside || (active === panel && !event.shiftKey && controls.length > 0)) {
         event.preventDefault();

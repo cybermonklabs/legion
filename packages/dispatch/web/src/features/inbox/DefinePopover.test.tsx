@@ -2,11 +2,13 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { SplitButton } from "../../components/SplitButton";
 import { DefinePopover } from "./DefinePopover";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -237,6 +239,45 @@ test("a definition with no links gives Tab a focusable frame, and Escape returns
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(source).toHaveFocus();
+});
+
+test("Escape and Shift+Tab close another panel's real menu without closing Define", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(
+      definitionOf("lease", "A timed claim on a shard.", ["https://example.com/lease"])
+    )
+  );
+  function Actions() {
+    const [open, setOpen] = useState(false);
+    return (
+      <SplitButton
+        action="Answer"
+        groups={[[{ hotkey: "r", id: "rewrite", label: "Rewrite", run: () => {} }]]}
+        menuOpen={open}
+        onMenuOpenChange={setOpen}
+      />
+    );
+  }
+  render(<Actions />);
+  const chevron = screen.getByRole("button", { name: "More actions" });
+  act(() => chevron.focus());
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  expect(await within(dialog).findByRole("link")).toBeTruthy();
+  expect(chevron).toHaveFocus();
+
+  for (const key of ["{Escape}", "{Shift>}{Tab}{/Shift}"]) {
+    await user.keyboard("{ArrowDown}");
+    const menu = screen.getByRole("menu", { name: "More actions" });
+    expect(within(menu).getByRole("menuitem", { name: "Rewrite r" })).toHaveFocus();
+    await user.keyboard(key);
+    expect(screen.queryByRole("menu", { name: "More actions" })).toBeNull();
+    expect(chevron).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+  }
 });
 
 // A reader composing in a page field while the popover is open: the input method's Escape drops a
