@@ -3,7 +3,7 @@
 // (`SelectionBar.tsx`), or `q`. The reply box of that same thread opens, or is used where it is
 // open, and takes the words as a Markdown quote of the Markdown that draws them
 // (`selection-markdown.ts`), at the end of what it holds, with the cursor on the empty line under
-// it.
+// it, as one edit that the browser's undo takes back.
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import {
   type RefObject,
@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 
+import { replaceInTextareaByOwner } from "../conversation/textarea-edit";
 import { placeInView } from "../doc/readers-place";
 import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
@@ -43,17 +44,28 @@ export interface Quoted {
   readonly text: string;
 }
 
+/** The edit a quote makes of a box's text: `text` written over `[start, end)`, the white space the
+ *  box's text ends with, and what the box holds after it (`quoted`). */
+export interface QuoteEdit {
+  readonly end: number;
+  readonly quoted: Quoted;
+  readonly start: number;
+  readonly text: string;
+}
+
 /**
- * What a reply box holds once `blocks` are quoted into it: `current`, then a blank line where it
- * holds any text, then the quote and a blank line, and where the cursor goes, the empty line
- * under that. Null where the selection quotes nothing.
+ * The edit that quotes `blocks` into a reply box holding `current`: the box then holds `current`'s
+ * words, then a blank line where it holds any, then the quote and a blank line, and the cursor
+ * goes on the empty line under that. The white space `current` ends with is what the edit writes
+ * over. Null where the selection quotes nothing.
  */
-export function withQuote(current: string, blocks: readonly string[]): Quoted | null {
+export function quoteEdit(current: string, blocks: readonly string[]): QuoteEdit | null {
   const quote = quoteBlocks(blocks);
   if (quote === "") return null;
-  const kept = current.trimEnd();
-  const text = `${kept === "" ? "" : `${kept}\n\n`}${quote}\n\n`;
-  return { caret: text.length, text };
+  const start = current.trimEnd().length;
+  const text = `${start === 0 ? "" : "\n\n"}${quote}\n\n`;
+  const whole = current.slice(0, start) + text;
+  return { end: current.length, quoted: { caret: whole.length, text: whole }, start, text };
 }
 
 /** The lines of a box's text that are the reader's own words: every line but a quote's (`>`,
@@ -66,26 +78,66 @@ export function ownWords(text: string): string {
     .join("\n");
 }
 
+/** A Quote reply handed to a box, with the writer of the box's owner that records the text the
+ *  quote leaves in it. */
+interface HandedQuote {
+  readonly blocks: readonly string[];
+  readonly commit: (text: string) => void;
+}
+
 /**
  * The box's part of a Quote reply, for the three boxes that take one (an ask's answer box, a
- * thread's reply box, a composer). The box writes the quoted text into its own state and hands
- * it to the function this answers; once a render has committed that text - `text` is the box's
- * state as rendered - the box grows to show it, takes the focus with the cursor on the empty line
- * under the quote, and comes into view with the form around it where that fits the window, so
- * the button that sends it is on screen too. A box emptied afterwards goes back to its own size.
+ * thread's reply box, a composer). The box hands the function this answers the selection's
+ * blocks and its owner's writer of the box's text (`commit`). The box's next render writes the
+ * quote into the text it holds (`quoteEdit`) as one edit of the browser's own: the box takes the
+ * focus and the quote is written over the white space the text ends with, so one undo takes back
+ * the quote and nothing typed before or after it, as the same edit in a plain textarea would. The
+ * owner's writer records the text, not the box's own change handler (`replaceInTextareaByOwner`),
+ * as when the owner wrote the quote itself. A box that takes no such edit - not drawn, holding
+ * other text than its owner's, refusing typing, unable to take the focus, or in a browser that
+ * makes no such edit - takes the owner's write alone, and no other element is edited.
  *
- * It waits for the render that holds the quote rather than for the next commit: a box the press
- * itself opened runs its effects before that render, and would measure and focus an empty box.
+ * Once a render has committed the quoted text - `text` is the box's state as rendered - the box
+ * grows to show it, takes the focus with the cursor on the empty line under the quote, and comes
+ * into view with the form around it where that fits the window, so the button that sends it is
+ * on screen too. A box emptied afterwards goes back to its own size.
+ *
+ * The quote goes into the text of the render after the hand-over, which holds every write made
+ * before it, such as a reply's prefill in the same commit. The placement waits for the render
+ * that holds the quote rather than for the next commit: a box the press itself opened runs its
+ * effects before that render, and would measure and focus an empty box.
  */
 export function useQuotePlacement(
   field: RefObject<HTMLTextAreaElement | null>,
   text: string,
   placed?: () => void
-): (quoted: Quoted) => void {
+): (blocks: readonly string[], commit: (text: string) => void) => void {
+  const handed = useRef<HandedQuote[]>([]);
+  const [, handOver] = useState(0);
   const pending = useRef<Quoted | null>(null);
   const grew = useRef(false);
   useLayoutEffect(() => {
     const element = field.current;
+    if (handed.current.length > 0) {
+      const quotes = handed.current;
+      handed.current = [];
+      // Each quote goes at the end of the text the one before it left.
+      let current = text;
+      for (const { blocks, commit } of quotes) {
+        const edit = quoteEdit(current, blocks);
+        if (edit === null) continue;
+        const write = () => commit(edit.quoted.text);
+        if (
+          element === null ||
+          element.value !== current ||
+          replaceInTextareaByOwner(element, edit.start, edit.end, edit.text, write) !== "made"
+        ) {
+          write();
+        }
+        pending.current = edit.quoted;
+        current = edit.quoted.text;
+      }
+    }
     if (element === null) return;
     if (text === "" && grew.current) {
       element.style.height = "";
@@ -107,8 +159,9 @@ export function useQuotePlacement(
     placeInView(element, { block: "nearest" });
     placed?.();
   });
-  return useCallback((quoted) => {
-    pending.current = quoted;
+  return useCallback((blocks, commit) => {
+    handed.current.push({ blocks, commit });
+    handOver((count) => count + 1);
   }, []);
 }
 

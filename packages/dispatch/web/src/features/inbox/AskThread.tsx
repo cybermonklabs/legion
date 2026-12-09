@@ -40,7 +40,6 @@ import {
   useFieldTextarea,
   useQuoteIntake,
   useQuotePlacement,
-  withQuote,
 } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
@@ -369,17 +368,11 @@ export function AskReplyComposer({
   // A Quote reply's words go at the end of the draft, and the cursor waits on the empty line
   // under them once the field holds them (`useQuotePlacement`): one handed over while this box
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
-  // mounts.
+  // mounts. The draft records them as any write of it does, with whether the ask was settled
+  // (`useReplyDraft`).
   const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), draft.text);
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
-  useQuoteIntake(quoteName, (blocks) => {
-    setDraft((current) => {
-      const quoted = withQuote(current, blocks);
-      if (quoted === null) return current;
-      placeQuote(quoted);
-      return quoted.text;
-    });
-  });
+  useQuoteIntake(quoteName, (blocks) => placeQuote(blocks, setDraft));
   // What a reply's landing clears and reads again, inside an Inbox and outside it: its draft, and
   // the ask's thread.
   const landReply = (press: ReplyPress) => {

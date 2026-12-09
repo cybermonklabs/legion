@@ -61,6 +61,49 @@ export function replaceInTextarea(
 }
 
 /**
+ * Replaces `[start, end)` of `field`'s text with `text` as an edit of the browser's own
+ * (`replaceInTextarea`) whose text the box's owner records through `commit`, as it records a
+ * write of its own, rather than through the box's own handlers, which take it for the reader's
+ * typing: a host's write - a file's reference, a Quote reply - must not dismiss a prompt that
+ * typing dismisses, or move the followed blocks as a typed edit moves them. The box then holds
+ * what the owner recorded, so the owner's next render writes nothing into it and the browser's
+ * undo keeps the edit.
+ *
+ * Where the edit is not `"made"`, the box's text is as it was, and the caller makes its own write.
+ */
+export function replaceInTextareaByOwner(
+  field: HTMLTextAreaElement,
+  start: number,
+  end: number,
+  text: string,
+  commit: () => void
+): TextareaEdit {
+  // WebKit's beforeinput must not leave a typing range waiting in MentionField either.
+  const beforeInput = (event: Event) => event.stopImmediatePropagation();
+  let committed = false;
+  const input = (event: Event) => {
+    event.stopImmediatePropagation();
+    commit();
+    committed = true;
+  };
+  field.addEventListener("beforeinput", beforeInput, true);
+  field.addEventListener("input", input, true);
+  try {
+    const edit = replaceInTextarea(field, start, end, text);
+    if (edit !== "made") return edit;
+    if (!committed) commit();
+    // React's public value setter must see the native value too. Otherwise its next onChange
+    // can miss an undo back to the value it still tracks. A same-value write keeps native undo.
+    const value = field.value;
+    field.value = value;
+    return "made";
+  } finally {
+    field.removeEventListener("beforeinput", beforeInput, true);
+    field.removeEventListener("input", input, true);
+  }
+}
+
+/**
  * Whether an attachment's text may be appended to `field` as a native edit now: the box holds
  * the focus of a focused, visible document, takes typing, and still holds `current`, of which
  * `next` is an extension. An unfocused, hidden or stale box is left alone, including its focus
@@ -88,8 +131,9 @@ function takesFocusedAppend(
 
 /**
  * Appends `next`'s suffix to the focused box as one native edit, committing through the owner's
- * writer instead of its typing handler. Uploads must not dismiss a typing-only prompt or change
- * the baseline of followed blocks. The caller checks the draft's identity before calling.
+ * writer instead of its typing handler (`replaceInTextareaByOwner`). Uploads must not dismiss a
+ * typing-only prompt or change the baseline of followed blocks. The caller checks the draft's
+ * identity before calling.
  *
  * `false` means the box was left alone (`takesFocusedAppend`), and the caller uses its existing
  * state write.
@@ -101,29 +145,8 @@ export function appendInFocusedTextarea(
   commit: () => void
 ): boolean {
   if (!takesFocusedAppend(field, current, next)) return false;
-  // WebKit's beforeinput must not leave a typing range waiting in MentionField either.
-  const beforeInput = (event: Event) => event.stopImmediatePropagation();
-  let committed = false;
-  const input = (event: Event) => {
-    event.stopImmediatePropagation();
-    commit();
-    committed = true;
-  };
-  field.addEventListener("beforeinput", beforeInput, true);
-  field.addEventListener("input", input, true);
-  try {
-    const end = field.value.length;
-    if (replaceInTextarea(field, end, end, next.slice(current.length)) !== "made") return false;
-    if (!committed) commit();
-    // React's public value setter must see the native value too. Otherwise its next onChange
-    // can miss an undo back to the value it still tracks. A same-value write keeps native undo.
-    const value = field.value;
-    field.value = value;
-    return true;
-  } finally {
-    field.removeEventListener("beforeinput", beforeInput, true);
-    field.removeEventListener("input", input, true);
-  }
+  const end = field.value.length;
+  return replaceInTextareaByOwner(field, end, end, next.slice(current.length), commit) === "made";
 }
 
 /**

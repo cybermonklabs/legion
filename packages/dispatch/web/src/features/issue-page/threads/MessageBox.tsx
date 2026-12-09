@@ -19,7 +19,7 @@ import { useAgents } from "../../conversation/useAgents";
 import { registeredAgent } from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
-import { ownWords, useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";
+import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -150,12 +150,9 @@ export function MessageBox({
   // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
   // before it mounted is taken as it mounts.
   const placeQuote = useQuotePlacement(field, body);
-  useQuoteIntake(name, (blocks) => {
-    const quoted = withQuote(unsent.read(name)?.body ?? "", blocks);
-    if (quoted === null) return;
-    unsent.write(name, { body: quoted.text, replacement: "" });
-    placeQuote(quoted);
-  });
+  useQuoteIntake(name, (blocks) =>
+    placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))
+  );
   const words = body.trim();
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
   const empty = ownWords(body).trim() === "";

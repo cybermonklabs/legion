@@ -1,17 +1,25 @@
 /** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
- *  undo, as in a plain textarea in the same browser. A picked reference, slash command or focused
- *  attachment append is a step of its own, and undo updates the saved draft. An attachment that
- *  arrives without focus leaves focus and native history alone. */
+ *  undo, as in a plain textarea in the same browser. A picked reference, slash command, focused
+ *  attachment append or Quote reply is a step of its own, and undo updates the saved draft. An
+ *  attachment that arrives without focus leaves focus and native history alone. */
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
-import { answerAsk, publishAgentStreamFrame, requestApproval } from "./api";
+import {
+  answerAsk,
+  createComment,
+  createMessage,
+  publishAgentStreamFrame,
+  requestApproval,
+} from "./api";
+import { selectWords } from "./ask-card";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
-import { askCard } from "./inbox-pane";
+import { askCard, inboxPane } from "./inbox-pane";
+import { seedAskThread } from "./inbox-threads";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
-import { OFF_ISSUE_PERSON, SESSION, seedWritingBoxes } from "./writing-boxes";
+import { OFF_ISSUE_PERSON, SESSION, SESSION_MENTION, seedWritingBoxes } from "./writing-boxes";
 
 /** Where a box stands: its text and its selection. */
 interface Reading {
@@ -492,3 +500,202 @@ for (const focus of ["another control", "none"] as const) {
     }
   });
 }
+
+/** What a quote row types before it quotes: words, then the white space the quote writes over. */
+const BEFORE_QUOTE = "Ship it.  ";
+
+/** A box Quote reply writes into, as a row reaches it. The quote is of `words`, the first text
+ *  under `source` that holds them, and makes `edit` of BEFORE_QUOTE (`quoteEdit`): a blank line
+ *  over the white space the typed words end with, then the quote and a blank line. */
+interface QuoteBox {
+  readonly edit: { readonly end: number; readonly start: number; readonly text: string };
+  /** Draws the box on its page, after a reload too. */
+  readonly open: () => Promise<Locator>;
+  readonly source: Locator;
+  /** The control that puts the box away with its draft kept, and opens it, where one does. */
+  readonly toggle?: Locator;
+  readonly words: string;
+}
+
+/** Seeds the world `box` is drawn in, and says how a row reaches the box and what it quotes. */
+async function quoteBox(
+  page: Page,
+  box: "comment reply" | "ask reply" | "message reply" | "ask answer"
+): Promise<QuoteBox> {
+  const world = await seedWritingBoxes();
+  // A box that holds a draft makes the page ask before it is left, and each row reloads it.
+  page.on("dialog", (dialog) => void dialog.accept());
+  const conversation = `/issues/${world.host}/conversation`;
+  let reached: Omit<QuoteBox, "edit">;
+  if (box === "comment reply") {
+    const turn = page.locator(`[data-turn="comment:${world.comment}"]`);
+    reached = {
+      open: async () => {
+        await page.goto(conversation);
+        await turn.getByRole("button", { exact: true, name: "Expand thread" }).click();
+        return turn.getByRole("textbox", { exact: true, name: "Reply" });
+      },
+      source: turn,
+      words: "A thread to answer.",
+    };
+  } else if (box === "ask reply") {
+    const words = "Hold it a day.";
+    const ask = await seedAskThread(world.host, "Which build ships first?", words);
+    const turn = page.locator(`[data-turn="ask:${ask}"]`);
+    const toggle = turn.getByRole("button", { exact: true, name: "Write a reply" });
+    reached = {
+      open: async () => {
+        await page.goto(conversation);
+        await toggle.click();
+        return turn.getByRole("textbox", { exact: true, name: "Reply" });
+      },
+      source: turn.locator("[data-ask-thread]"),
+      toggle,
+      words,
+    };
+  } else if (box === "message reply") {
+    await withIssuePage(page.context(), "alice");
+    const record = page.locator(`[data-thread-record="${world.message}"]`);
+    reached = {
+      open: async () => {
+        await page.goto(`/issues/${world.host}/threads/${world.message}`);
+        return record.locator('[data-thread-box="foot"] textarea');
+      },
+      source: record,
+      words: "The session answers it.",
+    };
+  } else {
+    reached = {
+      open: async () => {
+        await page.goto("/");
+        return (await askCard(page, world.ask)).locator("[data-ask-answer]");
+      },
+      source: inboxPane(page).getByTestId(`ask-${world.ask}`).locator("[data-ask-question]"),
+      words: "Which way does it go?",
+    };
+  }
+  const start = BEFORE_QUOTE.trimEnd().length;
+  const text = `\n\n> ${reached.words}\n\n`;
+  return { ...reached, edit: { end: BEFORE_QUOTE.length, start, text } };
+}
+
+/** Quotes `words`, the first text under `source` that holds them, with `q`, the focus off every
+ *  field as a reader's selection leaves it, and reads `field` once it holds `value` and the
+ *  focus. */
+async function quoteWords(
+  page: Page,
+  { source, words }: { readonly source: Locator; readonly words: string },
+  field: Locator,
+  value: string
+): Promise<Reading> {
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+  await selectWords(source, words);
+  await expect(page.locator("[data-selection-bar]")).toBeVisible();
+  await page.keyboard.press("q");
+  await expect(field).toHaveValue(value);
+  await expect(field).toBeFocused();
+  return reading(field);
+}
+
+for (const box of ["comment reply", "ask reply", "message reply", "ask answer"] as const) {
+  // Native insertText, historyUndo and React's recognition of that undo differ by engine.
+  // SLOW(>=2s): quotes twice into a real box, compares native undo, then loads its saved draft.
+  test(`${box}: a quote after typed words is an undo step of its own @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const target = await quoteBox(page, box);
+    const plain = await plainEdit(browser, BEFORE_QUOTE, target.edit);
+    const quoted = BEFORE_QUOTE.trimEnd() + target.edit.text;
+    const field = await target.open();
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    await field.pressSequentially(BEFORE_QUOTE);
+    const edited = await quoteWords(page, target, field, quoted);
+    // A key typed after the quote is a step of its own.
+    await field.pressSequentially("Z");
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(quoted);
+    await field.press("ControlOrMeta+z");
+    expect([edited, await reading(field)]).toEqual(plain);
+    // The words typed before the quote are still in the box's history.
+    await field.press("ControlOrMeta+z");
+    const earlier = await field.inputValue();
+    expect(earlier.length).toBeLessThan(BEFORE_QUOTE.length);
+    expect(BEFORE_QUOTE.slice(0, earlier.length)).toBe(earlier);
+    // An undo that follows the quote straight away reaches the saved draft, not the box alone.
+    await field.fill("");
+    await field.pressSequentially(BEFORE_QUOTE);
+    const again = await quoteWords(page, target, field, quoted);
+    await field.press("ControlOrMeta+z");
+    expect([again, await reading(field)]).toEqual(plain);
+    await expect(await target.open()).toHaveValue(BEFORE_QUOTE);
+  });
+}
+
+// Native insertText, historyUndo and React's recognition of that undo differ by engine.
+// SLOW(>=2s): puts a typed reply away, opens its box with a quote, undoes, then loads the draft.
+test("ask reply: a quote that opens the box is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const target = await quoteBox(page, "ask reply");
+  const plain = await plainEdit(browser, BEFORE_QUOTE, target.edit);
+  const field = await target.open();
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  await field.pressSequentially(BEFORE_QUOTE);
+  await target.toggle?.click();
+  await expect(field).toHaveCount(0);
+  const edited = await quoteWords(page, target, field, BEFORE_QUOTE.trimEnd() + target.edit.text);
+  await field.press("ControlOrMeta+z");
+  expect([edited, await reading(field)]).toEqual(plain);
+  await expect(await target.open()).toHaveValue(BEFORE_QUOTE);
+});
+
+// Native insertText, historyUndo and React's recognition of that undo differ by engine.
+// SLOW(>=2s): replies to a session's comment on the Conversation tab, quotes it, then undoes.
+test("comment: a quote after a reply's prefilled mention is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const agent = {
+    actor: { id: SESSION.session_id, kind: "session" as const },
+    as: "agent" as const,
+  };
+  const words = "Ready to ship.";
+  await createComment(world.host, { body: words }, agent);
+  // The reply's mention names the session by its live title, which the agents list brings after
+  // the turns render, and a collapsed comment card shows no author. The session's message heads
+  // its turn with that title from the same render the Reply button reads, so the press waits.
+  await createMessage(world.host, { body: "Build is green." }, agent);
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+  const message = turns.filter({ has: page.getByText("Build is green.", { exact: true }) });
+  await expect(message).toContainText(SESSION.title);
+  const source = turns.filter({ has: page.getByText(words, { exact: true }) });
+  // Reply on a session's comment starts the docked composer's reply with the session's mention
+  // (`replyPrefill`), and opens the card, whose own reply box stands down for that composer: a
+  // quote of the comment's words then goes to the docked composer, after the mention.
+  await source.getByRole("button", { name: "Reply" }).click();
+  const prefill = `${SESSION_MENTION} `;
+  await expect(field).toHaveValue(prefill);
+  await expect(source.getByRole("button", { exact: true, name: "Collapse thread" })).toBeVisible();
+  const text = `\n\n> ${words}\n\n`;
+  const edited = await quoteWords(page, { source, words }, field, SESSION_MENTION + text);
+  await field.press("ControlOrMeta+z");
+  const undone = await reading(field);
+  const plain = await plainEdit(browser, prefill, {
+    end: prefill.length,
+    start: SESSION_MENTION.length,
+    text,
+  });
+  expect([edited, undone]).toEqual(plain);
+});

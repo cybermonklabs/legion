@@ -9,7 +9,6 @@ import {
   useQuoteIntake,
   useQuotePlacement,
   useQuoteTarget,
-  withQuote,
 } from "../threads/quote-reply";
 
 /**
@@ -53,13 +52,11 @@ export function useAnswerQuote({
   const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
     actionsRef.current === null ? undefined : placeInView(actionsRef.current, { block: "nearest" })
   );
-  const quoteIntoAnswer = (blocks: readonly string[]) => {
-    const quoted = withQuote(answerText, blocks);
-    if (quoted === null) return;
-    setQuestionChoice(false);
-    setAnswerText(quoted.text);
-    placeQuote(quoted);
-  };
+  const quoteIntoAnswer = (blocks: readonly string[]) =>
+    placeQuote(blocks, (quoted) => {
+      setQuestionChoice(false);
+      setAnswerText(quoted);
+    });
   const rootRef = useMemo(() => ({ current: root }), [root]);
   useQuoteTarget(rootRef, takesAnswer ? { define, quote: quoteIntoAnswer } : null);
   useQuoteIntake(name === undefined ? undefined : hashKey(name), (blocks) => {
