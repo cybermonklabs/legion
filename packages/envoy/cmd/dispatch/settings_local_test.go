@@ -605,6 +605,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// Its reader, a boot that leaves the search indexes to the background task, is
 		// TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes.
 	},
+	"DISPATCH_TEST_MEANING_GRAPH_BACKGROUND": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MEANING_GRAPH_BACKGROUND"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.MeaningGraphBackground || boot.SearchIndexBackground {
+			t.Errorf("%s=1: MeaningGraphBackground %t and SearchIndexBackground %t; want true and false", name, boot.MeaningGraphBackground, boot.SearchIndexBackground)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.MeaningGraphBackground {
+			t.Errorf("%s=true: MeaningGraphBackground true, want only 1 to set it", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.MeaningGraphBackground {
+			t.Errorf("%s unset: MeaningGraphBackground true", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader, a boot that leaves the binary graphs to the background task and builds the
+		// search indexes before it serves, is
+		// TestABootOnASmallSearchTableBuildsItsIndexesBeforeItServesWhateverEmbeddingsHolds.
+	},
 	"DISPATCH_TEST_SEARCH_INDEX_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_INDEX_RETRY"
 		if boot := resolveWith(t, nil); boot.SearchIndexRetry != 0 {

@@ -3490,11 +3490,11 @@ And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds
 `pg_cancel_backend` and `pg_terminate_backend` do not stop it, and a pod killed in mid-build leaves its backend building and holding its locks until the scan is over, when the backend aborts and leaves the index `INVALID`.
 
 After the migrations, a boot that finds every index and both graphs valid builds nothing.
-Otherwise it reads `pg_total_relation_size` of each table whose indexes are still to build, `search_items` and `embeddings`.
-Where each is at most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), which every test, development and browser-harness database is, it builds them before it serves, logging `dispatch: built the search indexes before serving`:
+Otherwise it decides for each table whose indexes are still to build, `search_items` and `embeddings`, on that table's own readings alone (`planSearchIndexesAtBoot`, `cmd/dispatch/startup_search_indexes.go`), so a small `search_items` keeps its search indexes built before serving whatever the size of `embeddings`, and whether or not the read of the graphs fails.
+Where a table's `pg_total_relation_size` is at most 64 MiB (`searchIndexSyncLimit`), which every test, development and browser-harness database is, it builds that table's indexes before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
-Past it, it logs `dispatch: a table to index is too large to build its search indexes before serving; building them in the background while this process serves` with both sizes (-1 for a table whose indexes are built), serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
-A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
+Past it, it logs `dispatch: a table is too large to build its indexes before serving; building them in the background while this process serves` with the `table` and its size, serves without waiting for that table's indexes, and builds them in a background task (`api.RunSearchIndexBuild`).
+A read of a table that fails, or a build before serving that fails, leaves those indexes to that task too, logged at ERROR, rather than stop the boot.
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
@@ -3506,7 +3506,8 @@ the killed process's backend goes on building and holding the lock, and every ot
 The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
 Once the backend has ended, the next try drops the `INVALID` index it left and builds it again.
 The task stops with the server, or once every index and both graphs are valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them, and its meaning arms walk the binary graphs`.
-A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
+A boot that would build a small table's indexes before serving and finds the lock held waits for it, polling, for at most one of the task's intervals between tries, a minute: the holder is mostly another process building the same small table, which ends sooner, but it can be one building the binary graphs of a large `embeddings`, or the backend of one killed in mid-build, which holds the lock for tens of minutes.
+Past that wait it logs `dispatch: another session held the search index build's advisory lock past the boot's wait; building the indexes in the background while this process serves`, serves, and leaves the build to the task.
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
@@ -3516,7 +3517,7 @@ While any of the eleven is missing or not valid, a search of the present answers
 Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops one at run time.
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 
-For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read the table as past the limit and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute, both only under `DISPATCH_TEST_HOOKS=1`.
+For a test, `DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1` has the boot read `search_items` as past the limit, `DISPATCH_TEST_MEANING_GRAPH_BACKGROUND=1` reads `embeddings` so, and `DISPATCH_TEST_SEARCH_INDEX_RETRY` shortens the task's minute and the boot's wait with it, each only under `DISPATCH_TEST_HOOKS=1`.
 Open's template of `storetest` and the store package's own head template are built with the indexes, so every database a Go test clones from them holds them, and `dispatch-seed` builds them on its empty database before it seeds, unless `--no-migrate` leaves the schema and its indexes to its caller.
 
 **A migration must leave the release before it able to read and write the schema.**

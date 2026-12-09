@@ -71,7 +71,6 @@ type searchIndexGroup struct {
 var (
 	keywordIndexGroup = searchIndexGroup{"search_items", searchIndexes, nil}
 	meaningIndexGroup = searchIndexGroup{"embeddings", meaningIndexes, meaningGraphBuildMemoryOf(meaningGraphElementBytes)}
-	searchIndexGroups = []searchIndexGroup{keywordIndexGroup, meaningIndexGroup}
 )
 
 // searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them: the partial
@@ -229,7 +228,30 @@ const searchIndexKeyName = "the search index build's advisory lock"
 // a bm25 build does not stop for that, so its backend goes on holding the key and the table's lock
 // until its scan ends, and only then aborts, leaving the index INVALID for the next call to drop.
 func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err error) {
-	return s.buildSearchIndexGroups(ctx, searchIndexGroups)
+	return s.BuildSearchIndexesOn(ctx, SearchItemsTable|EmbeddingsTable)
+}
+
+// SearchIndexTables is a set of the tables whose indexes BuildSearchIndexes builds:
+// SearchItemsTable, for searchIndexes, and EmbeddingsTable, for the binary graphs (meaningIndexes).
+type SearchIndexTables uint8
+
+const (
+	SearchItemsTable SearchIndexTables = 1 << iota
+	EmbeddingsTable
+)
+
+// BuildSearchIndexesOn is BuildSearchIndexes over the indexes of tables alone, in the same order
+// and under the same key, for a boot that decides for each table whether it builds its indexes
+// before it serves (cmd/dispatch's buildSearchIndexesAtBoot).
+func (s *Store) BuildSearchIndexesOn(ctx context.Context, tables SearchIndexTables) (built []string, err error) {
+	var groups []searchIndexGroup
+	if tables&SearchItemsTable != 0 {
+		groups = append(groups, keywordIndexGroup)
+	}
+	if tables&EmbeddingsTable != 0 {
+		groups = append(groups, meaningIndexGroup)
+	}
+	return s.buildSearchIndexGroups(ctx, groups)
 }
 
 // buildSearchIndexGroups is BuildSearchIndexes over the indexes of groups, in their order.

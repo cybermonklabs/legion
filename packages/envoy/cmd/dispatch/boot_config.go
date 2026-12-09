@@ -188,10 +188,17 @@ type bootConfig struct {
 	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test
 	// hooks, sets it, since no test can afford a table of that size.
 	SearchIndexBackground bool
+	// MeaningGraphBackground has the boot read embeddings as larger than searchIndexSyncLimit,
+	// whatever its size, so it leaves the binary meaning graphs to the background task
+	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_MEANING_GRAPH_BACKGROUND=1, under the test
+	// hooks, sets it.
+	MeaningGraphBackground bool
 	// SearchIndexRetry replaces the background build's interval between tries
-	// (api.SearchIndexBuildRetry, a minute), zero for that. Only DISPATCH_TEST_SEARCH_INDEX_RETRY,
-	// under the test hooks, sets it, so a test whose held key keeps the build waiting sees it try
-	// again soon after the key is free; resolveBootConfig refuses one longer than a minute.
+	// (api.SearchIndexBuildRetry, a minute), zero for that, which is also how long the boot waits
+	// for another session's key before it leaves a build to that task. Only
+	// DISPATCH_TEST_SEARCH_INDEX_RETRY, under the test hooks, sets it, so a test whose held key
+	// keeps the build waiting sees it try again soon after the key is free; resolveBootConfig
+	// refuses one longer than a minute.
 	SearchIndexRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
