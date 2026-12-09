@@ -981,7 +981,14 @@ func TestRunServesTheStateOfItsOwnBoot(t *testing.T) {
 	}
 
 	d.stop()
-	if _, err := d.client.Get(d.base + "/healthz"); err == nil {
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, d.base+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response, err := d.client.Do(request); err == nil {
+		response.Body.Close()
 		t.Error("the API still answers after run returned")
 	}
 }
@@ -1371,10 +1378,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
-	// ctx, where it is set, is the context of every request (request): the idle rig's
-	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
-	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
-	// Where it is unset, a request is bounded by the client's Timeout alone.
+	// ctx, where it is set, is the context of every request (request): replyContext's, which the
+	// test's cleanup cancels, for a daemon startDaemonLoggingFor boots and for the idle rig's
+	// (idleWakeRig.boot), rather than a timeout of the client's own. Where it is unset, as in a
+	// daemon a test builds by hand around a client of its own, a request is bounded by that client
+	// alone.
 	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
@@ -1434,12 +1442,20 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	ctx, cancel := context.WithCancel(context.Background())
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
-	// close it, and a connection this client dialled is this client's to clean up.
+	// close it, and a connection this client dialled is this client's to clean up. The client sets
+	// no timeout of its own: each request waits for its reply under replies (replyContext), which
+	// ends replySpare before the test binary's deadline and is cancelled after the daemon's stop,
+	// or under a bound of its caller's own. How long a reply takes is no subject of the tests that
+	// share this client, and a timeout of 10 s read a reply the machine's load made slow as a failed
+	// request.
+	replies, cancelReplies := replyContext(t)
+	t.Cleanup(cancelReplies)
 	transport := &http.Transport{}
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		client: &http.Client{Transport: transport},
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
+		ctx:    replies,
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1537,24 +1553,46 @@ func (d *daemon) stop() {
 	}
 }
 
-// replyContext is the context one request or read a test makes of a server it started (a scratch
-// Dispatch, a database) waits for its reply under: until idleRigRequestSpare (15 s,
-// idle_rig_listener_test.go) before the test binary's deadline, at no span of its own, and with
-// no end under -timeout 0. That is after every testwait wait has given up at its 30 s margin, so
-// the last question of a poll that gives up is still answered, and the poll fails with its own
-// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
-// still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
-// itself, so a goroutine other than the test's may call it. The reply's body is read under it
-// too, so the caller cancels it once the body is read.
+// replySpare is how long before the test binary's deadline a reply waited for under replyContext
+// stops being waited for: half of testwait's margin. Every testwait wait gives up at that margin,
+// 30 s before the deadline, and asks its question once more as it does, so a question that is a
+// request must still be answered then: a request that ended with the waits would fail its test as
+// a request error from inside the wait, and the wait's own failure, which names what it waited
+// for, would never be written. Ending 15 s before the deadline still leaves the failure and the
+// cleanups time to run before Go's alarm.
+const replySpare = 15 * time.Second
+
+// replyContext is the context one request or read a test makes of a server it started (a daemon,
+// an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
+// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
+// is after every testwait wait has given up at its 30 s margin, so the last question of a poll
+// that gives up is still answered, and the poll fails with its own line. How long a reply takes is
+// no subject of the tests that send them; a reply that never comes still fails the test by name
+// before Go's alarm. It reads only t's deadline and fails nothing itself, so a goroutine other than
+// the test's may call it. The reply's body is read under it too, so the caller cancels it once the
+// body is read; a context a rig keeps for every request it sends (daemon.ctx, idleRigListener.ctx)
+// is cancelled by the test's cleanup instead.
 func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, bounded := t.Deadline(); bounded {
-		return context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
+		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
 	}
 	return context.WithCancel(context.Background())
 }
 
-// request sends one request; a nil body sends none. It returns the status and the body.
+// request sends one request under d.ctx, or under no context of its own where that is unset; a
+// nil body sends none. It returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
+	d.t.Helper()
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return d.requestUnder(ctx, method, path, body, operator)
+}
+
+// requestUnder is request under ctx, for a caller whose request carries a bound of its own: the
+// reply, its body included, is waited for until ctx ends.
+func (d *daemon) requestUnder(ctx context.Context, method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -1563,10 +1601,6 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 			d.t.Fatalf("encode the request: %v", err)
 		}
 		reader = bytes.NewReader(encoded)
-	}
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
 	if err != nil {
@@ -1590,7 +1624,8 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
 // 204. Posting before agent_end lets the daemon use the report without holding a task that
-// adopts the shared working copy while it waits for the finished turn's report.
+// adopts the shared working copy while it waits for the finished turn's report. The reply is
+// waited for under replyContext, cancelled once the body is closed.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1601,7 +1636,14 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	if err != nil {
 		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
 	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("build the turn's report of %s: %w", token, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("post the turn's report of %s: %w", token, err)
 	}

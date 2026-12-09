@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -363,6 +364,18 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		err     error
 	}
 	results := make(chan acked, n)
+	// The daemon builds its worker stream and answers each hello as its boot runs, which takes what
+	// the machine's load makes it take, so no wait here has a span of its own. The bounds are read
+	// once, here on the test's goroutine before any goroutine of the test starts: answerBy, halfway
+	// to where testwait.Remaining says the test's waits give up, is where the shims stop waiting for
+	// the stream's address and for their hello's answer, and the wait for the shims' answers
+	// (testwait.Receive) gives up only at its margin before the test binary's deadline, after
+	// answerBy. So a hello the daemon never answers fails the test by the shim's own error, a shim
+	// that never started fails it by that wait's name, and the two bounds never end at one moment.
+	// A fixed 60 s for the address and 45 s for the answer read a stream built late, or a hello_ack
+	// a loaded machine made late, as one that never comes.
+	rem := testwait.Remaining(t)
+	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup
 	said.Add(n)
 	go func() {
@@ -371,9 +384,9 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}()
 	go func() {
 		var address string
-		for deadline := time.Now().Add(60 * time.Second); address == ""; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				// The daemon never built its runtime; startDaemonLogging fails the test.
+		for ; address == ""; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(answerBy) {
+				// The daemon never built its stream; the wait for the shims' answers fails the test.
 				return
 			}
 			record.mu.Lock()
@@ -382,7 +395,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		}
 		for _, bootToken := range bootTokens {
 			go func() {
-				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events)
+				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events, answerBy)
 				results <- acked{conn: conn, applied: applied, err: err}
 			}()
 		}
@@ -398,7 +411,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	})
 	var early []int
 	for range n {
-		got := <-results
+		got := testwait.Receive(t, "a shim's hello answered", results)
 		if got.conn != nil {
 			conns = append(conns, got.conn)
 		}
@@ -416,9 +429,9 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 }
 
 // helloCountingApplied dials the worker stream at address as a shim does, says hello with
-// bootToken, marks said, and waits for the daemon's hello_ack; then it counts how many of events
-// the store holds as applied at that moment.
-func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string) (net.Conn, int, error) {
+// bootToken, marks said, and waits for the daemon's hello_ack until answerBy; then it counts how
+// many of events the store holds as applied at that moment.
+func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string, answerBy time.Time) (net.Conn, int, error) {
 	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
 	if err != nil {
 		said.Done()
@@ -429,7 +442,7 @@ func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reade
 	if err != nil {
 		return conn, 0, fmt.Errorf("say hello: %w", err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(answerBy); err != nil {
 		return conn, 0, err
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')

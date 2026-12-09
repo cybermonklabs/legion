@@ -566,11 +566,15 @@ func storedOf(t *testing.T, claims []supervise.Claim, token claim.Token) supervi
 }
 
 // operatorRequest sends one operator request from a goroutine of its own and answers its status on
-// the returned channel, -1 when it got none.
+// the returned channel, -1 when it got none. The reply is waited for under replyContext, cancelled
+// once that goroutine has closed the body, or when the test ends.
 func operatorRequest(d *daemon, method, path string, body []byte) <-chan int {
 	answered := make(chan int, 1)
+	replies, cancel := replyContext(d.t)
+	d.t.Cleanup(cancel)
 	go func() {
-		req, err := http.NewRequest(method, d.base+path, bytes.NewReader(body))
+		defer cancel()
+		req, err := http.NewRequestWithContext(replies, method, d.base+path, bytes.NewReader(body))
 		if err != nil {
 			answered <- -1
 			return

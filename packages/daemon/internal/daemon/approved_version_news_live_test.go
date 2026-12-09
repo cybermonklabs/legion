@@ -614,8 +614,10 @@ type versionNewsPrompt struct {
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
+// The prompt turns' waits and activity reports run under replyContext, cancelled once the
+// connection closes.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := replyContext(d.t)
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -726,8 +728,8 @@ func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 }
 
 // reportActivity posts that no background work remains, after the daemon records the start and
-// before AgentEnd. The request waits only while ctx permits it. It returns any failure so a
-// prompt turn can print it and a step can fail.
+// before AgentEnd. The request waits only while ctx permits it: replyContext's, from serve or
+// endTurn. It returns any failure so a prompt turn can print it and a step can fail.
 func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
@@ -785,10 +787,14 @@ func (c *versionNewsClaimant) startTurn() {
 }
 
 // endTurn reports activity while the agent's own turn is still open, then sends AgentEnd and
-// waits for the daemon to record the claim out of the turn.
+// waits for the daemon to record the claim out of the turn. The report's reply is waited for
+// under replyContext, cancelled once the report returns.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+	replies, cancel := replyContext(c.r.t)
+	err := c.reportActivity(replies, c.r.d)
+	cancel()
+	if err != nil {
 		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
 	}
 	c.mu.Lock()

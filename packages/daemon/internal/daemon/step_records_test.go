@@ -875,7 +875,8 @@ func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *test
 // check reads the claim (supervise.Machine.Claim), which waits for the decision in flight. The
 // request is sent once the answer is held; the hold ends once the daemon says the request began
 // its wait for c's machine (overrides.streamWaitBegan), or once the request has answered without
-// one; r.waited says which.
+// one; r.waited says which. The reply is waited for under replyContext, cancelled once the
+// request's goroutine has read the body, or when the test ends.
 func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body any) (int, []byte) {
 	t := r.t
 	t.Helper()
@@ -897,7 +898,9 @@ func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body a
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, r.d.base+path, bytes.NewReader(encoded))
+	replies, cancel := replyContext(t)
+	t.Cleanup(cancel)
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, r.d.base+path, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,6 +914,7 @@ func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body a
 	}
 	answered := make(chan answer, 1)
 	go func() {
+		defer cancel()
 		response, err := r.d.client.Do(request)
 		if err != nil {
 			answered <- answer{err: err}

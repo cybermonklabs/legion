@@ -527,10 +527,12 @@ func (r *idleWakeRig) boot() {
 	awaitHealthz(r.t, r.cfg, done)
 	transport := &http.Transport{}
 	r.t.Cleanup(transport.CloseIdleConnections)
-	// Every request the rig makes of the daemon carries idleRigRequestContext and no timeout of the
-	// client's own, as every request it makes of the listener does: an answer a loaded machine makes
-	// slow is waited for, and a wait that asks the daemon as it gives up still has its answer.
-	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: idleRigRequestContext(r.t), transport: transport, client: &http.Client{Transport: transport},
+	// Every request the rig makes of the daemon carries replyContext's context and no timeout of
+	// the client's own, as every request it makes of the listener does: an answer a loaded machine
+	// makes slow is waited for, and a wait that asks the daemon as it gives up still has its answer.
+	replies, cancelReplies := replyContext(r.t)
+	r.t.Cleanup(cancelReplies)
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
 }
@@ -1205,8 +1207,8 @@ const idleRigPoll = idleRigTick
 // with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
 // listener on it makes slow, is waited for, and a fault (a release that never happens) fails the
 // wait by name before Go's alarm. A condition that asks the listener or the daemon is answered as
-// the wait gives up, because the rig's requests to them end only after every wait has
-// (idleRigRequestContext).
+// the wait gives up, because the rig's requests to them end only replySpare before the deadline,
+// after every wait has (replyContext).
 // The cost is testwait's own (its package comment): a fault holds the test binary until that
 // moment, and every later wait in the binary begins with the moment passed, asks its question
 // once and fails, where a span of its own once failed one row and left the rest of the binary its
