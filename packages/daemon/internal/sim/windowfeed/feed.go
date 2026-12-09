@@ -20,19 +20,18 @@ type Missing struct {
 	Reason string `json:"reason"`
 }
 
-// View is one repository's recorded facts at At. BaseBranch and RecordedBase are metadata,
-// not a historical branch course. Reviews are raw observations, not standing approvals; Runs
-// name workflows, not required-check contexts. CompleteRead is the newest complete read of the
-// repository's queue and approvals at or before At (window.Repository.CompleteReads), nil where
-// the record holds none by then; a record that holds no complete read at all names complete
-// queue-read coverage missing. Missing always includes the unsupported evaluator inputs, so
-// exporting a view does not claim completeness or evaluator parity.
+// View is one repository's recorded facts at At. Reviews remain raw observations,
+// and Runs are Actions workflows, not check contexts. Optional recorded courses
+// supply the separately named facts only over their readable intervals.
+// CompleteRead is the newest complete read of the queue and approvals by At,
+// nil where none is held. Missing names everything the view cannot supply.
 type View struct {
 	Repo             string                   `json:"repo"`
 	At               time.Time                `json:"at"`
 	BaseBranch       string                   `json:"baseBranch,omitempty"`
 	BaseSHA          string                   `json:"baseSha,omitempty"`
 	CompleteRead     *time.Time               `json:"completeRead,omitempty"`
+	RequiredChecks   map[string][]string      `json:"requiredChecks,omitempty"`
 	PullRequests     []PullRequest            `json:"pullRequests"`
 	MergeGroups      []MergeGroup             `json:"mergeGroups"`
 	Unreadable       []window.UnreadableInput `json:"unreadable,omitempty"`
@@ -40,25 +39,51 @@ type View struct {
 	Missing          []Missing                `json:"missing"`
 }
 
-// RecordedBase is metadata only: the window has base-change moments but no old/new values.
-// A reached review keeps its recorded state; its dismissal time appears only from that time.
+// PullRequest keeps collection-time RecordedBase separate from the optional
+// historical BaseRef. A reached review exposes its dismissal only from that time.
 type PullRequest struct {
-	Number       int               `json:"number"`
-	Created      *time.Time        `json:"created,omitempty"`
-	Open         *bool             `json:"open"`
-	Closed       *time.Time        `json:"closed,omitempty"`
-	Merged       *time.Time        `json:"merged,omitempty"`
-	MergeCommit  string            `json:"mergeCommit,omitempty"`
-	HeadSHA      string            `json:"headSha,omitempty"`
-	RecordedBase string            `json:"recordedBase,omitempty"`
-	BaseChanges  []time.Time       `json:"baseChanges,omitempty"`
-	OtherProject bool              `json:"otherProject,omitempty"`
-	Attribution  string            `json:"attribution"`
-	Issue        *Issue            `json:"issue,omitempty"`
-	Queue        Queue             `json:"queue"`
-	Reviews      []window.Review   `json:"reviews"`
-	Runs         []window.CheckRun `json:"runs"`
-	Missing      []Missing         `json:"missing,omitempty"`
+	Number              int                   `json:"number"`
+	Created             *time.Time            `json:"created,omitempty"`
+	Open                *bool                 `json:"open"`
+	Closed              *time.Time            `json:"closed,omitempty"`
+	Merged              *time.Time            `json:"merged,omitempty"`
+	MergeCommit         string                `json:"mergeCommit,omitempty"`
+	HeadSHA             string                `json:"headSha,omitempty"`
+	RecordedBase        string                `json:"recordedBase,omitempty"`
+	BaseChanges         []time.Time           `json:"baseChanges,omitempty"`
+	OtherProject        bool                  `json:"otherProject,omitempty"`
+	Attribution         string                `json:"attribution"`
+	Issue               *Issue                `json:"issue,omitempty"`
+	Queue               Queue                 `json:"queue"`
+	Reviews             []window.Review       `json:"reviews"`
+	Runs                []window.CheckRun     `json:"runs"`
+	Draft               *bool                 `json:"draft,omitempty"`
+	HeadRef             string                `json:"headRef,omitempty"`
+	BaseRef             string                `json:"baseRef,omitempty"`
+	Stack               *StackPlace           `json:"stack,omitempty"`
+	StackKnown          bool                  `json:"stackKnown,omitempty"`
+	ChecksHead          string                `json:"checksHead,omitempty"`
+	CheckRuns           []window.HeadCheckRun `json:"checkRuns,omitempty"`
+	Statuses            []window.HeadStatus   `json:"statuses,omitempty"`
+	ReviewerPermissions []ReviewPermission    `json:"reviewerPermissions,omitempty"`
+	ReviewsRead         bool                  `json:"reviewsRead,omitempty"`
+	Missing             []Missing             `json:"missing,omitempty"`
+}
+
+// StackPlace is membership read at the moment. Number zero means no stack;
+// a nonzero number needs a trunk before StackKnown can be true.
+type StackPlace struct {
+	Number int    `json:"number"`
+	Trunk  string `json:"trunk,omitempty"`
+}
+
+// ReviewPermission is the reviewer's effective permission at submission, not at
+// the projected moment. An empty Level is unread and has a named missing entry.
+type ReviewPermission struct {
+	ReviewID int64     `json:"reviewId,omitempty"`
+	Reviewer string    `json:"reviewer"`
+	At       time.Time `json:"at"`
+	Level    string    `json:"level,omitempty"`
 }
 
 // Issue preserves the observed priority and board-rank courses without resolving or ordering
@@ -139,6 +164,7 @@ type repository struct {
 type viewIndex struct {
 	pulls      []int
 	unreadable []window.UnreadableInput
+	branches   []string
 }
 
 // New selects repositories, or all recorded repositories when names is empty. Repeated names
@@ -169,6 +195,9 @@ func New(w *window.Window, names []string) (*Feed, error) {
 		if err := r.CheckCompleteReads(); err != nil {
 			return nil, fmt.Errorf("windowfeed: repository %q: %w", name, err)
 		}
+		if err := r.CheckRecordedFacts(); err != nil {
+			return nil, fmt.Errorf("windowfeed: repository %q: %w", name, err)
+		}
 		f.repos = append(f.repos, repository{name: name, record: r})
 	}
 	return f, nil
@@ -183,16 +212,26 @@ func (f *Feed) Repositories() []string {
 	return names
 }
 
-// Missing returns the evaluator inputs that this format cannot establish. These declarations
-// apply to both the moment index and the per-moment views: complete queue-read coverage is
-// named missing (queue_cap_read_gaps) unless every selected repository's record holds complete
-// reads, and a view names it for its own repository alone (View).
+// Missing returns unsupported capabilities common to the selected repositories.
+// A kind no selected repository lacks is omitted here; each moment's view still
+// names incomplete coverage and individual unread subjects independently.
 func (f *Feed) Missing() []Missing {
 	recorded := true
 	for _, r := range f.repos {
 		recorded = recorded && len(r.record.CompleteReads) > 0
 	}
-	return unsupported(recorded)
+	return slices.DeleteFunc(unsupported(recorded), func(m Missing) bool {
+		for _, r := range f.repos {
+			if kind := factFields[m.Field]; kind != "" {
+				if !slices.ContainsFunc(r.record.RecordedFacts, func(f window.RecordedFact) bool { return f.Kind == kind }) {
+					return false
+				}
+			} else if m.Field != "other_project_attribution_rank" || !linkedIssues(r.record) {
+				return false
+			}
+		}
+		return len(f.repos) > 0
+	})
 }
 
 // Moments returns start followed by the deduplicated recorded changes in (start, end], within
@@ -330,7 +369,7 @@ func (f *Feed) At(at time.Time) ([]View, error) {
 		r, index := selected.record, &f.views[i]
 		v := f.repositoryAt(i, at)
 		for _, j := range index.pulls {
-			f.appendPullAt(&v, &r.PullRequests[j], r.BaseBranch, at, issues)
+			f.appendPullAt(&v, &r.PullRequests[j], r, at, issues)
 		}
 		for j := range r.MergeGroups {
 			appendGroupAt(&v, &r.MergeGroups[j], r.BaseBranch, at)
@@ -366,7 +405,7 @@ func (f *Feed) Select(repo string, at time.Time, pulls, groups []int) (View, err
 				continue
 			}
 			for ; pos < len(index.pulls) && r.PullRequests[index.pulls[pos]].Number == number; pos++ {
-				f.appendPullAt(&v, &r.PullRequests[index.pulls[pos]], r.BaseBranch, at, issues)
+				f.appendPullAt(&v, &r.PullRequests[index.pulls[pos]], r, at, issues)
 			}
 		}
 	}
@@ -389,7 +428,7 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 	r, index := selected.record, &f.views[i]
 	recorded := len(r.CompleteReads) > 0
 	v := View{Repo: selected.name, At: at.UTC(), BaseBranch: r.BaseBranch,
-		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: unsupported(recorded)}
+		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: repositoryMissing(r, at, recorded)}
 	if read, ok := r.CompleteReadAt(at); ok {
 		read = read.UTC()
 		v.CompleteRead = &read
@@ -412,6 +451,27 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 	} else if v.BaseSHA = r.BaseSHA(place); v.BaseSHA == "" {
 		v.Missing = append(v.Missing, Missing{"base_sha", "base commit SHA not recorded"})
 	}
+	for _, branch := range index.branches {
+		if !r.RecordedAt("required-checks", at) {
+			break
+		}
+		if contexts, read := r.RequiredContextsAt(branch, at); read {
+			if v.RequiredChecks == nil {
+				v.RequiredChecks = make(map[string][]string)
+			}
+			v.RequiredChecks[branch] = contexts
+		}
+	}
+	if r.RecordedAt("required-checks", at) {
+		if _, read := v.RequiredChecks[r.BaseBranch]; !read {
+			v.Missing = append(v.Missing, Missing{"required_check_contexts_course", "the default branch's required contexts were not read at this moment"})
+		}
+	}
+	for _, span := range r.UnreadSpans {
+		if spanAt(span, at) {
+			v.Missing = append(v.Missing, unreadMissing(span))
+		}
+	}
 	v.Unreadable = index.unreadable
 	if len(v.Unreadable) > 0 {
 		v.Missing = append(v.Missing, Missing{"unreadable_inputs", "see unreadable; entries have no observation time"})
@@ -419,11 +479,22 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 	return v
 }
 
-func (f *Feed) appendPullAt(v *View, p *window.PullRequest, base string, at time.Time, issues map[string]*Issue) {
+func (f *Feed) appendPullAt(v *View, p *window.PullRequest, r *window.Repository, at time.Time, issues map[string]*Issue) {
 	if !p.Created.IsZero() && p.Created.After(at) {
 		return
 	}
-	v.PullRequests = append(v.PullRequests, f.pullAt(p, base, at, issues))
+	links := !slices.ContainsFunc(v.Missing, func(m Missing) bool { return m.Field == "other_project_attribution_rank" })
+	projected := f.pullAt(p, r, at, issues, links)
+	if projected.ReviewsRead && len(v.Unreadable) > 0 {
+		subject := fmt.Sprintf("%s#%d", v.Repo, p.Number)
+		if slices.ContainsFunc(v.Unreadable, func(gap window.UnreadableInput) bool {
+			return (gap.Kind == "timeline" || gap.Kind == "pull-request") && gap.Subject == subject
+		}) {
+			projected.ReviewsRead = false
+			projected.Missing = append(projected.Missing, Missing{"review_observations", "the pull request's review timeline was not read in full"})
+		}
+	}
+	v.PullRequests = append(v.PullRequests, projected)
 }
 
 func appendGroupAt(v *View, g *window.MergeGroup, base string, at time.Time) {
@@ -476,6 +547,11 @@ func (f *Feed) indexViews() {
 		}
 		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(pulls[a].Number, pulls[b].Number) })
 		f.views[i].pulls = order
+		for _, step := range selected.record.RequiredChecks {
+			f.views[i].branches = append(f.views[i].branches, step.Branch)
+		}
+		slices.Sort(f.views[i].branches)
+		f.views[i].branches = slices.Compact(f.views[i].branches)
 		byName[selected.name] = &f.views[i]
 	}
 	for _, unread := range f.window.Unreadable {
@@ -532,6 +608,7 @@ func (f *Feed) indexMoments() {
 	issues := make(map[string]bool)
 	for _, selected := range f.repos {
 		r := selected.record
+		recordedMoments(r, add)
 		// A base commit changes the view only where the canonical reader can select it for the
 		// recorded default branch: a commit of that branch, or one that names no branch.
 		for _, c := range r.BaseCommits {
@@ -567,11 +644,15 @@ func (f *Feed) indexMoments() {
 				add(stay.Entered)
 				add(stay.Exited)
 			}
-			if issues[p.Issue] {
+			key := p.Issue
+			if p.LinkedIssue != "" {
+				key = p.LinkedIssue
+			}
+			if issues[key] {
 				continue
 			}
-			issues[p.Issue] = true
-			if issue := f.window.Issues[p.Issue]; issue != nil {
+			issues[key] = true
+			if issue := f.window.Issues[key]; issue != nil {
 				for _, priority := range issue.Priority {
 					add(priority.At)
 				}
@@ -592,7 +673,7 @@ func (f *Feed) indexMoments() {
 	f.moments = slices.CompactFunc(moments, time.Time.Equal)
 }
 
-func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues map[string]*Issue) PullRequest {
+func (f *Feed) pullAt(p *window.PullRequest, r *window.Repository, at time.Time, issues map[string]*Issue, links bool) PullRequest {
 	out := PullRequest{Number: p.Number, HeadSHA: p.HeadAt(at), RecordedBase: p.Base,
 		Attribution: "unknown", Reviews: []window.Review{}, Runs: runsAt(p.Checks, at),
 		Queue:   Queue{Stays: []QueueStay{}},
@@ -644,7 +725,7 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 	}
 	if baseChangePending {
 		out.Missing = append(out.Missing, Missing{"base_branch", "the recorded base is the one after a base change this moment has not reached"})
-	} else if p.Base == "" || p.Base != base {
+	} else if p.Base == "" || p.Base != r.BaseBranch {
 		out.Missing = append(out.Missing, Missing{"base_branch", "missing or different from recorded default branch"})
 	}
 	untimedReview := false
@@ -658,7 +739,7 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 			untimedReview = true
 		}
 	}
-	if len(out.Reviews) == 0 || untimedReview {
+	if (len(out.Reviews) == 0 && !r.RecordedAt("reviewer-permission", at)) || untimedReview {
 		out.Missing = append(out.Missing, Missing{"review_observations", "no observations reached or an observation lacks time; absence is not no reviews"})
 	}
 	if len(out.Runs) == 0 {
@@ -709,16 +790,21 @@ func (f *Feed) pullAt(p *window.PullRequest, base string, at time.Time, issues m
 	if p.OtherProject {
 		out.Attribution = "other_project"
 	}
-	if p.Issue != "" {
-		if out.Issue = issues[p.Issue]; out.Issue == nil {
-			out.Issue = f.issueAt(p.Issue, at)
-			issues[p.Issue] = out.Issue
+	key := p.Issue
+	if p.LinkedIssue != "" {
+		key = p.LinkedIssue
+	}
+	if key != "" {
+		if out.Issue = issues[key]; out.Issue == nil {
+			out.Issue = f.issueAt(key, at)
+			issues[key] = out.Issue
 		}
 		out.Attribution = "recorded_issue"
 	}
 	if out.Issue == nil {
 		out.Missing = append(out.Missing, Missing{"issue_attribution_and_rank", "no recorded issue; other-project or unknown is not lowest rank"})
 	}
+	projectRecorded(&out, p, r, at, links)
 	return out
 }
 
@@ -801,7 +887,10 @@ func unsupported(readsRecorded bool) []Missing {
 		{"required_check_context_results", "workflow runs do not supply required check-context results"},
 		{"reviewer_permission", "reviews do not record reviewer permission or standing approval"},
 		{"merger_write_permission", "no merger write permission is recorded"},
-		{"draft_head_ref_base_ref_stack_course", "branch metadata and base-change times are not a draft/ref/stack course"},
+		{"draft_course", "no draft course is recorded"},
+		{"head_ref", "no head branch name is recorded"},
+		{"base_ref_course", "branch metadata and base-change times are not a base-ref course"},
+		{"stack_course", "no native-stack membership and trunk course is recorded"},
 		{"workflow_status_course", "only created/started/ended times are recorded; final status and conclusion are withheld until end"},
 		{"forward_merge_carry", "no evaluator carry state is recorded"},
 		{"directional_base_below_conflicts", "git verdicts are not evaluator directional Base/Below answers"},

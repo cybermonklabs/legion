@@ -19,7 +19,7 @@ A run changes no recorded input.
 It starts no agent, runs no daemon, opens no database and reaches no network.
 It reads one window file and keeps simulated state in memory.
 The optional `recorded-window` observer with `--git` also reads captured local clones through Git and removes its own scratch when the run ends.
-The one part that reads a network is the collection, and every request it sends is a GET.
+The one part that reads a network is the collection: it sends GET, plus POST of a query to GitHub's `/graphql`.
 
 A run is not a prediction of what a rule would have done.
 It is the record played again under another rule, under the assumptions this page lists, and a measure is only as good as the assumption it rests on.
@@ -40,8 +40,11 @@ A window is one file: everything a run reads about a span of a project's work.
 Seven steps make one window.
 Five gather what the tool reads and give each read its token, and the last two run the tool.
 
-The export, the fetch and the read of the removal reasons stand outside the tool because each sends a POST to the system it reads: reading Cloud Logging is a POST, a git fetch sends `POST …/git-upload-pack`, and GitHub serves a merge queue removal's own reason over GraphQL alone, which is a POST.
-`legion-sim collect` sends Dispatch and GitHub GET requests only, and every git command it runs reads a local clone with no transport at all (`protocol.allow=never`, `GIT_NO_LAZY_FETCH=1`).
+The export and fetch stand outside the tool: reading Cloud Logging sends a POST, and a git fetch sends `POST …/git-upload-pack`.
+`legion-sim collect` sends GET, plus POST of a query to GitHub's `/graphql`.
+It refuses a GraphQL document containing a mutation or subscription before sending any request.
+Every git command it runs reads a local clone with no transport at all (`protocol.allow=never`, `GIT_NO_LAZY_FETCH=1`).
+Collect private repositories in the pod, never in a shared build Job.
 
 Each command below names a repository, an owner, a cloud project, a namespace and a container as `<placeholders>`.
 Fill in your deployment's own.
@@ -145,6 +148,35 @@ chmod +x scripts/tokens-outer.sh scripts/tokens-mid.sh scripts/tokens-inner.sh
 
 Add one middle script for each further owner, each holding its token in a variable of its own.
 A repository whose owner no flag names is one the collection reads nothing of: it prints `not read: <owner>/<repo> (no GitHub token of <owner> was given)` and lists the repository among the inputs the window lacks.
+
+Rules, reviewer grants and the owner audit log need a separate admin read token for each owner.
+The pod's `agent-secrets GITHUB_ADMIN_READ --target '<owner>'` supplies it in `GITHUB_ADMIN_READ`, just as `GITHUB_READ` supplies the ordinary read token above.
+Add a nested script level for each admin token and pass its environment variable with repeatable `--github-admin-token-env '<owner>=<VARIABLE>'` flags.
+For one owner, the innermost levels can be:
+
+```sh
+# This level runs inside agent-secrets GITHUB_READ --target '<owner>'.
+GH_READ=$GITHUB_READ; export GH_READ; unset GITHUB_READ
+exec agent-secrets GITHUB_ADMIN_READ --target '<owner>' --wait 120s \
+  --reason 'read grants, rules and audit history for the recorded window' -- \
+  sh scripts/admin-inner.sh "$bin" "$@"
+```
+
+`scripts/admin-inner.sh` preserves the admin token under its own variable and invokes the command:
+
+```sh
+#!/bin/sh
+bin=$1; shift
+GH_ADMIN=$GITHUB_ADMIN_READ; export GH_ADMIN; unset GITHUB_ADMIN_READ
+exec "$bin" "$@" --github-token-env '<owner>=GH_READ' \
+  --github-admin-token-env '<owner>=GH_ADMIN'
+```
+
+No token is an argument or printed.
+An owner without an admin flag gets no admin request.
+The manifest names `required-checks`, `reviewer-permission` and `audit` unread with the reason `no admin grant`.
+An admin grant may be added on resume.
+A resume cannot remove an owner whose admin grant the directory already used.
 
 ### 3. Clone each repository the window's pull requests live in
 
@@ -272,7 +304,7 @@ The collection reads it and checks it against a manifest where one names it.
 ### 5. Read each merge queue removal's own reason (optional)
 
 GitHub serves the reason a pull request left a merge queue over GraphQL alone.
-The collection cannot read it, so it classifies each removal from the pull request's timeline and the window's merge group runs (assumption 22).
+The collection does not read removal reasons; it classifies each removal from the pull request's timeline and the window's merge group runs (assumption 22).
 To measure that classifier, read the reasons once, outside the collection, and give the file to `build`:
 
 ```sh
@@ -351,6 +383,66 @@ The collection lists the branch's commits from the tip it has now back to a day 
 The walk ends a day past the end of the window's inputs, `--to` plus `--after`: the collection reads the pull request of no commit the branch took after that, since GitHub cannot record its merge inside the window, and the merges the collection writes end at the inputs' end.
 That bound limits the reads of each commit alone: the listing still runs to the branch's current tip, and the collection drops the commits past the bound only once it has read every page of it, so the listing grows with the time since the window, and a window collected a month after its end lists a month more of each branch than one collected the day after.
 
+#### GitHub budget
+
+The collection counts its own REST core requests, REST audit-log requests and GraphQL points separately for each token.
+REST answers supply `X-RateLimit-Resource`, `X-RateLimit-Limit` and `X-RateLimit-Reset`; GraphQL answers supply `rateLimit { cost remaining resetAt limit }`.
+The summary prints each kind, resource, grant, request count and reset-window spending.
+The half-budget is fixed: there is no flag to raise it.
+With a limit of 100, the collection stops before its 51st unit in that reset window.
+Before the first GraphQL batch, a counted `query { rateLimit { limit cost remaining resetAt } }` probe learns the limit and reset.
+REST learns them from the first answer's headers; that first request is allowed when no limit is known.
+The GraphQL preflight bound is `ceil((1 + aliases + extra connections) / 100)`, at least 1 and never less than the largest cost already reported for that token.
+Each selected timeline query has at most 20 aliases with one `first:100` connection each, so its formula bound is 1 point.
+After every answer the collector charges the reported cost in full.
+A cost above the preflight bound stops with `BudgetStop`, naming the bound, reported cost and query, even if the half-limit has not been reached.
+The operator must review that surprise before continuing.
+Once a limit is known, even a first request is refused if one unit would exceed its half, including tiny test limits.
+
+A budget stop reports the kind, spending so far, next request's units, hourly limit and reset time, and exits with status 3.
+It writes no completion manifest and preserves every finished raw file.
+`collect-budget.json` keeps the counts of an interrupted collection without any token.
+Resuming in the same reset window cannot bypass the stop.
+Resume after the reported reset with the same output directory; the new reset window starts a new count.
+A resume keeps every finished file with the moment it was read: a rules or grants snapshot keeps its `readAt`, and the audit log is read up to the latest snapshot's read time.
+Every other recorded file holds GitHub's answers alone, so a resume given the answers an uninterrupted collection was given writes its bytes.
+The queue settings are read again on every resume, and their file keeps the ruleset history's refusal whole, rate-limit headers among them.
+The ordinary server-limit waits, pacing and reserve still apply, but the half-budget stop comes first.
+The collector removes its budget record when collection finishes.
+
+#### Recorded-fact reads
+
+For each repository, after the walks of its base branches and its queue settings, the collector also lists all pull requests in descending `updated_at` order, 100 a page.
+It stops paging when an update predates `--from`, and keeps pull requests created no later than `--to`.
+It preserves any pull request file already read, then reads the timelines of additional pull requests.
+Only recorded facts are read of these additional pull requests: the branches walked, the merges of the git phase and `git-wants` rest on the window's own pull requests alone.
+A resume reads the listing again at the same place, so the reads before it stay in the order an uninterrupted collection sent them.
+Pull-request facts use aliased GraphQL batches of at most 20.
+Each selected timeline is paged on `hasNextPage` alone: `totalCount` counts unselected events too, and a final cursor can be non-null.
+An `errors` member or absent `data` is a named failure, not a partial success.
+Only an error naming a null pull-request alias can leave other aliases readable.
+A GraphQL answer whose errors name GitHub's rate limit is waited out and sent again, as a refused REST read is: to the reset its `rateLimit` names where its points are spent, else by `Retry-After` or the growing wait.
+
+Each known head gets every page of check runs and commit statuses.
+Check runs use `filter=all`, because the default `latest` retains only one run per name and drops earlier attempts.
+An empty list is a completed read.
+A failed head names the repository, pull requests and SHA; collection continues with other heads.
+The manifest records completed kinds and each unread subject, so a missing file cannot become a clean head.
+
+With the admin grant, the collector reads applicable repository and organization rulesets, classic protection for every known base, direct collaborators, teams and their parent chains and members, organization base permission and role-filtered members, and App installations.
+It reads every ruleset of the listing by its id, a tag ruleset too.
+Every failed component keeps its refusal in its snapshot, and `raw.json.unread` names it as well: a ruleset or the listing as `required-checks` of the repository, a branch's protection as `required-checks` of that branch, and a grant piece as `reviewer-permission` of the repository, each with the reason `refused`.
+A classic-protection 404 stating `Branch not protected` is known absence.
+A 403, a 404 of anything else, and a 200 answer that names no `required_status_checks` remain unread: the 404 is the one answer observed to say a branch requires no context.
+After the snapshots, the collector reads all six owner audit families, oldest first, following every `Link` page to the last and excluding the documented noise actions with negated qualifiers.
+It keeps the entries from the window's start through the latest snapshot's read time; an entry after it is left out, and the pages after it are read all the same.
+It retains only reconstruction fields, not actor, request or token metadata.
+A family GitHub refuses is named as an `audit` unread of the owner, no audit file is written, and every repository of the owner names `required-checks` and `reviewer-permission` unread for it, so a resume reads the log again.
+A resume given an owner's admin grant that the earlier collection lacked reads these inputs and no longer names them unread for want of the grant.
+The global Dispatch event log also discovers issues in other projects whose external links name pull requests of the run's repositories.
+Those issues use the existing events reader and ancestor walk.
+
+
 #### Resume a collection that stopped
 
 A collection of several days takes hours, and a run that long meets things that end it: a read token whose grant ends, a pod that goes away, a machine that reboots.
@@ -362,7 +454,8 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
   ... every other flag of the run that stopped, unchanged ...
 ```
 
-The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
+The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, timelines, GraphQL facts, check runs, statuses, rules, grants, audit logs, Actions runs, each issue's events, gathered lines, and each repository's git readings and pair verdicts.
+It repeats the pull-request discovery listing, but does not fetch already-written pull requests again.
 It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
 It takes the first issue listing and project-log discovery keys from `collect-issues.jsonl`, with each issue's first-read `parent` and `blocked_by` links, including links changed after the events' cutoff.
 The collector writes that metadata before the dependent events file becomes reusable, and keeps it after the collection finishes; it is no input of the simulated window.
@@ -612,7 +705,9 @@ Every page retains the raw reader's 32 MiB line bound, and malformed files name 
 - **Native stacks.**
   A first addition implies prior nonmembership; a first removal implies prior membership of the stack it names.
   With no membership event, the current stack selection supplies the state.
-  A stack's trunk is read at collection for each historical stack number.
+  The collector reads `stack { number baseRefName }` on every pull request and reuses a trunk observed for the same stack number elsewhere in that repository's reads.
+  There is no observed lookup by historical stack number.
+  A stack number with no observed trunk is recorded with its refusal and remains unread, not placed on a guessed trunk.
   Applying that trunk to past membership assumes that the stack's trunk did not change.
   A missing or refused trunk remains `""`, meaning “not placed”, and its membership interval is named unread.
   Number zero means the pull request was not in a native stack.
@@ -682,7 +777,7 @@ Standard output contains only a short mode/count/path/output-digest receipt, not
 
 The store-free API is `internal/sim/windowfeed.New`, followed by `Moments(start, end)`, `At(moment)`, `Select(repo, moment, pulls, groups)`, `CompleteRead(repo, moment)` or `Transitions(repo, start, end)`.
 It selects repositories in `New`, builds its moment index, its view index and its index of each repository's transitions once each, on first use, and leaves the input window unchanged.
-`New` refuses a repository whose complete reads are out of time order or hold the zero time.
+`New` refuses invalid recorded courses and complete reads out of time order or holding the zero time.
 `Select` projects one selected repository at that moment as `At` does, keeping only the named pull requests and merge groups.
 `CompleteRead` answers the newest complete read of a repository at or before the moment, none before the first, and whether the record holds any complete read of it at all.
 `Transitions` answers a repository's recorded merge boundaries and complete reads in `(start, end]`: each base commit the reader can select on the default branch, each pull request's merge and close, and each complete read.
@@ -708,25 +803,53 @@ Each omitted unknown fact has a named `missing` declaration, either on the fact 
 An empty priority/rank course means no observation has been reached, not a known no-priority or lowest-rank value.
 A recorded empty priority value remains in the course.
 Another project's marker or an unknown issue attribution never becomes a known lowest rank.
-Reviews are raw observations, not standing approvals or reviewer permission: a review's recorded dismissal time appears only from that time, and a review the window records as dismissed with no time stays as recorded.
-Workflow names are not required-check context names; final workflow status and conclusion appear only at the recorded end.
+Reviews remain raw observations: a review's recorded dismissal time appears only from that time, and a review recorded as dismissed with no prior state stays dismissed.
+`reviewerPermissions` supplies each reached review's level at submission where that historical level is recorded and readable.
+`reviewsRead` distinguishes a complete, possibly empty review read from an absent read; an unread timeline still prevents the judge from treating it as complete.
+The Actions `runs` list retains its old timing rules and does not supply check-context results.
 A reached merge with no recorded merge commit names `merge_commit` missing, and a reached queue exit with no recorded cause names `queue_exit_cause` missing; the source of an exit cause stays optional.
 A reached queue exit marked merged with no recorded merge commit names `queue_merge_commit` missing, whether or not the pull's own merge time has been reached or recorded.
 `baseBranch` and a pull request's `recordedBase` are recorded metadata, not a historical ref-name course.
 `recordedBase` is the pull request's base at collection.
-While a recorded base change remains in the future, the pull names `base_branch` missing.
-It does not compare that later base with the default branch at the earlier moment.
+Without a readable base course, a future base-change time still names `base_branch` missing.
+With one, `baseRef` supplies the base name at the moment, including a base other than the default branch.
 The base SHA is the commit the window's reader `Repository.BaseAt` selects on the recorded default branch at that moment, and the current pull head uses `PullRequest.HeadAt`.
 That reader skips a commit recorded on another branch, so a real earlier commit labeled with the default branch is exported when a later commit belongs to another branch.
 A selected commit that names no branch, which the reader accepts from windows written by hand, stays unknown: the view omits `baseSha` and names `base_sha` missing, and the feed infers no branch and searches for no replacement commit.
 With no default branch recorded, or no selectable commit by that moment, `base_sha` is named missing too.
 Each time the reader can select a new commit is a moment of the index.
 
+The eight `recordedFacts` kinds are projected independently over their recorded intervals.
+An overlapping `unreadSpans` entry prevents only its named pull request, branch or reviewer's fact from being supplied.
+Each reached unread span has a `missing` entry named `unread:<kind>:<subject>`, with its source reason.
+A permission span is checked at the review's submission time, so an unread approval remains named even after that span has ended.
+No recorded coverage means no new value, even if an optional member happens to be present.
+
+| Recorded kind | Feed value | Missing entry it can remove |
+| --- | --- | --- |
+| `draft` | Nullable `draft` at the moment | `draft_course` |
+| `head` | `headRef`, with unread head intervals also withholding `headSha` | `head_ref` |
+| `base` | `baseRef` from the named-base course | `base_ref_course`, and the collection-time `base_branch` warning where a course supplies the base |
+| `stack` | `stack` number and trunk, and `stackKnown` only with membership and placement read | `stack_course` |
+| `checks` | Reached `checkRuns` of the head, with conclusions only from completion | `required_check_context_results` |
+| `statuses` | `statuses` of that head from each status's creation time | `workflow_status_course` |
+| `required-checks` | `requiredChecks`, keyed by branch; a present empty value is a known empty requirement set | `required_check_contexts_course` for the default branch |
+| `reviewer-permission` | `reviewerPermissions` at each reached review's submission | `reviewer_permission` |
+
+Both check runs and statuses must be read before `checksHead` is supplied.
+A complete empty read removes `workflow_observations`; it does not make an absent required context pass.
+A `linkedIssue` in any read project uses the same issue projection, including priority and board rank, and removes `other_project_attribution_rank` where supplied.
+An unlinked pull request still names its unknown attribution; it does not rank lowest by default.
+The feed-wide `missing` list describes unsupported capabilities across the selected repositories; per-moment views name incomplete intervals and individual failures.
+Older windows retain their observations and unknowns, with the former combined draft/ref/stack entry split into `draft_course`, `head_ref`, `base_ref_course` and `stack_course`.
+The moment index includes recorded course steps, check starts and completions, statuses, coverage endpoints and unread-span endpoints.
+These do not add replay judgements between queue steps: `Transitions` keeps its merge/read-clock contract.
+
 Evaluator-side consumers must keep these unsupported inputs unknown:
 
-- Required-check contexts, requirements history and check-context results; raw workflow observations are not those inputs.
+- Any required-check, reviewer-permission or draft/ref/stack fact without readable recorded coverage.
 
-- Reviewer permission, merger write permission and draft/head-ref/base-ref/stack courses.
+- Merger write permission, which no recorded kind supplies.
 
 - Forward-merge carry and directional Base/Below conflict answers; recorded git verdicts are not those evaluator answers.
 
@@ -739,7 +862,7 @@ Evaluator-side consumers must keep these unsupported inputs unknown:
 
 `unreadable` and `missingAncestors` preserve the window's read gaps, with no invented repository read-clock or precise gap duration: a repository's read clock is its recorded complete reads alone.
 Per-repository views retain unqualified unreadable subjects conservatively because the format does not type their ownership or observation time; the export also retains the window-wide lists.
-The feed adds no collector, reader, window field, queue model or missing-data fallback.
+The feed adds no queue model or missing-data fallback.
 
 ## Read a window's own measures
 
@@ -917,13 +1040,14 @@ Only the facts named by a gap kind become unknown:
 
 | Unreadable kind and subject | Effect on the observer |
 | --- | --- |
-| `pull-request`, `owner/repo#N` | N gets the unprojected-pull missing fields `head_sha`, `base_branch`, `open`, `issue_attribution_and_rank` and `queue_head_sha`; other pulls retain their facts |
-| `timeline`, `owner/repo#N` | N gets `head_sha`, `open` and `queue_head_sha`; other pulls retain their facts |
+| `pull-request`, `owner/repo#N` | N gets `head_sha`, `base_branch`, `open`, `issue_attribution_and_rank` and `queue_head_sha`; a previously read review history is withheld too; other pulls retain their facts |
+| `timeline`, `owner/repo#N` | N gets `head_sha`, `open` and `queue_head_sha`; its review history is unread where previously supplied; other pulls retain their facts |
 | `git`, `owner/repo#N@HEAD` | Conflict questions naming commit HEAD as `Head`, `Below` or `Protected`, and carry questions naming it, are not sent to Git and remain unanswered |
 | `git`, bare `owner/repo` | No effect: this is a recorded base-commit path reading, and the observer reads no recorded path set |
 | `git-pair`, `owner/repo#N+#M` | Conflict questions with N's and M's current heads as `Below` and `Head`, in either order, are not sent to Git and remain unanswered |
 | `commits`, `commit-pulls` | No extra effect: the feed's own `base_sha` missing field describes what is unknown of the base course |
-| `branch-rules`, `ruleset`, `ruleset-history` | No verdict change: these concern queue settings, the observer's queue caps are settings of the replay and never read from settings, it reads no writer permission from settings, `queue_settings_history` stays missing, and the feed's `reviewer_permission` keeps reviews unread |
+| `branch-rules`, `ruleset`, `ruleset-history` | These legacy gaps concern queue settings, not the separately reconstructed required-context course; a refused history route does not override a readable reconstruction, and replay queue caps remain settings of the run |
+| `draft`, `head`, `base`, `stack`, `checks`, `statuses`, `required-checks`, `reviewer-permission` | The builder stores these failures as timed `unreadSpans`; the feed withholds the affected fact and names its subject and source reason, without failing the repository closed |
 | `base-branch` | No extra effect: the feed's `base_branch` missing field already makes each pull's base unknown |
 | `repository`, reason `renamed` | No effect: this is the old name, and facts remain under the canonical name |
 | `repository`, any other reason, subject exactly a recorded repository | That repository is unread (`ReadAt = nil`); the feed already drops a repository gap naming an unrecorded repository |
@@ -950,8 +1074,41 @@ Invalid preparation or executor requests fail the run; per-answer Git failures r
 A clone answers only the questions Git can establish.
 No clone, an unknown base SHA or missing Git objects never becomes a clean answer.
 Git author and committer emails never become guessed GitHub accounts for approval carry.
-Recorded pair verdicts are not directional evaluator answers, raw reviews are not standing approvals, and workflow names are not required-check contexts.
-The feed's missing draft/ref/stack courses, reviewer permissions, check requirements and results, carry evidence and unread issue attribution still remain unread.
+Recorded pair verdicts are not directional evaluator answers, and Actions workflow names are not required-check contexts.
+The judge supplies draft, head branch, base branch, stack, checks and historical reviewer authority only where the feed supplies those facts.
+It sets the repository's required contexts from the default branch at the judged moment, as the live loader does.
+Each pull request's observations and permission checks follow its own reached work moment instead.
+
+A standing approval is an undismissed APPROVED review that is its reviewer's latest opinionated review at that moment, with write, maintain or admin permission at submission.
+A later request for changes or a dismissal removes that standing approval; a comment does not.
+Review submission time, then review id, orders a reviewer's opinions.
+`ApprovalReads` contains the undismissed historical writer approvals, including approvals superseded by a later opinion.
+`FirstApproved` remains the earliest approved commit of any reviewer, including an approval dismissed later.
+An old dismissed review whose original state is unknown cannot establish that boundary.
+Unread approving-review authority leaves the approval unread and named, never counted or silently absent.
+There is no fixed unread-reviews mark on every pull request.
+The bridge proves carry from the supplied standing approvals, history and boundary; `forward_merge_carry` no longer marks opinions unread.
+An unproved carry remains named, while a settled verdict with read reviews removes that missing entry.
+
+The check reduction follows the live loader's `windowCheckResults` and its reduced CI view.
+For each name, the highest reached check-run id wins over older attempts; each status context keeps its newest reached creation time.
+A run passes on success, neutral or skipped; a status passes on success.
+Failed or cancelled runs and failure or error statuses take precedence over running and passing results.
+An unknown completed run conclusion fails as the listener's classifier does.
+A started run with no reached completion, or a pending status, is running unless another source of that name failed.
+Otherwise a name passes only when every source of it passed; the failed, running and passed lists are disjoint.
+A required context with no run or status at the head has no passing run, not an unread check and not a pass.
+The replay differs from the live source only in obtaining attempts directly from recorded REST results, selecting observations by their historical times, and using reconstructed permission at submission rather than current writers-only and push-authority reads.
+It has no delivery-generation ordering to replay; complete per-head reads, attempt ids and status creation times supply the reduced view.
+Standing opinions and approval history come from one immutable recorded review slice, so the replay cannot encounter the live loader's race between history pages and a newer standing approval.
+
+A draft or a pull request with no standing writer approval is not an evaluator subject and has no verdict.
+A waiting entry of that pull request therefore has a `no-verdict` row.
+An unread head branch name or stack need not prevent a standalone pull request with a known default-branch base from being judged: the evaluator can establish that trunk from its base.
+The same missing facts can leave a stacked chain Not judged, and remain named either way.
+A recorded stack read counts only at the pull request's read head and base, as the live loader's stack is known only at its head and base.
+A pull request whose recorded head or base is unread at the moment therefore stays in the snapshot with its state unread and its trunk not established, and is Not judged on its stack, as an old window's unread head is; it never becomes a `no-verdict` row.
+A queued pull request keeps the queue place the run read at its entry, so its verdict stays queued while its head is unread, as with an old window's timeline gap.
 Merger write permission stays listed as a missing feed observation but is not an evaluator input.
 Unknown missing-field names make the repository unread instead of silently asserting a fact.
 
@@ -984,7 +1141,7 @@ It judges these rules:
 
 - R26: no entry freed into a full queue, the cap's places taken by readiness and effective rank, and the cap's one removal of the queue's tail at a repository's first judged moment (`initialTailTrim`).
 
-- R5 and R9: the record holds no event deliveries, reconcile passes, labels, titles or branch names, so their predicates are named unjudged at every moment.
+- R5 and R9 remain unjudged: the record does not show event deliveries and reconcile passes, or establish what role labels, titles and branch names played in a pass.
 
 It judges every moment of each observed repository, not only its entries.
 Each step of the queue is judged once for each instant, and again for each further step at that instant that asks to enter the queue; rows stay one for each entering pull request.
@@ -1001,7 +1158,8 @@ An issue's unfinished start prerequisites are the blocked_by links standing then
 An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record holds none of them.
 A blocker with a standing link and no status recorded by then, or one that is no issue of the window, leaves unread whether it is unfinished: a blocked_by raise whose walk reaches it is unjudged, and every other raise stays judged.
 The record holds no issue creation time, so a tie of two issues at one board place is unjudged.
-The record holds no draft, base-branch or stack course, so whether a pull request is a layer of a stack is not read, and a layer inherits the rank of its ready upper layers (R7).
+Where a draft, base or stack course is unread, whether a pull request is a layer remains unknown; where those facts are read, a standalone pull request can be identified.
+The rule judge still bounds a layer's inherited rank instead of deriving the full stack inheritance (R7).
 Every upper layer is an open pull request, so where no open pull request's rank, its issue's own or one a blocked_by link raises it to, is above a pull request's own rank under the rank being judged, no pull request ranks above it; where one is or may be above, or where an open pull request's rank is not read, the comparison is unjudged, and it is never taken as above.
 A hold by a pull request whose queue place was not read at its head, which may be a queue entry, is unjudged where its rank does not justify it.
 
@@ -1039,7 +1197,9 @@ A run whose judge found a rule break within the bound prints its whole report, a
 Unjudged coverage and known failures alone do not fail it.
 
 These observations do not gate entry, replace the simulator's conflict model or establish full recorded-history parity.
-A run that finds no rule break proves nothing of the predicates its moments leave unjudged: on a collected window, whose pull requests' state, reviews and checks stay unread, most verdicts are Not judged and the predicates that read readiness or rank are gaps.
+A run that finds no rule break proves nothing of the predicates its moments leave unjudged.
+Windows without the recorded courses and permissions retain their unread readiness verdicts.
+Recorded facts can settle readiness, but missing Git answers, issue facts or complete-read times still leave their own predicates open.
 
 #### The merge list
 
@@ -1062,9 +1222,10 @@ A pair that lands on P and not on S is listed whole, with the window's verdict o
 A listed merge is a finding, not a rule break: it does not fail the run.
 
 The list is complete only where no pair is unjudged, and a run without Git answers reports its qualified pairs unjudged, `no Git answer`, never as an empty list.
-On a collected window the record holds no pull request's state at its head and no stack, so the rule judge reads no pull request outside the merge queue ready, and no pull request's rank strictly above another's, since any of them may be a layer that inherits the rank of an upper layer (R7).
-So on a collected window no pair qualifies: every pair is excluded or unjudged, no merge is listed, and the list is not complete while any pair is unjudged.
-The tests of `internal/windowjudge` list merges on snapshots built by hand, where readiness and rank are read.
+On an older collected window with no recorded state and stack courses, no pair qualifies: every pair is excluded or unjudged, and the list is incomplete while any pair is unjudged.
+Readable recorded courses, qualified approvals and required-check results can instead settle readiness and identify a standalone head.
+Qualification still requires the rule judge to settle its rank, and listing still requires both Git answers.
+The tests exercise both recorded-window projections and explicit snapshots with read readiness and rank.
 
 The merge list's questions are a second family of Git questions, counted apart from the entry-base questions the snapshots plan, and looked up in the same answers: a question both families ask reads one answer and counts in each family.
 JSON output adds `listing` to each repository's entry of `questions`: `considered`, `excluded` and `excludedBy` (each `reason` with its `count`), `qualified`, `unjudged` (each `reason` with its `count`), `answered` (the qualified pairs whose two answers were read), `clean` (those of them whose head landed on P), `listed`, `complete`, `asked`, `distinct`, `distinctCapped`, `overlap` (the distinct listing questions the entry-base family asks too) and `overlapCapped`, `merges` and `bound`.

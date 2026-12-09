@@ -133,10 +133,13 @@ func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 	}
 	text := runLegionSim(t, binary, args...)
 	for _, want := range []string{"merge window verdicts (first seed):", "retained row bound 50000", "other rows (not printed):", "queued:", "not-judged:",
-		"queue cap 0, review mode", "unread:", "missing:", "draft_head_ref_base_ref_stack_course", "repository_read_times"} {
+		"queue cap 0, review mode", "unread:", "missing:", "draft_course", "head_ref", "base_ref_course", "stack_course", "repository_read_times"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text report omitted %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "draft_head_ref_base_ref_stack_course") {
+		t.Fatalf("text report still combines independently recorded facts:\n%s", text)
 	}
 	refused, code := runLegionSimFailing(t, binary, "run", "--window", fixture, "--merge", "recorded-window+repos=acme/missing")
 	if code != 2 || !strings.Contains(refused, "acme/missing is no repository the window records") {

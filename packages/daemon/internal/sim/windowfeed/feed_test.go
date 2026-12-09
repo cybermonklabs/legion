@@ -439,7 +439,7 @@ func TestFeedNamesUnknownFactsWithoutInventingCleanValues(t *testing.T) {
 	if len(v.Unreadable) != 2 || !hasMissing(v.Missing, "unreadable_inputs") || !slices.Equal(v.MissingAncestors, w.MissingAncestors) {
 		t.Fatalf("unreadable = %+v, missing %+v", v.Unreadable, v.Missing)
 	}
-	for _, field := range []string{"required_check_contexts_course", "required_check_context_results", "reviewer_permission", "merger_write_permission", "draft_head_ref_base_ref_stack_course", "workflow_status_course", "forward_merge_carry", "directional_base_below_conflicts", "other_project_attribution_rank", "merge_after_completion_coverage_peers", "queue_cap_read_gaps", "queue_settings_history", "observation_coverage"} {
+	for _, field := range []string{"required_check_contexts_course", "required_check_context_results", "reviewer_permission", "merger_write_permission", "draft_course", "head_ref", "base_ref_course", "stack_course", "workflow_status_course", "forward_merge_carry", "directional_base_below_conflicts", "other_project_attribution_rank", "merge_after_completion_coverage_peers", "queue_cap_read_gaps", "queue_settings_history", "observation_coverage"} {
 		if !hasMissing(v.Missing, field) || !hasMissing(f.Missing(), field) {
 			t.Errorf("missing unsupported input %s", field)
 		}

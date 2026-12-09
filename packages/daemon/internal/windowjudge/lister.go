@@ -25,10 +25,9 @@ import (
 // excluded: that head had landed, so no later merge kept it from landing, and its own merge commit
 // would otherwise stand as M's parent with its change in it.
 //
-// On a recorded window the rule judge reads no pull request's state at its head and no stack, so it
-// reads no pull request outside the queue ready and no rank strictly above another's (aloneOf,
-// inheritBound): every pair of a recorded window is excluded or unjudged, and such a list is never
-// complete with a pair left open.
+// A window without recorded state, stack and approval authority leaves readiness
+// and inherited rank open. Recorded facts can settle a standalone head's pair;
+// a layer's inherited rank still needs the rule judge's bound (inheritBound).
 
 // The reasons a merge list excludes a pair: each names a kind of fact, never a pull request.
 const (

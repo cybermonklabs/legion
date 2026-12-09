@@ -183,3 +183,31 @@ func TestLegionSimFeedNeverOverwritesAnExistingOutput(t *testing.T) {
 		t.Fatalf("symlink changed: %v, %v", info, err)
 	}
 }
+
+func TestLegionSimFeedExportsRecordedFactsWithoutTheirUnsupportedEntries(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	path := filepath.Join(t.TempDir(), "recorded.json")
+	fixture := filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "recorded-facts.json")
+	runLegionSim(t, binary, "feed", "--window", fixture, "--at", "2001-03-05T11:00:00Z", "--out", path)
+	exported, _ := readFeedExport(t, path)
+	if len(exported.Views) != 1 || len(exported.Views[0].PullRequests) != 2 {
+		t.Fatalf("recorded export: %+v", exported)
+	}
+	v := exported.Views[0]
+	p := v.PullRequests[0]
+	if p.Draft == nil || *p.Draft || p.HeadRef != "legion/ACME-1" || p.BaseRef != "main" || !p.StackKnown ||
+		p.ChecksHead == "" || len(p.CheckRuns) != 1 || len(p.Statuses) != 1 || len(p.ReviewerPermissions) != 1 ||
+		!slices.Equal(v.RequiredChecks["main"], []string{"unit", "deploy"}) ||
+		v.PullRequests[1].Issue == nil || v.PullRequests[1].Issue.Key != "OTHERA-1" {
+		t.Fatalf("recorded fields did not reach the command export: %+v", v)
+	}
+	for _, missing := range slices.Concat(exported.Missing, v.Missing, p.Missing) {
+		switch missing.Field {
+		case "draft_head_ref_base_ref_stack_course", "draft_course", "head_ref", "base_ref_course", "stack_course",
+			"reviewer_permission", "required_check_context_results", "workflow_status_course", "required_check_contexts_course",
+			"other_project_attribution_rank":
+			t.Errorf("export still declares supplied %s unsupported", missing.Field)
+		}
+	}
+}

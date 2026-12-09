@@ -546,6 +546,19 @@ From 10:30 no open pull request ranks above 10, so a hold of 10 by 11, of its ow
 The record holds no complete read of the repository, so the rule judge names R8's give-way unjudged.
 No other measure has a fact, so each stands at 0.
 
+## recorded-facts
+
+The two synthetic open pull requests have read draft, head-branch, base and stack facts.
+Both are based on `main` and are in no native stack.
+Alice has write permission at each approval's submission time; Bob has read permission only.
+The branch requires `unit` and the commit-status context `deploy`.
+Pull request 10 passes both, while 20 has a failed `unit` run.
+The second pull request links `OTHERA-1`, whose own project and rank remain readable.
+The feed and judge tests vary these facts, permissions, reviews, check attempts and unread spans independently.
+The evaluator excludes a draft or a pull request with no standing writer approval instead of returning a readiness-refusal verdict.
+The fixture records no work segment or queue stay, so `neverStarted` is 2 and every other measure is 0.
+It names no simulation rule in `expect`; `internal/windowjudge` exercises the registered observer through its public queue-step API.
+
 ## every-recorded-rule
 
 ACME-1 runs four quarter hours from 10:00 — implementing, merging, a conflict back to implementing at 10:30, and merging again — and is done at 11:00.

@@ -111,10 +111,13 @@ func TestMissingFieldsKeepBridgeInputsUnread(t *testing.T) {
 		field  string
 		unread []string
 	}{
-		{"draft_head_ref_base_ref_stack_course", []string{bridge.UnreadState, bridge.UnreadStack}},
+		{"draft_course", []string{bridge.UnreadState}},
+		{"head_ref", nil},
+		{"base_ref_course", []string{bridge.UnreadState}},
+		{"stack_course", []string{bridge.UnreadStack}},
 		{"reviewer_permission", []string{bridge.UnreadReviews}},
 		{"merger_write_permission", nil},
-		{"forward_merge_carry", []string{bridge.UnreadReviews}},
+		{"forward_merge_carry", nil},
 		{"required_check_contexts_course", []string{bridge.UnreadChecks, bridge.UnreadApprovalCheck}},
 		{"required_check_context_results", []string{bridge.UnreadChecks, bridge.UnreadApprovalCheck}},
 		{"head_sha", []string{bridge.UnreadState}},
@@ -129,7 +132,7 @@ func TestMissingFieldsKeepBridgeInputsUnread(t *testing.T) {
 			if !slices.Equal(p.Unread, row.unread) {
 				t.Fatalf("%s: unread=%v, want %v", row.field, p.Unread, row.unread)
 			}
-			if row.field == "draft_head_ref_base_ref_stack_course" && p.HeadRef != "" {
+			if row.field == "head_ref" && p.HeadRef != "" {
 				t.Fatal("invented a head ref")
 			}
 			if slices.Contains([]string{"head_sha", "base_branch", "open"}, row.field) && (p.FactsHead != "" || p.BaseRef != "") {

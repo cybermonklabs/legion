@@ -21,19 +21,19 @@ import (
 // current. A violation is a rule break unless one of the four known causes of the evaluator's old
 // rank explains it (judgeRanked).
 //
-// The rules, the predicates that judge them, and what each leaves unjudged on the recorded week (as
-// windowjudge's snapshot reads it at this head: every pull request's reviews unread, no head branch,
-// no stack read, review mode, ReadAt set to the moment itself) and why:
+// The rules and their predicates below name the facts each can leave unjudged.
+// Recorded courses and reviewer authority can settle readiness and standalone
+// membership; missing facts and the replay's fixed review mode remain explicit.
 //
-//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose walk reaches a blocker of no recorded status (Record.UnreadBlockers), and, of a pull request that may be a stack layer (no head branches recorded), a comparison that a rank an open pull request counts at could settle by R7's inheritance (inheritBound).
-//   - R2 (ready): inside every predicate through readinessOf; unjudged: a pull request outside the queue, whose reviews are unread, and an approval that counts only through the carry.
+//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose walk reaches a blocker of no recorded status (Record.UnreadBlockers), and a possible stack layer's inherited rank (inheritBound).
+//   - R2 (ready): inside every predicate through readinessOf; unjudged: unread state, opinions, approval history or checks, and an approval that counts only through carry.
 //   - R3 (window): holdersReady, holdersHigher, holdersConflict, lowerWaits; unjudged: what R2 and R1 leave open, a pair with no directional answer, and a hold by a holder whose queue place is unread, which its rank does not justify.
 //   - R4 (entry): queuedKeepsItsStay; unjudged: a queued pull request whose queue place was not read at its head.
 //   - R5 (fresh): no predicate; unjudged at every moment: event deliveries and reconcile passes are not recorded.
 //   - R6 (names): highestNeverHeld, sharedHeadJudgedOnce, and lowerWaits's naming of the holder; unjudged: what R2 and R1 leave open.
-//   - R7 (stacks): stackNeverHoldsItself; stack rank inheritance is not derived, only bounded by the ranks of the snapshot's open pull requests (inheritBound); unjudged: a relation only branches show, since no stack is read.
-//   - R8 (unknown): noSuccessOnUnread, giveWayOnlyPastReadGap, and recovery across moments through GaveWay (judgedAgainOnRecovery); unjudged: the 15-minute give-way and the recovery, since the record holds no complete-read times.
-//   - R9 (no signal): no predicate; unjudged at every moment: labels, titles and branch names are not recorded.
+//   - R7 (stacks): stackNeverHoldsItself; stack rank inheritance is not derived, only bounded by the snapshot's open ranks (inheritBound); unread membership or branches leave the relation open.
+//   - R8 (unknown): noSuccessOnUnread, giveWayOnlyPastReadGap, and recovery through GaveWay (judgedAgainOnRecovery); without complete-read times the 15-minute give-way and recovery are unjudged.
+//   - R9 (no signal): no predicate; the record does not establish what role labels, titles or branch names played in a pass.
 //   - R25 (queue ahead): queuedConflictNeverFree; unjudged: a pair with no directional answer, or an entry whose queue place is unread.
 //   - R26 (cap, the replay's setting): capRespected, capByRank, capWaitsOnlyWhenFull, and initialTailTrim at a repository's first judged moment; unjudged: a moment whose queue read is missing or stale, places a move the queue has not read may take, and a tail trim of a queue that already holds entries at its first moment.
 

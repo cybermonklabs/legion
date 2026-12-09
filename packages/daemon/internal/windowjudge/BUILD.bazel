@@ -5,6 +5,7 @@ go_test(
     srcs = [
         "judge_test.go",
         "lister_test.go",
+        "recorded_test.go",
         "replay_test.go",
         "rules_checks_test.go",
         "rules_probe_test.go",
@@ -30,6 +31,7 @@ go_library(
     srcs = [
         "judge.go",
         "lister.go",
+        "recorded.go",
         "replay.go",
         "rules.go",
         "rules_checks.go",

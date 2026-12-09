@@ -69,4 +69,25 @@ body: |-
   unread spans name failed pull requests, heads, branches and reviewers without clean defaults.
   Read Dispatch issues in any project can supply a pull request's linked issue and its priority
   and board-rank courses. Old raw directories and window files remain readable without these facts.
+  Collection now discovers the week's pull requests and reads their facts in aliased GraphQL
+  batches, follows every selected timeline page, and records every known head's check attempts
+  and statuses, including successful empty reads and scoped refusals. The week's other pull
+  requests are read after the walks and queue settings and add no git read.
+  Repeatable `--github-admin-token-env owner=VARIABLE` grants permit rules, protection,
+  collaborator, team, organization, installation and audit reads; without them, those facts
+  remain named unread.
+  Collection sends GET plus POST of a query to `/graphql`, refusing mutation and subscription
+  bodies before sending.
+  It reports GitHub spending by resource and request kind, stops before its own spending passes
+  half of any hourly limit with exit status 3, and preserves finished files for `--resume` after
+  the reset.
+  Private-repository collection stays in the pod and never runs in a shared build Job.
+  The feed now supplies those recorded facts only over readable intervals, names each unread
+  subject and reason, and splits the draft/ref/stack declaration into four independent entries.
+  The judge derives standing writer approvals, approval history and first approval, reduces
+  the head's newest check attempts and commit statuses, and uses the branch's required contexts.
+  Read facts can now yield judged readiness; drafts and pull requests without a standing writer
+  approval are excluded rather than treated as unread approvals.
+  Unread permissions, incomplete head results and unproved carry remain named.
+  Older windows retain their verdicts and unknowns without inventing the new facts.
 time: 2026-12-08T22:35:42Z

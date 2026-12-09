@@ -78,6 +78,8 @@ type projectedPull struct {
 	issueKey              string
 	issueFacts            *bridge.IssueFacts
 	missing               []windowfeed.Missing
+	facts                 bridge.PullRequest
+	reviewsRead           bool
 }
 
 // gitReader is one repository's source of Git answers: a captured clone's executor, which
@@ -444,6 +446,11 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 				}
 				own = true
 				row.Head, row.Kind, row.Unread, row.Line = head.Head, bridge.Name(v.Kind), slices.Clone(v.Unread), v.Line
+				if v.Kind != bridge.NotJudged && len(v.Unread) == 0 &&
+					!slices.Contains(row.Missing, "reviewer_permission") && !slices.Contains(row.Missing, "review_observations") {
+					// A settled verdict with read reviews has no unproved carry.
+					row.Missing = slices.DeleteFunc(row.Missing, func(field string) bool { return field == "forward_merge_carry" })
+				}
 			}
 		}
 		if !own {
@@ -834,8 +841,12 @@ func classifyGaps(repo string, unreadable []window.UnreadableInput) *gaps {
 		case "commits", "commit-pulls":
 			// The feed's base_sha missing field describes the base course.
 		case "branch-rules", "ruleset", "ruleset-history":
-			// No queue cap or writer permission comes from settings. The feed names
-			// queue_settings_history and reviewer_permission missing independently.
+			// These legacy inputs describe queue settings. Required contexts
+			// are independently rebuilt from rules and audit history;
+			// their failures are required-checks spans, not this route's refusal.
+		case "draft", "head", "base", "stack", "checks", "statuses", "required-checks", "reviewer-permission":
+			// Recorded-fact failures are scoped and timed in Repository.UnreadSpans.
+			// Their feed entries affect the named fact, never the whole repository.
 		case "base-branch":
 			// The feed's base_branch missing field already makes pull bases unknown.
 		case "ancestor":
@@ -943,15 +954,19 @@ const (
 	attribution
 	queueHead
 	baseSHA
+	headRef
 )
 
 // missingFields maps feed fields and named observer unknowns to their evaluator-input effects.
 // Unknown fields fail closed. Run queue state replaces recorded stays and groups.
 var missingFields = map[string]effect{
-	"draft_head_ref_base_ref_stack_course":  state | stack,
+	"draft_course":                          state,
+	"head_ref":                              headRef,
+	"base_ref_course":                       state,
+	"stack_course":                          stack,
 	"reviewer_permission":                   reviews,
 	"merger_write_permission":               0, // not an evaluator input
-	"forward_merge_carry":                   reviews,
+	"forward_merge_carry":                   0, // ProveCarry answers this, not a loader fact
 	"required_check_contexts_course":        checks | approvalCheck,
 	"required_check_context_results":        checks | approvalCheck,
 	"directional_base_below_conflicts":      0, // only canonical local Git may answer these
@@ -1002,6 +1017,16 @@ var readTimes = windowfeed.Missing{
 func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, fields []windowfeed.Missing, headSeen bool) {
 	for _, missing := range fields {
 		e, known := missingFields[missing.Field]
+		if strings.HasPrefix(missing.Field, "unread:") {
+			// A named span retains its source reason. The accompanying scoped
+			// fact entry supplies the effect; applying it here would widen a
+			// reviewer's or another pull's failure to the whole repository.
+			kind, _, _ := strings.Cut(strings.TrimPrefix(missing.Field, "unread:"), ":")
+			switch kind {
+			case "draft", "head", "base", "stack", "checks", "statuses", "required-checks", "reviewer-permission":
+				e, known = 0, true
+			}
+		}
 		if !known {
 			in.ReadAt = nil
 		}
@@ -1024,6 +1049,9 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 		}
 		if e&stack != 0 {
 			add(bridge.UnreadStack)
+			p.Stack, p.StackKnown = nil, false
+		}
+		if e&headRef != 0 {
 			p.HeadRef = ""
 		}
 		if e&reviews != 0 {
@@ -1056,9 +1084,16 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 }
 
 // projectPulls keeps the first projected entry per pull number with its derived issue facts.
-func projectPulls(pulls []windowfeed.PullRequest) map[int]projectedPull {
+func projectPulls(view windowfeed.View) map[int]projectedPull {
+	pulls := view.PullRequests
 	if len(pulls) == 0 {
 		return nil
+	}
+	var courses []windowfeed.Missing
+	for _, m := range view.Missing {
+		if pullCourse(m.Field) {
+			courses = append(courses, m)
+		}
 	}
 	out := make(map[int]projectedPull, len(pulls))
 	for i := range pulls {
@@ -1068,7 +1103,13 @@ func projectPulls(pulls []windowfeed.PullRequest) map[int]projectedPull {
 		}
 		projected := projectedPull{
 			headSHA: p.HeadSHA, recordedBase: p.RecordedBase,
-			open: p.Open, merged: p.Merged, missing: p.Missing,
+			open: p.Open, merged: p.Merged, missing: slices.Concat(p.Missing, courses),
+			facts: snapshotFacts(p), reviewsRead: p.ReviewsRead,
+		}
+		if p.BaseRef != "" {
+			projected.recordedBase = p.BaseRef
+		} else if slices.ContainsFunc(p.Missing, func(m windowfeed.Missing) bool { return m.Field == "base_ref_course" }) {
+			projected.recordedBase = ""
 		}
 		if p.Issue != nil {
 			facts, missing := issueFacts(p.Issue)
@@ -1151,15 +1192,16 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			repoMissing = append(repoMissing, windowfeed.Missing{Field: "observation_coverage"})
 		} else {
 			in.DefaultBranch, in.BaseSHA = view.BaseBranch, view.BaseSHA
+			in.RequiredChecks = view.RequiredChecks[view.BaseBranch]
 			repoMissing = append(repoMissing, view.Missing...)
 			applyMissing(&in, nil, repoMissing, false)
-			byMoment[entryAt] = projectPulls(view.PullRequests)
+			byMoment[entryAt] = projectPulls(view)
 		}
 		for m, numbers := range otherNumbers {
 			if view, err := feed.Select(q.Repo, m, numbers, nil); err != nil {
 				in.ReadAt = nil
 			} else {
-				byMoment[m] = projectPulls(view.PullRequests)
+				byMoment[m] = projectPulls(view)
 			}
 		}
 	}
@@ -1177,11 +1219,19 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		if c.queued < 0 && !c.waiting && held && !gap.timeline && !unplaced && observed.open != nil && !*observed.open && observed.merged == nil {
 			continue
 		}
-		p := bridge.SnapshotPullRequest{PullRequest: bridge.PullRequest{
-			Number: c.pull.Number, Head: c.pull.Head, Unread: []string{bridge.UnreadReviews}, Queued: c.queued >= 0,
-		}}
-		fields := slices.Clone(repoMissing)
+		p := bridge.SnapshotPullRequest{PullRequest: observed.facts}
+		p.Number, p.Head, p.Queued = c.pull.Number, c.pull.Head, c.queued >= 0
+		fields := slices.DeleteFunc(slices.Clone(repoMissing), func(m windowfeed.Missing) bool { return pullCourse(m.Field) })
 		if !held {
+			p.PullRequest = bridge.PullRequest{Number: c.pull.Number, Head: c.pull.Head, Queued: c.queued >= 0}
+			for _, m := range repoMissing {
+				if pullCourse(m.Field) {
+					fields = append(fields, m)
+				}
+			}
+			if observed.reviewsRead || !slices.ContainsFunc(repoMissing, func(m windowfeed.Missing) bool { return m.Field == "reviewer_permission" }) {
+				fields = append(fields, windowfeed.Missing{Field: "review_observations"})
+			}
 			fields = append(fields, windowfeed.Missing{Field: "head_sha"}, windowfeed.Missing{Field: "base_branch"},
 				windowfeed.Missing{Field: "open"}, windowfeed.Missing{Field: "issue_attribution_and_rank"}, windowfeed.Missing{Field: "queue_head_sha"})
 		} else {
@@ -1192,11 +1242,19 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 				// clock that does not place the pull request at at reads none of them.
 				fields = append(fields, windowfeed.Missing{Field: "head_sha"}, windowfeed.Missing{Field: "open"},
 					windowfeed.Missing{Field: "queue_head_sha"})
+				p.Approvals, p.ApprovalReads, p.FirstApproved = nil, nil, ""
+				if observed.reviewsRead {
+					fields = append(fields, windowfeed.Missing{Field: "review_observations"})
+				}
 			}
 			if observed.issueFacts != nil {
 				p.IssueKey, p.CheckedAt = observed.issueKey, &at
 				in.Issues[observed.issueKey] = *observed.issueFacts
 			}
+		}
+		if p.ApprovalReads != nil && (len(p.Approvals) == 0 || p.FirstApproved == p.Head &&
+			!slices.ContainsFunc(p.Approvals, func(a bridge.Approval) bool { return a.Commit != p.Head })) {
+			fields = slices.DeleteFunc(fields, func(m windowfeed.Missing) bool { return m.Field == "forward_merge_carry" })
 		}
 		headSeen := false
 		if c.queued >= 0 {
@@ -1205,7 +1263,21 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 			}
 			in.Queue = append(in.Queue, bridge.QueueEntry{Number: p.Number, Head: p.QueueHead, Position: c.queued + 1})
 		}
-		applyMissing(&in, &p, fields, headSeen)
+		applied := fields
+		if held && observed.reviewsRead && slices.ContainsFunc(fields, func(m windowfeed.Missing) bool { return m.Field == "reviewer_permission" }) {
+			// The approval adapter distinguishes unread standing authority from
+			// an unread historical read. Keep both named, without turning a
+			// history-only gap into an unread latest opinion.
+			applied = slices.DeleteFunc(slices.Clone(fields), func(m windowfeed.Missing) bool { return m.Field == "reviewer_permission" })
+		}
+		applyMissing(&in, &p, applied, headSeen)
+		if p.FactsHead == "" || p.FactsHead != p.Head || p.BaseRef == "" {
+			// As the live loader's StackKnown, a stack is known only as read at the
+			// head and base: a recorded stack read beside an unread head or base
+			// would otherwise place the trunk at the empty base and drop the pull
+			// request from the evaluator's subjects instead of leaving it unread.
+			p.Stack, p.StackKnown = nil, false
+		}
 		in.PullRequests = append(in.PullRequests, p)
 		for _, field := range fields {
 			missing[p.Number] = append(missing[p.Number], field.Field)
