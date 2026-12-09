@@ -1,35 +1,17 @@
 import { lstat } from "node:fs/promises";
 
-/** The ways a git or jj failure names the lock file it could not take: jj's git backend
- * (gitoxide), and git's own lockfile API, which every git jj runs reports through. Both print the
- * path between single quotes without escaping it, so a path may hold a quote of its own. Each
- * report is the fixed text before the path and the fixed text after it: the path runs from the one
- * up to the first of the other on that line, at least one character long, as the daemon's
- * gitLockReports (`'(.+?)'`) read it. They are read with indexOf, not a pattern: a lazy pattern
- * here costs time quadratic in a line that holds many openings and no fixed tail. A path stays on
- * its line, which is a trade: `'([^']+)'`, which this replaced, matched a newline, so a lock whose
- * path holds a newline got its note then and gets none now. */
+/** Fixed text around lock paths in jj's git backend (gitoxide) and git's lockfile API.
+ * Paths are unescaped and may contain quotes, line breaks, or the opening text. Scan the whole
+ * output to the first closing at least one character after each opening, then try the full capture
+ * before suffixes after nested openings. The first path whose lstat succeeds supplies the note and
+ * its age. Stop when no closing remains so the report scan stays linear. The daemon's
+ * gitLockReports and StaleGitLockNote (packages/daemon/internal/workspace/jjgit.go) use the same
+ * algorithm. */
 type LockReport = readonly [opening: string, closing: string];
 const GIT_LOCK_REPORTS: readonly LockReport[] = [
   ["The lockfile at '", "' might need manual deletion"],
   ["Unable to create '", "': File exists"],
 ];
-
-/** Each path `report` names on `line`, in order: from each opening to the first closing at least
- * one character after it. A line with no closing after its first opening has none after any later
- * opening either, so the read ends there. */
-function lockPaths(line: string, report: LockReport): string[] {
-  const [opening, closing] = report;
-  const paths: string[] = [];
-  for (let from = 0; ; ) {
-    const start = line.indexOf(opening, from);
-    if (start < 0) return paths;
-    const end = line.indexOf(closing, start + opening.length + 1);
-    if (end < 0) return paths;
-    paths.push(line.slice(start + opening.length, end));
-    from = end + closing.length;
-  }
-}
 
 /** `ms` as Go prints a time.Duration rounded to the second: `31m4s`, `2h0m5s`, `45s`. */
 function age(ms: number): string {
@@ -44,7 +26,7 @@ function age(ms: number): string {
 }
 
 /**
- * One line for each git lock file `output` names that is still on disk: its path, how long ago it
+ * One note for each git lock file `output` names that is still on disk: its path, how long ago it
  * was last written, and what becomes of it. A git or jj interrupted mid-write leaves its lock, and
  * every later write of what it locks fails on it. In an issue pod the launcher of the roles
  * container removes such a lock once no process of the container holds it open and it is more than
@@ -58,21 +40,35 @@ function age(ms: number): string {
  * lock, or each one it names is already gone.
  */
 export async function staleGitLockNote(output: string, now = Date.now()): Promise<string> {
-  const locks = new Set<string>();
-  const lines = output.split("\n");
-  for (const report of GIT_LOCK_REPORTS) {
-    for (const line of lines) for (const lock of lockPaths(line, report)) locks.add(lock);
-  }
+  const seen = new Set<string>();
   const notes: string[] = [];
-  for (const lock of locks) {
-    const written = await lstat(lock).then(
-      (info) => info.mtimeMs,
-      () => undefined
-    );
-    if (written === undefined) continue;
-    notes.push(
-      `git lock ${lock} was last written ${age(now - written)} ago and blocks this command. The launcher of the issue's pod removes a git lock that no process of the pod holds open and that is more than 15 minutes old, and it looks again every minute. Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository. Run the command again in about 16 minutes. If the lock is still there after that time, tell the issue's architect.`
-    );
+  for (const [opening, closing] of GIT_LOCK_REPORTS) {
+    for (let from = 0; ; ) {
+      const start = output.indexOf(opening, from);
+      if (start < 0) break;
+      const captureStart = start + opening.length;
+      const end = output.indexOf(closing, captureStart + 1);
+      if (end < 0) break;
+      const capture = output.slice(captureStart, end);
+      from = end + closing.length;
+
+      let candidate = capture;
+      for (let pos = 0; candidate !== ""; ) {
+        if (seen.has(candidate)) break;
+        const info = await lstat(candidate).catch(() => undefined);
+        if (info !== undefined) {
+          seen.add(candidate);
+          notes.push(
+            `git lock ${candidate} was last written ${age(now - info.mtimeMs)} ago and blocks this command. The launcher of the issue's pod removes a git lock that no process of the pod holds open and that is more than 15 minutes old, and it looks again every minute. Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository. Run the command again in about 16 minutes. If the lock is still there after that time, tell the issue's architect.`
+          );
+          break;
+        }
+        const idx = capture.indexOf(opening, pos);
+        if (idx < 0) break;
+        pos = idx + opening.length;
+        candidate = capture.slice(pos);
+      }
+    }
   }
   return notes.join("\n");
 }

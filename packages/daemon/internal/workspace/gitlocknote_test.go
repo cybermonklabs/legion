@@ -18,12 +18,9 @@ import (
 // asserts gitLockGuard and gitLockInterval in it: this package cannot read them, since the
 // launcher imports it.
 //
-// Every sentence has a role's failure behind it. The wording before INFRA-3098 said no process
-// removes such a lock while the pod runs, told the role not to remove it, and offered replacing
-// the issue's pod — which costs the issue its pod and its disk — as the remedy; two roles read it
-// on 2026-11-11 and stopped to ask a person what to do. The launcher of an issue pod's roles
-// container now sweeps those locks, so the note names the sweep, tells the role to wait and run
-// its command again, and ends with the one thing left to do when the lock outlives the sweep.
+// The launcher sweeps unused stale locks, so the note tells the role to wait and run its command
+// again. Replacing the pod loses its disk; the note instead tells the role to ask the architect
+// when a lock outlives the sweep.
 
 // noteAge is how long ago each planted lock here was last written, and ageWords is how the note
 // prints it: a Go duration rounded to the second.
@@ -111,38 +108,98 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 			t.Errorf("the note for a lock already gone is %q, want none", note)
 		}
 	})
+}
 
-	// git and jj print the lock's path between single quotes and do not escape it, so a path that
-	// holds a quote of its own (a TMPDIR or a checkout named so) still names its lock. Two rules
-	// read it, and pi-shared's git-lock.test.ts holds its copy to the same rows: the path ends at
-	// the first closing text after its opening, so two locks one report names on one line are two
-	// paths, not one path running from the first opening to the last closing; and a path stays on
-	// its line, so an opening cut off at the end of a line takes nothing from the next line's report.
-	t.Run("a lock whose path holds a single quote", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "tmp-sq'x", "it's here")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		index := plantedLock(t, dir, "index.lock", now)
-		ref := plantedLock(t, dir, "main.lock", now)
-		for _, tc := range []struct {
-			name   string
-			output string
-			locks  []string
-		}{
-			{"git's report", gitLockFailure(index), []string{index}},
-			{"jj's report", jjLockFailure(index), []string{index}},
-			{"both reports of one lock, two lines", jjLockFailure(index) + "\n" + gitLockFailure(index), []string{index}},
-			{"two locks git names on one line", gitLockFailure(index) + " " + gitLockFailure(ref), []string{index, ref}},
-			{"two locks jj names on one line", jjLockFailure(index) + " " + jjLockFailure(ref), []string{index, ref}},
-			{"a cut-off git opening before git's report", "fatal: Unable to create '/cut off\n" + gitLockFailure(index), []string{index}},
-			{"a cut-off jj opening before jj's report", "Error: The lockfile at '/cut off\n" + jjLockFailure(index), []string{index}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				wantNoteNaming(t, StaleGitLockNote(tc.output, now), tc.locks...)
-			})
-		}
-	})
+// git and jj print paths without escaping quotes or line breaks. Each report ends at its first
+// fixed closing text, so two locks on one line remain separate. The full capture is tried before
+// suffixes after nested openings, so a cut-off opening can fall back to the next report.
+func TestStaleGitLockNoteNamesALockWhosePathHoldsASingleQuote(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	dir := filepath.Join(t.TempDir(), "tmp-sq'x", "it's here")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index := plantedLock(t, dir, "index.lock", now)
+	ref := plantedLock(t, dir, "main.lock", now)
+	for _, tc := range []struct {
+		name   string
+		output string
+		locks  []string
+	}{
+		{"git's report", gitLockFailure(index), []string{index}},
+		{"jj's report", jjLockFailure(index), []string{index}},
+		{"both reports of one lock, two lines", jjLockFailure(index) + "\n" + gitLockFailure(index), []string{index}},
+		{"two locks git names on one line", gitLockFailure(index) + " " + gitLockFailure(ref), []string{index, ref}},
+		{"two locks jj names on one line", jjLockFailure(index) + " " + jjLockFailure(ref), []string{index, ref}},
+		{"a cut-off git opening before git's report", "fatal: Unable to create '/cut off\n" + gitLockFailure(index), []string{index}},
+		{"a cut-off jj opening before jj's report", "Error: The lockfile at '/cut off\n" + jjLockFailure(index), []string{index}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantNoteNaming(t, StaleGitLockNote(tc.output, now), tc.locks...)
+		})
+	}
+}
+
+func TestStaleGitLockNoteNamesALockWhosePathHoldsALineBreak(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	dir := filepath.Join(t.TempDir(), "tmp-line\nbreak")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := plantedLock(t, dir, "index.lock", now)
+	for _, tc := range []struct {
+		name   string
+		report func(string) string
+	}{
+		{"git's report", gitLockFailure},
+		{"jj's report", jjLockFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The newline belongs to the path, so compare the note without splitting it into lines.
+			if note, want := StaleGitLockNote(tc.report(lock), now), fmt.Sprintf(staleGitLockNoteText, lock, ageWords); note != want {
+				t.Errorf("the note is %q, want %q", note, want)
+			}
+		})
+	}
+}
+
+func TestStaleGitLockNoteNamesTheLockAfterAReportOfAnotherErrno(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	dir := t.TempDir()
+	denied := filepath.Join(dir, "denied.lock")
+	lock := plantedLock(t, dir, "index.lock", now)
+	output := fmt.Sprintf("fatal: Unable to create '%s': Permission denied\n%s", denied, gitLockFailure(lock))
+	wantNoteNaming(t, StaleGitLockNote(output, now), lock)
+}
+
+func TestStaleGitLockNoteNamesALockWhosePathHoldsTheReportsOpening(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, tc := range []struct {
+		name    string
+		opening string
+		report  func(string) string
+	}{
+		{"git's report", "Unable to create '", gitLockFailure},
+		{"jj's report", "The lockfile at '", jjLockFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			suffix := filepath.Join(dir, "index.lock")
+			lockDir := filepath.Join(dir, "checkout "+tc.opening+dir)
+			if err := os.MkdirAll(lockDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lock := plantedLock(t, lockDir, "index.lock", now)
+			if _, err := os.Lstat(suffix); !os.IsNotExist(err) {
+				t.Fatalf("the nested-opening suffix %q must not exist, got %v", suffix, err)
+			}
+			wantNoteNaming(t, StaleGitLockNote(tc.report(lock), now), lock)
+		})
+	}
 }
 
 func TestStaleGitLockNoteNamesHowLongTheSweepTakes(t *testing.T) {
@@ -185,9 +242,8 @@ func TestStaleGitLockNoteEndsWithTellingTheArchitect(t *testing.T) {
 func TestStaleGitLockNoteOffersNoPodReplacement(t *testing.T) {
 	t.Parallel()
 	note, _ := noteForOneLock(t, time.Now())
-	// Replacing the issue's pod takes the pod's disk with it, and every role in it: a remedy the
-	// note must never offer now that the launcher sweeps the lock. Nor may it tell the role to
-	// keep the lock where it is: the role's own answer is to run the command again.
+	// Replacing the issue's pod takes the pod's disk with it, and every role in it. The note must
+	// direct the role to run its command again after the sweep, not replace the pod or keep the lock.
 	for _, forbidden := range []string{
 		"replacing the issue's pod",
 		"replace the pod",
@@ -206,8 +262,7 @@ func TestStaleGitLockNoteOffersNoPodReplacement(t *testing.T) {
 func TestStaleGitLockNoteKeepsItsTmuxSentence(t *testing.T) {
 	t.Parallel()
 	note, _ := noteForOneLock(t, time.Now())
-	// Under tmux there is no pod and no launcher, so this sentence is the whole of what a lock
-	// costs a host: it is the one the rewrite kept word for word.
+	// Under tmux there is no pod or launcher, so the note must explain when manual removal is safe.
 	tmux := "Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository."
 	if !strings.Contains(note, tmux) {
 		t.Errorf("the note is %q, want it to keep %q", note, tmux)

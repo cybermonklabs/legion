@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { staleGitLockNote } from "./git-lock";
@@ -68,11 +68,9 @@ test("says nothing of output that names no lock, or names one already gone", asy
   expect(await staleGitLockNote(`fatal: Unable to create '${gone}': File exists.`, NOW)).toBe("");
 });
 
-// git and jj print the lock's path between single quotes and do not escape it, so a path holding a
-// quote of its own still names its lock. The same two rules as the daemon's StaleGitLockNote, held
-// by the same rows as gitlocknote_test.go's: the path ends at the first closing text after its
-// opening, so two locks one report names on one line are two paths; and a path stays on its line,
-// so an opening cut off at the end of a line takes nothing from the next line's report.
+// git and jj print paths without escaping quotes or line breaks. Each report ends at its first
+// fixed closing text, so two locks on one line remain separate. The full capture is tried before
+// suffixes after nested openings, so a cut-off opening can fall back to the next report.
 type LockPair = { index: string; ref: string };
 const quotedCases: [string, (locks: LockPair) => string, (locks: LockPair) => string[]][] = [
   ["git's report", ({ index }) => gitLockFailure(index), ({ index }) => [index]],
@@ -117,6 +115,33 @@ for (const [name, output, named] of quotedCases) {
   });
 }
 
+const reportCases: [string, string, (lock: string) => string][] = [
+  ["git's report", "Unable to create '", gitLockFailure],
+  ["jj's report", "The lockfile at '", jjLockFailure],
+];
+for (const [name, opening, report] of reportCases) {
+  test(`names a lock whose path holds a line break: ${name}`, async () => {
+    const lock = await staleLock("tmp-line\nbreak/index.lock", NOTE_AGE_MS);
+    expect(await staleGitLockNote(report(lock), NOW)).toBe(daemonNote(lock, AGE_WORDS));
+  });
+
+  test(`names a lock whose path holds the report's opening: ${name}`, async () => {
+    const suffixDir = await mkdtemp(path.join(tmpdir(), "legion-git-lock-"));
+    scratch.push(suffixDir);
+    const suffix = path.join(suffixDir, "index.lock");
+    const lock = await staleLock(`checkout ${opening}${suffix}`, NOTE_AGE_MS);
+    await expect(lstat(suffix)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await staleGitLockNote(report(lock), NOW)).toBe(daemonNote(lock, AGE_WORDS));
+  });
+}
+
+test("names the lock after a report of another errno", async () => {
+  const lock = await staleLock("index.lock", NOTE_AGE_MS);
+  const denied = path.join(path.dirname(lock), "denied.lock");
+  const output = `fatal: Unable to create '${denied}': Permission denied\n${gitLockFailure(lock)}`;
+  expect(await staleGitLockNote(output, NOW)).toBe(daemonNote(lock, AGE_WORDS));
+});
+
 /**
  * The daemon's own wording, read out of the data file the two implementations share: one line
  * whose two `%s` are the lock's path and its age, in that order, and the newline that ends it,
@@ -137,10 +162,9 @@ function daemonNote(lock: string, age: string): string {
   return `${parts[0]}${lock}${parts[1]}${age}${parts[2]}`;
 }
 
-// One text in two implementations: a role reads whichever of them its command went through, and a
-// wording that drifted would tell two roles of one pod two different things. The daemon's is the
-// original (`StaleGitLockNote`, packages/daemon/internal/workspace/jjgit.go) and this one follows
-// it word for word.
+// A role reads whichever implementation its command went through, so both must give the same
+// advice. This implementation must match the daemon's StaleGitLockNote
+// (packages/daemon/internal/workspace/jjgit.go) word for word.
 test("is word for word the note the daemon renders for the same lock and age", async () => {
   const { lock, text } = await oneNote();
   expect(text).toBe(daemonNote(lock, AGE_WORDS));
@@ -189,8 +213,7 @@ test("offers no pod replacement and no advice to keep the lock", async () => {
   }
 });
 
-// Under tmux there is no pod and no launcher, so this sentence is the whole of what a lock costs a
-// host: the rewrite kept it word for word.
+// Under tmux there is no pod or launcher, so the note must explain when manual removal is safe.
 test("keeps its tmux sentence", async () => {
   const { text } = await oneNote();
   expect(text).toContain(

@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,18 +95,18 @@ func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Durati
 	return "", fmt.Errorf("Command failed (exit %d): %s\n%s", cmd.ProcessState.ExitCode(), command, report)
 }
 
-// gitLockReports are the ways a git or jj failure names the lock file it could not take: jj's git
-// backend (gitoxide), and git's own lockfile API, which every git jj runs reports through. Both
-// print the path between single quotes without escaping it, so a path may hold a quote of its own:
-// each pattern takes the path up to the first quote that the message's fixed text follows, never
-// up to the first quote alone. `.` stops at the end of the line, so an opening cut off at a line's
-// end takes nothing from the next line. That is a trade: `'([^']+)'`, which these replace, matched
-// a newline, so a lock whose path holds a newline got its note then and gets none now; a quote in a
-// path is far likelier than a newline, and only the advisory line is lost. pi-shared's
-// git-lock.ts reads the same paths.
-var gitLockReports = []*regexp.Regexp{
-	regexp.MustCompile(`The lockfile at '(.+?)' might need manual deletion`),
-	regexp.MustCompile(`Unable to create '(.+?)': File exists`),
+// gitLockReports are the fixed text around lock paths in jj's git backend (gitoxide) and git's
+// lockfile API. Paths are unescaped and may contain quotes, line breaks, or the opening text.
+// Scan the whole output to the first closing at least one character after each opening, then try
+// the full capture before suffixes after nested openings. The first path whose Lstat succeeds
+// supplies the note and its age. Stop when no closing remains so the report scan stays linear.
+// packages/pi-shared/src/git-lock.ts uses the same algorithm.
+var gitLockReports = []struct {
+	opening string
+	closing string
+}{
+	{"The lockfile at '", "' might need manual deletion"},
+	{"Unable to create '", "': File exists"},
 }
 
 // staleGitLockNoteFile is the note's wording, held in a data file beside this one rather than in
@@ -133,7 +131,7 @@ var staleGitLockNoteFile string
 // that order: the data file without the newline that ends its only line.
 var staleGitLockNoteText = strings.TrimSuffix(staleGitLockNoteFile, "\n")
 
-// StaleGitLockNote is one line for each git lock file output names that is still on disk: its
+// StaleGitLockNote is a note for each git lock file output names that is still on disk: its
 // path, how long ago it was last written, and what becomes of it. A git or jj interrupted
 // mid-write leaves its lock, and every later write of what it locks fails on it. In an issue pod
 // the launcher of the roles container removes such a lock once no process of the container holds
@@ -146,20 +144,45 @@ var staleGitLockNoteText = strings.TrimSuffix(staleGitLockNoteFile, "\n")
 // (packages/pi-shared/src/git-lock.ts) words the same note for its own jj calls. Empty when
 // output names no lock, or each one it names is already gone.
 func StaleGitLockNote(output string, now time.Time) string {
-	var locks, notes []string
+	seen := make(map[string]struct{})
+	var notes []string
 	for _, report := range gitLockReports {
-		for _, match := range report.FindAllStringSubmatch(output, -1) {
-			if !slices.Contains(locks, match[1]) {
-				locks = append(locks, match[1])
+		for from := 0; ; {
+			start := strings.Index(output[from:], report.opening)
+			if start < 0 {
+				break
+			}
+			captureStart := from + start + len(report.opening)
+			if captureStart == len(output) {
+				break
+			}
+			end := strings.Index(output[captureStart+1:], report.closing)
+			if end < 0 {
+				break
+			}
+			end += captureStart + 1
+			capture := output[captureStart:end]
+			from = end + len(report.closing)
+
+			candidate := capture
+			for pos := 0; candidate != ""; {
+				if _, noted := seen[candidate]; noted {
+					break
+				}
+				info, err := os.Lstat(candidate)
+				if err == nil {
+					seen[candidate] = struct{}{}
+					notes = append(notes, fmt.Sprintf(staleGitLockNoteText, candidate, now.Sub(info.ModTime()).Round(time.Second)))
+					break
+				}
+				idx := strings.Index(capture[pos:], report.opening)
+				if idx < 0 {
+					break
+				}
+				pos += idx + len(report.opening)
+				candidate = capture[pos:]
 			}
 		}
-	}
-	for _, lock := range locks {
-		info, err := os.Lstat(lock)
-		if err != nil {
-			continue
-		}
-		notes = append(notes, fmt.Sprintf(staleGitLockNoteText, lock, now.Sub(info.ModTime()).Round(time.Second)))
 	}
 	return strings.Join(notes, "\n")
 }
