@@ -3301,7 +3301,8 @@ It lists the forward migrations HEAD adds under packages/envoy/internal/dispatch
 Where there are none, it prints the base and the head and that no forward migration was added, and passes without opening a database: that is the run of every change that adds none.
 Otherwise it names the newest release, the commit packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve prints, which is dispatch-two-builds' earlier build: the newest legion-envoy-v* tag in the base's history.
 It applies every migration file of the base, read from the base commit, to an empty database of the job's PostgreSQL 18 service through the store's runner, as setup whose locks it never judges, and then judges each added migration in the runner's order.
-The release's non-test Go and SQL, read at the release's commit, decide which existing tables the reader and writer sessions hold and which locks they take.
+The release's non-test Go and SQL, read at the release's commit, decide which existing tables the reader and writer sessions hold.
+Reader holders take ACCESS SHARE and writer holders take ROW EXCLUSIVE.
 So the job checks out its own commit alone and then fetches main's history and the release tags with none of their files, as dispatch-two-builds does (#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts), and git fetches each file the check reads at the base or at the release when the check reads it.
 The check's summary is the job's step summary: the base, the release, the setup files, and each added migration's verdicts and waits.
 On the daily run and a dispatch of main, HEAD is main's tip and so is its own merge base, so the check finds no added migration there; a dispatch of another branch judges what the branch adds.
