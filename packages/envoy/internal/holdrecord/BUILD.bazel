@@ -50,7 +50,7 @@ go_test(
         "table_test.go",
     ],
     data = [
-        "//packages/envoy:infra/README.md",  # keep
+        "//packages/envoy/infra:README.md",  # keep
     ],
     embed = [":holdrecord"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
