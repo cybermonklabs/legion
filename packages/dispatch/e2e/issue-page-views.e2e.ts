@@ -5827,14 +5827,17 @@ async function reachRow(
 
 /** The reader's press of `line` in the sheet by touch or in the pane with a mouse, which writes
  *  the entry the reader goes Back from; answers the row the press put the focus on, the other
- *  entry's row, where it put it on one. */
+ *  entry's row, where it put it on one. If given, `beforeChoice` runs after the phone sheet
+ *  settles and immediately before the Contents/index choice (before the click on desktop). */
 async function pressAway(
   page: Page,
   seed: ViewsSeed,
   size: ViewSize,
-  line: BackPlace["line"]
+  line: BackPlace["line"],
+  beforeChoice?: () => Promise<void>
 ): Promise<Placed | null> {
   const scope = size.touch ? await openSheet(page)() : contentsPane(page);
+  if (beforeChoice !== undefined) await beforeChoice();
   await settleAfter(page, async () => {
     if (size.touch) await line(scope, seed).tap();
     else await line(scope, seed).click();
@@ -6561,11 +6564,12 @@ function ownNode(rows: OwnRows): string {
   return rows.nodes()[0] ?? "";
 }
 
-/** B12's case `gone` in `seed` at `size`: R pressed, the line pressed, R taken out of the view,
- *  then Back. Answers what is wrong with where Back left the focus: the row after R, else the one
- *  before it, focused with its top at R's top at the press, or at the range's end for the
- *  explicit no-room case, with the replacement row visible and focused. With no row of the
- *  view left, require the column's top and its opening focus. Never focus the other entry's row. */
+/** B12's case `gone` in `seed` at `size`: R pressed, the Contents/index line chosen, R taken out
+ *  of the view, then Back. Answers what is wrong with where Back left the focus: the row after R,
+ *  else the one before it, focused with its top at R's top just before the Contents/index choice
+ *  (after the phone sheet settles), or at the range's end for the explicit no-room case, with
+ *  the replacement row visible and focused. With no row of the view left, require the column's
+ *  top and its opening focus. Never focus the other entry's row. */
 async function goneFailures(
   page: Page,
   seed: ViewsSeed,
@@ -6592,7 +6596,21 @@ async function goneFailures(
     if (gone.lands !== "none") {
       expect(expected, `${where}: the view draws no row ${gone.lands} R`).not.toBeNull();
     }
-    const entry = await pressAway(page, seed, size, (scope) => gone.line(scope));
+    let returnTop = Number.NaN;
+    const entry = await pressAway(
+      page,
+      seed,
+      size,
+      (scope) => gone.line(scope),
+      async () => {
+        const leaving = (await readRows(page, r)).drawing;
+        expect(
+          leaving,
+          `${where}: the view draws no R before the Contents/index choice`
+        ).not.toBeNull();
+        returnTop = (leaving as Placed).top;
+      }
+    );
     expect(
       sameDrawing(entry, expected),
       `${where}: the other entry's row is the row Back must focus, so the case cannot tell them apart`
@@ -6621,24 +6639,24 @@ async function goneFailures(
     if (gone.range !== undefined && expected !== null) {
       const replacement = (await readRows(page, expected)).drawing;
       expect(replacement, `${where}: the replacement row is gone before Back`).not.toBeNull();
-      const wanted = (replacement?.docTop ?? Number.NaN) - had.top;
+      const wanted = (replacement?.docTop ?? Number.NaN) - returnTop;
       const end = Math.max(0, await scrollRoom(page));
       if (gone.range === "end") {
         expect(
           wanted - end,
-          `${where}: the replacement needs scroll ${wanted} px for R's recorded top, but the range ends at ${end} px`
+          `${where}: the replacement needs scroll ${wanted} px for R's ${returnTop} px top before the Contents/index choice, but the range ends at ${end} px`
         ).toBeGreaterThan(BACK_PLACE_PX);
       } else {
         expect(
           wanted >= 0 && wanted <= end,
-          `${where}: the replacement needs scroll ${wanted} px for R's recorded top, outside the range 0 to ${end} px`
+          `${where}: the replacement needs scroll ${wanted} px for R's ${returnTop} px top before the Contents/index choice, outside the range 0 to ${end} px`
         ).toBe(true);
       }
     }
     await settleAfter(page, async () => {
       await page.goBack();
     });
-    const named = `${where}, R ${drawingName(had)} at ${had.top} px, after Back`;
+    const named = `${where}, R ${drawingName(had)} at ${returnTop} px before the Contents/index choice, after Back`;
     if (expected !== null) {
       const back = await readRows(page, expected);
       if (gone.range === "end") {
@@ -6660,7 +6678,7 @@ async function goneFailures(
         }
         return failures;
       }
-      const failure = landingFailure(back.focused, expected, had.top, BACK_PLACE_PX);
+      const failure = landingFailure(back.focused, expected, returnTop, BACK_PLACE_PX);
       const other = sameDrawing(back.focused, entry) ? ", the other entry's row" : "";
       return failure === undefined ? [] : [`${named}: ${failure}${other}`];
     }
