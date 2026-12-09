@@ -603,14 +603,45 @@ bunx playwright test --config e2e/playwright.config.ts e2e/issues-list-events.e2
 
 Ordinary Chromium rows get one whole-test retry on CI; this isolated invocation explicitly gets zero, like the existing isolated projects.
 That policy does not change the spec's three internal tries to send a write whose event arrives in time.
-The new leg has a derived 40-minute browser-step guard: the declared 1,954 s passing row budget plus 446 s for the harness and teardown.
-Its derived 55-minute job guard adds the old alone job's 888 s non-browser allowance: 2,400 + 888 = 3,288 s, rounded up.
+The new leg has a derived 40-minute browser-step guard.
+The six-step row reserves 1,954 s, and the three failed-read rows below reserve 180 s, leaving 266 s for the harness and teardown.
+The derived 55-minute job guard adds the old alone job's 888 s non-browser allowance:
+2,400 + 888 = 3,288 s, rounded up.
 These are not measured CI p90 values or guarantees.
 Ordinary shards keep their limits, and the old alone legs keep their 3-minute browser-step and 18-minute job limits.
 `.github/ci-notes/dispatch-browser.md` records the routing and guard derivations.
 
 `bun test e2e/__tests__/pull-request-lane.test.ts` lists the former full selection and the combined shared-plus-isolated selections with Playwright, compares every row including duplicates, and checks that c-quiet is absent from shared shards and present once in its Chromium leg.
 The same test keeps the pull-request subset and row-budget checks.
+
+The same file contains three failed-read regressions, run off-pod on a server whose global `POST /api/v2/delivery-rank` route answers:
+
+- `c-quiet rank failure`: an event changes one loaded page; `page.route` answers its rank read with 500.
+  The rows say "Rank not read", and each Retry press sends one more rank request.
+
+- `c-quiet rank drag`: two held drags receive a failed rank response and a real inherited-chain response.
+  Row heights stay unchanged until release; the drag helper rejects a scrolled view, and the server's fresh order must put the moved row at the pointer's target place.
+  The chain is seeded with issue create and patch API calls, as in `issues-list-inherited-rank.e2e.ts`.
+
+- `c-quiet page failure`: an event marks three held pages and `page.route` fails page 0.
+  Nothing is read again after the quiet window or a hide/show.
+  Retry reads the marked pages once in chain order, with one rank read per changed page, and all three pages again equal fresh server reads.
+
+The list's page and rank query factories set `retry: false`; every other query keeps its own options and the app's default `queryRetry`.
+A failed wave ends all reads waiting on its failed page, keeps its marks and the last shown pages, and starts nothing on its own.
+Rank marks keep their drag-start state until drop or cancel, while their queries continue to read.
+
+The row map is generated from the file's `@stack real` declaration; it has no checked-in row inventory.
+Each new row has its own `SLOW(>=2s)` reason.
+The routing inventory in `e2e/__tests__/pull-request-lane.test.ts` requires all four rows once in Chromium and nowhere in the shared shards.
+The three new rows each keep the default 60 s timeout, so the file's declared passing-row bound is 2,134 s: the original 1,954 s plus 180 s.
+The 2,400 s browser-step guard leaves 266 s for the harness and teardown.
+
+To select only the new rows:
+
+```bash
+bunx playwright test --config e2e/playwright.config.ts e2e/issues-list-events.e2e.ts --project=chromium --workers=1 --retries=0 --grep '^c-quiet (rank failure|rank drag|page failure):'
+```
 
 ## The Issues list's speed check
 

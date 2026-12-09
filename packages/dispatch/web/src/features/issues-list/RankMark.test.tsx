@@ -1,14 +1,18 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type ListIssuesV2Page } from "../../api/client";
 import { IssuesTable } from "../project/IssuesTable";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import fixture from "./fixtures/list-rank.json";
-import { defaultListAddress, type ListAddress } from "./list-declaration";
+import { defaultListAddress, issuesListRankQueryKey, type ListAddress } from "./list-declaration";
 import { readListCapture } from "./list-test-capture";
 import { inListOrder } from "./list-test-order";
 
@@ -20,9 +24,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
+/** Draws the Issues table over one made-up page of the fixture's keys, its rank read answered by
+ *  `answer`. `client` has no retry unless a row hands it the page's own defaults
+ *  (`appQueryClient`). */
 async function draw(
   answer: () => Promise<unknown> = async () => fixture.answers[0],
-  address: ListAddress = defaultListAddress
+  address: ListAddress = defaultListAddress,
+  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const capture = await readListCapture();
   // The made-up page in this address's own order, as the server would send it; the rank facts
@@ -40,7 +48,6 @@ async function draw(
     total: keys.length,
     visible_projects: ["ALPHA", "BRAVO"],
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   restores.push(() => client.clear());
   const ranks = spyOn(api, "readDeliveryRank").mockImplementation(answer);
   const list = spyOn(api, "listIssuesV2").mockResolvedValue(page);
@@ -161,6 +168,115 @@ for (const failure of ["unread", "failed"] as const) {
     expect(r.list.mock.calls).toHaveLength(beforePages);
     expect(row.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.queryAllByText("Rank not read")).toHaveLength(0);
+  });
+}
+
+// The app's defaults give a failed read two quick retries, 500 ms apart (`queryRetry`); the rank
+// read takes none. Its rows say so with Retry, and each press is one request.
+test("R8 not-read under the app's defaults: a failed rank read is one request, and each Retry press one more", async () => {
+  jest.useFakeTimers();
+  try {
+    const r = await draw(
+      async () => {
+        throw new ApiError(503, { code: "RANK_BUSY", error: "The rank reader is busy." });
+      },
+      defaultListAddress,
+      appQueryClient()
+    );
+    const row = within(r.row("BRAVO-61"));
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent("Rank not read"));
+    // Past both retries the app's defaults would make.
+    await tick(5_000);
+    expect(r.ranks).toHaveBeenCalledTimes(1);
+    const pages = r.list.mock.calls.length;
+    await userOnFakeClock().click(row.getByRole("button", { name: "Retry" }));
+    await tick(5_000);
+    expect(r.ranks).toHaveBeenCalledTimes(2);
+    expect(r.list.mock.calls).toHaveLength(pages);
+    expect(row.getByRole("status")).toHaveTextContent("Rank not read");
+  } finally {
+    realClock();
+  }
+});
+
+// A rank answer changes its rows' height: a failure draws "Rank not read" with Retry, and an
+// inherited rank its source and chain. Under a held drag that would move the rows dnd-kit measured
+// when the drag began, so the rows keep the rank they drew until the drop.
+for (const [name, land, drawn] of [
+  [
+    "a failure",
+    (read: ReturnType<typeof Promise.withResolvers<unknown>>) =>
+      read.reject(new ApiError(503, { code: "RANK_BUSY", error: "The rank reader is busy." })),
+    (row: (key: string) => HTMLElement) =>
+      expect(within(row("BRAVO-61")).getByRole("status")).toHaveTextContent("Rank not read"),
+  ],
+  [
+    "an inherited chain",
+    (read: ReturnType<typeof Promise.withResolvers<unknown>>) => read.resolve(fixture.answers[0]),
+    (row: (key: string) => HTMLElement) =>
+      expect(
+        [...row("ALPHA-1").querySelector('[data-layout-group="rank-chain"]')!.children].map(
+          (link) => link.textContent
+        )
+      ).toEqual(["BRAVO-6 blocked_by ALPHA-81", "ALPHA-81 blocked_by ALPHA-1"]),
+  ],
+] as const) {
+  test(`R8 drag: ${name} answered under a held drag leaves every row's rank as drawn until the drop, then draws`, async () => {
+    const read = Promise.withResolvers<unknown>();
+    const r = await draw(() => read.promise);
+    const unchanged = () => {
+      for (const key of r.keys) {
+        const row = within(r.row(key));
+        expect(row.queryByRole("status"), `${key} draws no not-read notice`).toBeNull();
+        expect(row.queryByRole("button", { name: "Retry" }), `${key} offers no Retry`).toBeNull();
+        expect(row.queryByText("Own rank"), `${key} draws no own rank`).toBeNull();
+      }
+      expect(r.view.container.querySelector('[data-layout-group="rank-chain"]')).toBeNull();
+    };
+    unchanged();
+    const key = r.keys[0]!;
+    const user = userEvent.setup();
+    try {
+      // The press, and a move past the list's mouse sensor's 8 px, lift the row; the button
+      // stays down.
+      await user.pointer([
+        { keys: "[MouseLeft>]", target: r.row(key), coords: { clientX: 10, clientY: 10 } },
+        { coords: { clientX: 10, clientY: 40 } },
+      ]);
+      expect(document.body, "the row is lifted").toHaveTextContent(
+        `Draggable item ${key} was moved over droppable area`
+      );
+      await act(async () => land(read));
+      const rankKey = issuesListRankQueryKey(r.keys);
+      await waitFor(() => expect(r.client.getQueryState(rankKey)?.fetchStatus).toBe("idle"));
+      expect(r.client.getQueryState(rankKey)?.status).toBe(
+        name === "a failure" ? "error" : "success"
+      );
+      unchanged();
+      // The release drops the row where it was lifted.
+      await user.pointer({ keys: "[/MouseLeft]" });
+      expect(document.body).toHaveTextContent(`Draggable item ${key} was dropped`);
+      await waitFor(() => drawn(r.row));
+      expect(r.ranks).toHaveBeenCalledTimes(1);
+    } finally {
+      // dnd-kit keeps a held drag's listeners on the document past the table's unmount, and
+      // after a drag ends its pointer sensor stops every click at the document for a while
+      // (`AbstractPointerSensor.detach` in @dnd-kit/core). Escape ends a drag a failed assertion
+      // left held; the wait then holds until a click reaches its target again, so the next
+      // row's clicks reach React.
+      await user.keyboard("{Escape}");
+      await until("a click reaches its target past the drag's click guard", () => {
+        const probe = document.createElement("button");
+        let reached = false;
+        probe.addEventListener("click", () => {
+          reached = true;
+        });
+        document.body.append(probe);
+        probe.click();
+        probe.remove();
+        return reached;
+      });
+    }
   });
 }
 

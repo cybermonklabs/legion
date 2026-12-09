@@ -1,10 +1,13 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { endWindowScroll } from "../../__tests__/scroll-box";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { sessionClaim } from "../issue-page/issue-fixtures";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -82,9 +85,12 @@ function page(items: ListIssue[], total: number, limit = 100): ListIssuesV2Page 
  *  and each of its lines `LINE_PX`, as a window would lay them (happy-dom lays nothing out).
  *  Answers the places in the chain the page read, in order - 0 for a read with no position,
  *  else the page after the one whose next-to-last row `CORE-<n>` the position names, n + 1 a
- *  multiple of 100 - and the registry's read, which it must not make. */
-function drawList(answer: (place: number) => Promise<ListIssuesV2Page>) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+ *  multiple of 100 - and the registry's read, which it must not make. `client` has no retry
+ *  unless a row hands it the page's own defaults (`appQueryClient`). */
+function drawList(
+  answer: (place: number) => Promise<ListIssuesV2Page>,
+  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const places: number[] = [];
   const list = spyOn(api, "listIssuesV2").mockImplementation(async (sent) => {
     const { after } = sent as ListIssuesV2Query;
@@ -199,6 +205,37 @@ test("a first page that fails shows the error with its retry, and the retry show
   await waitFor(() => expect(drawnKeys()).toEqual(["CORE-1", "CORE-2"]));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(places).toEqual([0, 0]);
+});
+
+// The app's defaults give a failed read two quick retries, 500 ms apart (`queryRetry`); the
+// list's page read takes none, so its error state's Retry is what asks again, once a press.
+test("under the app's defaults a first page that fails is one request, its error offers Retry, and each press is one request", async () => {
+  jest.useFakeTimers();
+  try {
+    let failing = true;
+    const { places } = drawList(async () => {
+      if (failing) throw new ApiError(500, { error: "the list read failed" });
+      return page(issues(2), 2);
+    }, appQueryClient());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load issues.");
+    // Past both retries the app's defaults would make.
+    await tick(5_000);
+    expect(places).toEqual([0]);
+    const user = userOnFakeClock();
+    await user.click(within(alert).getByRole("button", { name: "Retry loading issues" }));
+    await tick(5_000);
+    expect(places).toEqual([0, 0]);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+    failing = false;
+    await user.click(
+      within(screen.getByRole("alert")).getByRole("button", { name: "Retry loading issues" })
+    );
+    await waitFor(() => expect(drawnKeys()).toEqual(["CORE-1", "CORE-2"]));
+    expect(places).toEqual([0, 0, 0]);
+  } finally {
+    realClock();
+  }
 });
 
 test("a row shows its status, key, title, labels, project, priority, holder and age, and no other column", async () => {

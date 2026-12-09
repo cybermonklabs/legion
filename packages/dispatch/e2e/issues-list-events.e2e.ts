@@ -75,8 +75,10 @@ import {
   issuesListRankQueryKey,
   type ListAddress,
 } from "../web/src/features/issues-list/list-declaration";
+import type { DeliveryRankAnswer } from "../web/src/features/issues-list/list-rank";
 import {
   createComment,
+  createIssue,
   deleteComment,
   getIssue,
   type IssueListV2Page,
@@ -84,6 +86,9 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
+import { dragRow } from "./board-drag";
+import { nextFrames } from "./frames";
+import { readRank } from "./issues-list-rank";
 import {
   drawnEntries,
   entriesOf,
@@ -97,8 +102,10 @@ import {
   type ListRead,
   type ListReads,
   type ListShape,
+  listError,
   listIdentity,
   listQuery,
+  listRetry,
   listRow,
   listRows,
   literally,
@@ -114,7 +121,7 @@ import {
 } from "./issues-list-seed";
 import { CREDENTIAL_READ, SHELL_QUERIES } from "./issues-list-shell-queries";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { expect, type Page, type TestInfo, test } from "./test";
+import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
@@ -138,6 +145,13 @@ const WRITE_TRIES = 3;
 
 /** How long the page sends nothing before a step's edge: beyond the scheduler's deferred fetch. */
 const EDGE_QUIET_MS = MIN_REFETCH_INTERVAL_MS * 2;
+
+/** A controlled failed rank read; successful inherited answers always come from the route. */
+const RANK_READ_FAILURE = {
+  status: 500,
+  contentType: "application/json",
+  body: JSON.stringify({ error: "The rank read failed." }),
+};
 
 /** Each quiet observation of step 1: five real minutes. */
 const QUIET_OBSERVATION_MS = 300_000;
@@ -1408,5 +1422,351 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
     });
   } finally {
     await attachCounts(ledger, testInfo);
+  }
+});
+
+/**
+ * Opens the list and a concurrent home page as the same reader. Both receive the same events;
+ * the home page supplies countStep's shell baseline without starting any list queries. Each
+ * label closes only after the list's event barrier and both surfaces' quiet edges.
+ */
+async function openReadRun(browser: Browser, ledger: Ledger) {
+  const baseline = await asUser(browser, LIST_READER);
+  const context = await asUser(browser, LIST_READER);
+  try {
+    const homePage = await baseline.newPage();
+    const page = await context.newPage();
+    await homePage.setViewportSize({ height: 1800, width: 1440 });
+    await page.setViewportSize({ height: 1800, width: 1440 });
+    const reads = watchListReads(page);
+    const home = watchSurface(homePage, "/", ledger);
+    const list = watchSurface(page, "/issues", ledger, reads);
+    await home.open();
+    await list.open();
+    return {
+      close: async () => {
+        await context.close();
+        await baseline.close();
+      },
+      enter: async (step: string) => {
+        await Promise.all([home.enter(step), list.enter(step)]);
+      },
+      eventsDelivered: list.eventsDelivered,
+      page,
+      reads,
+    };
+  } catch (error) {
+    await context.close();
+    await baseline.close();
+    throw error;
+  }
+}
+
+/** A rank Retry names the same held page once, without rereading its rows or another page. */
+function expectRankRetry(ledger: Ledger, step: string, keys: readonly string[]): void {
+  const counted = countStep(ledger, step);
+  expect(beyondShell(counted), `${step}: no closed-list query beyond /`).toEqual([]);
+  const sent = stepSent(ledger, "/issues", step);
+  expect(
+    sent.filter((one) => one.read?.kind === "page").map(describeSent),
+    `${step}: Retry of a rank reads no page`
+  ).toEqual([]);
+  expect(
+    sent.flatMap((one) => (one.read?.kind === "rank" ? [one.read.issues] : [])),
+    `${step}: one rank request of the same page`
+  ).toEqual([keys]);
+  expect(counted.listReads, `${step}: no request beyond that rank read`).toBe(1);
+}
+
+// SLOW(>=2s): API seed, live-event barriers and quiet edges longer than automatic retry delays.
+// Needs the global delivery-rank route: run off-pod on a server where that route answers.
+test("c-quiet rank failure: after an event that changes one loaded page, the failed rank read is one request, its rows show Rank not read, and one press of Retry is one more request", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedIssuesList();
+  const ledger: Ledger = { barriers: 0, sent: [], steps: [], tries: [] };
+  const run = await openReadRun(browser, ledger);
+  try {
+    const { page, reads } = run;
+    const all = reads.all[0]!.list;
+    const before = keysOf(reads.newest(all, 0)?.page);
+    await readRank(page.context().request, before);
+    await expect(listRow(page, seed.a1)).toContainText("Own rank");
+    await page.route("**/api/v2/delivery-rank", (route) => route.fulfill(RANK_READ_FAILURE));
+    await run.enter("rank fails");
+    await patchIssue(seed.a1, { rank: { after: seed.b1, before: seed.b2 } });
+    await expect(listRow(page, seed.a1).getByRole("status")).toContainText("Rank not read");
+    await run.eventsDelivered();
+    await run.enter("rank Retry");
+    expectReadsOf(ledger, "rank fails", all, [0], "exactly once", "changed keys");
+    const keys = keysOf(reads.newest(all, 0)?.page);
+    expect(keys).not.toEqual(before);
+    // The error state and quiet edge have settled; inspect the rows currently mounted there.
+    const drawn = rowKeys(await drawnEntries(page));
+    for (const key of drawn) {
+      await expect(listRow(page, key).getByRole("status")).toContainText("Rank not read");
+    }
+    await listRow(page, seed.a1).getByRole("button", { exact: true, name: "Retry" }).click();
+    await run.eventsDelivered();
+    await run.enter("done");
+    expectRankRetry(ledger, "rank Retry", keys);
+    await expect(listRow(page, seed.a1).getByRole("status")).toContainText("Rank not read");
+  } finally {
+    await attachCounts(ledger, testInfo);
+    await run.close();
+  }
+});
+
+// SLOW(>=2s): API seed, two held rank responses, real drags and fresh server order reads.
+// Needs the global delivery-rank route: inherited-chain answers come from that route off-pod.
+test("c-quiet rank drag: while a drag is held, a failed rank read and an inherited chain keep the drop at the place under the pointer", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedIssuesList();
+  // The inherited-rank row's API seed: h blocks m, and m blocks l; their own board places put
+  // h before m before l. No rank answer or relation is fabricated by the browser.
+  const chain: string[] = [];
+  for (const [project, title] of [
+    [LIST_PROJECTS.a, "h: high source"],
+    [LIST_PROJECTS.b, "m: middle prerequisite"],
+    [LIST_PROJECTS.a, "l: lower prerequisite"],
+  ] as const) {
+    const issue = await createIssue({ project, title, priority: 2 });
+    await patchIssue(issue.key, { status: "todo" });
+    chain.push(issue.key);
+  }
+  const [h, m, l] = chain as [string, string, string];
+  await patchIssue(h, { blocked_by: [m] });
+  await patchIssue(m, { blocked_by: [l] });
+  let before = seed.a1;
+  for (const key of [...chain].reverse()) {
+    await patchIssue(key, { rank: { before } });
+    before = key;
+  }
+  for (const answer of ["failure", "inherited chain"] as const) {
+    await test.step(answer, async () => {
+      // Each phase starts a new page cache and restores the same drop place through the API.
+      await patchIssue(seed.a1, { rank: { before: seed.b1 } });
+      await patchIssue(h, { blocked_by: [] });
+      await patchIssue(m, { blocked_by: [] });
+      const context = await asUser(browser, LIST_READER);
+      const ledger: Ledger = { barriers: 0, sent: [], steps: [], tries: [] };
+      const release = Promise.withResolvers<void>();
+      try {
+        const page = await context.newPage();
+        await page.setViewportSize({ height: 1800, width: 1440 });
+        const reads = watchListReads(page);
+        const list = watchSurface(page, "/issues", ledger, reads);
+        await list.open();
+        await expect(listRow(page, l)).toContainText("Own rank");
+        const all = reads.all[0]!.list;
+        const keys = keysOf(reads.newest(all, 0)?.page);
+        await readRank(context.request, keys);
+        const held = Promise.withResolvers<void>();
+        let first = true;
+        await page.route("**/api/v2/delivery-rank", async (route) => {
+          if (!first) {
+            if (answer === "failure") await route.fulfill(RANK_READ_FAILURE);
+            else await route.continue();
+            return;
+          }
+          first = false;
+          const response = answer === "inherited chain" ? await route.fetch() : undefined;
+          if (response !== undefined) {
+            expect(response.ok(), "the inherited chain is a real route answer").toBe(true);
+            const rank = (await response.json()) as DeliveryRankAnswer;
+            expect("order" in rank).toBe(true);
+            if (!("order" in rank)) throw new Error("the route did not answer an order");
+            expect(rank.order.find((entry) => entry.issue === l)).toMatchObject({
+              inherits: true,
+              rank_source: h,
+              rank_chain: [
+                { issue: h, blocked_by: m },
+                { issue: m, blocked_by: l },
+              ],
+            });
+          }
+          held.resolve();
+          await release.promise;
+          if (response !== undefined) await route.fulfill({ response });
+          else await route.fulfill(RANK_READ_FAILURE);
+        });
+        await list.enter(answer);
+        // Both link events arrive while hidden, so their rank debt shares one read on show.
+        await setVisibility(page, "hidden");
+        await patchIssue(h, { blocked_by: [m] });
+        await patchIssue(m, { blocked_by: [l] });
+        await list.eventsDelivered();
+        await setVisibility(page, "visible");
+        await held.promise;
+        await expect(listRow(page, l)).toBeVisible();
+        await expect(listRow(page, seed.b1)).toBeVisible();
+        const targetAt = keys.indexOf(seed.b1);
+        expect(targetAt).toBeGreaterThan(keys.indexOf(seed.a1));
+        const expected = [...keys];
+        expected.splice(expected.indexOf(seed.a1), 1);
+        expected.splice(targetAt, 0, seed.a1);
+        const patched = page.waitForResponse(
+          (response) =>
+            response.request().method() === "PATCH" &&
+            new URL(response.url()).pathname === `/api/v1/issues/${seed.a1}`
+        );
+        await dragRow(page, listRow(page, seed.a1), listRow(page, seed.b1), async () => {
+          const ended = page.waitForEvent(
+            "requestfinished",
+            (request) => new URL(request.url()).pathname === "/api/v2/delivery-rank"
+          );
+          // Sample row heights only after the helper has aimed the held drag and the view is still.
+          const heights = await listRows(page).evaluateAll((rows) =>
+            rows.map((row) => [
+              row.getAttribute("data-issue-key"),
+              row.getBoundingClientRect().height,
+            ])
+          );
+          release.resolve();
+          await ended;
+          await nextFrames(page);
+          expect(
+            await listRows(page).evaluateAll((rows) =>
+              rows.map((row) => [
+                row.getAttribute("data-issue-key"),
+                row.getBoundingClientRect().height,
+              ])
+            ),
+            "rank answers change no row height under the held drag"
+          ).toEqual(heights);
+          await expect(listRows(page).getByText(/Rank not read/)).toHaveCount(0);
+          await expect(page.locator('[data-layout-group="rank-chain"]')).toHaveCount(0);
+        });
+        expect((await patched).ok(), "the drop saved its place").toBe(true);
+        await list.enter("done");
+        const counted = countStep(ledger, answer);
+        const sent = stepSent(ledger, "/issues", answer);
+        const rankReads = sent.filter((one) => one.read?.kind === "rank");
+        // The rank-changing events and the post-drop page each need one rank read, never a retry.
+        expect(rankReads).toHaveLength(2);
+        expect(
+          rankReads.flatMap((one) => (one.read?.kind === "rank" ? [one.read.issues] : []))
+        ).toEqual([keys, expected]);
+        expect(
+          sent.filter((one) => one.read?.kind === "page").map((one) => one.answer?.place)
+        ).toEqual([0]);
+        expect(
+          counted.others.filter((request) => !request.startsWith("PATCH /api/v1/issues/")).length
+        ).toBe(3);
+        expect(
+          await freshKeys(context.request, {}, 0),
+          "the server kept the drop's pointer place"
+        ).toEqual(expected);
+        await scrollListToTop(page);
+        await expect
+          .poll(() => drawnTop(page, targetAt + 2))
+          .toEqual(expected.slice(0, targetAt + 2));
+        if (answer === "failure") {
+          await expect(listRow(page, l).getByRole("status")).toContainText("Rank not read");
+        } else {
+          await expect(listRow(page, l).locator('[data-layout-group="rank-chain"]')).toContainText(
+            `${h} blocked_by ${m}`
+          );
+          await expect(listRow(page, l).locator('[data-layout-group="rank-chain"]')).toContainText(
+            `${m} blocked_by ${l}`
+          );
+        }
+      } finally {
+        release.resolve();
+        await attachCounts(ledger, testInfo);
+        await context.close();
+      }
+    });
+  }
+});
+
+// SLOW(>=2s): three loaded pages, a failed wave's quiet window, visibility changes and Retry.
+// Needs the global delivery-rank route: run off-pod where each resumed page can read its rank.
+test("c-quiet page failure: a failed page 0 ends a three-page wave until Retry, which reads each marked page once and restores fresh held pages", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedIssuesList();
+  const ledger: Ledger = { barriers: 0, sent: [], steps: [], tries: [] };
+  const run = await openReadRun(browser, ledger);
+  try {
+    const { page, reads } = run;
+    const mover = await createIssue({
+      project: LIST_PROJECTS.a,
+      title: "off-page arrival",
+      priority: 2,
+    });
+    const tail = await freshKeys(page.context().request, {}, 3);
+    const last = tail.filter((key) => key !== mover.key).at(-1);
+    if (last === undefined) throw new Error("the seed has no fourth page");
+    await patchIssue(mover.key, { status: "todo", rank: { after: last } });
+    await run.eventsDelivered();
+    await readList(page, reads, 2 * LIST_PAGE + 1);
+    const all = reads.all[0]!.list;
+    const held = [0, 1, 2].map((place) => keysOf(reads.newest(all, place)?.page));
+    expect(held.every((keys) => keys.length === LIST_PAGE)).toBe(true);
+    expect(held.flat()).not.toContain(mover.key);
+    await scrollListToTop(page);
+    await expect(listRow(page, seed.a1)).toBeVisible();
+    const firstDrawn = rowKeys(await drawnEntries(page)).slice(0, 5);
+    for (const keys of held) await readRank(page.context().request, keys);
+    await page.route("**/api/v2/issues?**", async (route) => {
+      if (new URL(route.request().url()).searchParams.has("after")) await route.continue();
+      else {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "The first page read failed." }),
+        });
+      }
+    });
+    await run.enter("page fails");
+    await patchIssue(mover.key, { rank: { before: held[0]![0]! } });
+    await expect(listError(page)).toBeVisible();
+    await run.eventsDelivered();
+    await expect
+      .poll(() => reads.quietFor(5 * MIN_REFETCH_INTERVAL_MS), {
+        message: "no read follows the failed wave, beyond retries and scheduler intervals",
+        timeout: 30_000,
+      })
+      .toBe(true);
+    await run.enter("hidden then shown");
+    expectReadsOf(ledger, "page fails", all, [0], "exactly once", "none");
+    expect(await drawnTop(page, firstDrawn.length), "the error state keeps its last rows").toEqual(
+      firstDrawn
+    );
+    expect(
+      [0, 1, 2].map((place) => keysOf(reads.newest(all, place)?.page)),
+      "the failed wave replaced none of the three held pages"
+    ).toEqual(held);
+    await setVisibility(page, "hidden");
+    await setVisibility(page, "visible");
+    await run.eventsDelivered();
+    await run.enter("page Retry");
+    expectNoListRead(ledger, "hidden then shown");
+    await page.unroute("**/api/v2/issues?**");
+    await listRetry(page).click();
+    await expect(listError(page)).toHaveCount(0);
+    await run.eventsDelivered();
+    await run.enter("done");
+    expectReadsOf(ledger, "page Retry", all, [0, 1, 2], "exactly once", "changed keys");
+    const sent = stepSent(ledger, "/issues", "page Retry");
+    expect(
+      sent.filter((one) => one.read?.kind === "page").map((one) => one.answer?.place),
+      "Retry resumes the marked wave in chain order"
+    ).toEqual([0, 1, 2]);
+    for (const place of [0, 1, 2]) {
+      expect(
+        keysOf(reads.newest(all, place)?.page),
+        `the held page at place ${place} again equals a fresh read of the same list`
+      ).toEqual(await freshKeys(page.context().request, {}, place));
+    }
+    await scrollListToTop(page);
+    const drawn = rowKeys(await drawnEntries(page));
+    expect(drawn).toEqual((await freshKeys(page.context().request, {}, 0)).slice(0, drawn.length));
+    expect(drawn[0]).toBe(mover.key);
+  } finally {
+    await attachCounts(ledger, testInfo);
+    await run.close();
   }
 });

@@ -52,7 +52,7 @@ import {
 import { type ListIssue, listGroupValue } from "../issues-list/list-order";
 import { useIssueListPages } from "../issues-list/list-pages";
 import { useIssueListRanks } from "../issues-list/list-rank";
-import { RankMarksContext } from "../issues-list/RankMark";
+import { RankMarks } from "../issues-list/RankMark";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
@@ -1121,8 +1121,8 @@ function AcrossIssuesTable({
       {pages.state === "loading" ? <LoadingSkeleton label="Loading issues" /> : null}
       {held || pages.state === "empty" ? (
         <OpenedLabelsContext.Provider value={openedLabels}>
-          <RankMarksContext.Provider value={{ marks: ranks, opened: openedRanks }}>
-            <ListMoveRows moves={moves}>
+          <ListMoveRows moves={moves}>
+            <RankMarks marks={ranks} opened={openedRanks}>
               <DataTable
                 empty={empty ?? "No issues match these filters."}
                 filterCounts={EMPTY_FACETS}
@@ -1161,8 +1161,8 @@ function AcrossIssuesTable({
                 size="compact"
                 stackColumn="title"
               />
-            </ListMoveRows>
-          </RankMarksContext.Provider>
+            </RankMarks>
+          </ListMoveRows>
         </OpenedLabelsContext.Provider>
       ) : null}
     </section>

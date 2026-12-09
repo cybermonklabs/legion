@@ -1,4 +1,5 @@
-import { createContext, type ReactNode, useContext } from "react";
+import { useDndMonitor } from "@dnd-kit/core";
+import { createContext, type ReactNode, useContext, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import { CappedGroup, type OpenedGroups } from "../../components/CappedGroup";
@@ -8,13 +9,42 @@ import { Timestamp } from "../refs/Timestamp";
 import { rankWords } from "./list-declaration";
 import type { IssueListRankMark } from "./list-rank";
 
-export const RankMarksContext = createContext<
+const RankMarksContext = createContext<
   | {
       readonly marks: ReadonlyMap<string, IssueListRankMark>;
       readonly opened: OpenedGroups;
     }
   | undefined
 >(undefined);
+
+/**
+ * Holds the loaded pages' drawn rank marks from drag start until drop or cancel. A failure or
+ * inherited chain can grow rows above the pointer; ViewportAnchor then scrolls the box while
+ * dnd-kit still uses its drag measurements, changing the drop place. Holding the marks prevents
+ * that growth without truncating chains or reserving a fixed height. Queries keep reading, and
+ * the latest marks draw when the drag ends. This provider sits inside ListMoveRows' DndContext.
+ */
+export function RankMarks({
+  children,
+  marks,
+  opened,
+}: {
+  children: ReactNode;
+  marks: ReadonlyMap<string, IssueListRankMark>;
+  opened: OpenedGroups;
+}): ReactNode {
+  const [held, setHeld] = useState<ReadonlyMap<string, IssueListRankMark>>();
+  useDndMonitor({
+    onDragCancel: () => setHeld(undefined),
+    onDragEnd: () => setHeld(undefined),
+    onDragStart: () => setHeld(marks),
+  });
+  return (
+    <RankMarksContext.Provider value={{ marks: held ?? marks, opened }}>
+      {children}
+    </RankMarksContext.Provider>
+  );
+}
 
 /** The across row's rank, in fixed groups: Source, Chain, Lending, or the not-read notice and
  *  Retry. Each group wraps inside the title cell, including an arbitrarily long key or trunk.

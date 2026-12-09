@@ -1,7 +1,8 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import {
   ApiError,
@@ -12,6 +13,7 @@ import {
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { routeUrl } from "../../api/paths";
+import { projectsQuery } from "../../api/queries";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import {
   ISSUE_LIST_PAGE_SIZE,
@@ -85,15 +87,20 @@ function chained(
   };
 }
 
-async function rig(id = "E1", total?: number) {
+/** The list over the capture `id`, its reads answered by position from its pages. `client` is a
+ *  bare one with no retry unless a row hands it the page's own (`appQueryClient`). */
+async function rig(
+  id = "E1",
+  total?: number,
+  client: QueryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+  })
+) {
   const capture = await readListCapture();
   const fixture = capture.refresh.find((row) => row.id === id)!;
   expect(fixture).toBeDefined();
   jest.useFakeTimers();
   focusManager.setFocused(true);
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
-  });
   trackQueryFetches(client);
   const requests: {
     query: ListIssuesV2Query;
@@ -334,6 +341,81 @@ test("a failed first page exposes retry; a failed continuation keeps earlier row
     });
     await tick(0);
     expect(r.hook.result.current.state).toBe("ready");
+  } finally {
+    r.finish();
+  }
+});
+
+// The app's defaults give a failed read two quick retries, 500 ms apart (`queryRetry`). The
+// list's page reads take none: the reader's Retry asks again, one read a press.
+test("under the app's defaults a failed page read is one request and shows the error state, each Retry press one more, while another query of the app still retries", async () => {
+  const r = await rig("E1", undefined, appQueryClient());
+  const projects = spyOn(api, "listProjects").mockRejectedValue(
+    new ApiError(500, { error: "the projects read failed" })
+  );
+  try {
+    await tick(0);
+    r.refuse(true);
+    await r.loadNext();
+    // Past both retries the app's defaults would make.
+    await tick(5_000);
+    expect(r.places()).toEqual([0, 1]);
+    expect(r.hook.result.current.state).toBe("error");
+    expect(r.hook.result.current.items).toEqual(r.fixture.pages[0]!.items ?? []);
+    act(() => void r.hook.result.current.refetch());
+    await tick(5_000);
+    expect(r.places()).toEqual([0, 1, 1]);
+    expect(r.hook.result.current.state).toBe("error");
+    r.refuse(false);
+    act(() => void r.hook.result.current.refetch());
+    await tick(0);
+    expect(r.places()).toEqual([0, 1, 1, 1]);
+    expect(r.hook.result.current.state).toBe("ready");
+    // The scope: the shell's projects read keeps the app's two retries.
+    renderHook(() => useQuery(projectsQuery()), { wrapper: r.wrapper });
+    await tick(5_000);
+    expect(projects).toHaveBeenCalledTimes(3);
+  } finally {
+    r.finish();
+  }
+});
+
+// A failed read ends its wave, and every read waiting on the failed page ends with it, so no
+// wave reads a marked page again on its own: not after the wait, and not when the hidden tab is
+// shown again. The reader's Retry resumes the marked wave.
+test("a failed page 0 under an event that marks three held pages reads nothing more until Retry, which reads each marked page once, in chain order", async () => {
+  const r = await rig("E3", undefined, appQueryClient());
+  try {
+    await r.loadThree();
+    await tick(1_100);
+    expect(r.places()).toEqual([0, 1, 2]);
+    const held = r.hook.result.current.items;
+    const failure = Promise.withResolvers<ListIssuesV2Page>();
+    r.held.set(0, failure);
+    r.answers(r.fixture.after);
+    act(() => refreshQueries(r.client, eventRefreshTargets(r.fixture.event, r.fixture.login)));
+    await tick(1_100);
+    expect(r.places()).toEqual([0, 1, 2, 0]);
+    r.held.delete(0);
+    await act(async () => failure.reject(new ApiError(500, { error: "page 0 failed" })));
+    // Past both retries the app's defaults would make, and the scheduler's second between reads.
+    await tick(5_000);
+    expect(r.places()).toEqual([0, 1, 2, 0]);
+    expect(r.hook.result.current.state).toBe("error");
+    expect(r.hook.result.current.items).toEqual(held);
+    act(() => focusManager.setFocused(false));
+    await tick(5_000);
+    act(() => focusManager.setFocused(true));
+    await tick(5_000);
+    expect(r.places()).toEqual([0, 1, 2, 0]);
+    expect(r.hook.result.current.items).toEqual(held);
+    act(() => void r.hook.result.current.refetch());
+    await tick(1_100);
+    expect(r.places()).toEqual([0, 1, 2, 0, 0, 1, 2]);
+    expect(r.hook.result.current.state).toBe("ready");
+    expect(r.hook.result.current.items).toEqual(
+      r.fixture.after.flatMap((page) => page.items ?? [])
+    );
   } finally {
     r.finish();
   }

@@ -1,20 +1,23 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
+import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import {
   defaultListAddress,
   ISSUE_LIST_PAGE_SIZE,
   issuesListQueryKey,
+  issuesListRankQueryKey,
   type ListAddress,
 } from "./list-declaration";
 import { compareListIssues, type ListIssue, type ListPosition, listPosition } from "./list-order";
 import { type ListPage, type ListWave, useIssueListPages, watchListWaves } from "./list-pages";
+import { type DeliveryRankAnswer, useIssueListRanks } from "./list-rank";
 import { issuesListRefreshTargets } from "./list-refresh";
 import { type ListRefreshCapture, readListCapture } from "./list-test-capture";
 
@@ -499,8 +502,13 @@ test("E39–E41 share one real unlink response without editing captured events",
 });
 
 // The refresh's properties (plan v61, "The properties of the refresh, and their test"): the list's
-// own pages (`useIssueListPages`), the app's event targets (`eventRefreshTargets`) and the shared
-// scheduler (`refreshQueries`), driven against an in-memory server of the list's order.
+// own pages (`useIssueListPages`) and their rank reads (`useIssueListRanks`), the app's event
+// targets (`eventRefreshTargets`), the app's query defaults (`APP_QUERY_DEFAULTS`, its retries
+// among them) and the shared scheduler (`refreshQueries`), driven against an in-memory server of
+// the list's order. P1 names the failed-read state too: while the list shows its error state,
+// which offers Retry, it keeps the pages it held when the read failed, and a Retry or an event
+// whose reads answer brings back pages equal to a fresh read. P4 ends with the list shown or in
+// that state.
 
 const PAGE = ISSUE_LIST_PAGE_SIZE;
 /** The pages the model's list holds. */
@@ -580,15 +588,18 @@ function modelRow(number: number, rank: number, status: ListIssue["status"]): Li
 }
 
 /** The model: a server of `HELD_PAGES` pages of todo issues and 40 in the backlog, the list's own
- *  pages over it, every wave the list runs (`watchListWaves`), and reads the test holds. */
+ *  pages over it and their rank reads, every wave the list runs (`watchListWaves`), the reads the
+ *  test holds, and the page and rank reads it fails. */
 async function modelRig() {
   const capture = await readListCapture();
   const template = capture.refresh.find((row) => row.id === "E1")!.event;
   if (template.type !== "issue.updated") throw new Error("E1 must be a captured issue update");
   jest.useFakeTimers();
   focusManager.setFocused(true);
+  // The page's own defaults, so that a read the list sent again on its own, a retry among them,
+  // is counted.
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Number.POSITIVE_INFINITY } },
+    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, gcTime: Number.POSITIVE_INFINITY } },
   });
   trackQueryFetches(client);
   const held = HELD_PAGES * PAGE;
@@ -629,12 +640,18 @@ async function modelRig() {
       visible_projects: ["M"],
     };
   };
-  // A held read composes its answer when it is sent, or, `late`, when the test delivers it.
+  // A held read composes its answer when it is sent, or, `late`, when the test delivers it. A
+  // failed read answers a 500 before it is held.
   const holds: (() => void)[] = [];
   let holding = 0;
   let late = false;
+  let failing = 0;
   spyOn(api, "listIssuesV2").mockImplementation(async (sent) => {
     const query = sent as ListIssuesV2Query;
+    if (failing > 0) {
+      failing -= 1;
+      throw new ApiError(500, { error: "the model's page read failed" });
+    }
     if (holding === 0) return answer(query);
     holding -= 1;
     const delivered = Promise.withResolvers<ListIssuesV2Page>();
@@ -642,11 +659,52 @@ async function modelRig() {
     holds.push(() => delivered.resolve(early ?? answer(query)));
     return delivered.promise;
   });
+  // Every rank read, in the order sent, by the page keys it names. Each answer is the rows' own
+  // ranks, none inherited.
+  const rankReads: { readonly issues: readonly string[] }[] = [];
+  let rankFailing = false;
+  spyOn(api, "readDeliveryRank").mockImplementation(async (issues): Promise<DeliveryRankAnswer> => {
+    rankReads.push({ issues: [...issues] });
+    if (rankFailing) throw new ApiError(500, { error: "the model's rank read failed" });
+    return {
+      order: issues.map((issue) => ({
+        issue,
+        inherits: false,
+        rank_chain: [],
+        rank_inputs: [],
+        done_boundary: [],
+      })),
+      stack_lending: [],
+      read_at: "2026-09-10T00:00:00Z",
+    };
+  });
   const waves: ListWave[] = [];
   const unwatch = watchListWaves(client, (wave) => waves.push(wave));
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  const hook = renderHook(() => useIssueListPages(MODEL_ADDRESS), { wrapper });
+  const hook = renderHook(
+    () => {
+      const pages = useIssueListPages(MODEL_ADDRESS);
+      const ranks = useIssueListRanks(pages.pages);
+      // Each drawn row reads its rank read's failure (`RankMark`), and TanStack renders a
+      // query's reader again only when a field one of its renders read changes. A failed rank
+      // read leaves its data empty, so without this read `ranks` would keep the read as sent.
+      for (const { read } of ranks.values()) void read.isError;
+      return { ...pages, ranks };
+    },
+    { wrapper }
+  );
+  /** The pages the list holds now, page 0 first. */
+  const heldData = () =>
+    Array.from({ length: HELD_PAGES }, (_, place) =>
+      client.getQueryData<ListPage>(issuesListQueryKey(MODEL_ADDRESS, place))
+    );
+  /** The keys of the pages the list holds now, page 0 first: each page's own rows. */
+  const heldKeys = () => heldData().map((page) => (page?.items ?? []).map((row) => row.key));
+  // The pages the list held when a read failed, while its error state shows (P1), and the places
+  // a failed wave left marked, which the next wave reads beside the event's own (P3).
+  let failedHeld: (ListPage | undefined)[] | undefined;
+  let owed = new Set<number>();
 
   /** P2: the list shown holds no key twice, and each row sorts after the row before it. */
   const expectShownInOrder = () => {
@@ -688,6 +746,22 @@ async function modelRig() {
       before = [...before, ...own];
     }
   };
+  /** P4's end, and P1 in either state it ends in: once the waves end, the list is shown, and its
+   *  held pages equal a fresh read, or it shows its error state, whose Retry the table draws, and
+   *  keeps the pages it held when the read failed. */
+  const expectEnded = () => {
+    const { state } = hook.result.current;
+    expect(["ready", "error"], "P4: the list ends shown or in its error state").toContain(state);
+    if (state === "error") {
+      expect(heldData(), "P1: the failed-read state keeps the list's last pages").toEqual<
+        typeof failedHeld
+      >(failedHeld);
+      return;
+    }
+    failedHeld = undefined;
+    owed = new Set();
+    expectFresh();
+  };
   /** The pages the refresh table selects for `event` now: what an event can change (R3). */
   const marks = (event: DispatchEvent): ReadonlySet<number> => {
     const places = new Set<number>();
@@ -719,10 +793,116 @@ async function modelRig() {
     const reads = window.flatMap((wave) => wave.read);
     expect(new Set(reads).size, "P3: a page read twice for one event").toBe(reads.length);
     expect(
-      reads.filter((place) => !marked.has(place)),
-      "P3: a read of a page the event cannot change"
+      reads.filter((place) => !marked.has(place) && !owed.has(place)),
+      "P3: a read of a page the event cannot change, nor one a failed read left marked"
     ).toEqual([]);
     return reads;
+  };
+  /** Delivers `event` with no read held and the server quiet, and fails the first page read it
+   *  starts. That read ends its wave with nothing shown, every read waiting on the failed page
+   *  ends with it, and no read follows on its own: no retry, and no wave reading a marked page
+   *  again (P3). The list keeps its pages under its error state (P1). */
+  const failedRead = async (event: DispatchEvent) => {
+    const marked = marks(event);
+    const before = heldData();
+    const since = waves.length;
+    failing = 1;
+    deliver(event);
+    await settle();
+    const sent = failing === 0;
+    failing = 0;
+    const window = waves.slice(since);
+    const reads = window.flatMap((wave) => wave.read);
+    expect(reads.length, "P3: a failed read is the step's one read").toBe(sent ? 1 : 0);
+    if (!sent) return;
+    expect(
+      window.map(({ ended }) => ended),
+      "the wave whose read failed shows nothing"
+    ).toEqual(["failed"]);
+    expect(
+      reads.filter((place) => !marked.has(place) && !owed.has(place)),
+      "P3: a read of a page the event cannot change, nor one a failed read left marked"
+    ).toEqual([]);
+    expect(hook.result.current.state, "P1: a failed read shows the error state").toBe("error");
+    failedHeld ??= before;
+    for (const place of reads) owed.add(place);
+    for (let place = 0; place < HELD_PAGES; place += 1) {
+      const query = issuesListQueryKey(MODEL_ADDRESS, place);
+      if (client.getQueryState(query)?.status === "error") owed.add(place);
+    }
+  };
+  /** Delivers `event` with no read held and the server quiet, and fails every rank read it
+   *  starts: each is one request, never asked again on its own, and leaves its read failed, which
+   *  its rows draw with Retry. The page reads hold P3 (`immediately`). */
+  const failedRanks = async (event: DispatchEvent) => {
+    const since = rankReads.length;
+    rankFailing = true;
+    try {
+      await immediately(event);
+    } finally {
+      rankFailing = false;
+    }
+    const sent = rankReads.slice(since).map(({ issues }) => issues);
+    expect(
+      new Set(sent.map((issues) => JSON.stringify(issues))).size,
+      "a failed rank read is one request"
+    ).toBe(sent.length);
+    for (const issues of sent) {
+      expect(client.getQueryState(issuesListRankQueryKey(issues))?.status).toBe("error");
+    }
+  };
+  /** Presses the list's Retry, then the Retry of each held page whose rank read failed, with no
+   *  read held and the server quiet. The page Retry resumes the marked wave: it reads each page
+   *  at most once, in chain order, and each page whose keys it changed reads its rank once,
+   *  unless the cache holds an answer for those keys. A rank Retry is one rank request. */
+  const retry = async () => {
+    const keysBefore = heldKeys();
+    const answered = new Set(
+      client
+        .getQueryCache()
+        .findAll({ queryKey: ["issues-list-rank"] })
+        .filter((query) => query.state.status === "success")
+        .map((query) => query.queryHash)
+    );
+    const sinceWaves = waves.length;
+    const sinceRanks = rankReads.length;
+    act(() => void hook.result.current.refetch());
+    await settle();
+    const reads = waves.slice(sinceWaves).flatMap((wave) => wave.read);
+    expect(reads, "a page Retry reads each page at most once, in chain order").toEqual(
+      [...new Set(reads)].sort((left, right) => left - right)
+    );
+    const needed = heldKeys().filter(
+      (keys, place) =>
+        keys.length > 0 &&
+        JSON.stringify(keys) !== JSON.stringify(keysBefore[place]) &&
+        !answered.has(hashKey(issuesListRankQueryKey(keys)))
+    );
+    expect(
+      rankReads
+        .slice(sinceRanks)
+        .map(({ issues }) => JSON.stringify(issues))
+        .sort(),
+      "a page Retry reads the rank its pages need, once"
+    ).toEqual(needed.map((keys) => JSON.stringify(keys)).sort());
+    const notRead = heldKeys().filter(
+      (keys) =>
+        keys.length > 0 && client.getQueryState(issuesListRankQueryKey(keys))?.status === "error"
+    );
+    const sinceRankRetry = rankReads.length;
+    act(() => {
+      for (const keys of notRead) {
+        void hook.result.current.ranks.get(keys[0]!)?.read.refetch({ cancelRefetch: false });
+      }
+    });
+    await settle();
+    expect(
+      rankReads
+        .slice(sinceRankRetry)
+        .map(({ issues }) => JSON.stringify(issues))
+        .sort(),
+      "each rank Retry is one rank request"
+    ).toEqual(notRead.map((keys) => JSON.stringify(keys)).sort());
   };
   const stamp = () => {
     clock += 1;
@@ -865,8 +1045,11 @@ async function modelRig() {
     change,
     changed,
     deliver,
+    expectEnded,
     expectFresh,
     expectShownInOrder,
+    failedRanks,
+    failedRead,
     finish,
     hold,
     holdsOut: () => holds.length,
@@ -876,6 +1059,7 @@ async function modelRig() {
     nextNumber,
     rankAt,
     releaseAll,
+    retry,
     settle,
     waves,
     write,
@@ -883,16 +1067,17 @@ async function modelRig() {
 }
 
 for (const seed of MODEL_SEEDS) {
-  test(`P1-P4 hold over seed ${seed}'s entries, exits, moves and new titles, answered before and after their events`, async () => {
+  test(`P1-P4 hold over seed ${seed}'s entries, exits, moves and new titles, answered before and after their events, failed page and rank reads, and Retry`, async () => {
     const rig = await modelRig();
     try {
       const draw = seeded(seed);
       const kind = () => MODEL_CHANGES[Math.floor(draw() * MODEL_CHANGES.length)]!;
       for (let step = 0; step < MODEL_STEPS; step += 1) {
-        if (draw() < 0.5) {
+        const choice = draw();
+        if (choice < 0.3) {
           // One write with nothing held: P3 on its reads.
           await rig.immediately(rig.change(kind(), draw));
-        } else {
+        } else if (choice < 0.6) {
           // A write whose reads the test holds, then a second write while they are out, its
           // event delivered before or after the held answers, each composed before the second
           // write or after it.
@@ -919,9 +1104,47 @@ for (const seed of MODEL_SEEDS) {
             rig.waves.length - since,
             `P4: waves after seed ${seed}'s last event of step ${step}`
           ).toBeLessThanOrEqual(P4_WAVES);
+        } else if (choice < 0.75) {
+          // A write whose first page read fails: no read follows on its own, and the list keeps
+          // its pages under its error state.
+          await rig.failedRead(rig.change(kind(), draw));
+        } else if (choice < 0.9) {
+          // A write whose rank reads fail: each is one request, and its rows offer Retry.
+          await rig.failedRanks(rig.change(kind(), draw));
+        } else {
+          // The reader presses the list's Retry, then each failed rank read's.
+          await rig.retry();
         }
-        rig.expectFresh();
+        rig.expectEnded();
       }
+      // Include a failed rank read and its successful Retry even when the seeded choices above
+      // picked no rank-changing write. The new key makes the first page's rank uncached.
+      await rig.retry();
+      rig.expectEnded();
+      const entered = {
+        ...modelRow(rig.nextNumber(), 0, "todo"),
+        rank: rig.rankAt(rig.members(), 0),
+      };
+      await rig.failedRanks(rig.write("issue.created", entered));
+      expect(rig.hook.result.current.ranks.get(entered.key)?.read.isError).toBe(true);
+      rig.expectEnded();
+      await rig.retry();
+      expect(rig.hook.result.current.ranks.get(entered.key)?.read.isSuccess).toBe(true);
+      rig.expectEnded();
+      // Each sequence ends with a new title on a held row whose page read fails, and the reader's
+      // Retry, which brings the list back: shown, and fresh.
+      const list = rig.members();
+      const last = list[Math.floor(draw() * Math.min(list.length, HELD_PAGES * PAGE))]!;
+      await rig.failedRead(
+        rig.write("issue.updated", rig.changed(last, { title: `${last.title}'` }), ["title"])
+      );
+      rig.expectEnded();
+      expect(rig.hook.result.current.state, `seed ${seed}'s list after its failed read`).toBe(
+        "error"
+      );
+      await rig.retry();
+      expect(rig.hook.result.current.state, `seed ${seed}'s list after its Retry`).toBe("ready");
+      rig.expectEnded();
     } finally {
       rig.finish();
     }

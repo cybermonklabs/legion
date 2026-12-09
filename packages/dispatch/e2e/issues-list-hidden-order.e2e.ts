@@ -13,7 +13,7 @@
  *  board place of every issue the filter hides, and answers every session the whole list in that
  *  one board order */
 import { createIssue, dashboardOrigin, devSignInPath, patchIssue } from "./api";
-import { centerInView, viewAtRest } from "./board-drag";
+import { dragRow } from "./board-drag";
 import { openFilterPanel } from "./filters";
 import {
   addressOf,
@@ -139,40 +139,6 @@ async function setRoots(page: Page): Promise<void> {
   await expect(roots).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
-}
-
-/**
- * Drags `source` onto `target` with the mouse, as the list's `MouseSensor` takes a drag (distance
- * 8), the way `issues-list-move.e2e.ts` drags a row: the target is centred in every scroller
- * around it and the source's age, a `<time>` outside every link, is hovered, so nothing needs to
- * scroll while the row is carried. The row is pressed on its age, moved 10 px to lift it, carried
- * in 24 steps until the lifted row's middle is on the target's middle, and released only if the
- * view has not scrolled since the aim.
- */
-async function dragRow(page: Page, source: Locator, target: Locator): Promise<void> {
-  const grip = source.locator("time[datetime]").last();
-  await centerInView(target);
-  await grip.hover();
-  // viewAtRest waits until the offsets hold still; the release is compared with these.
-  const aimedAt = await viewAtRest(target);
-  // Hover already waited for the age to be visible and still.
-  const from = await grip.boundingBox();
-  if (from === null) throw new Error("the dragged row's age is not drawn");
-  // The view is at rest above, so the target's box read now is where the drop lands.
-  const to = await target.boundingBox();
-  if (to === null) throw new Error("the row dragged onto is not drawn");
-  const x = from.x + from.width / 2 + 10;
-  await page.mouse.down();
-  await page.mouse.move(x, from.y + from.height / 2);
-  await page.mouse.move(x, to.y + to.height / 2, { steps: 24 });
-  // viewAtRest already waits for stable offsets; compare these with the settled aim.
-  const releasedAt = await viewAtRest(target, aimedAt);
-  if (releasedAt !== aimedAt) {
-    throw new Error(
-      `the view scrolled under the drop: aimed at ${aimedAt}, released at ${releasedAt}`
-    );
-  }
-  await page.mouse.up();
 }
 
 /** Holds what a move of `moved` between `after` and `before` leaves in `order`, another

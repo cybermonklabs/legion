@@ -8,8 +8,9 @@ import {
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
+import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -53,7 +54,12 @@ function answerFor(
   throw new Error(`no page of the fixture starts after ${query.after}`);
 }
 
-async function rig(addressChange: Partial<ListAddress> = {}) {
+/** The list's pages and their rank reads over the fixture's pages, each request recorded.
+ *  `client` has no retry unless a row hands it the page's own defaults (`appQueryClient`). */
+async function rig(
+  addressChange: Partial<ListAddress> = {},
+  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const capture = await readListCapture();
   const address = { ...capture.refresh.find((row) => row.id === "E1")!.address, ...addressChange };
   const pages: ListIssuesV2Page[] = [];
@@ -71,7 +77,6 @@ async function rig(addressChange: Partial<ListAddress> = {}) {
       visible_projects: ["ALPHA", "BRAVO"],
     });
   }
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   trackQueryFetches(client);
   const list = spyOn(api, "listIssuesV2").mockImplementation(async (query) =>
@@ -256,6 +261,77 @@ for (const id of ["E3", "E4"] as const) {
     });
   });
 }
+
+// A page Retry resumes the marked wave: one read of the page the event marked, whose answer's
+// new keys read their rank once, and nothing for the page whose keys stayed. Under the app's
+// defaults, which give a failed read two quick retries, the failed read is one request.
+test("R8 page Retry: a failed read of a changed page is one request, and its Retry reads that page and its new keys' rank once each", async () => {
+  const capture = await readListCapture();
+  const captured = capture.refresh.find((row) => row.id === "E2")!.event;
+  const moved = {
+    ...captured,
+    payload: { ...captured.payload, rank: "0" },
+  } as DispatchEvent;
+  await onFakeClock(async () => {
+    focusManager.setFocused(true);
+    const r = await rig({}, appQueryClient());
+    try {
+      act(() => r.hook.result.current.pages.loadNext());
+      await waitFor(() =>
+        expect(r.hook.result.current.ranks.get("ALPHA-6")?.read.isSuccess).toBe(true)
+      );
+      expect(r.requests.map(({ issues }) => issues)).toEqual(fixture.page_keys);
+      const changed = {
+        ...r.pages[0]!,
+        items: inListOrder([...r.pages[0]!.items!].reverse(), r.address),
+      };
+      const finalKeys = changed.items.map((issue) => issue.key);
+      let failing = true;
+      r.list.mockImplementation(async (query) => {
+        const read = query as ListIssuesV2Query;
+        if (read.after !== undefined) return answerFor([changed, r.pages[1]!], read, r.address);
+        if (failing) throw new ApiError(500, { error: "the first page's read failed" });
+        return changed;
+      });
+      await tick(MIN_REFETCH_INTERVAL_MS);
+      const sent = r.list.mock.calls.length;
+      act(() => refreshQueries(r.client, eventRefreshTargets(moved, "alice")));
+      // Past both retries the app's defaults would make, and the scheduler's second.
+      await tick(5_000);
+      expect(r.list.mock.calls.length - sent, "the failed read is one request").toBe(1);
+      expect(r.hook.result.current.pages.state).toBe("error");
+      // The rows the failed read left hold the page's old keys, whose rank the event may read.
+      const failedStep = r.requests.slice(2).map(({ issues }) => issues);
+      expect(
+        failedStep.filter((issues) => issues.join() !== fixture.page_keys[0]!.join()),
+        "a rank read after the failed page read names the keys its rows still hold"
+      ).toEqual([]);
+      expect(failedStep.length, "the failed page's rank is read at most once").toBeLessThanOrEqual(
+        1
+      );
+      const ranked = r.requests.length;
+      failing = false;
+      act(() => void r.hook.result.current.pages.refetch());
+      await tick(5_000);
+      expect(
+        r.list.mock.calls
+          .slice(sent + 1)
+          .map(([query]) => ((query as ListIssuesV2Query).after === undefined ? 0 : 1)),
+        "the Retry reads the marked page once"
+      ).toEqual([0]);
+      expect(
+        r.requests.slice(ranked).map(({ issues }) => issues),
+        "and its new keys' rank once"
+      ).toEqual([finalKeys]);
+      expect(r.hook.result.current.pages.state).toBe("ready");
+      expect(r.hook.result.current.ranks.get(finalKeys[0]!)?.read.isSuccess).toBe(true);
+    } finally {
+      act(() => r.hook.unmount());
+      r.client.clear();
+      focusManager.setFocused(undefined);
+    }
+  });
+});
 
 test("R8 retitle refresh: a page GET with unchanged keys sends no rank request", async () => {
   const capture = await readListCapture();

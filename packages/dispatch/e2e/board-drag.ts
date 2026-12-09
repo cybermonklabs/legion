@@ -1,7 +1,7 @@
-/** A whole-card drag on the project board with the mouse, and the waits it rests on: the board
- *  at rest before the press, the view at rest at the aim and at the release, and clicks
- *  delivered again after the drop. `board.e2e.ts` and `parent-status-choice.e2e.ts` drag cards
- *  with it, so each takes this one body, and `board.e2e.ts` waits on `viewAtRest` itself too. */
+/** Mouse drags and their unchanged-view checks. `board.e2e.ts` and
+ *  `parent-status-choice.e2e.ts` drag whole cards with mouseDrag. `issues-list-move.e2e.ts`,
+ *  `issues-list-hidden-order.e2e.ts` and `issues-list-events.e2e.ts` share dragRow, whose age grip
+ *  leaves links alone. `board.e2e.ts` also waits on viewAtRest itself. */
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -197,4 +197,64 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
   }
   await page.mouse.up();
   await clicksDelivered(page);
+}
+
+/** Each scroller around `element`, with its box and offsets, for a failed drag's diagnostic. */
+function scrollersAround(element: Locator): Promise<string> {
+  return element.evaluate((start) => {
+    const read: string[] = [];
+    for (let node: Element | null = start; node !== null; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const overflows = [style.overflowY, style.overflowX];
+      if (!overflows.some((overflow) => overflow === "auto" || overflow === "scroll")) continue;
+      const box = node.getBoundingClientRect();
+      read.push(
+        `${node.tagName.toLowerCase()} data-control=${node.getAttribute("data-control")} ` +
+          `top ${box.top} bottom ${box.bottom} clientHeight ${node.clientHeight} ` +
+          `scrollHeight ${node.scrollHeight} scrollTop ${node.scrollTop}`
+      );
+    }
+    return read.join("; ");
+  });
+}
+
+/**
+ * Drags a table row by its age onto another row, as the Issues list's mouse sensor takes a
+ * drag. The target is centred before the press. `whileHeld` runs once the pointer reaches the
+ * target, before the release's unchanged-view check, so a row can deliver a held response there.
+ * A changed view refuses the drop with the pointer and both scroller snapshots in its error.
+ */
+export async function dragRow(
+  page: Page,
+  source: Locator,
+  target: Locator,
+  whileHeld?: () => Promise<void>
+): Promise<void> {
+  const grip = source.locator("time[datetime]").last();
+  await centerInView(target);
+  await grip.hover();
+  const aimedAt = await viewAtRest(target);
+  const aimedScrollers = await scrollersAround(target);
+  // Hover waited for the grip to be visible and still; the view above is at rest.
+  const from = await grip.boundingBox();
+  if (from === null) throw new Error("the dragged row's age is not drawn");
+  // The view is at rest, so this is the target's place when the pointer aims at it.
+  const to = await target.boundingBox();
+  if (to === null) throw new Error("the row dragged onto is not drawn");
+  const x = from.x + from.width / 2 + 10;
+  const y = to.y + to.height / 2;
+  await page.mouse.down();
+  await page.mouse.move(x, from.y + from.height / 2);
+  await page.mouse.move(x, y, { steps: 24 });
+  if (whileHeld !== undefined) await whileHeld();
+  const releasedAt = await viewAtRest(target, aimedAt);
+  if (releasedAt !== aimedAt) {
+    const releasedScrollers = await scrollersAround(target);
+    throw new Error(
+      `the view scrolled under the drop: the pointer moved to ${x},${y}; aimed at ${aimedAt}, ` +
+        `released at ${releasedAt}; scrollers at the aim: ${aimedScrollers}; ` +
+        `scrollers at the release: ${releasedScrollers}`
+    );
+  }
+  await page.mouse.up();
 }

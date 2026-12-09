@@ -1101,7 +1101,10 @@ Omitting the optional file argument, or passing it empty, keeps existing two-arg
 whole-project selection.
 The new leg never runs the entire Chromium project.
 Neither `clockSpecNames` nor browser project membership changes, so the approved Verification
-selection `e2e/issues-list-events.e2e.ts --project=chromium` still selects c-quiet.
+selection `e2e/issues-list-events.e2e.ts --project=chromium` still selects c-quiet once.
+The same file also selects three failed-read regression rows: rank failure and Retry, rank
+answers during a held drag, and a failed three-page wave resumed by Retry.
+They require a server whose global delivery-rank route answers.
 
 The full shard arm's existing positional `lane_files` mechanism passes a negative-lookahead
 regular expression against each absolute spec path, excluding only this file.
@@ -1112,8 +1115,10 @@ Its unmeasured 3.64 s shard fallback is not evidence of its runtime.
 An independent leg keeps that long real-time observation from stranding unrelated rows on a
 shared shard.
 
-Only this new leg gets a 40-minute browser-step guard: 1,954 s for the row plus 446 s of
-harness and teardown margin = 2,400 s.
+Only this new leg gets a 40-minute browser-step guard.
+Its four rows declare 1,954 + 3 × 60 = 2,134 s: c-quiet's 1,954 s and the default 60 s timeout
+for each failed-read regression row.
+That leaves 266 s for the harness and teardown within the unchanged 2,400 s guard.
 Its job guard keeps the old alone job's non-browser allowance of 4 x 120 + 408 = 888 s:
 2,400 + 888 = 3,288 s, or 54 min 48 s, rounded up to 55 minutes.
 These are derived guards, not measured CI p90 values or guarantees of future runtime.
@@ -1138,8 +1143,9 @@ The existing uploads, attempt selection, report merge and row accounting include
 compare the full arm's former unfiltered selection with the filtered shared selection plus the
 isolated selection read from the workflow.
 Sorted row lists, including expected status, fail on either a lost row or a duplicate.
-The test also requires c-quiet once in Chromium, absent from the shared selection and alone in
-the new leg; the pull-request subset, 350-row budget and 150-real-stack-row budget remain.
+The test also requires c-quiet once in Chromium and each of the three failed-read rows once,
+all absent from the shared selection and present together in the new leg.
+The pull-request subset, 350-row budget and 150-real-stack-row budget remain.
 
 ## The bus leg, chromium-bus
 

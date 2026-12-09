@@ -61,7 +61,9 @@ function pageRequest(
 
 /** The page at `place` of the list `address` names. Its fetch reads the page in the list's wave
  *  (`readListPage`): the fetch is the scheduler's or a mount's, so every rule of
- *  `api/query-refresh.ts` holds for each read, and its answer is what the wave shows. */
+ *  `api/query-refresh.ts` holds for each read, and its answer is what the wave shows. The list
+ *  overrides the app's automatic retry: a failed read shows Retry instead of sending another
+ *  request. Events, Retry and scrolling to an unread page can start another wave. */
 export function issueListPageQuery(address: ListAddress, place: number) {
   return queryOptions({
     ...EVENT_FRESH,
@@ -74,6 +76,7 @@ export function issueListPageQuery(address: ListAddress, place: number) {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchInterval: false,
+    retry: false,
   });
 }
 
@@ -326,8 +329,11 @@ type Unshown =
 /** Ends a wave that shows nothing. The pages it read stay marked for the next wave. A fetch it
  *  took answers the page the list holds. A fetch of a page the list holds no answer of yet waits
  *  for the next wave when a boundary moved or a held page changed, and otherwise fails: so no
- *  wave reads such a page again at once over an answer no read can mend. Answers whether the
- *  next wave starts at once. */
+ *  wave reads such a page again at once over an answer no read can mend. A failed read fails
+ *  every fetch still waiting for that page or a page after it, each of which reads after its
+ *  rows, and leaves their pages marked: no fetch is left for the next wave to take, so no page is
+ *  read again until an event marks one, a Retry asks for the failed pages, or the reader scrolls
+ *  to a page the list does not hold. Answers whether the next wave starts at once. */
 function showNothing(
   chain: ListChain,
   pages: readonly Query[],
@@ -344,6 +350,14 @@ function showNothing(
       if (place < unshown.unreachable) continue;
       chain.fetches.delete(place);
       request.fail(new Error(`page ${unshown.unreachable} of the list is no longer read`));
+    }
+  }
+  if (unshown.kind === "failed") {
+    for (const [place, request] of chain.fetches) {
+      if (place < unshown.request.place) continue;
+      chain.fetches.delete(place);
+      chain.marks.add(place);
+      request.fail(unshown.error);
     }
   }
   for (const request of participants) {
@@ -497,7 +511,8 @@ export interface IssueListPages {
   readonly visibleProjects: readonly string[] | null;
   readonly hasMore: boolean;
   readonly loadNext: () => void;
-  /** Retries failed observed pages only, keeping successful earlier pages on screen. */
+  /** Retries the failed observed pages, keeping the pages the list holds on screen. Their wave
+   *  reads each page left marked once, in chain order, from the earliest (`showNothing`). */
   readonly refetch: () => Promise<void>;
   readonly state: "loading" | "empty" | "ready" | "error";
   readonly isLoadingNext: boolean;

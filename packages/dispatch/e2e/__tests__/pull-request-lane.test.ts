@@ -111,9 +111,20 @@ test(
     const shards = rowsOfListing(shardListing);
     const isolated = isolatedListings.flatMap(rowsOfListing);
     const quiet = former.filter((row) => row.file === "issues-list-events.e2e.ts");
-    expect(quiet.map((row) => row.project)).toEqual(["chromium"]);
+    expect(quiet.map((row) => row.project)).toEqual([
+      "chromium",
+      "chromium",
+      "chromium",
+      "chromium",
+    ]);
     expect(quiet[0]?.title).toStartWith("c-quiet:");
     expect(quiet[0]?.expectedStatus).toBe("passed");
+    expect(quiet.slice(1).map((row) => row.title)).toEqual([
+      "c-quiet rank failure: after an event that changes one loaded page, the failed rank read is one request, its rows show Rank not read, and one press of Retry is one more request",
+      "c-quiet rank drag: while a drag is held, a failed rank read and an inherited chain keep the drop at the place under the pointer",
+      "c-quiet page failure: a failed page 0 ends a three-page wave until Retry, which reads each marked page once and restores fresh held pages",
+    ]);
+    expect(quiet.every((row) => row.expectedStatus === "passed")).toBe(true);
     expect(shards.filter((row) => row.file === "issues-list-events.e2e.ts")).toEqual([]);
     expect(isolated).toEqual(quiet);
     const combined = [...shards, ...isolated].map(key);

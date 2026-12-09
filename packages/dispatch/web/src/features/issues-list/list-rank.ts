@@ -94,7 +94,9 @@ const answerSchema: z.ZodType<DeliveryRankAnswer> = z.union([
 ]);
 
 /** Each page's ordered keys identify its read, independently of the list address or its row
- *  objects. A retitle therefore keeps the answer; changed page keys read only that page anew. */
+ *  objects. A retitle therefore keeps the answer; changed page keys read only that page anew.
+ *  The list overrides the app's automatic retry: a failed read draws "Rank not read" with Retry,
+ *  and each press sends one request (`RankMark`). */
 export function issueListRankQuery(issues: readonly string[]) {
   return queryOptions({
     staleTime: Number.POSITIVE_INFINITY,
@@ -107,6 +109,7 @@ export function issueListRankQuery(issues: readonly string[]) {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchInterval: false,
+    retry: false,
   });
 }
 
