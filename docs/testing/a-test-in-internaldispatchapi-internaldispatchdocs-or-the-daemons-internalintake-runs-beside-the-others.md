@@ -10,6 +10,9 @@ Its first line says which ([the rule above](a-test-in-a-package-whose-tests-run-
 A docs test that reads the document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in the `logger` field of each store it builds itself, and runs beside the others;
 only a test of the default itself sets the default logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 
+To preserve an expiry period, create its data after `t.Parallel()` returns.
+Data created before that call ages while the subtest waits for its parent to return and a parallel slot.
+
 A test that reads `pg_locks` or `pg_stat_activity` names its own database in the predicate (`database = (select oid from pg_database where datname = current_database())`, or `datname = current_database()`).
 The tests beside it hold the same tables, OIDs and lock keys in databases cloned from the same template, so a predicate on a relation or a lock key alone counts their waiters as its own.
 

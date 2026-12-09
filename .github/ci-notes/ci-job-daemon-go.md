@@ -196,7 +196,11 @@ Each target is in one unit alone.
 `daemon-go/legs` subtracts the record, API and workflow parts from `//packages/daemon/...`;
 it subtracts the intake and daemon packages whole already, and the race units name their
 targets one by one.
-The graph selects the job when either proof unit is reached.
-Once selected, both proof steps use `whole-unit: 'true'` and run every declared target in their unit, plain and race, regardless of the reached subset.
+The graph, the fail-open term and the existing lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
+Whenever that caller runs, this fixed-name job runs without another test of its units' presence in `bazel_units`.
+A later component can inherit a check's `ci_check` while its own diff reaches none of these units' proof targets.
+The named check run must still prove that check at the current head.
+A skipped job or an earlier head's pass is no proof at the current head.
+Both proof steps use `whole-unit: 'true'` and run every declared target in their unit, plain and race, regardless of the reached subset.
 The job's setup is what those tests read in their legs.
-The ceiling check, tmux, jj, Oh My Pi and the NATS images always run in the selected job because its race tests boot the daemon, as `daemon-go-race-legs` does.
+The ceiling check, tmux, jj, Oh My Pi and the NATS images always run in this job because its race tests boot the daemon, as `daemon-go-race-legs` does.

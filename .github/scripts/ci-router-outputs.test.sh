@@ -54,8 +54,11 @@
 #
 # It also holds the two step gates, go_notices and dispatch_two_builds_go, through the steps of
 # the called workflows they gate (--steps), the fail-open term of daemon-go's and text-checks'
-# sub-jobs, which run, on every leg, when `changes` did not succeed (--jobs and --steps), and the
-# statement step's lines
+# sub-jobs, which run, on every leg, when `changes` did not succeed (--jobs and --steps), the unit
+# gates of the sub-jobs of daemon-go, envoy-go, envoy-go-race-api and text-checks when it did,
+# beside the fixed-name check-state jobs of daemon-go, envoy-go and envoy-go-race-api, which run
+# wherever their callers run, a unit of theirs in the answer or not (--jobs and --ci-jobs), and
+# the statement step's lines
 # (.github/scripts/lane-verdicts.py) to the outputs they are about. Copies with one term broken
 # show each case fails on what it guards. Every copy is made by copy_with, which stops the
 # harness, naming the text, when the text it is to change is not in the file exactly once.
@@ -1110,9 +1113,11 @@ PY
 }
 echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on every leg"
 # .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken: ci.yaml
-# starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
-# gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
-# the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+# starts daemon-go and text-checks when changes did not succeed, and each of their unit-gated
+# sub-jobs and gated steps tests its unit in bazel_units, which such a changes did not write; so
+# each carries the same term, and .github/actions/bazel-test then runs the unit whole
+# (bazel/bazel-select.test.sh). daemon-go's fixed-name check-state job tests no unit, so it runs
+# there too.
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
 for sub in daemon-go-legs daemon-go-race-legs daemon-go-race-rest daemon-go-check-states; do
   check "daemon-go: required sub-job $sub runs when changes failed" "$(is "$(value "$failed" "$sub")" true)"
@@ -1128,8 +1133,6 @@ check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" 
 check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
 check "text-checks: its sub-job runs" \
   "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
-check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
-  "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
 broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
   "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
 check "a sub-job whose term is gone skips when changes failed" \
@@ -1139,6 +1142,49 @@ broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
   "leg: \${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
 check "a legs matrix whose term is gone lists no leg when changes failed" \
   "$(is "$(value "$(jobs_of "$broken" daemon-go --event merge_group --verdicts false --changes-result failure)" daemon-go-legs.matrix.leg)" null)"
+
+echo "case: with changes succeeded, each unit-gated sub-job runs on its own units alone, and each fixed-name check-state job wherever its caller runs"
+# Every other sub-job of daemon-go, envoy-go, envoy-go-race-api and text-checks that runs a unit
+# tests its units' presence in bazel_units. The fixed-name check-state jobs carry no `if:`; a
+# check reads each under its name at every head its caller runs on, and their proof steps run
+# their units whole, so each runs where its caller runs with no unit of its own in the answer
+# (.github/ci-notes/ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own,
+# .github/ci-notes/ci-job-envoy-go.md#why-the-check-states-tests-run-in-a-job-of-their-own,
+# .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-check-states-tests-run-in-a-job-of-their-own).
+none=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)
+check "with no unit in bazel_units, daemon-go's fixed-name check-state job is the one sub-job that runs" \
+  "$(is "$(running "$(sub_jobs "$none")")" daemon-go-check-states)"
+check "  and text-checks' sub-job does not run" \
+  "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false)" text-checks=false)"
+daemon_legs='bazel_units={"daemon-go":{"legs":[1,2]}}'
+check "a merge group whose answer lists daemon-go's legs unit alone starts daemon-go" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false --verdict daemon_go_tests=true --verdict "$daemon_legs" --ci-jobs)" daemon-go)" true)"
+called=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --verdict daemon_go_tests=true --verdict "$daemon_legs")
+check "  which runs daemon-go-legs on the legs the answer lists" \
+  "$(is "$(value "$called" daemon-go-legs)/$(value "$called" daemon-go-legs.matrix.leg)" "true/[1,2]")"
+check "  skips daemon-go-race-legs and daemon-go-race-rest, whose units the answer leaves out" \
+  "$(is "$(value "$called" daemon-go-race-legs)/$(value "$called" daemon-go-race-rest)" false/false)"
+check "  and runs daemon-go-check-states, though the answer lists neither of its units" \
+  "$(is "$(value "$called" daemon-go-check-states)" true)"
+envoy_legs='bazel_units={"envoy-go":{"legs":[1,2]}}'
+check "a merge group whose answer lists envoy-go's legs unit alone starts envoy-go" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false --verdict envoy_go=true --verdict "$envoy_legs" --ci-jobs)" envoy-go)" true)"
+called=$(jobs_of "$ci" envoy-go --event merge_group --verdicts false --verdict envoy_go=true --verdict "$envoy_legs")
+check "  which runs envoy-go-legs on the legs the answer lists" \
+  "$(is "$(value "$called" envoy-go-legs)/$(value "$called" envoy-go-legs.matrix.leg)" "true/[1,2]")"
+for sub in envoy-go-alone envoy-go-race-impossible envoy-go-skips envoy-go-natslive; do
+  check "  skips $sub, whose units the answer leaves out" "$(is "$(value "$called" "$sub")" false)"
+done
+check "  and runs envoy-go-check-states, though the answer lists no unit of it" \
+  "$(is "$(value "$called" envoy-go-check-states)" true)"
+race_api_legs='bazel_units={"envoy-go-race-api":{"legs":[1,2]}}'
+check "a merge group whose answer lists envoy-go-race-api's legs unit alone starts envoy-go-race-api" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false --verdict envoy_go_race_api=true --verdict "$race_api_legs" --ci-jobs)" envoy-go-race-api)" true)"
+called=$(jobs_of "$ci" envoy-go-race-api --event merge_group --verdicts false --verdict envoy_go_race_api=true --verdict "$race_api_legs")
+check "  which runs envoy-go-race-api-legs on the legs the answer lists" \
+  "$(is "$(value "$called" envoy-go-race-api-legs)/$(value "$called" envoy-go-race-api-legs.matrix.leg)" "true/[1,2]")"
+check "  and runs envoy-go-race-api-check-states, though the answer lists no unit of it" \
+  "$(is "$(value "$called" envoy-go-race-api-check-states)" true)"
 
 echo "case: an approval's run evaluates every output"
 # The comparisons below diff two lists; two empty lists would compare equal, so this reads the
@@ -1586,4 +1632,4 @@ check "a second attempt of a merge group whose change reaches the image's target
   "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
 
-summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"
+summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, each other unit-gated sub-job runs on its own units alone and each fixed-name check-state job wherever its caller runs, and the worker-image job runs on a merge group whose change reaches its target alone"

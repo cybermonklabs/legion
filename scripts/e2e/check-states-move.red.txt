@@ -310,3 +310,4 @@ bun packages/pi-shared ^a\srated\sretro\sreport\sfrom\sa\stester\son\sa\sdone\si
 bun packages/pi-shared ^a\sphase\scompletion\scannot\ssubmit\sa\sverdict\sor\smint\sa\sgrant$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^wake_at\sis\sa\scheck\sreport's:\sa\sphase\scompletion\scarrying\sone\sis\srefused,\ssince\sthe\sdaemon\sreads\snone\sthere$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^read_record\sand\shandoff_complete\sask\sfor\stheir\sown\sissue's\srecord\sand\snever\sfor\sthe\sproject$ packages/pi-shared/src/legion-phase-ops.test.ts
+cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh

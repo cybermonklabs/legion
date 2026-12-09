@@ -8,7 +8,8 @@ name: CI job daemon-go
 # Each carries the caller's fail-open term too, a `changes` whose result is not success, which
 # runs every unit whole on all its legs: the legs matrices list every leg their BAZEL_UNIT names
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-# The fixed-name check-state job is selected by either proof unit, then runs both units whole.
+# The fixed-name check-state job carries no `if:`: the caller's selection alone runs it, and it
+# runs both of its units whole.
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -646,7 +647,6 @@ jobs:
   # measurements: 1.7 + 0.3 + 10 + 25 = 37, so 40, under 45, the most a new job may hold.
   daemon-go-check-states:
     name: daemon-go (check states)
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:

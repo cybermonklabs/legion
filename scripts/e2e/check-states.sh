@@ -4,14 +4,19 @@
 # bucket envoy_ci_state; the real envoy-dispatch, on a database of its own, with its events on the
 # run's broker, its delivery intake, its CI record watch, its check states settler and its CI
 # reconcile pass running, and a GitHub App of the run's own; and the whole daemon, which consumes
-# Dispatch's events off the broker over the fake runtime and launches no agent. A case drives
-# GitHub's side alone: each pull_request and check_run delivery is posted to the listener's
-# /webhook/github, signed as GitHub signs one, and what GitHub holds of each head is told to the
-# run's stand-in of GitHub's REST API, which the listener is given no address of, and which Dispatch
-# and the daemon call for every read of GitHub they make. The driver is
-# packages/daemon/internal/daemon/check_states_live_test.go and the check_states_live_*_test.go
-# files beside it, which this script builds with `-tags e2e`; its header and the group's comment in
-# check_states_live_ci_results_test.go say each row and each assertion.
+# Dispatch's events off the broker. The driver boots that daemon once, over one runtime for the
+# whole run, chosen from every case the run chose: the fake runtime, which launches no agent, only
+# when no chosen case drives a tester, as in a run of ci-results-from-record alone; and, once any
+# case of the testing move is chosen, as in a run of every case, the local runtime, with the real
+# tester panes those cases describe (below) and a placeholder process for every other claim,
+# ci-results-from-record's claims too. The driver supplies GitHub's side: each pull_request and
+# check_run delivery is posted to the listener's /webhook/github, signed as GitHub signs one, and
+# what GitHub holds of each head is told to the run's stand-in of GitHub's REST API, which the
+# listener is given no address of, and which Dispatch and the daemon call for every read of GitHub
+# they make. The driver is packages/daemon/internal/daemon/check_states_live_test.go and the
+# check_states_live_*_test.go files beside it, which this script builds with `-tags e2e`; its
+# header and the group's comment in check_states_live_ci_results_test.go say each row and each
+# assertion.
 #
 # The cases, chosen with CHECK_STATES_E2E_CASES (a comma- or space-separated list of case names;
 # every case when it is unset or empty):

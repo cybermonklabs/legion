@@ -3,10 +3,11 @@ name: CI job envoy-go-race-api
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-api` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
-# own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
-# runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
-# The fixed-name check-states job's own `if:` reads its unit's presence the same way; once
-# selected, it runs its complete proof unit.
+# own `if:` reads only their unit's presence in `bazel_units`, which lists it when the answer
+# reached a target of it or runs the job whole; a call whose answer leaves it out skips the legs
+# (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# The fixed-name check-states job carries no `if:`: the caller's selection alone runs it, and it
+# runs its complete proof unit.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -289,7 +290,6 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-check-states-tests-run-in-a-job-of-their-own
   envoy-go-race-api-check-states:
     name: envoy-go-race-api (check states)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['check-states'] != null
     runs-on: ubuntu-24.04-arm
     # The eleven tests took 71.0 s under race with a disposable Postgres. A cold Bazel command
     # (compile plus test) took 432.971 s in a two-CPU build Job. The conservative test ceiling
