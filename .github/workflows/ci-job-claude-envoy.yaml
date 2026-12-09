@@ -72,16 +72,21 @@ jobs:
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
+      # A reused pass keeps its tarball too, so the helper fails a selected pack target with no
+      # result, and a result, executed or reused, with no tarball, rather than skip the
+      # private-name check.
+      # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - id: packed
         name: Find the pack target's tarballs
         run: |
           set -euo pipefail
           directories=$(.github/scripts/bazel-go-test-events.py pack "$RUNNER_TEMP/bazel-test/claude-envoy-claude-envoy-1" //packages/claude-envoy:pack "$RUNNER_TEMP/packed-claude-envoy")
           if [ -z "$directories" ]; then
-            echo "the pack target did not run in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
+            echo "the pack target was not reached in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
             echo "packed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

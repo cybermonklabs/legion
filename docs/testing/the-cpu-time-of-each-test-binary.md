@@ -19,7 +19,7 @@ All these paths are relative to the uploaded `go-test-events/` directory.
 The Go jobs of `envoy-go` also keep the runner's facts in `cpu/runner/`.
 An `envoy-go` job's artifact keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
 
-The action's post-run `go tool test2json -p` conversion writes `bazel-<unit>-<leg>-<package>-<target>.jsonl` at the artifact's top level for an unsharded, single-run, single-attempt target in one configuration, with slashes in `<package>` replaced by hyphens.
+The action's post-run `go tool test2json -t -p` conversion, which drops each conversion-time `Time`, writes `bazel-<unit>-<leg>-<package>-<target>.jsonl` at the artifact's top level for each Go result Bazel executed in this invocation; for an unsharded, single-run, single-attempt target in one configuration that is the whole name, with slashes in `<package>` replaced by hyphens.
 `.github/scripts/bazel-go-test-events.py` reads the BEP `testResult` entries, not a guessed list of `test.log` paths.
 The `bazel-bep-<job>-<unit>-<leg>` artifact keeps each log at `testlogs/<configuration>/<original path below testlogs/>`, with its sibling test.xml and undeclared outputs.
 `<configuration>` is the actual directory between `bazel-out/` and `/testlogs/`.
@@ -28,13 +28,18 @@ A retried target also appends `--attempt_<k>` from that result's BEP attempt num
 For example, a shard retry writes `bazel-<unit>-<leg>-<package>-<target>--<configuration>--shard_1_of_2--attempt_2.jsonl`.
 Bazel's `test_attempts/attempt_1.log`, `attempt_1.xml` and `attempt_1.outputs/` stay at those original relative paths under `testlogs/<configuration>/`.
 The filename contract is `.github/scripts/bazel-go-test-events.py#event_filename`; its results reader returns the BEP identities and original, relative and copied paths.
-It has no per-test `Time`: it records what ran, not when it ran.
+It has no `Time`: it records what ran, not when it ran.
+Each test keeps the `Elapsed` of its own result line, and the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Database-cost timeline readers follow the CPU row's `live` path and never count both event files or timestamp a replay.
 The invocation, kept-test and bar readers download the job's BEP artifacts to resolve the same full result identities.
 A matched live file replaces only that result's replay.
 An unmatched replay still proves coverage and outcomes, but supplies no timeline; missing live captures and ambiguous result identities remain explicit gaps.
 No reader derives a Bazel invocation's identity or time window from a package or test selector.
-`go-test-events-check` and the CPU `coverage` command still read only the top-level `*.jsonl` files.
+Bazel cache hits do not start the wrapper and contribute no execution events, live files or CPU rows, and the invocation readers name no missing timeline for them.
+Each invocation's raw BEP file, its selected `targets.txt` and the pre-execution invocation ledger are kept under `bazel/` beside `cpu/`, with each invocation's `executed.jsonl`, which names the events file of each result that invocation executed by the result's BEP id.
+`go-test-events-check` and the CPU `cpu` and `coverage` commands read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+They accept zero new events and rows only when complete BEP evidence accounts for every selected target and proves every Go result was reused (`.github/scripts/bazel-go-test-events.py#cache_evidence`).
+They report those results as reused, not as binaries that ran with zero CPU.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
@@ -102,8 +107,9 @@ python3 .github/scripts/go_cpu_record.py cpu --run <run id>
 python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 ```
 
-`cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
+`cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row without complete all-reused Bazel evidence.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
+Missing or partial Bazel evidence, a missing execution-events file for an executed Go result, and native jobs with no events or rows remain failures.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
 `python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.
 The docstring in [`.github/scripts/go_cpu_record.py`](../../.github/scripts/go_cpu_record.py) describes how `roundtrips` selects job executions, measures binding and checks the controls.

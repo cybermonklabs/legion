@@ -141,6 +141,7 @@ go_test(
         "service_login_test.go",
         "serving_start_test.go",
         "session_carry_test.go",
+        "session_handover_test.go",
         "session_reread_test.go",
         "signin_off_test.go",
         "signin_status_test.go",

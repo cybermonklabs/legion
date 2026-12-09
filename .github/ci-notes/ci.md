@@ -222,7 +222,7 @@ The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, ha
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
-The jobs only a pull request runs (`dispatch-browser-pr` and `changelog-fragments`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -291,7 +291,9 @@ A job split off another keeps its steps in that job's file instead: its caller p
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Caches: no pull request or merge queue job saves an Actions cache entry.
+Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
+setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
+request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
 On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
@@ -545,6 +547,12 @@ Every job's log is read too: some tests are in no artifact, only in a step's log
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
 `--from-graph` also requires the Go toolchain and an installed Bun workspace with Playwright for native fallback inventories.
+The native reader follows local workflow calls with typed literal inputs and `workflow_call` defaults, preserving known values through nested calls.
+The unit and cache inventories use the same typed workflow-input reader; composite-action inputs remain text.
+A condition proved false from those inputs excludes the called job; an unknown expression stays unknown and cannot exclude it.
+Jobs with modelled Bazel units remain separate from native steps, and a recursive local call is not followed twice.
+Scalar flags use their last assignment, in both `flag value` and `flag=value` form, preserving an empty value.
+In particular, repeated `database-skips.sh --skip` options describe only the last skip pattern, as the script runs it.
 
 ```bash
 # The scheduled run to read, by its id:
@@ -678,6 +686,22 @@ It also holds the refusals, the two jobs' starts, the base step's sole event-onl
 It joins multiple expressions with literal text.
 A single whole expression keeps its native value, so a matrix array remains an array.
 Quoted strings can contain `}}` and doubled single quotes without ending the expression.
+Literal booleans and numbers keep their types too.
+
+The unit and cache readers share the matrix resolver in `.github/scripts/ci_router_outputs.py`.
+It expands the product, removes matching exclusions, then applies includes without replacing original axis values.
+Later includes may replace keys added by earlier includes; includes that match no remaining product row become separate rows.
+Each include or exclude compares its leaves, including leaves of nested mappings and arrays, with GitHub's loose expression equality.
+Strings compare without regard to case; mismatched primitive types convert to numbers, with null, false and the empty string becoming zero, true becoming one, and invalid numeric strings becoming NaN.
+An expression compares arrays and objects only by identity, rather than comparing their contents.
+The leaf matching follows [`MatrixFilter` in the runner](https://github.com/actions/runner/blob/b5b7986cd65e33d3e15cc8c36ea1a72b0638ef0e/src/Sdk/WorkflowParser/Conversion/MatrixBuilder.cs).
+
+A runtime-only matrix dimension remains unknown, not an empty axis.
+An exclusion that depends on it cannot prove that a potential cache user disappears.
+Other finite axes and known exclusions still apply, so an unrelated dynamic dimension cannot prevent checking a known cache family's paths.
+An unknown runner, cache input or build configuration that the reader needs is refused by name; a malformed relevant matrix is refused too.
+A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
+The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 
 
 ## A dispatch that names a previous build runs the two-build job alone
@@ -954,6 +978,7 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
+`bazel-disk-superseded` needs `ci-ok`, so no verdict can wait for it: it deletes the pull request's Bazel disk entries that this run's saves superseded, holds `actions: write` for it, and runs no dependency code (.github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes).
 `private-names` runs on a merge group's first attempt, for the check of that name: its result is
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as
@@ -2941,8 +2966,8 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
-Where two such windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel row to the live events file of the one BEP result its configuration, run, shard and attempt bind it to, named as that result's post-run events file (`.github/scripts/bazel-go-test-events.py#event_filename`), and any other row to the events file of its package whose time window holds its start.
+Where two such native windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
 A row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
@@ -3208,9 +3233,10 @@ needs no container runtime of its own. Then the browser half
 (packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
 two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, and
 from the first-rollout build's, and each direction's page served by one build against the other
-build's server. The two runs are two targets the browser unit runs at once, so each writes under
-a directory of its own beneath e2e/test-results, which a run empties when it starts
-(packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
+build's server. The browser unit runs its two targets sequentially with `--local_test_jobs=1`.
+Each writes under a directory of its own beneath e2e/test-results: Playwright empties its output
+directory when it starts, so a shared directory would let the second run delete the first run's
+artifacts (packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
 and the rows get a database of their own, since they truncate it. The called file's
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
 build, beside this job and not after it, on the runs its own `if:` admits (that job's comment

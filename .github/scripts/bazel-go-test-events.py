@@ -5,16 +5,23 @@ bazel-go-test-events.py logs|events <leg output directory>
 bazel-go-test-events.py outputs <leg output directory> <label>
 bazel-go-test-events.py pack <leg output directory> <label> <staging directory>
 bazel-go-test-events.py groups <leg output directory> <unit> <leg> <label>...
+bazel-go-test-events.py reused <go-test-events directory>
 
 Logs retain testlogs/<configuration>/<original path below testlogs/>. Events are untimed
-records of what ran, never live timelines. The one-config, unsharded, one-run, one-attempt
-basename is unchanged; other results append --<configuration>, each on-disk run/shard directory,
-and --attempt_<BEP attempt> when that target had retries. UNIT and LEG name the action invocation.
+records of what ran, never live timelines: only a result Bazel executed in this invocation is
+converted (`execution`), never a cache hit, and the package terminal's Elapsed is that result's
+BEP attempt time. Each converted file is recorded under its BEP result id in the leg's
+go-test-events/bazel/<leg directory name>/executed.jsonl. The one-config, unsharded, one-run,
+one-attempt basename is unchanged; other results append --<configuration>, each on-disk run/shard
+directory, and --attempt_<BEP attempt> when that target had retries. UNIT and LEG name the action
+invocation. `reused` prints the count of reused Go results and exits 0 only where complete Bazel
+evidence (cache_evidence) shows every Go result of the job reused and none executed.
 """
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -122,6 +129,28 @@ def attempt_start_us(result):
         return seconds_us(stamp.timestamp()) if stamp.tzinfo is not None else None
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return None
+
+
+def execution(result):
+    """A BEP result's class in test-results.jsonl: a cache hit was reused, not run by this job."""
+    if result.get("cachedLocally"):
+        return "reused-local"
+    if (result.get("executionInfo") or {}).get("cachedRemotely"):
+        return "reused-remote"
+    return "executed"
+
+
+def attempt_seconds(identity, result):
+    """An executed result's BEP attempt time, for its package terminal's Elapsed: the millisecond
+    field, else the duration string. A result with neither is refused, never given a time."""
+    if result.get("testAttemptDurationMillis") is not None:
+        micros = milliseconds_us(result["testAttemptDurationMillis"])
+        if micros is not None:
+            return micros / 1000000
+    elif re.fullmatch(r"[0-9]+(\.[0-9]+)?s", str(result.get("testAttemptDuration", ""))):
+        return float(result["testAttemptDuration"][:-1])
+    raise ValueError(f"executed result {identity['label']} ({identity['run']}/{identity['shard']}/"
+                     f"{identity['attempt']}) has no testAttemptDurationMillis or testAttemptDuration")
 
 
 def row_in_attempt(cpu, result, next_result, finish_us):
@@ -274,18 +303,23 @@ def event_filename(row, rows, unit, leg):
     return f"bazel-{unit}-{leg}-{package.replace('/', '-')}-{name}{suffix}.jsonl"
 
 
-def keep_events(configured, rows):
+def keep_events(configured, rows, out):
+    """Convert each Go result Bazel executed in this invocation; a cache hit's kept test.log is an
+    earlier run's. test2json -t gives each test the Elapsed of its result line; each conversion-time
+    Time is dropped, and the package terminal takes the result's BEP attempt time as Elapsed. The
+    leg's executed.jsonl, which the action made before Bazel started, names each file by the
+    result's BEP id."""
     selected = [row for row in rows if row["identity"]["label"] in configured]
     events = Path(os.environ["RUNNER_TEMP"]) / "go-test-events"
     if not selected:
         return
     events.mkdir(parents=True, exist_ok=True)
+    ledger = events / "bazel" / out.name / "executed.jsonl"
     outputs = set()
     go_bin = None
     for row in selected:
-        label = row["identity"]["label"]
-        if not row["copy"].is_file():
-            raise ValueError("missing copied test.log: " + str(row["copy"]))
+        identity = row["identity"]
+        label = identity["label"]
         package, _ = label[label.index("//") + 2:].split(":", 1)
         import_path = WRAPPER.bazel_import_path(package)
         if import_path is None:
@@ -294,13 +328,28 @@ def keep_events(configured, rows):
         if filename in outputs:
             raise ValueError("BEP results map to the same event file: " + filename)
         outputs.add(filename)
+        if execution(row["result"]) != "executed":
+            continue
+        if not row["copy"].is_file():
+            raise ValueError("missing copied test.log: " + str(row["copy"]))
+        elapsed = attempt_seconds(identity, row["result"])
         if go_bin is None:
             go_bin = shutil.which("go")
             if go_bin is None:
                 raise RuntimeError("converting " + label + "/test.log requires go on PATH; run actions/setup-go before bazel-test")
-        with row["copy"].open("rb") as source, (events / filename).open("wb") as output:
-            subprocess.run([go_bin, "tool", "test2json", "-p", import_path], stdin=source,
-                           stdout=output, check=True)
+        with row["copy"].open("rb") as source, (events / filename).open("w", encoding="utf-8") as output:
+            converter = subprocess.Popen([go_bin, "tool", "test2json", "-t", "-p", import_path], stdin=source,
+                                         stdout=subprocess.PIPE)
+            for line in converter.stdout:
+                event = json.loads(line)
+                event.pop("Time", None)
+                if not event.get("Test") and event.get("Action") in ("pass", "fail", "skip"):
+                    event["Elapsed"] = elapsed
+                output.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+            if converter.wait():
+                raise subprocess.CalledProcessError(converter.returncode, converter.args)
+        with ledger.open("a", encoding="utf-8") as record:
+            record.write(json.dumps({"id": identity, "events": filename}, separators=(",", ":")) + "\n")
 
 
 def final_attempts(rows, labels):
@@ -369,13 +418,82 @@ def groups(configured, rows, unit, leg, labels):
         entry["labels"].setdefault(ident["label"], []).append({
             "copy": str(row["copy"]),
             "event_file": event_filename(row, go_rows, unit, leg),
+            "execution": execution(row["result"]),
         })
     return {"groups": [grouped[k] for k in sorted(grouped)]}
 
 
+# A BEP testResult status and testSummary overallStatus of a passing target.
+PASSED = "PASSED"
+
+
+def cache_evidence(artifact):
+    """Read observed BEP results, never replayed logs, to account for a job's executed and reused
+    Go results.
+
+    The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
+    the events file of each executed result by its BEP id. Require a complete BEP event graph,
+    every selected target, every Go summary/result, and the events of every executed result, so
+    missing evidence cannot look like reuse."""
+    root = artifact / "bazel"
+    if not root.exists():
+        return {}
+    reused, executed = 0, 0
+    try:
+        names = [json.loads(line)["name"] for line in (root / "invocations.jsonl").read_text().splitlines()]
+        if not names or len(names) != len(set(names)) or set(names) != {
+                path.name for path in root.iterdir() if path.is_dir()}:
+            raise ValueError("missing or duplicate invocation in the pre-execution ledger")
+        for name in names:
+            directory = root / name
+            files = {json.dumps(record["id"], sort_keys=True): record["events"]
+                     for record in map(json.loads, (directory / "executed.jsonl").read_text().splitlines())}
+            selected = {line.strip() for line in (directory / "targets.txt").read_text().splitlines() if line.strip()}
+            bep = [json.loads(line) for line in (directory / "bep.json").read_text().splitlines()]
+            identities = [json.dumps(event["id"], sort_keys=True) for event in bep]
+            announced = {json.dumps(child, sort_keys=True) for event in bep for child in event.get("children", [])}
+            if (not selected or len(identities) != len(set(identities))
+                    or not announced.issubset(set(identities))
+                    or not any(event.get("lastMessage") is True for event in bep)
+                    or not any(event.get("finished", {}).get("overallSuccess") is True
+                               and event["finished"].get("exitCode", {}).get("code", 0) == 0
+                               for event in bep)):
+                raise ValueError(f"{name}: incomplete or unsuccessful BEP")
+            configured = {event["id"]["targetConfigured"]["label"]: event.get("configured", {})
+                          for event in bep if "targetConfigured" in event["id"]}
+            if not selected.issubset({label.removeprefix("@@") for label in configured}):
+                raise ValueError(f"{name}: selected target missing from BEP")
+            for label, configured_target in configured.items():
+                if configured_target.get("targetKind") != "go_test rule":
+                    continue
+                found = [event for event in bep if event["id"].get("testResult", {}).get("label") == label]
+                summaries = [event["testSummary"] for event in bep
+                             if event["id"].get("testSummary", {}).get("label") == label]
+                if (not found or not summaries
+                        or any(summary.get("overallStatus") != PASSED for summary in summaries)
+                        or sum(summary.get("totalRunCount", 0) for summary in summaries) != len(found)):
+                    raise ValueError(f"{name}: missing Go results or summaries for {label}")
+                for event in found:
+                    result, identity = event["testResult"], event["id"]["testResult"]
+                    if execution(result) != "executed":
+                        if result.get("status") != PASSED:
+                            raise ValueError(f"{name}: non-passing cached result for {label}")
+                        reused += 1
+                    else:
+                        executed += 1
+                        events_file = files.get(json.dumps(identity, sort_keys=True))
+                        if events_file is None or not any(
+                                isinstance(record.get("Package"), str) for record in events(artifact / events_file)):
+                            raise ValueError(f"{name}: no execution events for {label}")
+        return {"reused": reused, "executed": executed,
+                "all_reused": reused > 0 and executed == 0 and not list(artifact.glob("*.jsonl"))}
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return {"why": f"Bazel execution/reuse evidence: {error}"}
+
+
 def main():
     if len(sys.argv) < 3:
-        raise SystemExit("usage: bazel-go-test-events.py logs|events|outputs|groups <leg output directory> ...")
+        raise SystemExit("usage: bazel-go-test-events.py logs|events|outputs|pack|groups|reused <directory> ...")
     verb, out = sys.argv[1], Path(sys.argv[2])
     if verb in ("logs", "events"):
         if len(sys.argv) != 3:
@@ -386,7 +504,7 @@ def main():
         if verb == "logs":
             keep_logs(rows)
         else:
-            keep_events(configured, rows)
+            keep_events(configured, rows, out)
     elif verb in ("outputs", "pack"):
         if len(sys.argv) != (5 if verb == "pack" else 4):
             raise SystemExit("usage: bazel-go-test-events.py outputs|pack <leg output directory> <label> [destination]")
@@ -406,8 +524,15 @@ def main():
             return
         configured, rows = results(out)
         print(json.dumps(groups(configured, rows, sys.argv[3], sys.argv[4], sys.argv[5:])))
+    elif verb == "reused":
+        if len(sys.argv) != 3:
+            raise SystemExit("usage: bazel-go-test-events.py reused <go-test-events directory>")
+        evidence = cache_evidence(out)
+        if not evidence.get("all_reused"):
+            raise SystemExit(evidence.get("why") or f"{out} holds no complete Bazel evidence that every Go result was reused")
+        print(evidence["reused"])
     else:
-        raise SystemExit("usage: bazel-go-test-events.py logs|events|outputs|groups <leg output directory> ...")
+        raise SystemExit("usage: bazel-go-test-events.py logs|events|outputs|pack|groups|reused <directory> ...")
 
 if __name__ == "__main__":
     main()
