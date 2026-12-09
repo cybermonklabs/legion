@@ -444,6 +444,50 @@ for (const lifecycle of ["reserved", "written", "confirmed"] as const) {
   })
 }
 
+// A started command whose confirmation cannot be written stays started, with its reservation
+// held, in memory and in the file: a later start does not run it again, a later write saves no
+// answered reply and no confirmed reservation, and a restart still owes the reply. The
+// confirmation made again once the file can be written is on disk as any other.
+test("a failed command confirmation keeps the started command and its reservation until the confirmation persists", async () => {
+  const file = userTurnStateFile(commandState(), "failed-command-confirmation")
+  const backup = `${file}.saved`
+  const key = "command#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.queueCommand(key)
+  let handoffs = 0
+  const handoff = (): void => {
+    handoffs++
+  }
+  await state.startCommand(key, () => true, handoff)
+  await rename(file, backup)
+  await mkdir(file)
+  try {
+    await expect(actOnAttempt(key, () => state.confirmCommand(key))).rejects.toThrow()
+    expect(state.command(key)).toBe("started")
+    expect(state.canRecover(key)).toBe(true)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    const saved = await readUserTurnState(backup)
+    expect(saved.commands).toEqual([[key, "started"]])
+    expect(saved.receipt_states).toEqual([[key, "reserved"]])
+  } finally {
+    await rm(file, { recursive: true })
+    await rename(backup, file)
+  }
+  await state.startCommand(key, () => true, handoff)
+  expect(handoffs).toBe(1)
+  await state.handle("later#1")
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.unansweredCommands()).toEqual([[key, "interrupted"]])
+  expect(restarted.receiptAttempts()).toEqual([key, "later#1"])
+  await actOnAttempt(key, () => state.confirmCommand(key))
+  const repaired = userTurnState(file, await readUserTurnState(file))
+  expect(repaired.command(key)).toBe("answered")
+  expect(repaired.unansweredCommands()).toEqual([])
+  expect(repaired.receiptConfirmed(key)).toBe(true)
+  expect(repaired.receiptAttempts()).toEqual(["later#1"])
+})
+
 test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a file without it holds none", async () => {
   const file = userTurnStateFile(commandState(), "withdrawn")
   const earlier = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index): [string, string] => [
