@@ -7,7 +7,11 @@ import { useLastFocusedRow } from "./focused-node";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { publishedValue } from "./published-value";
 import { abortOnReaderAct } from "./reader-acts";
-import { readerPlaceNode } from "./reader-place-node";
+import {
+  readerPlaceNode,
+  readerPlaceNodeOnScreen,
+  subscribeReaderPlaceNode,
+} from "./reader-place-node";
 import { VIEW_ROW } from "./tree-focus";
 
 /**
@@ -226,13 +230,15 @@ function drawingNow(last: HTMLElement): HTMLElement | undefined {
   return drawn.find((each) => groupOf(each) === group) ?? drawn[0];
 }
 
-/** The drawing of the reader's place (`readerPlaceNode`) that stands on the screen, else its
- *  first; undefined where no page watches the place or the view draws no row of it. */
+/** The drawing of the reader's published place that stands on the screen. A scroll can outpace
+ *  the observer, so an off-screen publication is read again from the column's layout now. */
 function placeDrawing(): HTMLElement | undefined {
   const id = readerPlaceNode();
   if (id === undefined) return undefined;
-  const drawn = drawingsOfNode(id);
-  return drawn.find(standsOnScreen) ?? drawn[0];
+  const published = drawingsOfNode(id).find(standsOnScreen);
+  if (published !== undefined) return published;
+  const now = readerPlaceNodeOnScreen();
+  return now === undefined ? undefined : drawingsOfNode(now).find(standsOnScreen);
 }
 
 /** Whether some of `row` stands on the screen, between what stays at the top and the box at the
@@ -306,12 +312,12 @@ const PLACE_RESTS_MS = 150;
  * Keeps the record of the entry the reader stands at current while they stand there (ruling 1).
  * Each completed landing records a place (`ReaderPlace`), and an entry without one can acquire
  * it after the reader acts. Once the reader has acted at the entry (`READER_ACTS`), each scroll
- * that ends (`scrollend`, else once the page has rested, `PLACE_RESTS_MS`) and each move of the
- * focus writes the place again (`readersRowNow`) into the entry itself (`keepInEntry`), its
- * router key kept, so the page's following stays the one it is and nothing is drawn again. Back
- * to the entry then gives that place, and the row the reader scrolled away from or moved off is
- * not pulled back. A row the view offers no place for writes nothing, and the place the entry
- * holds stays.
+ * that ends (`scrollend`, else once the page has rested, `PLACE_RESTS_MS`), each move of the
+ * focus and each change of the published place writes it again (`readersRowNow`) into the entry
+ * itself (`keepInEntry`), its router key kept, so the page's following stays the one it is and
+ * nothing is drawn again. Back to the entry then gives that place, and the row the reader
+ * scrolled away from or moved off is not pulled back. A row the view offers no place for writes
+ * nothing, and the place the entry holds stays.
  *
  * Until the reader's first act nothing is written here: the landing that gives them the place -
  * its focus, its scroll and its hold while the page grows - writes its own completed place.
@@ -328,6 +334,7 @@ export function useKeepReadersRow(): void {
   useEffect(() => {
     const armed = new AbortController();
     let resting: number | undefined;
+    let stopPlace: (() => void) | undefined;
     const write = () => {
       window.clearTimeout(resting);
       const had = readersRowNow(lastFocused());
@@ -342,10 +349,13 @@ export function useKeepReadersRow(): void {
       window.addEventListener("scroll", rest, heard);
       window.addEventListener("scrollend", write, heard);
       document.addEventListener("focusin", rest, heard);
+      // The observer can publish after scrollend has written and cleared the rest timer.
+      stopPlace = subscribeReaderPlaceNode(rest);
       rest();
     });
     return () => {
       acts.abort();
+      stopPlace?.();
       armed.abort();
       window.clearTimeout(resting);
     };

@@ -16,13 +16,14 @@ import {
 } from "./contents-frame";
 import { entryAtOrBefore } from "./current-point";
 import { type HeadingGroups, publishHeadingGroup, useOfferedHeadings } from "./heading-groups";
-import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents";
+import { CONTENTS_ENTRIES, OUTLINE_SHEET } from "./IssueContents";
 import { HEADING_LINE_HEIGHT_PROPERTY, LINE_SPACE, publishHeadingHeads } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import { headingLineCut, statedLine, useIssueNames, useOneLineBox } from "./one-line";
 import { authorText, pageChrome } from "./page-structure";
+import { CONTENTS_PANE } from "./reader-place-node";
 import type { SlotProps } from "./slot-props";
 import { COUNT_SEPARATOR, CountsRun } from "./stated-parts";
 

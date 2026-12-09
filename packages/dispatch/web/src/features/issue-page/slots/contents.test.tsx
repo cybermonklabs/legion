@@ -22,6 +22,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
+import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, IssueAskRow, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
@@ -40,6 +41,7 @@ import {
 import { presetPath } from "../issue-address";
 import { readComment, TWO_THREADS } from "../outline-fixtures";
 import { drawReaderNavigation, readerColumn } from "../reader-entry-fixture";
+import { readerPlaceNode } from "../reader-place-node";
 import { landOnReadersRow } from "../readers-row-landing";
 import { type ReaderRow, recordedRowOf } from "../readers-row-record";
 import { blockNodeId } from "../statement-rules";
@@ -373,12 +375,17 @@ test("Back after a Contents entry chosen far below the focused row lands on the 
     }
     unobserve(): void {}
   } as unknown as typeof IntersectionObserver;
-  // The first thread's row stands 2,000 px above the screen.
+  // The first thread's row stands 2,000 px above the screen, and its reply stands on it, where
+  // the watch of the reader's place finds it: a place the watch names is recorded only where it
+  // stands on the screen (`readers-row-record.ts`'s `placeDrawing`).
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    return this.matches(rowOf("head-a").replace("[data-issue-body] ", ""))
-      ? new DOMRect(0, -2000, 300, 100)
+    if (this.matches(rowOf("head-a").replace("[data-issue-body] ", ""))) {
+      return new DOMRect(0, -2000, 300, 100);
+    }
+    return this.matches(rowOf("reply-a").replace("[data-issue-body] ", ""))
+      ? new DOMRect(0, 200, 300, 100)
       : new DOMRect(0, 0, 0, 0);
   });
   const page = drawPage(CONVERSATION, true);
@@ -1613,6 +1620,96 @@ test("Forward to an emptied Decisions part restores its standing replacement at 
     window.history.replaceState(null, "", "/");
   }
 });
+
+// The observer can still name the pre-scroll row at scrollend, or publish the new place only
+// after scrollend has cleared the rest timer. The focus stays on the row scrolled off screen.
+test.each([
+  ["a published place now off screen", "r1"],
+  ["a place published after scrollend", "r3"],
+] as const)(
+  "a scroll with %s keeps the row at the column's top in the entry",
+  async (_case, published) => {
+    answerSpecReads();
+    const intersections = installIntersectionObserver();
+    const restore = readerColumn("[data-spec-body] [data-node-row]", { by: 0 });
+    const root = document.documentElement;
+    const band = root.style.getPropertyValue(IDENTITY_HEIGHT_PROPERTY);
+    root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, "94px");
+    const page = drawPage(SPEC, true, issueDetails(), {
+      history: "window",
+      initialState: { idx: 0, key: "scrolled-reader-entry", usr: { kept: "unrelated" } },
+    });
+    try {
+      const first = await rowTakesFocus(
+        page.view,
+        '[data-spec-body] [role="treeitem"]',
+        "the opening"
+      );
+      const secondId = blockNodeId(SPEC_SLUG, "r2");
+      const second = page.view.container.querySelector<HTMLElement>(
+        `[data-spec-body] [data-node-id="${secondId}"]`
+      );
+      const thirdId = blockNodeId(SPEC_SLUG, "r3");
+      const third = page.view.container.querySelector<HTMLElement>(
+        `[data-spec-body] [data-node-id="${thirdId}"]`
+      );
+      expect(second).not.toBeNull();
+      expect(third).not.toBeNull();
+      if (second === null || third === null) throw new Error("Spec drew no second or third row");
+      await afterFrameAndTasks();
+      await waitFor(() => {
+        expect(intersections.observed()).toContain(first);
+        expect(intersections.observed()).toContain(second);
+        expect(intersections.observed()).toContain(third);
+      });
+      act(() => intersections.show(first));
+      expect(readerPlaceNode()).toBe(blockNodeId(SPEC_SLUG, "r1"));
+      expect(browserRecord(), "the place wrote before the reader acted").toBeUndefined();
+
+      act(() => {
+        window.dispatchEvent(new WheelEvent("wheel"));
+        window.scrollTo(0, 1027);
+        if (published === "r3") {
+          intersections.hide(first);
+          intersections.show(third);
+        }
+        window.dispatchEvent(new Event("scrollend"));
+      });
+      expect(first, "the scroll moved the focus").toHaveFocus();
+      expect(first.getBoundingClientRect().bottom).toBeLessThanOrEqual(94);
+      expect(second.getBoundingClientRect().top).toBe(73);
+      expect(readerPlaceNode()).toBe(blockNodeId(SPEC_SLUG, published));
+      if (published === "r3") {
+        expect(browserRecord()).toMatchObject({
+          readerPlace: { at: 2, top: 173 },
+          readerRow: thirdId,
+        });
+        act(() => intersections.show(second));
+        expect(readerPlaceNode()).toBe(secondId);
+        expect(browserRecord()?.readerRow, "the place wrote before its rest delay").toBe(thirdId);
+      }
+      await waitFor(() =>
+        expect(browserRecord()).toMatchObject({
+          readerPlace: { at: 1, top: 73 },
+          readerRow: secondId,
+          readerTop: false,
+        })
+      );
+      expect(window.history.state).toMatchObject({
+        idx: 0,
+        key: "scrolled-reader-entry",
+        usr: { kept: "unrelated" },
+      });
+    } finally {
+      cleanup();
+      intersections.restore();
+      restore();
+      root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, band);
+      window.scrollTo(0, 0);
+      window.history.replaceState(null, "", "/");
+    }
+  }
+);
 
 test("a keyed entry without a place stays untouched until a reader act, then keeps its row and top without changing key or idx", async () => {
   answerSpecReads();

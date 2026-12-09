@@ -255,10 +255,9 @@ export function useSectionFold(section: ContentsSection): readonly [boolean, () 
  *  list finds the box it opens and keeps its current entry in. */
 export const CONTENTS_SCROLLER_ATTRIBUTE = "data-contents-scroller";
 
-/** The Contents pane and the Outline sheet, by the test ids `contents-frame.tsx` draws them with,
- *  which the heading line and the reader's place find them by (`heading-line.tsx`,
- *  `current-point.ts`). */
-export const CONTENTS_PANE = '[data-testid="issue-contents"]';
+/** The Outline sheet, by the test id `contents-frame.tsx` draws it with, which the heading line
+ *  finds it by (`heading-line.tsx`). The pane's own selector is `reader-place-node.ts`'s
+ *  `CONTENTS_PANE`, which the reader's place reads without importing this component. */
 export const OUTLINE_SHEET = '[data-testid="issue-outline-sheet"]';
 
 /** The entries of the pane and the sheet: an index entry by its group's id, a Contents entry by

@@ -10,7 +10,6 @@ import {
   entryAtOrBefore,
   type PointAim,
   type PointMark,
-  placeOnScreen,
   pointMarks,
   useCurrentPoint,
   useWatchReaderPlace,
@@ -20,7 +19,7 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
 import { PaneShown, usePaneShownSignal } from "./pane-shown";
-import { readerPlaceNode, useReaderPlaceEntry } from "./reader-place-node";
+import { placeOnScreen, readerPlaceNode, useReaderPlaceEntry } from "./reader-place-node";
 import { NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 
 /**

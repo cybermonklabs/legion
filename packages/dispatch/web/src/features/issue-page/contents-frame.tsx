@@ -48,7 +48,6 @@ import { ContentsChosen } from "./contents-chosen";
 import {
   CONTENTS_HEAD_ATTRIBUTE,
   CONTENTS_HEAD_LINE,
-  CONTENTS_PANE,
   CONTENTS_SCROLLER_ATTRIBUTE,
   PLACE_LINE,
 } from "./IssueContents";
@@ -64,6 +63,7 @@ import { CONTROL_LABELS, type Preset } from "./page-words";
 import { PaneShown, usePaneShownSignal } from "./pane-shown";
 import { isFilter } from "./presets";
 import { abortOnReaderAct } from "./reader-acts";
+import { CONTENTS_PANE } from "./reader-place-node";
 import type { SlotProps } from "./slot-props";
 import { ContentsSentences, ContentsSlot } from "./slots/contents";
 import { useFirstFrame } from "./slots/first-frame";

@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
-import { CONTENTS_PANE } from "./IssueContents";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
-import { publishReaderPlaceNode } from "./reader-place-node";
+import {
+  OUTSIDE_READER_COLUMN,
+  placeOnScreen,
+  publishReaderPlaceNode,
+  readerPlaceRows,
+} from "./reader-place-node";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 
@@ -223,32 +227,6 @@ export function entryAtOrBefore(
 }
 
 /**
- * Which row on the screen is the reader's place, of `shown`, the node ids of the rows between
- * what stays at the top of the screen and the box at its foot, in the order the page draws them:
- * the first, the row at the top of the content column, at the page's end too, where the heading
- * line under the view row names that row's node (design parts 3.2 and 5.1, which say the same);
- * and the row the address names (`addressed`) while it is on the screen, which is the row the
- * page landed the reader on, wherever the landing placed it.
- */
-export function placeOnScreen({
-  addressed,
-  shown,
-}: {
-  addressed: string | undefined;
-  shown: readonly string[];
-}): string | undefined {
-  if (addressed !== undefined && shown.includes(addressed)) return addressed;
-  return shown[0];
-}
-
-/** The rows the reader's place is read from: every row of the outline or of a view. */
-const PLACE_ROWS = "[data-node-row]";
-
-/** What holds rows that are no row of the content column: the Contents pane, and a heading line
- *  that names a row under the view row. */
-const NOT_THE_COLUMN = `${CONTENTS_PANE}, [data-heading-line]`;
-
-/**
  * Watches the reader's place on the issue page (`[data-issue-page]`) for as long as the caller is
  * mounted, once a page: one `IntersectionObserver` over the rows, whose root is the screen less
  * the band that stays at its top and the box at its foot (`IDENTITY_HEIGHT_PROPERTY`,
@@ -317,8 +295,8 @@ export function useWatchReaderPlace(
     // the reader stands at the page's top (`atTop`) and the address names no row.
     let told = false;
     const firstRow = () => {
-      for (const row of page.querySelectorAll<HTMLElement>(PLACE_ROWS)) {
-        if (row.closest(NOT_THE_COLUMN) === null) return row.dataset.nodeId;
+      for (const row of page.querySelectorAll<HTMLElement>("[data-node-row]")) {
+        if (row.closest(OUTSIDE_READER_COLUMN) === null) return row.dataset.nodeId;
       }
       return undefined;
     };
@@ -355,9 +333,7 @@ export function useWatchReaderPlace(
       const height = (property: string) =>
         Math.round(Number.parseFloat(published.getPropertyValue(property)) || 0);
       const next = `-${height(IDENTITY_HEIGHT_PROPERTY)}px 0px -${height(FOOT_HEIGHT_PROPERTY)}px 0px`;
-      const found = [...page.querySelectorAll<HTMLElement>(PLACE_ROWS)].filter(
-        (row) => row.closest(NOT_THE_COLUMN) === null
-      );
+      const found = readerPlaceRows(page);
       if (observer === undefined || next !== margin) {
         observer?.disconnect();
         shown.clear();
@@ -385,7 +361,8 @@ export function useWatchReaderPlace(
     const changes = new MutationObserver((records) => {
       if (
         records.some(
-          ({ target }) => !(target instanceof Element) || target.closest(NOT_THE_COLUMN) === null
+          ({ target }) =>
+            !(target instanceof Element) || target.closest(OUTSIDE_READER_COLUMN) === null
         )
       ) {
         later();
