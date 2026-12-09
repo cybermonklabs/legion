@@ -14,6 +14,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { shellQuote } from "../../scripts/shell-quote";
 import { ciKeys, readModuleTimingRecords } from "../tools/module-timing-records";
 import { rowLimit } from "./bounded-subprocess";
 import {
@@ -36,7 +37,7 @@ import { framedLines, readWire, type WireItem, writeBlock } from "./module-timin
 
 const root = temporaryDirectory("module-timing-collector");
 const runs = fixtureRuns({ group: "collector", root, from: import.meta.url });
-/** The host's own git, which the stand-in `git` of the slow-git run hands every call but the
+/** The host's own git, which the stand-in `git` of the `git-slow` run hands every call but the
  *  git-commit-info plugin's. */
 const hostGit = hostTool("git");
 
@@ -586,7 +587,7 @@ describe("a fixture run under GitHub Actions whose git is slow", () => {
         `  printf '%s\\n' "$*" >>"$MODULE_TIMING_GIT_CALLS"`,
         "  exec sleep 10",
         "fi",
-        `exec '${hostGit.replaceAll("'", `'\\''`)}' "$@"`,
+        `exec ${shellQuote(hostGit)} "$@"`,
         "",
       ].join("\n")
     );
@@ -597,6 +598,8 @@ describe("a fixture run under GitHub Actions whose git is slow", () => {
       slow = await runs.run("git-slow", {
         env: {
           GITHUB_ACTIONS: "true",
+          // No pull-request event means no base fetch, so without captureGitInfo this exercises
+          // one 3-second git call rather than several.
           GITHUB_EVENT_PATH: undefined,
           PATH: `${slowGit}${delimiter}${process.env.PATH}`,
           MODULE_TIMING_GIT_CALLS: calls,
@@ -609,7 +612,7 @@ describe("a fixture run under GitHub Actions whose git is slow", () => {
   }, rowLimit("short"));
 
   test(
-    "a fixture run under GitHub Actions runs no git and keeps its JSON report on stdout",
+    "a fixture run under GitHub Actions makes no git-commit-info call and keeps its JSON report on stdout",
     () => {
       expect(String(slowError ?? "")).toBe("");
       expect(existsSync(calls)).toBe(false);

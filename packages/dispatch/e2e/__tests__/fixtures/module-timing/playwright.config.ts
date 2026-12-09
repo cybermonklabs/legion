@@ -45,9 +45,10 @@ export default defineConfig({
         ? "./global-teardown.ts"
         : undefined,
   retries: 0,
-  // Fixture runs read their JSON report from stdout. Under GitHub Actions the git-commit-info
-  // plugin writes a line to stdout when a `git` call passes its 3-second limit, and fetches the
-  // pull request's base into the checkout, so a fixture run captures no git information.
+  // A fixture run given `--reporter=json` reads its report from stdout. Under GitHub Actions
+  // the git-commit-info plugin writes a line to stdout when a `git` call passes its 3-second
+  // limit, and fetches the pull request's base into the checkout, so a fixture run captures no
+  // git information.
   captureGitInfo: { commit: false, diff: false },
   reporter: [
     ["list"],
