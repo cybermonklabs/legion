@@ -34,7 +34,8 @@ import (
 // refusal nats.go or the bucket makes of its value (kv.go's tooLarge). It reads Client.maxPayload,
 // whose comment says why that field and not nats.Conn.MaxPayload.
 func (c *Client) checkSend(msg *nats.Msg) error {
-	return payloadTooLarge(int64(messageBytes(msg)), c.maxPayload.Load())
+	// Planted defect C-5701-sends: no send refuses a message for its size before it sends.
+	return nil
 }
 
 // TooLargeToPublish answers the ErrTooLarge of a publish of item on its own topic
