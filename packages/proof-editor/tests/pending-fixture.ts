@@ -85,6 +85,8 @@ export function destroySyncs(): void {
 export interface Scripted {
   artifact: string;
   doc: Y.Doc;
+  /** Each update the sync sent through its `send`, in order: the bytes of each restored row. */
+  sent: Uint8Array[];
   states: PendingState[];
   sync: PendingSync;
   /** Types `text` at the end of the document's paragraph, as a local edit, and returns its update. */
@@ -105,17 +107,21 @@ export async function scripted(
     Y.applyUpdate(doc, seed, SERVER);
   }
   const store = wrapStore(await storeFor(artifact, doc.clientID));
+  const sent: Uint8Array[] = [];
   const states: PendingState[] = [];
   const sync = startPendingSync({
+    artifactId: artifact,
     doc,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
     store: Promise.resolve(store),
   });
   startedSyncs.push(sync);
   return {
     artifact,
     doc,
+    sent,
     states,
     sync,
     type(text) {

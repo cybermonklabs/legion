@@ -11,7 +11,12 @@ import { until } from "@legion/test-fixtures/wait";
 import * as Y from "yjs";
 
 import type { PendingEdits, PendingKey } from "../src/pending-edits";
-import { type PendingSync, startPendingSync } from "../src/pending-sync";
+import {
+  type PendingState,
+  type PendingSync,
+  type RefusalOutcome,
+  startPendingSync,
+} from "../src/pending-sync";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
   artifactId,
@@ -21,6 +26,7 @@ import {
   NAME,
   paragraphText,
   rowsOf,
+  type Scripted,
   SERVER,
   savedChanges,
   savedEdit,
@@ -517,13 +523,19 @@ test("a restore that parks on a scratch document is dropped, reported, and leave
   expect(reported?.rebuiltAt).toBe(savedAt);
 });
 
-test("a restore the server already holds fires no update and drops its rows", async () => {
+// The page holds what the row holds, and so does the server, but the page cannot tell the server's
+// copy from an unanswered edit of its own that a refusal may still undo: the row is sent as the
+// bytes it was stored as and stays until the server answers them.
+test("a restore the server already holds fires no update, sends the row's own bytes, and drops the row at their answer", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  const saved = await savedEdit(artifact, server, " saved");
+  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, " saved"));
+  if (saved === undefined) {
+    throw new Error("one change saves one row");
+  }
   // The server applied the edit; the tab reloaded before its acknowledgement cleared the row.
-  Y.applyUpdate(server, saved);
-  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  Y.applyUpdate(server, saved.update);
+  const { doc, sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
   const updates: Uint8Array[] = [];
   doc.on("update", (update: Uint8Array) => updates.push(update));
 
@@ -531,38 +543,70 @@ test("a restore the server already holds fires no update and drops its rows", as
 
   expect(updates).toEqual([]);
   expect(paragraphText(doc).toString()).toBe("shared saved");
+  expect(sent).toEqual([saved.update]);
+  expect(await rowsOf(artifact)).toEqual([saved.key]);
+
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(saved.update));
+  await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([]);
 });
 
-test("a restore that merges is recorded under the new client and the old rows are dropped", async () => {
+test("a restore that applies keeps the row under its own key, records nothing, and is retired by its bytes' answer", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  await savedEdit(artifact, server, " saved");
-  const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, " saved"));
+  if (saved === undefined) {
+    throw new Error("one change saves one row");
+  }
+  const { doc, sent, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
 
   await admit(sync, false);
 
   expect(paragraphText(doc).toString()).toBe("shared saved");
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  expect(sent).toEqual([saved.update]);
+  expect(await rowsOf(artifact)).toEqual([saved.key]);
   expect(states.at(-1)).toEqual({
     count: 1,
     readOnly: false,
     rebuiltAt: undefined,
     stored: true,
   });
+
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(saved.update));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+  await eventually("the report of no row", () => expect(states.at(-1)?.count).toBe(0));
+});
+
+test("a restored row the socket dropped before its answer is retired by the next SyncStep2's answer", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, " saved"));
+  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  await admit(sync, false);
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(saved?.update ?? Uint8Array.of()));
+
+  sync.socketOpened();
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  await sync.frameReceived(syncStatusFrame(true));
+
+  expect(await rowsOf(artifact)).toEqual([]);
 });
 
 test("a stale saved row does not discard another row that still applies", async () => {
   const artifact = artifactId();
   await savedEdit(artifact, serverWith("shared", 100), " stale");
   const server = serverWith("shared", 200);
-  await savedEdit(artifact, server, " valid");
+  const [valid] = await savedChanges(artifact, server, (browser) => typeInto(browser, " valid"));
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
 
   await admit(sync, false);
 
   expect(paragraphText(doc).toString()).toBe("shared valid");
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  expect(await rowsOf(artifact)).toEqual([valid?.key]);
   expect(states.at(-1)?.rebuiltAt).toBeDefined();
 });
 
@@ -575,23 +619,25 @@ test("a stale row does not let a later row from the same lost history through", 
   await savedEdit(artifact, lost, " stale one");
   await savedEdit(artifact, lost, " stale two");
   const server = serverWith("shared", 200);
-  await savedEdit(artifact, server, " valid");
+  const [valid] = await savedChanges(artifact, server, (browser) => typeInto(browser, " valid"));
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
 
   await admit(sync, false);
 
   expect(paragraphText(doc).toString()).toBe("shared valid");
   expect(doc.store.pendingStructs).toBeNull();
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  expect(await rowsOf(artifact)).toEqual([valid?.key]);
   expect(states.at(-1)?.rebuiltAt).toBeDefined();
 });
 
-test("a first sync deletes every row it handled in one IndexedDB write", async () => {
+test("a first sync drops every row that parks in one IndexedDB write and keeps each row that applies", async () => {
   const artifact = artifactId();
-  await savedEdit(artifact, serverWith("shared", 100), " stale");
+  const [stale] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " stale")
+  );
   const server = serverWith("shared", 200);
-  await savedEdit(artifact, server, " one");
-  await savedEdit(artifact, server, " two");
+  const [one] = await savedChanges(artifact, server, (browser) => typeInto(browser, " one"));
+  const [two] = await savedChanges(artifact, server, (browser) => typeInto(browser, " two"));
   const doc = new Y.Doc();
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
   const edits = await storeFor(artifact, doc.clientID);
@@ -604,21 +650,19 @@ test("a first sync deletes every row it handled in one IndexedDB write", async (
     },
   };
   const sync = startPendingSync({
+    artifactId: artifact,
     doc,
     onChange() {},
     remoteOrigin: SERVER,
+    send() {},
     store: Promise.resolve(store),
   });
   cleanups.push(() => sync.destroy());
 
   await admit(sync, false);
 
-  expect(drops).toHaveLength(1);
-  expect(drops[0]).toHaveLength(3);
-  expect(await rowsOf(artifact)).toEqual([
-    [artifact, doc.clientID, 1],
-    [artifact, doc.clientID, 2],
-  ]);
+  expect(drops).toEqual([[stale?.key]]);
+  expect(sortedKeys(await rowsOf(artifact))).toEqual(sortedKeys([one?.key, two?.key]));
 });
 
 test("a later SyncStep2 acknowledgement retries an earlier row whose individual clear failed", async () => {
@@ -638,9 +682,11 @@ test("a later SyncStep2 acknowledgement retries an earlier row whose individual 
   };
   const logged = quietConsoleError();
   const sync = startPendingSync({
+    artifactId: artifact,
     doc,
     onChange() {},
     remoteOrigin: SERVER,
+    send() {},
     store: Promise.resolve(store),
   });
   cleanups.push(() => sync.destroy());
@@ -782,4 +828,909 @@ test("a row whose write the store refuses still asks for the count the dropped r
   } finally {
     logged.mockRestore();
   }
+});
+
+// The server's refusal of an update: a message naming each refused Yjs client at its smallest
+// refused clock, then SyncStatus(0) for the frame, then the socket's close. The transport hands the
+// message's seed to `refusalSeen` and the close to `refused`.
+
+/** Sorts keys as IndexedDB orders one document's keys, so two lists of keys compare as sets. */
+function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
+  return [...keys].sort(
+    (left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0) || (left?.[2] ?? 0) - (right?.[2] ?? 0)
+  );
+}
+
+/** A browser document of Yjs client `clientId` that holds what `base` holds. */
+function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(base), SERVER);
+  return doc;
+}
+
+/** The update `change` makes to `doc` as one local transaction. */
+function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array) => {
+    update = emitted;
+  };
+  doc.on("update", capture);
+  doc.transact(() => change(doc));
+  doc.off("update", capture);
+  if (update === undefined) {
+    throw new Error("a local change emits an update");
+  }
+  return update;
+}
+
+/** Stores `update` as the next row of `clientId`, as that client's page does, and returns its key. */
+async function storedRow(
+  artifact: string,
+  clientId: number,
+  update: Uint8Array
+): Promise<PendingKey> {
+  const row = (await storeFor(artifact, clientId)).record(update);
+  await row.written;
+  return [artifact, clientId, row.seq];
+}
+
+/** Stores `update` as a recovery row, the first row of `clientId`, and returns its key. */
+async function storedRecovery(
+  artifact: string,
+  clientId: number,
+  update: Uint8Array
+): Promise<PendingKey> {
+  await (await storeFor(artifact, clientId)).replace([], [{ kind: "recovery", update }]);
+  return [artifact, clientId, 1];
+}
+
+/** The recovery rows a document's store holds. */
+async function recoveryRows(artifact: string) {
+  const rows = await (await storeFor(artifact, -1)).restoreRows();
+  return rows.filter((row) => row.kind === "recovery");
+}
+
+/** Appends a paragraph of `text`: the block a refused update inserts in these rows. */
+function appendParagraph(doc: Y.Doc, text: string): void {
+  const fragment = doc.getXmlFragment("prosemirror");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  fragment.insert(fragment.length, [paragraph]);
+}
+
+/** The text of the document's block at `index`. */
+function blockText(doc: Y.Doc, index: number): Y.XmlText {
+  const block = doc.getXmlFragment("prosemirror").get(index);
+  const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
+  if (!(text instanceof Y.XmlText)) {
+    throw new Error(`the document's block ${index} is a paragraph of text`);
+  }
+  return text;
+}
+
+/** Whether `update` carries a struct of `client` at `clock` or past it. */
+function carries(update: Uint8Array, client: number, clock = 0): boolean {
+  return Y.decodeUpdate(update).structs.some(
+    (struct) =>
+      !(struct instanceof Y.Skip) &&
+      struct.id.client === client &&
+      struct.id.clock + struct.length > clock
+  );
+}
+
+/** What a reader sees of a document's tree. */
+function shown(doc: Y.Doc): string {
+  return doc.getXmlFragment("prosemirror").toString();
+}
+
+/** Each update `doc` emits from now on that did not come from the server: what its provider sends. */
+function sentByProvider(doc: Y.Doc): Uint8Array[] {
+  const sent: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== SERVER) {
+      sent.push(update);
+    }
+  });
+  return sent;
+}
+
+/** Hands a sync the server's message naming `seed` and the close after it. */
+function refuse(sync: PendingSync, seed: [client: number, clock: number][]) {
+  sync.refusalSeen(new Map(seed));
+  return sync.refused();
+}
+
+/** What `refused` answers: the person's rows it dropped, and whether the store changed at all. */
+function outcome(dropped: number, changed = dropped > 0) {
+  return { changed, dropped };
+}
+
+/** A store whose `replace` hands IndexedDB a row it cannot clone, so its transaction aborts. */
+function abortingReplace(store: PendingEdits): PendingEdits {
+  return {
+    ...store,
+    replace(drop, add) {
+      const uncloneable = (() => {}) as unknown as Uint8Array;
+      return store.replace(
+        drop,
+        add.map((row) => ({ ...row, update: uncloneable }))
+      );
+    },
+  };
+}
+
+/**
+ * A page over `server`'s document whose document keeps what the sync's unanswered edits deleted,
+ * as the transport builds it (`gcFilter`, `mayCollect`), with each update its sync sent.
+ */
+async function retainingPage(
+  artifact: string,
+  server: Y.Doc
+): Promise<{ doc: Y.Doc; sent: Uint8Array[]; sync: PendingSync }> {
+  let sync: PendingSync | undefined;
+  const doc = new Y.Doc({ gcFilter: () => sync?.mayCollect() ?? true });
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
+  const sent: Uint8Array[] = [];
+  const started = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange() {},
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: storeFor(artifact, doc.clientID),
+  });
+  sync = started;
+  cleanups.push(() => started.destroy());
+  return { doc, sent, sync: started };
+}
+
+/** The item of `client` that holds `clock` in a document's store. */
+function itemAt(doc: Y.Doc, client: number, clock: number): Y.Item | Y.GC | undefined {
+  return doc.store.clients
+    .get(client)
+    ?.find((struct) => struct.id.clock <= clock && clock < struct.id.clock + struct.length);
+}
+
+interface RefusalScene {
+  artifact: string;
+  server: Y.Doc;
+  page: Scripted;
+  /** The clock of the refused update, the first the page's client wrote in it. */
+  refusedAt: number;
+  keys: Record<"a" | "b" | "c" | "d" | "r", PendingKey>;
+  updates: Record<"a" | "b" | "c" | "d" | "r", Uint8Array>;
+  /** Each `replace` the page's store was asked for. */
+  replaced: Parameters<PendingEdits["replace"]>[];
+}
+
+/**
+ * A writable page holding five pending rows: A, which builds on nothing new; R, a block of its own,
+ * the update the server refuses; C, which the page typed after R into another block, continuing
+ * R's clock; B, another browser's row that types into R's block; and D, a third browser's row on
+ * the block that stood before R. B and D reached the page as relays, and their own pages stored
+ * them.
+ */
+async function refusalScene(): Promise<RefusalScene> {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const replaced: Parameters<PendingEdits["replace"]>[] = [];
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+    ...store,
+    replace(drop, add) {
+      replaced.push([drop, add]);
+      return store.replace(drop, add);
+    },
+  }));
+  await admit(page.sync, false);
+  const client = page.doc.clientID;
+  const a = page.type(" a");
+  const refusedAt = Y.getState(page.doc.store, client);
+  const r = changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+  const c = page.type(" c");
+  const b = changeOf(browserDoc(5001, page.doc), (doc) => {
+    const text = blockText(doc, 1);
+    text.insert(text.length, " b");
+  });
+  const d = changeOf(browserDoc(5002, server), (doc) => typeInto(doc, " d"));
+  Y.applyUpdate(page.doc, b, SERVER);
+  Y.applyUpdate(page.doc, d, SERVER);
+  const keys = {
+    a: [artifact, client, 1] satisfies PendingKey,
+    b: await storedRow(artifact, 5001, b),
+    c: [artifact, client, 3] satisfies PendingKey,
+    d: await storedRow(artifact, 5002, d),
+    r: [artifact, client, 2] satisfies PendingKey,
+  };
+  await eventually("the page's three rows stored", async () =>
+    expect((await rowsOf(artifact)).filter((key) => key[1] === client)).toHaveLength(3)
+  );
+  return { artifact, keys, page, refusedAt, replaced, server, updates: { a, b, c, d, r } };
+}
+
+/** Asserts what a refusal of the scene's R leaves: R, B and C dropped in one transaction, A and D
+ *  kept, and a recovery row under the page's client. */
+async function expectTheSceneDropped(scene: RefusalScene, answered: RefusalOutcome): Promise<void> {
+  const { artifact, keys, page, replaced } = scene;
+  expect(answered).toEqual(outcome(3));
+  expect(replaced).toHaveLength(1);
+  expect(sortedKeys(replaced[0]?.[0] ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
+  expect(replaced[0]?.[1].map((row) => row.kind)).toEqual(["recovery"]);
+  expect(sortedKeys(await rowsOf(artifact))).toEqual(
+    sortedKeys([keys.a, keys.d, [artifact, page.doc.clientID, 4]])
+  );
+}
+
+test("a refused update in a frame of its own drops its row, its client's later rows and the rows built on it in one transaction, and keeps every other row", async () => {
+  const scene = await refusalScene();
+  const { page, refusedAt, updates } = scene;
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(updates.a));
+  // A's socket dropped before its answer; R and C went out on the next one.
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(updates.r));
+  page.sync.frameWritten(updateFrame(updates.c));
+
+  page.sync.refusalSeen(new Map([[page.doc.clientID, refusedAt]]));
+  await page.sync.frameReceived(syncStatusFrame(false));
+  const dropped = await page.sync.refused();
+
+  await expectTheSceneDropped(scene, dropped);
+});
+
+test("a refused reconnect SyncStep2 that holds every row drops what the refusal message names, as a refused Update does", async () => {
+  const scene = await refusalScene();
+  const { page, refusedAt } = scene;
+  page.sync.socketOpened();
+  page.sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(page.doc)));
+
+  page.sync.refusalSeen(new Map([[page.doc.clientID, refusedAt]]));
+  await page.sync.frameReceived(syncStatusFrame(false));
+  const dropped = await page.sync.refused();
+
+  await expectTheSceneDropped(scene, dropped);
+});
+
+test("after the drop's transaction commits, a reload restores neither the refused row nor a row built on it, and sends neither", async () => {
+  const scene = await refusalScene();
+  const { artifact, keys, page, refusedAt, server, updates } = scene;
+  const client = page.doc.clientID;
+  expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(3));
+  page.sync.destroy();
+
+  const reloaded = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(reloaded.doc);
+  await admit(reloaded.sync, false);
+
+  const rows = await rowsOf(artifact);
+  for (const key of [keys.r, keys.b, keys.c]) {
+    expect(rows).not.toContainEqual(key);
+  }
+  const sent = [...provided, ...reloaded.sent];
+  expect(sent.some((update) => carries(update, client, refusedAt) || carries(update, 5001))).toBe(
+    false
+  );
+  expect(reloaded.sent).toContainEqual(updates.a);
+  expect(reloaded.sent).toContainEqual(updates.d);
+  expect(shown(reloaded.doc)).not.toContain("refused");
+  expect(paragraphText(reloaded.doc).toString()).toContain(" a");
+  expect(paragraphText(reloaded.doc).toString()).toContain(" d");
+  expect(paragraphText(reloaded.doc).toString()).not.toContain(" c");
+});
+
+test("a refusal keeps, in its recovery row, the content a relay brought that the refused update deleted, and the next restore applies that row before the row typed after the relay", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const { doc, sync: started } = await retainingPage(artifact, server);
+  await admit(started, false);
+  // Another page's edit, relayed to this page before the server stored it, which it never did.
+  const relayed = changeOf(browserDoc(6001, server), (other) => typeInto(other, " relayed"));
+  Y.applyUpdate(doc, relayed, SERVER);
+  const kept = changeOf(doc, (page) => typeInto(page, " kept"));
+  const refusedAt = Y.getState(doc.store, doc.clientID);
+  changeOf(doc, (page) => {
+    paragraphText(page).delete("shared ".length, "rel".length);
+    appendParagraph(page, "refused");
+  });
+  await eventually("both rows stored", async () => expect(await rowsOf(artifact)).toHaveLength(2));
+
+  expect(await refuse(started, [[doc.clientID, refusedAt]])).toEqual(outcome(1));
+
+  const [recovery] = await recoveryRows(artifact);
+  const fresh = browserDoc(6002, server);
+  Y.applyUpdate(fresh, recovery?.update ?? Uint8Array.of(0, 0));
+  expect(paragraphText(fresh).toString()).toBe("shared relayed kept");
+  expect(shown(fresh)).not.toContain("refused");
+
+  const reloaded = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(reloaded.doc);
+  await admit(reloaded.sync, false);
+
+  expect(paragraphText(reloaded.doc).toString()).toBe("shared relayed kept");
+  expect(reloaded.states.every((state) => state.rebuiltAt === undefined)).toBe(true);
+  expect(reloaded.sent).toEqual([kept]);
+  // The server takes what the next page sends: the relayed text and the row typed after it.
+  const out = [...provided, ...reloaded.sent];
+  for (const update of out) {
+    Y.applyUpdate(server, update);
+  }
+  expect(paragraphText(server).toString()).toBe("shared relayed kept");
+  reloaded.sync.socketOpened();
+  for (const update of out) {
+    reloaded.sync.frameWritten(updateFrame(update));
+  }
+  for (const _update of out) {
+    await reloaded.sync.frameReceived(syncStatusFrame(true));
+  }
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("a restored row whose deletion the page already holds through an unanswered edit is sent as its own bytes, kept until their answer, and outlives that edit's refusal", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared xyz", 100);
+  const deletion = changeOf(browserDoc(7001, server), (other) =>
+    paragraphText(other).delete("shared ".length, "xyz".length)
+  );
+  const deletionKey = await storedRow(artifact, 7001, deletion);
+  const page = await retainingPage(artifact, server);
+  const client = page.doc.clientID;
+  // Before its admission the page deletes the same text, in an update the server will refuse.
+  const refusedAt = Y.getState(page.doc.store, client);
+  changeOf(page.doc, (doc) => {
+    paragraphText(doc).delete("shared ".length, "xyz".length);
+    appendParagraph(doc, "refused");
+  });
+  await eventually("the page's row stored", async () =>
+    expect(await rowsOf(artifact)).toHaveLength(2)
+  );
+
+  await admit(page.sync, false);
+
+  expect(page.sent).toEqual([deletion]);
+  expect(await rowsOf(artifact)).toContainEqual(deletionKey);
+
+  expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1));
+  expect(await rowsOf(artifact)).toContainEqual(deletionKey);
+  page.sync.destroy();
+
+  const reloaded = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(reloaded.doc);
+  await admit(reloaded.sync, false);
+  expect(paragraphText(reloaded.doc).toString()).toBe("shared ");
+  expect(shown(reloaded.doc)).not.toContain("refused");
+  expect(reloaded.sent.at(-1)).toEqual(deletion);
+  const out = [...provided, ...reloaded.sent];
+  reloaded.sync.socketOpened();
+  for (const update of out) {
+    reloaded.sync.frameWritten(updateFrame(update));
+  }
+  for (const _update of out) {
+    await reloaded.sync.frameReceived(syncStatusFrame(true));
+  }
+  await eventually("every row retired", async () => expect(await rowsOf(artifact)).toEqual([]));
+});
+
+test("a recovery row applies before the ordinary rows, and its diff's answer retires it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const recovered = browserDoc(8001, server);
+  typeInto(recovered, " recovered");
+  await storedRecovery(artifact, 8001, Y.encodeStateAsUpdate(recovered));
+  // A row whose key sorts before the recovery row's, typed after the recovered text.
+  const after = changeOf(browserDoc(8000, recovered), (other) => typeInto(other, " after"));
+  const afterKey = await storedRow(artifact, 8000, after);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(page.doc);
+
+  await admit(page.sync, false);
+
+  expect(paragraphText(page.doc).toString()).toBe("shared recovered after");
+  expect(page.states.every((state) => state.rebuiltAt === undefined)).toBe(true);
+  expect(provided).toHaveLength(1);
+  expect(page.sent).toEqual([after]);
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+  page.sync.frameWritten(updateFrame(after));
+  await page.sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([afterKey]);
+  await page.sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("a refusal of content a recovery row holds replaces that row with one that leaves it out", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const recovered = browserDoc(8101, server);
+  typeInto(recovered, " recovered");
+  const refusedAt = Y.getState(recovered.store, 8101);
+  appendParagraph(recovered, "refused");
+  const recoveryKey = await storedRecovery(artifact, 8101, Y.encodeStateAsUpdate(recovered));
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(page.doc);
+  await admit(page.sync, false);
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+
+  page.sync.refusalSeen(new Map([[8101, refusedAt]]));
+  await page.sync.frameReceived(syncStatusFrame(false));
+  // No person's row was dropped, but the store replaced its recovery row.
+  expect(await page.sync.refused()).toEqual(outcome(0, true));
+
+  const rows = await recoveryRows(artifact);
+  expect(rows.map((row) => row.key)).not.toContainEqual(recoveryKey);
+  expect(rows.map((row) => row.key)).toEqual([[artifact, page.doc.clientID, 1]]);
+  const fresh = browserDoc(8102, server);
+  Y.applyUpdate(fresh, rows[0]?.update ?? Uint8Array.of(0, 0));
+  expect(paragraphText(fresh).toString()).toBe("shared recovered");
+  expect(shown(fresh)).not.toContain("refused");
+});
+
+test("a page that restores another tab's refused row sends it once, drops it at the refusal, and sends nothing of it at its next admission", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const refused = changeOf(browserDoc(9001, server), (other) => appendParagraph(other, "refused"));
+  await storedRow(artifact, 9001, refused);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  await admit(page.sync, false);
+  expect(page.sent).toEqual([refused]);
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(refused));
+
+  page.sync.refusalSeen(new Map([[9001, 0]]));
+  await page.sync.frameReceived(syncStatusFrame(false));
+  expect(await page.sync.refused()).toEqual(outcome(1));
+  page.sync.destroy();
+
+  const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(next.doc);
+  await admit(next.sync, false);
+  expect([...provided, ...next.sent].some((update) => carries(update, 9001))).toBe(false);
+  expect(shown(next.doc)).not.toContain("refused");
+  next.sync.socketOpened();
+  for (const update of [...provided, ...next.sent]) {
+    next.sync.frameWritten(updateFrame(update));
+    await next.sync.frameReceived(syncStatusFrame(true));
+  }
+  await eventually("no row left", async () => expect(await rowsOf(artifact)).toEqual([]));
+});
+
+test("a page with no IndexedDB keeps its rows in memory through a refusal: the next admission sends the independent row and nothing of the refused row or the row after it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const start = (doc: Y.Doc) => {
+    const sent: Uint8Array[] = [];
+    const states: PendingState[] = [];
+    const started = startPendingSync({
+      artifactId: artifact,
+      doc,
+      onChange: (state) => states.push(state),
+      remoteOrigin: SERVER,
+      send: (update) => sent.push(update),
+      store: Promise.resolve(undefined),
+    });
+    cleanups.push(() => started.destroy());
+    return { sent, states, sync: started };
+  };
+  const doc = browserDoc(9201, server);
+  const first = start(doc);
+  await admit(first.sync, false);
+  const a = changeOf(doc, (page) => typeInto(page, " a"));
+  const refusedAt = Y.getState(doc.store, doc.clientID);
+  changeOf(doc, (page) => appendParagraph(page, "refused"));
+  changeOf(doc, (page) => typeInto(page, " b"));
+
+  expect(await refuse(first.sync, [[doc.clientID, refusedAt]])).toEqual(outcome(2));
+  first.sync.destroy();
+
+  const reloaded = browserDoc(9202, server);
+  const provided = sentByProvider(reloaded);
+  const second = start(reloaded);
+  await admit(second.sync, false);
+  expect(second.sent).toEqual([a]);
+  expect(
+    [...provided, ...second.sent].some((update) => carries(update, doc.clientID, refusedAt))
+  ).toBe(false);
+  expect(paragraphText(reloaded).toString()).toBe("shared a");
+  expect(second.states.at(-1)).toMatchObject({ count: 2, stored: false });
+});
+
+test("a recovery row built on a history a rebuild replaced is dropped, with its time, once the server closes the socket as rebuilt", async () => {
+  const artifact = artifactId();
+  const lost = serverWith("shared", 100);
+  const recovered = browserDoc(8201, lost);
+  typeInto(recovered, " recovered");
+  const savedAt = Date.UTC(2026, 11, 1, 9, 30, 0, 0);
+  setSystemTime(savedAt);
+  try {
+    await storedRecovery(artifact, 8201, Y.encodeStateAsUpdate(recovered));
+  } finally {
+    setSystemTime();
+  }
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(serverWith("shared", 200)));
+  const provided = sentByProvider(page.doc);
+  await admit(page.sync, false);
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+  await page.sync.frameReceived(syncStatusFrame(false));
+
+  await page.sync.rebuilt();
+
+  expect(await rowsOf(artifact)).toEqual([]);
+  await eventually("the report of the rebuilt row", () =>
+    expect(page.states.at(-1)?.rebuiltAt).toBe(savedAt)
+  );
+});
+
+test("the document keeps what the page's own unanswered edit deleted, and lets it go once the server answers 1", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const { doc, sync: started } = await retainingPage(artifact, server);
+  await admit(started, false);
+  const kept = (item: Y.Item | Y.GC | undefined) =>
+    item instanceof Y.Item && item.deleted && item.content instanceof Y.ContentString;
+  // The server's paragraph and its text are clocks 0 and 1 of client 100, "shared" 2 to 7.
+  const deletion = changeOf(doc, (page) => paragraphText(page).delete(2, 2));
+  expect(kept(itemAt(doc, 100, 4))).toBe(true);
+  // A deletion the server sends is collected at once.
+  Y.applyUpdate(
+    doc,
+    changeOf(browserDoc(101, server), (other) => paragraphText(other).delete(5, 1)),
+    SERVER
+  );
+  expect(itemAt(doc, 100, 7)?.deleted).toBe(true);
+  expect(kept(itemAt(doc, 100, 7))).toBe(false);
+
+  started.socketOpened();
+  started.frameWritten(updateFrame(deletion));
+  await started.frameReceived(syncStatusFrame(true));
+
+  expect(itemAt(doc, 100, 4)?.deleted).toBe(true);
+  expect(kept(itemAt(doc, 100, 4))).toBe(false);
+});
+
+test("a reload before the drop's transaction commits restores the refused row once, which is refused again and then dropped", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const refused = changeOf(browserDoc(9101, server), (other) => appendParagraph(other, "refused"));
+  const refusedKey = await storedRow(artifact, 9101, refused);
+  const logged = quietConsoleError();
+  try {
+    // The first page's drop aborts, as a reload or a closed tab ends it before its commit.
+    const first = await scripted(artifact, Y.encodeStateAsUpdate(server), abortingReplace);
+    await admit(first.sync, false);
+    first.sync.socketOpened();
+    first.sync.frameWritten(updateFrame(refused));
+    first.sync.refusalSeen(new Map([[9101, 0]]));
+    await first.sync.frameReceived(syncStatusFrame(false));
+    expect(await first.sync.refused()).toEqual(outcome(0));
+    expect(await rowsOf(artifact)).toEqual([refusedKey]);
+    first.sync.destroy();
+
+    const second = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    await admit(second.sync, false);
+    expect(second.sent).toEqual([refused]);
+    second.sync.socketOpened();
+    second.sync.frameWritten(updateFrame(refused));
+    second.sync.refusalSeen(new Map([[9101, 0]]));
+    await second.sync.frameReceived(syncStatusFrame(false));
+    expect(await second.sync.refused()).toEqual(outcome(1));
+
+    expect(await rowsOf(artifact)).not.toContainEqual(refusedKey);
+    expect(shown(server)).not.toContain("refused");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("a drop whose IndexedDB transaction aborts stores neither the drop nor the recovery row, and the next admission handles the refusal again", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const logged = quietConsoleError();
+  try {
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server), abortingReplace);
+    await admit(page.sync, false);
+    const client = page.doc.clientID;
+    page.type(" a");
+    const refusedAt = Y.getState(page.doc.store, client);
+    const refused = changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+    await eventually("both rows stored", async () =>
+      expect(await rowsOf(artifact)).toHaveLength(2)
+    );
+    const before = await rowsOf(artifact);
+
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(0));
+
+    expect(await rowsOf(artifact)).toEqual(before);
+    expect(logged).toHaveBeenCalled();
+    page.sync.destroy();
+
+    const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    await admit(next.sync, false);
+    expect(next.sent).toContainEqual(refused);
+    expect(await refuse(next.sync, [[client, refusedAt]])).toEqual(outcome(1));
+    expect(sortedKeys(await rowsOf(artifact))).toEqual(
+      sortedKeys([before[0], [artifact, next.doc.clientID, 1]])
+    );
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("a refusal close with no message drops no row, and a message from an earlier socket names nothing", async () => {
+  const replaced: Parameters<PendingEdits["replace"]>[] = [];
+  const { artifact, doc, sync, type } = await scripted(artifactId(), undefined, (store) => ({
+    ...store,
+    replace(drop, add) {
+      replaced.push([drop, add]);
+      return store.replace(drop, add);
+    },
+  }));
+  sync.socketOpened();
+  const typed = type("typed");
+  sync.frameWritten(updateFrame(typed));
+  // The message came on a socket that closed without the refusal; the next one is refused bare.
+  sync.refusalSeen(new Map([[doc.clientID, 0]]));
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(typed));
+  await sync.frameReceived(syncStatusFrame(false));
+
+  expect(await sync.refused()).toEqual(outcome(0));
+
+  expect(replaced).toEqual([]);
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+});
+
+test("an update answered 0 with no close keeps its row, and a reload sends its very bytes again", async () => {
+  const server = serverWith("shared", 100);
+  const { artifact, doc, sync, type } = await scripted(artifactId(), Y.encodeStateAsUpdate(server));
+  await admit(sync, false);
+  sync.socketOpened();
+  const typed = type(" kept");
+  sync.frameWritten(updateFrame(typed));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  // The reconnect's SyncStep2, which carries the update, is answered 0 too.
+  sync.socketOpened();
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  sync.destroy();
+
+  const reloaded = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  await admit(reloaded.sync, false);
+
+  expect(reloaded.sent).toEqual([typed]);
+  reloaded.sync.socketOpened();
+  reloaded.sync.frameWritten(updateFrame(typed));
+  await reloaded.sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+});
+
+test("an early Update that parks on the room is retired by its answer 1 without dropping the predecessor the reconnect will send", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await admit(sync, false);
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(type("predecessor")));
+  // The room never took the predecessor. On reconnect the dependent Update reaches it before
+  // the SyncStep2 that carries the predecessor, parks, and is answered 1.
+  const dependent = type(" dependent");
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(dependent));
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("typing while the reconnect's SyncStep2 is held is retired by its own answer, not the SyncStep2's", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await admit(sync, false);
+  type("before reconnect");
+  sync.socketOpened();
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  const after = type(" typed while held");
+  sync.frameWritten(updateFrame(after));
+
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 2]]);
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+for (const dependency of ["origin", "rightOrigin", "parent", "deletion"] as const) {
+  test(`a refusal follows ${dependency} through rows the page has not applied, including their dependent rows`, async () => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    await admit(page.sync, false);
+    const client = page.doc.clientID;
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => {
+      if (dependency === "parent") {
+        appendParagraph(doc, "refused");
+      } else {
+        typeInto(doc, "refused");
+      }
+    });
+    const other = browserDoc(9901, page.doc);
+    const dependent = changeOf(other, (doc) => {
+      switch (dependency) {
+        case "origin":
+          typeInto(doc, " dependent");
+          break;
+        case "rightOrigin":
+          // The insertion's parent and origin predate the refusal; only its rightOrigin is
+          // excluded.
+          paragraphText(doc).insert("shared".length, "dependent");
+          break;
+        case "parent": {
+          const block = doc.getXmlFragment("prosemirror").get(1);
+          if (!(block instanceof Y.XmlElement)) {
+            throw new Error("the refused block is a paragraph");
+          }
+          block.setAttribute("id", "dependent");
+          break;
+        }
+        case "deletion":
+          paragraphText(doc).delete("shared".length, 1);
+          break;
+      }
+    });
+    await storedRow(artifact, 9901, dependent);
+    // This row depends on the previous one's client clock, but neither has reached the page.
+    await storedRow(
+      artifact,
+      9901,
+      changeOf(other, (doc) => typeInto(doc, " later"))
+    );
+    const independent = changeOf(browserDoc(9902, server), (doc) => typeInto(doc, " kept"));
+    const keptKey = await storedRow(artifact, 9902, independent);
+
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(3));
+
+    const rows = await (await storeFor(artifact, -1)).restoreRows();
+    expect(rows.filter((row) => row.kind !== "recovery").map((row) => row.key)).toEqual([keptKey]);
+    expect(
+      rows.some((row) => carries(row.update, client, refusedAt) || carries(row.update, 9901))
+    ).toBe(false);
+  });
+}
+
+test("a refused local edit whose write failed still participates in the drop and is not stored in the recovery", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+      ...store,
+      record() {
+        return { seq: 1, written: Promise.reject(new Error("write failed")) };
+      },
+    }));
+    await admit(page.sync, false);
+    const client = page.doc.clientID;
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1));
+
+    const rows = await recoveryRows(artifact);
+    expect(rows).toHaveLength(1);
+    expect(carries(rows[0].update, client, refusedAt)).toBe(false);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+for (const answer of ["covered", "not applied", "written before recovery"] as const) {
+  test(`a recovery diff whose answer was lost is retired by a reconnect SyncStep2 only when covered and answered 1: ${answer}`, async () => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const recovered = browserDoc(9701, server);
+    typeInto(recovered, " recovered");
+    const key = await storedRecovery(artifact, 9701, Y.encodeStateAsUpdate(recovered));
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    const provided = sentByProvider(page.doc);
+    page.sync.socketOpened();
+    if (answer === "written before recovery") {
+      page.sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(page.doc)));
+    }
+    await admit(page.sync, false);
+    expect(provided).toHaveLength(1);
+    page.sync.frameWritten(updateFrame(provided[0]));
+    expect(await rowsOf(artifact)).toEqual([key]);
+    // A synced admission alone says nothing about the recovery diff's unanswered frame.
+    await page.sync.synced();
+    expect(await rowsOf(artifact)).toEqual([key]);
+
+    if (answer !== "written before recovery") {
+      // The socket closed before the diff's answer reached the page. The reconnect carries the
+      // recovery content in its SyncStep2, rather than sending that diff a second time.
+      page.sync.socketOpened();
+      page.sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(page.doc)));
+    }
+    await page.sync.frameReceived(syncStatusFrame(answer !== "not applied"));
+
+    expect(await rowsOf(artifact)).toEqual(answer === "covered" ? [] : [key]);
+    await page.sync.synced();
+    expect(await rowsOf(artifact)).toEqual(answer === "covered" ? [] : [key]);
+  });
+}
+
+test("a recovery row already held through an unanswered local edit is sent and kept until the server answers, not retired from local state", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  page.type(" recovered");
+  const recovery = Y.encodeStateAsUpdate(page.doc);
+  const key = await storedRecovery(artifact, 9702, recovery);
+  const before = await rowsOf(artifact);
+  const provided = sentByProvider(page.doc);
+
+  await admit(page.sync, false);
+
+  expect(provided).toEqual([]);
+  expect(page.sent).toEqual([recovery]);
+  expect(await rowsOf(artifact)).toEqual(before);
+  expect(before).toContainEqual(key);
+  await page.sync.synced();
+  expect(await rowsOf(artifact)).toEqual(before);
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(recovery));
+  await page.sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual(before);
+  page.sync.socketOpened();
+  page.sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(page.doc)));
+  await page.sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("a recovery row cuts a collected struct that spans the refused clock, so it holds no refused clock", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const page = await retainingPage(artifact, server);
+  await admit(page.sync, false);
+  const client = page.doc.clientID;
+  changeOf(page.doc, (doc) => appendParagraph(doc, "own"));
+  const peer = browserDoc(9801, page.doc);
+  const refusedAt = Y.getState(page.doc.store, client);
+  changeOf(page.doc, (doc) => {
+    const text = blockText(doc, 1);
+    text.insert(text.length, " refused");
+  });
+  await eventually("both rows stored", async () => expect(await rowsOf(artifact)).toHaveLength(2));
+  // Another page deletes the paragraph, refused text and all; that remote transaction collects
+  // it, and Yjs merges the page's own clocks on both sides of the refused one into one struct.
+  Y.applyUpdate(
+    page.doc,
+    changeOf(peer, (doc) => doc.getXmlFragment("prosemirror").delete(1, 1)),
+    SERVER
+  );
+  const spanning = itemAt(page.doc, client, refusedAt);
+  expect(spanning).toBeInstanceOf(Y.GC);
+  expect(spanning?.id.clock).toBeLessThan(refusedAt);
+
+  expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1));
+
+  const [recovery] = await recoveryRows(artifact);
+  if (recovery === undefined) {
+    throw new Error("the refusal stored a recovery row");
+  }
+  const ownStructs = Y.decodeUpdate(recovery.update).structs.filter(
+    (struct) => struct.id.client === client
+  );
+  expect(ownStructs.length).toBeGreaterThan(0);
+  for (const struct of ownStructs) {
+    expect(struct.id.clock + struct.length).toBeLessThanOrEqual(refusedAt);
+  }
+  page.sync.destroy();
+
+  const reloaded = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const provided = sentByProvider(reloaded.doc);
+  await admit(reloaded.sync, false);
+  const sent = [...provided, ...reloaded.sent];
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.some((update) => carries(update, client, refusedAt))).toBe(false);
+  expect(Y.getState(reloaded.doc.store, client)).toBeLessThanOrEqual(refusedAt);
 });

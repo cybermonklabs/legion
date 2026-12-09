@@ -25,9 +25,27 @@ function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
+/** What the page shows of this browser's unsent edits: the pending store's report, and `refused`,
+ *  how many of the person's edits the server's last refusal of an update cost. The connection that
+ *  refusal closed is gone, so the page keeps that count. */
+export type ShownPending = PendingState & { refused?: number };
+
+/** The notice of a refusal that dropped `refused` edits: the refused edit, then each later edit
+ *  that built on it. */
+function refusedNotice(refused: number): string {
+  const refusal = "Your last edit was not saved: it holds content this document does not take.";
+  const later = refused - 1;
+  if (later === 0) {
+    return refusal;
+  }
+  return later === 1
+    ? `${refusal} 1 later edit that builds on it was not saved.`
+    : `${refusal} ${later} later edits that build on it were not saved.`;
+}
+
 export function pendingNotice(
   connection: ConnectionState,
-  pending: PendingState | undefined
+  pending: ShownPending | undefined
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
@@ -45,6 +63,9 @@ export function pendingNotice(
     if (pending.count > 0) {
       return `${savedEdits(pending.count)} saved in this browser, not sent yet.`;
     }
+  }
+  if (pending.refused !== undefined && pending.refused > 0) {
+    return refusedNotice(pending.refused);
   }
   return undefined;
 }

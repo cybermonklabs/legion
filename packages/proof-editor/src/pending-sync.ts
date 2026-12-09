@@ -4,7 +4,12 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import type { PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
+import {
+  memoryPendingEdits,
+  type PendingEdits,
+  type PendingKey,
+  type RestoredEdit,
+} from "./pending-edits";
 import { FRAGMENT_NAME, MARKS_MAP_NAME } from "./roots";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
@@ -17,6 +22,17 @@ export interface PendingState {
   rebuiltAt: number | undefined;
   /** Whether this browser has an IndexedDB store for these edits. */
   stored: boolean;
+}
+
+/**
+ * What the pending store dropped when the server refused an update. `dropped` counts the person's
+ * edits that were not saved; `changed` is true whenever the store's rows changed, including when
+ * the refusal only trimmed a recovery row, so the host knows a fresh admission will not meet the
+ * same refusal again.
+ */
+export interface RefusalOutcome {
+  changed: boolean;
+  dropped: number;
 }
 
 export interface PendingSync {
@@ -40,6 +56,33 @@ export interface PendingSync {
    * and drops the rows that change nothing.
    */
   synced(): Promise<void>;
+  /**
+   * Whether Yjs may collect what the transaction it is cleaning up deleted: the document's
+   * `gcFilter`. Not for a transaction this sync keeps unanswered (a person's edit, an update held
+   * in memory) or one a restore applies: a refusal of it, or of what it builds on, takes its
+   * deletions back in the recovery row, which needs the deleted content. The server's answer 1
+   * to it releases that content.
+   */
+  mayCollect(): boolean;
+  /**
+   * Takes the current socket's refusal message: for each Yjs client it names, the smallest clock
+   * of the update the server refused.
+   */
+  refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
+  /**
+   * Handles the server's close of the current socket for a refused update. From the call on, no
+   * local update is recorded. With a refusal message on this socket, it drops the rows that hold
+   * refused content or depend on it, in memory and in the store, and stores in the same
+   * transaction a recovery row: this document without that content, so the next admission keeps
+   * what the kept rows build on. It settles once that transaction has committed, with how many of
+   * the person's rows it dropped and whether the store changed at all.
+   */
+  refused(): Promise<RefusalOutcome>;
+  /**
+   * Handles the server's close of the current socket for history a rebuild replaced: drops the
+   * restored row that the last SyncStatus(0) answered, as a row saved before that rebuild.
+   */
+  rebuilt(): Promise<void>;
   destroy(): void;
 }
 
@@ -50,15 +93,43 @@ interface RecordedUpdate {
   written: Promise<void>;
 }
 
+/**
+ * A stored row of another client or an earlier page that this document restored, kept in the
+ * store until the server takes what was sent of it: the row's own bytes for an ordinary row, the
+ * diff its application emitted for a recovery row.
+ */
+interface RestoredRow {
+  at: number;
+  key: PendingKey;
+  /** The ordinal it was applied at: a SyncStep2 written after it carries it. */
+  ordinal: number;
+  recovery: boolean;
+  sent: Uint8Array;
+}
+
 type SentFrame = { kind: "update"; update: Uint8Array } | { kind: "step2"; through: number };
 
 export interface PendingSyncOptions {
+  /** The document's artifact, under which a browser that cannot open IndexedDB keeps its rows in
+   *  memory. */
+  artifactId: string;
   doc: Y.Doc;
   onChange(state: PendingState): void;
   /** Updates received from the provider must never be stored as local edits. */
   remoteOrigin: unknown;
+  /** Sends `update` to the server in an Update frame of its own. A restored ordinary row is
+   *  applied with `remoteOrigin`, so the provider sends nothing for it, and goes out through this
+   *  as the bytes it was stored as. */
+  send(update: Uint8Array): void;
   /** Opening IndexedDB must not delay constructing the provider. */
   store: Promise<PendingEdits | undefined>;
+}
+
+/** The origin a recovery row is applied with: an update of this page's to send, never to record. */
+const RECOVERY = Symbol("recovery row");
+
+function keyText(key: PendingKey): string {
+  return `${key[1]}:${key[2]}`;
 }
 
 function equals(left: Uint8Array, right: Uint8Array): boolean {
@@ -230,10 +301,209 @@ function changesNothing(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
   );
 }
 
+/**
+ * Lets Yjs collect what `update` deleted, once the server answered it 1: no refusal can take
+ * those deletions back now. Only the ranges the document's store holds are handed to Yjs, which
+ * would fail on a range past a client's state.
+ */
+function releaseDeleted(doc: Y.Doc, update: Uint8Array): void {
+  if (!doc.gc) {
+    return;
+  }
+  const { ds } = Y.decodeUpdate(update);
+  for (const [client, ranges] of ds.clients) {
+    const state = Y.getState(doc.store, client);
+    const held = ranges
+      .filter((range) => range.clock < state)
+      .map((range) => ({ clock: range.clock, len: Math.min(range.len, state - range.clock) }));
+    if (held.length === 0) {
+      ds.clients.delete(client);
+    } else {
+      ds.clients.set(client, held);
+    }
+  }
+  Y.tryGc(ds, doc.store, () => true);
+}
+
+type ClockRange = { clock: number; len: number };
+
+/** What is left of the sorted, merged `ranges` below `end` once `removed` is taken out. */
+function rangesLeft(
+  ranges: readonly ClockRange[],
+  removed: readonly ClockRange[],
+  end: number
+): ClockRange[] {
+  const cuts = [...removed].sort((left, right) => left.clock - right.clock);
+  const left: ClockRange[] = [];
+  for (const range of ranges) {
+    let start = range.clock;
+    const stop = Math.min(range.clock + range.len, end);
+    for (const cut of cuts) {
+      if (start >= stop) {
+        break;
+      }
+      const cutEnd = cut.clock + cut.len;
+      if (cutEnd <= start || cut.clock >= stop) {
+        continue;
+      }
+      if (cut.clock > start) {
+        left.push({ clock: start, len: cut.clock - start });
+      }
+      start = cutEnd;
+    }
+    if (start < stop) {
+      left.push({ clock: start, len: stop - start });
+    }
+  }
+  return left;
+}
+
+/**
+ * What a refusal leaves of `doc` and of `units`, the updates of the pending rows. `seed` names, for
+ * each refused Yjs client, the clock from which that client's structs are excluded: an ID is
+ * excluded at or past its client's clock. Until nothing changes, a struct of the document or of a
+ * unit whose origin, right origin or parent is excluded is excluded from its clock on, and so is
+ * every later struct of its client, which continues that clock; and a unit that holds an excluded
+ * struct, or deletes one, is tainted, and every struct it holds is excluded.
+ *
+ * The recovery row is `doc` cut back to the exclusion: a `gc: false` copy read as a snapshot at
+ * the document's state vector, each client's clock lowered to its exclusion, with every deletion
+ * of the document but the tainted units' applied again, and none past the cut.
+ */
+function planRefusal(
+  doc: Y.Doc,
+  seed: ReadonlyMap<number, number>,
+  units: readonly Uint8Array[]
+): { recovery: Uint8Array; tainted: boolean[] } {
+  const from = new Map(seed);
+  const excludes = (client: number, clock: number, length = 1): boolean => {
+    const bound = from.get(client);
+    return bound !== undefined && clock + length > bound;
+  };
+  const exclude = (client: number, clock: number): boolean => {
+    const bound = from.get(client);
+    if (bound !== undefined && bound <= clock) {
+      return false;
+    }
+    from.set(client, clock);
+    return true;
+  };
+  const buildsOnExcluded = (struct: Y.Item | Y.GC | Y.Skip): boolean =>
+    struct instanceof Y.Item &&
+    [struct.origin, struct.rightOrigin, struct.parent instanceof Y.ID ? struct.parent : null].some(
+      (id) => id !== null && excludes(id.client, id.clock)
+    );
+  const state = Y.encodeStateAsUpdate(doc);
+  const decoded = units.map((update) => Y.decodeUpdate(update));
+  const structLists = [Y.decodeUpdate(state).structs, ...decoded.map((unit) => unit.structs)];
+  const tainted = units.map(() => false);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const structs of structLists) {
+      for (const struct of structs) {
+        if (buildsOnExcluded(struct) && exclude(struct.id.client, struct.id.clock)) {
+          changed = true;
+        }
+      }
+    }
+    decoded.forEach((unit, index) => {
+      if (tainted[index]) {
+        return;
+      }
+      const holdsExcluded = unit.structs.some(
+        (struct) =>
+          !(struct instanceof Y.Skip) && excludes(struct.id.client, struct.id.clock, struct.length)
+      );
+      const deletesExcluded = [...unit.ds.clients].some(([client, ranges]) =>
+        ranges.some((range) => excludes(client, range.clock, range.len))
+      );
+      if (!holdsExcluded && !deletesExcluded) {
+        return;
+      }
+      tainted[index] = true;
+      changed = true;
+      for (const struct of unit.structs) {
+        if (!(struct instanceof Y.Skip)) {
+          exclude(struct.id.client, struct.id.clock);
+        }
+      }
+    });
+  }
+
+  const cut = new Map<number, number>();
+  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) {
+    cut.set(client, Math.min(clock, from.get(client) ?? clock));
+  }
+  const removed = new Map<number, ClockRange[]>();
+  decoded.forEach((unit, index) => {
+    if (tainted[index]) {
+      for (const [client, ranges] of unit.ds.clients) {
+        removed.set(client, [...(removed.get(client) ?? []), ...ranges]);
+      }
+    }
+  });
+  const copy = new Y.Doc({ gc: false });
+  Y.applyUpdate(copy, state);
+  // Y.createDocFromSnapshot splits only Y.Item structs at a client's cut clock, never a Y.GC
+  // struct that spans it, which would write refused clocks past the cut into the recovery row.
+  for (const [client, cutClock] of cut) {
+    if (cutClock === 0) {
+      continue;
+    }
+    const structs = copy.store.clients.get(client);
+    if (structs === undefined || structs.length === 0) {
+      continue;
+    }
+    const index = Y.findIndexSS(structs, cutClock - 1);
+    const struct = structs[index];
+    if (struct instanceof Y.GC && struct.id.clock + struct.length > cutClock) {
+      const keep = cutClock - struct.id.clock;
+      const tail = new Y.GC(Y.createID(client, cutClock), struct.length - keep);
+      struct.length = keep;
+      structs.splice(index + 1, 0, tail);
+    }
+  }
+  const recovered = Y.createDocFromSnapshot(copy, Y.createSnapshot(Y.createDeleteSet(), cut));
+  // Reapply only deletions outside the tainted rows, split at both ends of each kept range.
+  // No deletion beyond the cut is applied: it would park forever without the excluded content.
+  recovered.transact((transaction) => {
+    for (const [client, ranges] of Y.createDeleteSetFromStructStore(doc.store).clients) {
+      for (const { clock, len } of rangesLeft(
+        ranges,
+        removed.get(client) ?? [],
+        cut.get(client) ?? 0
+      )) {
+        const end = clock + len;
+        Y.getItemCleanStart(transaction, Y.createID(client, clock));
+        if (end < Y.getState(recovered.store, client)) {
+          Y.getItemCleanStart(transaction, Y.createID(client, end));
+        }
+        const structs = recovered.store.clients.get(client);
+        if (structs === undefined) {
+          continue;
+        }
+        for (let index = Y.findIndexSS(structs, clock); index < structs.length; index += 1) {
+          const item = structs[index];
+          if (item.id.clock >= end) {
+            break;
+          }
+          if (item instanceof Y.Item) {
+            item.delete(transaction);
+          }
+        }
+      }
+    }
+  });
+  return { recovery: Y.encodeStateAsUpdate(recovered), tainted };
+}
+
 export function startPendingSync({
+  artifactId,
   doc,
   onChange,
   remoteOrigin,
+  send,
   store,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
@@ -256,28 +526,36 @@ export function startPendingSync({
   let nextOrdinal = 0;
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
-  let storageAvailable: boolean | undefined;
+  // Whether the rows are kept in IndexedDB rather than in memory, once the store has opened.
+  let durable = false;
   const persistedSeqByOrdinal = new Map<number, number>();
   // The newest row this tab has asked the store to hold, by the `seq` the store assigned it: a
   // report whose count was asked for while this grew holds a document without that row, and is
   // dropped rather than given (`report`).
   let recordedThrough = 0;
   let recorded: RecordedUpdate[] = [];
+  let restoredRows: RestoredRow[] = [];
   let sent: SentFrame[] = [];
+  // The current socket's refusal message, and the restored row its last SyncStatus(0) answered.
+  let seed: ReadonlyMap<number, number> | undefined;
+  let lastRefused: RestoredRow | undefined;
+  // Set once the server has refused an update and closed the socket: this document records no
+  // local update after it, since each would follow the refused one, and the host reads the
+  // document again.
+  let refusing = false;
+  // Whether the transaction Yjs is cleaning up is one this sync keeps, and whether a restore is
+  // applying rows (`mayCollect`).
+  let keeping = false;
+  let restoring = false;
 
-  const ready = store
+  const ready: Promise<PendingEdits> = store
     .catch((error: unknown) => {
       console.error("Could not open the browser's pending document edits", error);
       return undefined;
     })
     .then((edits) => {
-      storageAvailable = edits !== undefined;
-      if (!storageAvailable) {
-        recorded = [];
-        sent = [];
-        derived = [];
-      }
-      return edits;
+      durable = edits !== undefined;
+      return edits ?? memoryPendingEdits(artifactId, doc.clientID);
     });
   const report = (): Promise<void> => {
     if (reporting !== undefined) {
@@ -294,7 +572,7 @@ export function startPendingSync({
         // Read before the count is asked for, so what the count answers for is what the store
         // had been asked to hold when its transaction was created.
         const countedThrough = recordedThrough;
-        const count = edits === undefined ? 0 : await edits.count();
+        const count = await edits.count();
         // A row this tab wrote while the count was in flight is a row the count did not hold:
         // IndexedDB runs transactions whose scopes overlap in the order they were created, so
         // this count reads a document that has yet to hold that row, and on a document with
@@ -308,7 +586,7 @@ export function startPendingSync({
           count,
           readOnly,
           rebuiltAt,
-          stored: edits !== undefined,
+          stored: durable,
         };
         if (
           lastState === undefined ||
@@ -341,9 +619,6 @@ export function startPendingSync({
     recorded.push(entry);
     entry.written = ready
       .then((edits) => {
-        if (edits === undefined) {
-          return;
-        }
         const row = edits.record(update);
         entry.seq = row.seq;
         recordedThrough = row.seq;
@@ -364,12 +639,15 @@ export function startPendingSync({
     return entry;
   };
 
-  // The stored rows of every client but this tab's. This tab's own rows hold edits this document
-  // already has: applying them again records nothing anew, and judged against this document they
-  // always look as if they changed nothing, so restoring or pruning them would drop what the
-  // server may not have acknowledged yet.
-  const otherClientsRows = (rows: readonly RestoredEdit[]): RestoredEdit[] =>
-    rows.filter((row) => row.key[1] !== doc.clientID);
+  // The stored rows of every client but this tab's, less the rows this document restored and
+  // still keeps. This tab's own rows, and the rows it restored, hold edits this document already
+  // has: applying them again records nothing anew, and judged against this document they always
+  // look as if they changed nothing, so restoring or pruning them would drop what the server may
+  // not have acknowledged yet.
+  const foreignRows = (rows: readonly RestoredEdit[]): RestoredEdit[] => {
+    const restoredHere = new Set(restoredRows.map((row) => keyText(row.key)));
+    return rows.filter((row) => row.key[1] !== doc.clientID && !restoredHere.has(keyText(row.key)));
+  };
 
   // Judges the stored rows of a read-only admission again, one pass at a time: a pass queued while
   // none has started yet covers every request made before it starts.
@@ -384,11 +662,11 @@ export function startPendingSync({
       pruneQueued = false;
       try {
         const edits = await ready;
-        if (destroyed || edits === undefined) {
+        if (destroyed || refusing) {
           return;
         }
         const rows = await edits.restoreRows();
-        if (destroyed) {
+        if (destroyed || refusing) {
           return;
         }
         // A client's rows are judged and dropped together: each continues the clock of the row
@@ -397,7 +675,7 @@ export function startPendingSync({
         // after; a read-only load that derives the same stamp leaves that first row alone
         // changing nothing, yet dropping it would lose the typing.
         const byClient = new Map<number, RestoredEdit[]>();
-        for (const row of otherClientsRows(rows)) {
+        for (const row of foreignRows(rows)) {
           const client = byClient.get(row.key[1]);
           if (client === undefined) {
             byClient.set(row.key[1], [row]);
@@ -423,64 +701,106 @@ export function startPendingSync({
     return pruning;
   };
 
-  // The editor's repair is never kept. A page whose schema lacks an element is admitted read-only,
-  // and the server drops what that socket sends. A later writable admission would replay a kept
-  // repair, and delete for everyone the element this editor could not show.
+  // What `onUpdate` does with a transaction. The editor's repair is never kept. A page whose
+  // schema lacks an element is admitted read-only, and the server drops what that socket sends.
+  // A later writable admission would replay a kept repair, and delete for everyone the element
+  // this editor could not show. An update that changes only what the editor derives is held in
+  // memory, uncounted and unstored, until the server acknowledges it or a person's edit stores it.
+  // A read-only admission's editor takes no typing, so any other update it makes is still one the
+  // editor derives from the document as loaded, which the server refuses and the next load
+  // derives again: no edit of a person's to keep. Should the admission turn writable, the
+  // reconnect's SyncStep2, which carries all this document holds that the server lacks, sends it.
+  const handlingOf = (
+    origin: unknown,
+    transaction: Y.Transaction
+  ): "ignored" | "held" | "judged" | "recorded" => {
+    if (
+      destroyed ||
+      refusing ||
+      origin === remoteOrigin ||
+      origin === RECOVERY ||
+      isEditorRepair(origin, transaction)
+    ) {
+      return "ignored";
+    }
+    if (changesOnlyDerived(transaction)) {
+      return "held";
+    }
+    return readOnly ? "judged" : "recorded";
+  };
+
   const onUpdate = (
     update: Uint8Array,
     origin: unknown,
     _doc: Y.Doc,
     transaction: Y.Transaction
   ) => {
-    if (
-      destroyed ||
-      storageAvailable === false ||
-      origin === remoteOrigin ||
-      isEditorRepair(origin, transaction)
-    ) {
-      return;
-    }
-    // An update that changes only what the editor derives is held in memory, uncounted and
-    // unstored, until the server acknowledges it or a person's edit stores it. What a read-only
-    // admission's editor derives can make a row an earlier read-only load stored change nothing,
-    // so such an admission judges the stored rows again.
-    if (changesOnlyDerived(transaction)) {
-      nextOrdinal += 1;
-      derived.push({ ordinal: nextOrdinal, update });
-      if (readOnly) {
+    switch (handlingOf(origin, transaction)) {
+      case "ignored":
+        return;
+      // What a read-only admission's editor derives can make a row an earlier read-only load
+      // stored change nothing, so such an admission judges the stored rows again.
+      case "held":
+        nextOrdinal += 1;
+        derived.push({ ordinal: nextOrdinal, update });
+        if (readOnly) {
+          void dropRedundantRows();
+        }
+        return;
+      case "judged":
         void dropRedundantRows();
-      }
-      return;
+        return;
+      case "recorded":
+        // A person's edit continues the clock of the updates held before it, so they are stored
+        // first and in order, and its row applies on a reload whether or not the server took
+        // them.
+        for (const held of derived) {
+          record(held.update, held.ordinal);
+        }
+        derived = [];
+        nextOrdinal += 1;
+        record(update, nextOrdinal);
     }
-    // A read-only admission's editor takes no typing, so any other update it makes is still one
-    // the editor derives from the document as loaded, which the server refuses and the next load
-    // derives again: no edit of a person's to keep. Should the admission turn writable, the
-    // reconnect's SyncStep2, which carries all this document holds that the server lacks, sends it.
-    if (readOnly) {
-      void dropRedundantRows();
-      return;
-    }
-    // A person's edit continues the clock of the updates held before it, so they are stored first
-    // and in order, and its row applies on a reload whether or not the server took them.
-    for (const held of derived) {
-      record(held.update, held.ordinal);
-    }
-    derived = [];
-    nextOrdinal += 1;
-    record(update, nextOrdinal);
   };
   doc.on("update", onUpdate);
+  // Yjs collects what a transaction deleted after its `afterTransaction` and before its `update`,
+  // asking the document's `gcFilter` (`mayCollect`).
+  const onAfterTransaction = (transaction: Y.Transaction) => {
+    const handling = handlingOf(transaction.origin, transaction);
+    keeping = handling === "held" || handling === "recorded";
+  };
+  const onAfterCleanup = () => {
+    keeping = false;
+  };
+  doc.on("afterTransaction", onAfterTransaction);
+  doc.on("afterTransactionCleanup", onAfterCleanup);
+
+  const dropRestored = async (edits: PendingEdits, rows: readonly RestoredRow[]): Promise<void> => {
+    for (const row of rows) {
+      releaseDeleted(doc, row.sent);
+    }
+    await edits.drop(rows.map((row) => row.key));
+    await report();
+  };
 
   const clearUpdate = async (frame: SentFrame & { kind: "update" }): Promise<void> => {
     const edits = await ready;
-    if (edits === undefined) {
-      return;
-    }
     // A provider Update frame carries exactly the Yjs event bytes. Separate local Yjs updates
     // have distinct client-id/clock ranges, so only a retry of this same row can match these bytes.
     const held = derived.findIndex((entry) => equals(entry.update, frame.update));
     if (held !== -1) {
-      derived.splice(held, 1);
+      const [entry] = derived.splice(held, 1);
+      if (entry !== undefined) {
+        releaseDeleted(doc, entry.update);
+      }
+      return;
+    }
+    const restoredIndex = restoredRows.findIndex((row) => equals(row.sent, frame.update));
+    if (restoredIndex !== -1) {
+      const [row] = restoredRows.splice(restoredIndex, 1);
+      if (row !== undefined) {
+        await dropRestored(edits, [row]);
+      }
       return;
     }
     const index = recorded.findIndex((entry) => equals(entry.update, frame.update));
@@ -492,6 +812,7 @@ export function startPendingSync({
     if (entry === undefined) {
       return;
     }
+    releaseDeleted(doc, entry.update);
     await entry.written;
     if (entry.seq === undefined) {
       return;
@@ -503,11 +824,24 @@ export function startPendingSync({
 
   const clearThrough = async (through: number): Promise<void> => {
     const edits = await ready;
-    if (edits === undefined || through === 0) {
+    if (through === 0) {
       return;
     }
+    for (const entry of derived) {
+      if (entry.ordinal <= through) {
+        releaseDeleted(doc, entry.update);
+      }
+    }
     derived = derived.filter((entry) => entry.ordinal > through);
+    const coveredRows = restoredRows.filter((row) => row.ordinal <= through);
+    restoredRows = restoredRows.filter((row) => row.ordinal > through);
+    if (coveredRows.length > 0) {
+      await dropRestored(edits, coveredRows);
+    }
     const covered = recorded.filter((entry) => entry.ordinal <= through);
+    for (const entry of covered) {
+      releaseDeleted(doc, entry.update);
+    }
     await Promise.all(covered.map((entry) => entry.written));
     // Filter the list as it is now, not as it was before the await: an edit typed while those
     // writes were pending was appended since, and stays tracked for its own acknowledgement.
@@ -534,13 +868,15 @@ export function startPendingSync({
   void report();
 
   // Restores or prunes the stored rows for the current admission, once its socket has synced: a
-  // writable one restores the rows other tabs and earlier pages left.
+  // writable one restores the rows other tabs and earlier pages left. Recovery rows apply first,
+  // since the ordinary rows may build on what they hold; then the ordinary rows, each in key
+  // order. A restored row stays in the store until the server takes it, so no row is retired
+  // because this document already holds its effect through an edit the server has not answered.
   const admit = async (): Promise<void> => {
     const admittedReadOnly = readOnly;
     syncedReadOnly = admittedReadOnly;
     const edits = await ready;
-    if (destroyed || edits === undefined) {
-      await report();
+    if (destroyed || refusing) {
       return;
     }
     if (admittedReadOnly) {
@@ -550,39 +886,78 @@ export function startPendingSync({
       return;
     }
     try {
-      const restored = otherClientsRows(await edits.restoreRows());
-      if (destroyed || restored.length === 0) {
+      const restored = foreignRows(await edits.restoreRows());
+      if (destroyed || refusing || restored.length === 0) {
         await report();
         return;
       }
-      // Every row is judged and applied in one synchronous pass, so the scratch copy stays the
-      // live document's equal: it takes each row the live document takes, and is copied afresh
-      // only after a row it refused, whose parked structs would otherwise hide the next stale
-      // row from the same lost history. One document encode, plus one per refused row.
-      let scratch = scratchOf(doc);
       const handled: PendingKey[] = [];
-      const rerecorded: Promise<void>[] = [];
-      for (const row of restored) {
-        handled.push(row.key);
-        if (addsParking(scratch, row.update)) {
-          rebuiltAt = Math.min(rebuiltAt ?? row.at, row.at);
-          scratch = scratchOf(doc);
-          continue;
+      restoring = true;
+      try {
+        // A recovery row is applied as this page's own update, so the provider sends the diff
+        // it makes. If there is no diff, send its original bytes: this document may hold its
+        // effect through another unanswered row, which is no server answer to this one.
+        for (const row of restored) {
+          if (row.kind !== "recovery") {
+            continue;
+          }
+          let diff: Uint8Array | undefined;
+          const capture = (update: Uint8Array, origin: unknown) => {
+            if (origin === RECOVERY) {
+              diff = update;
+            }
+          };
+          doc.on("update", capture);
+          try {
+            Y.applyUpdate(doc, row.update, RECOVERY);
+          } finally {
+            doc.off("update", capture);
+          }
+          nextOrdinal += 1;
+          restoredRows.push({
+            at: row.at,
+            key: row.key,
+            ordinal: nextOrdinal,
+            recovery: true,
+            sent: diff ?? row.update,
+          });
+          if (diff === undefined) {
+            send(row.update);
+          }
         }
-        const before = recorded.length;
-        // Applying through the live document deliberately reuses the normal local-update path:
-        // the provider sends this restored diff and this listener records its new client row,
-        // after any held updates it continues; a diff that changes only what the editor derives
-        // is held as this tab's own is.
-        Y.applyUpdate(doc, row.update, { restored: true });
-        for (const entry of recorded.slice(before)) {
-          rerecorded.push(entry.written);
+        // Every ordinary row is judged and applied in one synchronous pass, so the scratch copy
+        // stays the live document's equal: it takes each row the live document takes, and is
+        // copied afresh only after a row it refused, whose parked structs would otherwise hide the
+        // next stale row from the same lost history. One document encode, plus one per refused
+        // row. A row that applies is applied as the server's, so no diff of it is sent or
+        // recorded, and goes to the server as the bytes it was stored as.
+        let scratch = scratchOf(doc);
+        for (const row of restored) {
+          if (row.kind === "recovery") {
+            continue;
+          }
+          if (addsParking(scratch, row.update)) {
+            rebuiltAt = Math.min(rebuiltAt ?? row.at, row.at);
+            handled.push(row.key);
+            scratch = scratchOf(doc);
+            continue;
+          }
+          Y.applyUpdate(doc, row.update, remoteOrigin);
+          nextOrdinal += 1;
+          restoredRows.push({
+            at: row.at,
+            key: row.key,
+            ordinal: nextOrdinal,
+            recovery: false,
+            sent: row.update,
+          });
+          send(row.update);
         }
+      } finally {
+        restoring = false;
       }
-      // The old rows go only once every re-recorded row is stored, in one IndexedDB write.
-      await Promise.all(rerecorded);
-      // A destroy here leaves the rows; the next first sync re-applies them, which changes nothing.
-      if (!destroyed) {
+      // A destroy here leaves the rows; the next first sync judges them again.
+      if (handled.length > 0 && !destroyed) {
         await edits.drop(handled);
       }
       await report();
@@ -596,10 +971,12 @@ export function startPendingSync({
     socketOpened() {
       if (!destroyed) {
         sent = [];
+        seed = undefined;
+        lastRefused = undefined;
       }
     },
     frameWritten(frame) {
-      if (destroyed || storageAvailable === false) {
+      if (destroyed) {
         return;
       }
       try {
@@ -646,6 +1023,10 @@ export function startPendingSync({
         return;
       }
       if (!applied) {
+        lastRefused =
+          entry.kind === "update"
+            ? restoredRows.find((row) => equals(row.sent, entry.update))
+            : undefined;
         await Promise.all(recorded.map((record) => record.written));
         return;
       }
@@ -667,6 +1048,102 @@ export function startPendingSync({
         await admit();
       }
     },
+    mayCollect() {
+      return !keeping && !restoring;
+    },
+    refusalSeen(next) {
+      if (!destroyed) {
+        seed = next === undefined ? undefined : new Map(next);
+      }
+    },
+    async refused() {
+      refusing = true;
+      const named = seed;
+      if (destroyed || named === undefined) {
+        return { changed: false, dropped: 0 };
+      }
+      try {
+        const edits = await ready;
+        await Promise.all(recorded.map((entry) => entry.written));
+        const stored = (await edits.restoreRows()).filter((row) => row.kind !== "recovery");
+        if (destroyed) {
+          return { changed: false, dropped: 0 };
+        }
+        // From here to the creation of the store's transaction nothing waits, so the rows and
+        // the document read here are what that transaction replaces.
+        const storedSeqs = new Set(
+          stored.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
+        );
+        // A failed local write still left an unanswered edit in memory. It participates in the
+        // same closure as the stored rows, so the recovery row cannot bring its refused content
+        // back, and the notice counts it too.
+        const unstored = recorded.filter(
+          (entry) => entry.seq === undefined || !storedSeqs.has(entry.seq)
+        );
+        const held = derived;
+        const { recovery, tainted } = planRefusal(doc, named, [
+          ...stored.map((row) => row.update),
+          ...unstored.map((entry) => entry.update),
+          ...held.map((entry) => entry.update),
+        ]);
+        const droppedRows = stored.filter((_, index) => tainted[index]);
+        const droppedUnstored = new Set(
+          unstored.filter((_, index) => tainted[stored.length + index])
+        );
+        const droppedHeld = new Set(
+          held.filter((_, index) => tainted[stored.length + unstored.length + index])
+        );
+        // The recovery rows this document applied are in the new one, cut back as the rest.
+        const drop = [
+          ...droppedRows.map((row) => row.key),
+          ...restoredRows.filter((row) => row.recovery).map((row) => row.key),
+        ];
+        await edits.replace(drop, [{ kind: "recovery", update: recovery }]);
+        const droppedKeys = new Set(drop.map(keyText));
+        const droppedSeqs = new Set(
+          droppedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
+        );
+        recorded = recorded.filter(
+          (entry) =>
+            !droppedUnstored.has(entry) && (entry.seq === undefined || !droppedSeqs.has(entry.seq))
+        );
+        for (const [ordinal, seq] of persistedSeqByOrdinal) {
+          if (droppedSeqs.has(seq)) {
+            persistedSeqByOrdinal.delete(ordinal);
+          }
+        }
+        derived = derived.filter((entry) => !droppedHeld.has(entry));
+        restoredRows = restoredRows.filter((row) => !droppedKeys.has(keyText(row.key)));
+        // This socket has closed; no frame still waiting for its answer can be acknowledged.
+        sent = [];
+        lastRefused = undefined;
+        seed = undefined;
+        await report();
+        return {
+          changed: drop.length > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
+          dropped: droppedRows.length + droppedUnstored.size,
+        };
+      } catch (error) {
+        console.error("Could not drop the browser's refused document edits", error);
+        return { changed: false, dropped: 0 };
+      }
+    },
+    async rebuilt() {
+      const row = lastRefused;
+      lastRefused = undefined;
+      if (row === undefined) {
+        return;
+      }
+      restoredRows = restoredRows.filter((restored) => restored !== row);
+      rebuiltAt = Math.min(rebuiltAt ?? row.at, row.at);
+      try {
+        const edits = await ready;
+        await edits.drop([row.key]);
+      } catch (error) {
+        console.error("Could not drop a pending document edit saved before a rebuild", error);
+      }
+      await report();
+    },
     destroy() {
       if (destroyed) {
         return;
@@ -674,7 +1151,9 @@ export function startPendingSync({
       destroyed = true;
       derived = [];
       doc.off("update", onUpdate);
-      void ready.then((edits) => edits?.close());
+      doc.off("afterTransaction", onAfterTransaction);
+      doc.off("afterTransactionCleanup", onAfterCleanup);
+      void ready.then((edits) => edits.close());
     },
   };
 }
