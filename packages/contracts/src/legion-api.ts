@@ -3569,7 +3569,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "watchedWorkflows[].events",
   ],
   LegionGrantResponse: ["grantId"],
-  LegionForceStartResponse: [],
+  // `daemon-client.ts`'s forceStart holds the answer to the request it sent, by its `request_id`
+  // and its `issue`, and its caller decides by `state`.
+  LegionForceStartResponse: ["request_id", "issue", "state"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is
   // shown. A body in this shape is the daemon's answer, which the restart retry never waits out.
