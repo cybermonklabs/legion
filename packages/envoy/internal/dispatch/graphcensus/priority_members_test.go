@@ -105,9 +105,9 @@ func createPriorityNode(t *testing.T, database *store.Store, id string) {
 		t.Fatalf("begin create priority %s: %v", id, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := prioritystore.Create(ctx, tx, id, map[string]string{
-		prioritystore.AttributeTitle: "Priority " + id,
-		prioritystore.AttributeRank:  "a0",
+	if err := prioritystore.Create(ctx, tx, id, prioritystore.Attributes{
+		Title: "Priority " + id,
+		Rank:  "a0",
 	}, priorityMembersActor, time.Now().UTC()); err != nil {
 		t.Fatalf("create priority %s: %v", id, err)
 	}
