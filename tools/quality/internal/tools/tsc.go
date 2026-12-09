@@ -205,7 +205,6 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 		roots = append(roots, twin)
 	}
 	defer func() {
-		// Both roots share the original independent cleanup bound, including scratch removal.
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
 		defer cancel()
 		cleanErr := tscEach(roots, func(_ int, root string) error {
@@ -224,6 +223,11 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 			result, err = run.Result{}, cleanErr
 		}
 	}()
+	// A snapshot the side's context ended holds cp's error and tails; the original could only
+	// fail to start under that context.
+	if snapshotErr != nil && ctx.Err() != nil {
+		return run.Result{}, snapshotErr
+	}
 	// Run the original even if the snapshot failed. Its own failure remains authoritative.
 	original, err := tscRunAt(ctx, compiler, side.Root, steps)
 	if err != nil {

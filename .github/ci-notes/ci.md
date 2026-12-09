@@ -1790,8 +1790,9 @@ base's configuration files. A tool runs only when the change touches a file of a
 The job summary holds the table and the findings, the artifact `quality-report` holds
 report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
 head.
-The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md, which .github/scripts/post-check-run.sh posts whole, within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
+The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
 Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block, and after a blank line, outside the table, says that it stops there and how many rows of the tool table and findings it left out; report.json keeps every row and finding.
+.github/scripts/post-check-run.sh cuts any summary it posts at 65,000 characters, a cut that changes nothing for check-summary.md, which the report keeps within 65,000 bytes.
 On a dispatch that selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), whose head is no merge commit, the report reads the base the changes job found, and no check is posted, since that step reads the pull request's head.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
@@ -1860,8 +1861,9 @@ The snapshot (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`) copies
 filesystem, including dirty, untracked and generated inputs and relative workspace links, but
 omits `.git` and `.jj` administration.
 It reuses the installed dependencies without another install.
-The copy uses filesystem copy-on-write where available, otherwise ordinary copies, never hard
-links that compiler writes could follow back into the original.
+The copy is a POSIX `cp -R -P -p`, which copies each symbolic link as a link with its text and
+keeps mode and times; it requests no copy-on-write and makes no hard link that compiler writes
+could follow back into the original.
 Both roots run the same clean, declaration build and checks within the side's six-minute bound,
 without increasing its four-process limit.
 Their final cleans and twin removal share one independent minute

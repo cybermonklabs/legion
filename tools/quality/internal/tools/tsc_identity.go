@@ -17,11 +17,12 @@ import (
 )
 
 // tscSnapshot copies the prepared filesystem, including ignored/generated inputs and installed
-// dependencies. Copy-on-write is used where the filesystem supports it; hard links would let a
-// compiler output overwrite the original. Relative symlinks keep their text, and external links
-// still reach the same external files. The sibling placement preserves ancestor resolution and
-// relative paths that leave the root. No Git repository or second package install is needed.
-// A nonempty return belongs to this call, even when cp fails partway through it.
+// dependencies, with POSIX cp: -R copies each tree, -P copies a symbolic link as a link (its text
+// kept), and -p keeps mode and times. It requests no copy-on-write clone and makes no hard link,
+// which would let a compiler output overwrite the original. Relative symlinks keep their text, and
+// external links still reach the same external files. The sibling placement preserves ancestor
+// resolution and relative paths that leave the root. No Git repository or second package install
+// is needed. A nonempty return belongs to this call, even when cp fails partway through it.
 func tscSnapshot(ctx context.Context, root string) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -42,7 +43,8 @@ func tscSnapshot(ctx context.Context, root string) (string, error) {
 	if err != nil {
 		return twin, &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot entries of %s: %v", root, err)}
 	}
-	args := []string{"--archive", "--reflink=auto", "--"}
+	options := []string{"-R", "-P", "-p", "--"}
+	args := slices.Clone(options)
 	for _, entry := range entries {
 		// Version-control administration is not a compiler input. A program that explicitly
 		// reaches into it is refused by the reached-file comparison, not silently shortened.
@@ -50,7 +52,7 @@ func tscSnapshot(ctx context.Context, root string) (string, error) {
 			args = append(args, filepath.Join(root, entry.Name()))
 		}
 	}
-	if len(args) == 3 {
+	if len(args) == len(options) {
 		return twin, nil
 	}
 	out, err := command(ctx, root, nil, "cp", append(args, twin)...)
@@ -156,7 +158,6 @@ func tscDigest(ctx context.Context, file string, buffer []byte) (sum [sha256.Siz
 	if err != nil {
 		return sum, err
 	}
-	// A close error fails the digest unless an earlier error already did.
 	defer func() {
 		if closeErr := f.Close(); err == nil && closeErr != nil {
 			sum, err = [sha256.Size]byte{}, closeErr

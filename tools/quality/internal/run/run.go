@@ -110,8 +110,11 @@ const (
 )
 
 // abandonAfter is how long Execute waits, once a side's deadline has passed, for a Run that does
-// not return on its context, before it reports the side FAILED without it.
-var abandonAfter = 10 * time.Second
+// not return on its context, before it reports the side FAILED without it. It is longer than the
+// longest cleanup a tool runs after its context ends, the tsc tool's one-minute tscCleanTimeout
+// (which this package cannot import), so a Run that returns on its context reaches within with
+// its own error and its tails; only a Run that does not return on its context costs that wait.
+var abandonAfter = 75 * time.Second
 
 // Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
 // is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
