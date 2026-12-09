@@ -82,7 +82,7 @@ module faults_v44_test {
     .then(prematureChild::start(2))
     .expect(prematureChild::phaseOf(0) == "run" and prematureChild::phaseOf(1) == "wait" and
       prematureChild::phaseOf(2) == "run" and not(prematureChild::onlyAllowedStarts) and
-      not(prematureChild::childWaitsAndReadiness))
+      not(prematureChild::childWaitsAndReadiness) and not(prematureChild::startOrder))
   run legacyBlanketWaitFaultTest = legacy::init.then(legacy::start(1)).then(legacy::acquire(1)).then(legacy::version)
     .expect(not(legacy::childWaitsAndReadiness))
   run manualCloseCreatesPassFaultTest = manual::readyParent.then(manual::manualClose).expect(not(manual::closeOnlyWhenDone))

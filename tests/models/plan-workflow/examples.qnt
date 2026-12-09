@@ -216,7 +216,8 @@ module examples {
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
   // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
   // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
-  // fault test reduced and unreduced; `stopped`, `stopped-defect` and `shared-part` run every interleaving.
+  // fault test reduced and unreduced; `stopped`, `stopped-defect`, `shared-part`, `composition-subset` and
+  // `composition-composite-subset` run every interleaving.
   // Its name is what a fault's test in faults_deep_test.qnt names (`FIXTURE`; the fault's `fixture` in
   // gen/faults.ts).
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
@@ -605,8 +606,10 @@ module examples {
       .with("composition", inaccessibleInputs).with("proposals", [compositionMissing]),
     fixture("composition-handover", nested, "approved", noBounds, Set())
       .with("composition", takeoverInputs),
+    // claim-source, claim-exclusive: every interleaving, since a claim takes only a waiting task (`claimReady`) and
+    // the reduction starts each task before any claim comes, so that no reduced run reaches a granted claim.
     fixture("composition-subset", claimPlan, "approved", noBounds, Set())
-      .with("composition", claimInputs),
+      .with("composition", claimInputs).with("reduce", false),
     fixture("composition-views", aliasPlan, "approved", noBounds, Set())
       .with("composition", aliasInputs),
     fixture("composition-default-child", defaultPlan, "approved", noBounds.with("versions", 1), Set())
@@ -636,9 +639,11 @@ module examples {
       noBounds.with("versions", 3).with("stops", 1), Set())
       .with("composition", noComposition.with("issues", Map(1 -> issueDef(-1, 8))))
       .with("proposals", [proposal(0, versionSlotAdded), transferOriginal]),
+    // Every interleaving, as for composition-subset: the claim of task 0 is granted only before Legion starts it.
     fixture("composition-composite-subset", readinessPlan, "approved", noBounds, Set())
       .with("composition", noComposition.with("issues", Map(1 -> issueDef(0, 7)))
-        .with("claims", Set({ requester: 8, tasks: Set(0) }))),
+        .with("claims", Set({ requester: 8, tasks: Set(0) })))
+      .with("reduce", false),
     fixture("composition-cancelled-view", readinessPlan, "approved",
       noBounds.with("stops", 1).with("versions", 1), Set())
       .with("composition", noComposition.with("issues", Map(1 -> issueDef(0, 0).with("checks", Set(0)))))

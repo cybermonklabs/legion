@@ -50,7 +50,7 @@ All 43 have independent reachability calls, each with its own declaration.
 The added job `model-plan-workflow-composition-tests` runs both v44 test modules at seed `0x6542`, one sample.
 The fixture matrix `model-plan-workflow-fixtures` runs fifteen disposition/composition setups separately.
 A generated `fixture_<name_with_underscores>_approved.qnt` selects exactly its named Setup, including that Setup's bounds.
-It binds `REDUCE_ALL`, no fault, and witness flags.
+It binds `REDUCE_ALL`, no fault, and witness flags; `REDUCE_ALL` reduces only a Setup that reduces, and composition-subset's runs every interleaving.
 These facades are outputs of `gen/texts.ts write`, not copied alternate state machines.
 The whole-model sampler and each named-fixture sampler are separate runs.
 Their configured inputs are not evidence that either run passed.
@@ -59,7 +59,7 @@ Install the repository's pinned model tools as `tests/models/README.md`, “Run 
 The Java/TLC parts run only in CI or a build Job, never in the development pod.
 The repository action installs the pinned model-checker JRE and Apalache outside repository images; Bazel's private runtime is outside this restriction under the root's v47 clarification.
 Witness fallback uses the existing 2G heap and one worker in fast jobs.
-The seed is `0x6542`, with 2,000 samples and 30 steps for each fast simulator call.
+The seed is `0x6542`, with 2,000 samples and 30 steps for each fast simulator call, except 50 steps for the `didOwnDefectRecovery` call, since a run that reaches that witness takes more than 30 steps.
 Fixed-action test calls use one sample.
 
 ```text
@@ -84,8 +84,9 @@ cd tests/models/plan-workflow
 
 ALL_PROPERTIES='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle defectNotice versionEditable versionOwned versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained externalInterruption attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
 ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 $ALL_PROPERTIES
-# Run this command separately for each source name in the Witnesses table.
+# Run this command separately for each source name in the Witnesses table but didOwnDefectRecovery.
 ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 'not(<witness>)'
+../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 50 --tlc-fallback --heap 2G --workers 1 'not(didOwnDefectRecovery)'
 
 # Each matrix leg runs the following for its named generated facade.
 # NAME is the fixture name with hyphens changed to underscores.
@@ -138,7 +139,7 @@ The three superseded expected-loss steps and their declarations are removed.
 The decision is dispatch://INFRA-6542/comment/8d81493c-34a0-44cb-81e2-35804b7b965d.
 A deep setup includes the fixture's own budgets even when the facade's global versions/stops bound is zero.
 The main `deep.qnt` reduction is `REDUCE_CHAINS_UNCODED`.
-A generated fast fixture facade instead uses `REDUCE_ALL`.
+A generated fast fixture facade instead uses `REDUCE_ALL`, which reduces each fixture whose Setup reduces.
 Those methods are not interchangeable evidence.
 
 ```text
@@ -193,10 +194,10 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 
 | Run and method | Actual initial states | Composition case |
 | --- | --- | --- |
-| Fast whole-model simulator, `plan_workflow.qnt` | `FIXTURES.concat(WITNESSES)` and INFRA-1232 normal. `WEIGHTS` changes sampling only. | Named composition inputs exist. A witness/trace must identify which one the run reached. |
-| Fast named-fixture simulator | One original Setup per generated facade, with its own bounds and `REDUCE_ALL`. | Each named case is isolated. A passing grouped run is sampled, not exhaustive. |
+| Fast whole-model simulator, `plan_workflow.qnt` | `FIXTURES.concat(WITNESSES)` and INFRA-1232 normal. `WEIGHTS` changes sampling only. Its weights 36 for `disposition-check`, 29 for `disposition-transfer` and 20 for `composition-interruption-defect-route` draw the setups that reach `didCancellation` and `didTransfer` in 30 steps, and `didOwnDefectRecovery` in 50, often enough for the simulator to reach each at seed `0x6542`. | Named composition inputs exist. A witness/trace must identify which one the run reached. |
+| Fast named-fixture simulator | One original Setup per generated facade, with its own bounds and `REDUCE_ALL`. composition-subset's Setup runs every interleaving. | Each named case is isolated. A passing grouped run is sampled, not exhaustive. |
 | Fast fixed-action tests, `v44_test.qnt` and `faults_v44_test.qnt` | `v44_cases` binds the real workflow, with the selected Setup's `reduce` set false. | Deterministic paths, not runs through `step`'s reduced action selection. |
-| Fast witness calls | One negated witness per command on `plan_workflow.qnt`, with TLC fallback. | Each observed witness gives its own reachable case, not a whole-module hold result. |
+| Fast witness calls | One negated witness per command on `plan_workflow.qnt`, with TLC fallback, at 30 steps, or 50 for `didOwnDefectRecovery`. | Each observed witness gives its own reachable case, not a whole-module hold result. |
 | Deep setups TLC, `deep.qnt` | Every fixture/witness Setup and INFRA-1232 normal. Fixture budgets override facade defaults. | Exhaustive only after a completed TLC run. |
 | Deep simulator, `sim_deep.qnt` | Every example, all fourteen corpus plans, twenty `sim12` plans, and named setups. Plans run all interleavings with every budget 1. | Inline parts have canonical child identities. Dedicated handover/claims require the named inputs. |
 | No-part family and sixteen shards | 16,377 plans of three tasks/five steps, one failed report per step, no versions/stops/other failures. | No part or composition. Exporting the properties establishes no composition case. |
@@ -558,7 +559,7 @@ A typecheck does not reach a witness.
 | `didQualifiedNeed` | A task with an accepted qualified reference has started. | `composedWaits`, `startOrder` |
 | `didCompositionRefused` | Qualified refusal endpoints were recorded. | `composedWaits` |
 | `didHandover` | A management fence is greater than zero. | `handoverAndClaims` |
-| `didSubsetClaim` | A granted original task reached Done. | `handoverAndClaims` |
+| `didSubsetClaim` | A granted original task reached Done. composition-subset and composition-composite-subset run every interleaving, since a claim takes only a waiting task and a reduced run starts each task before any claim. | `handoverAndClaims` |
 | `didCanonicalAdmission` | A queued start was fenced and one reserved task is running. | `identity` |
 | `didChildBoundary` | A captured task boundary is blocked by unready child work. | `childWaitsAndReadiness` |
 | `didReadyBeforeVerification` | Child work is ready, a child check lacks a pass, and its consumer started. | `childWaitsAndReadiness`, `closeOnlyWhenDone` |
@@ -570,7 +571,7 @@ A typecheck does not reach a witness.
 | `didOwnerOnly` | Root issue 0 is closed in the owner-only experiment. | `attestedDone`, `closeOnlyWhenDone` |
 | `didTransfer` | An original present task has the accepted destination binding. | `identity`, `noLostWork`, `dispositionRetained` |
 | `didInterruptionRecovery` | An accepted later version removes a noticed interruption from an original unit while that unit remains present and open. It need not have completed the added integration work yet. | `externalInterruption`, `completion` |
-| `didOwnDefectRecovery` | A role defect waited on its own interruption when a lawful R16 version repaired the route, then its bound repair really merged and its issue closed automatically. Witness-only history is never used to grant the exception. | `completion`, `externalInterruption`, `defectNotice` |
+| `didOwnDefectRecovery` | A role defect waited on its own interruption when a lawful R16 version repaired the route, then its bound repair really merged and its issue closed automatically. Witness-only history is never used to grant the exception. Its call runs 50 steps, since a run that reaches it takes more than 30. | `completion`, `externalInterruption`, `defectNotice` |
 
 `didDispositionRefused` is not unique to archival failure: it also needs written unaccounted work and any version-refused notice.
 `didHandover` observes a raised management fence, not every preservation field.
@@ -761,7 +762,7 @@ The existing reductions and their measured controls are retained below.
 No new composition-specific scheduler replaces these scopes.
 Graph actions are offered through the real `otherMoves`/`graphMoves`/`enabledWork` path.
 The new fixed-action v44 helpers bind reduction false, so they are distinct evidence.
-The CI fixture facades keep the original named Setup and use `REDUCE_ALL`.
+The CI fixture facades keep the original named Setup, with its own reduction, and use `REDUCE_ALL`.
 `deep.qnt` retains each original Setup and uses `REDUCE_CHAINS_UNCODED`.
 No earlier state count establishes equality of the current setup union or its seeded draw.
 
@@ -2100,7 +2101,7 @@ The former monitor incorrectly blocked every later progress boundary and demande
 The correction audits new Wait-to-Run consumption, including a sub-owner start whose position stays -1, and uses the declared need/work milestone.
 `consumedDoneInputDoesNotWaitForLaterParentContinuationTest` replays the source acts with the three R1 CI arrivals expanded into explicit legal CI reports by the existing unreduced helpers.
 `pendingContinuationStillBlocksNewSubworkflowStartTest`, `readyContinuationNeedNotMergeBeforeForeignConsumerStartsTest` and `consumerStartsBeforeChildMilestoneFaultTest` guard the other boundary cases.
-The last test actually starts consumer 2 before child view 0 is ready under the reused `start-needs` fault and requires both `onlyAllowedStarts` and `childWaitsAndReadiness` to break.
+The last test actually starts consumer 2 before child view 0 is ready under the reused `start-needs` fault and requires `onlyAllowedStarts`, `childWaitsAndReadiness` and `startOrder` to break.
 All existing dynamic-default, worker-preservation and legacy-wait controls remain unchanged and must still break their named property.
 These are source/expected outcomes, not local passing checks.
 

@@ -2429,7 +2429,7 @@ procedure_text:
   - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
   - Start the pinned Apalache server on port 8822, as the witness job does.
   - From the model's directory, run the shared Quint script with kind violate on the plan workflow's main module.
-  - Pass seed 0x6542, 2,000 samples and 30 steps.
+  - Pass seed 0x6542, 2,000 samples and 50 steps, since a run that reaches this witness takes more than 30 steps.
   - Use the step's witness negation as the invariant.
   - Enable TLC fallback with a heap of 2G and 1 worker.
   - On simulator status ok, or on status violation with a trace whose status is ok, the script checks the same invariant in TLC.

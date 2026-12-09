@@ -561,7 +561,8 @@ jobs:
         name: Reach didMerge
         if: *fast-ready
         env: {WITNESS: didMerge}
-        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback --heap 2G --workers 1 "not($WITNESS)"
+        # WITNESS_STEPS bounds a witness whose shortest run is longer than 30 steps.
+        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps "${WITNESS_STEPS:-30}" --tlc-fallback --heap 2G --workers 1 "not($WITNESS)"
       - id: check-plan-workflow-witnesses-did-return-after-attestation
         name: Reach didReturnAfterAttestation
         if: *fast-ready
@@ -862,7 +863,7 @@ jobs:
       - id: check-plan-workflow-witnesses-did-own-defect-recovery
         name: Reach didOwnDefectRecovery
         if: *fast-ready
-        env: {WITNESS: didOwnDefectRecovery}
+        env: {WITNESS: didOwnDefectRecovery, WITNESS_STEPS: 50}
         run: *witness
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes

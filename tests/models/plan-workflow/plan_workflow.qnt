@@ -17,7 +17,12 @@ module plan_workflow {
 
   // The weights retained for the approved text's fixed-seed witness sampling. Only approved runs here; v37's
   // findings run in workflow_test.qnt, not in the fast check's simulator. TLC starts from the same setups without
-  // a weight in state.
+  // a weight in state. A run of 30 steps reaches didCancellation from disposition-check about once in 28 runs, and
+  // didTransfer from disposition-transfer about once in 22; no other setup reaches either as often. A run of 50
+  // steps, the didOwnDefectRecovery call's bound, reaches that witness from composition-interruption-defect-route
+  // about once in 15; no run of 30 steps reaches it. Their weights draw each about 140, 110 and 75 times in a
+  // witness call's 2,000 samples, so that the simulator reaches all three: TLC's transpile of this module does not
+  // end within a fast job.
   pure val WEIGHTS: str -> int = Map(
     "done-target-refused" -> 225,
     "retro-refused" -> 12,
@@ -27,7 +32,10 @@ module plan_workflow {
     "add-part" -> 10,
     "substitute" -> 6,
     "defect" -> 5,
-    "forward-return" -> 4
+    "forward-return" -> 4,
+    "disposition-check" -> 36,
+    "disposition-transfer" -> 29,
+    "composition-interruption-defect-route" -> 20
   )
   pure def weight(name: str): int = if (WEIGHTS.keys().contains(name)) WEIGHTS.get(name) else 1
 

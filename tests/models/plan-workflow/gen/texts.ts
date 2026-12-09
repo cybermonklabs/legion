@@ -205,8 +205,9 @@ export function renderTextModules(): Map<string, string> {
           text,
           `The fast check's run of the fixture ${fixture} alone under ${name} (R2 and R4 of the issue's spec; ` +
             `README.md, "Run it"): that one setup of examples.qnt's FIXTURES, at its own bounds and with its own ` +
-            "proposals, under its own reduction, in which each move of Legion runs to quiescence (REDUCE_OUTSIDE, " +
-            'the scope `all`), with the witness flags, no plan of PLANS and no fault (DROP and FOCUS ""). The counts ' +
+            "proposals and reduction flag: where the setup reduces, each move of Legion runs to quiescence " +
+            "(REDUCE_OUTSIDE, the scope `all`), and where it does not, every move interleaves. It runs with the " +
+            'witness flags, no plan of PLANS and no fault (DROP and FOCUS ""). The counts ' +
             "K to DEFECTS bind only the plans of PLANS, so each is 0. The fast check samples this module alone, so " +
             "that its result for the fixture rests on no draw of plan_workflow.qnt's init among every setup."
         )
