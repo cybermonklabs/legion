@@ -1,5 +1,5 @@
+import type { BlockAttributeSchema } from "@legion/contracts";
 import { planTaskSizeProblem, SIZE_ATTRIBUTE } from "@legion/contracts/dispatch-task-size";
-import type { BlockAttributeSchema } from "./block-schema.js";
 
 /** The size name has one meaning across typed blocks, as parent does. */
 export function validateSizeSchema(

@@ -226,8 +226,9 @@ func installedExchangeSchema(t *testing.T) (BlockSchema, exchangeSchemaNames) {
 const exchangeDelimiterText = "Ünïcödé “q” \"quoted\" & <b> \\ ::::dispatch-node {}\n::::dispatch-children"
 
 // exchangeHeldValues is the values the schema fixture holds attribute, of the typed block named
-// block, in: every choice of an enum, both bools, an empty and a marked-up string, an empty list and
-// a full one, and for an actor, a timestamp or an ask, values of that kind's form.
+// block, in: every choice of an enum, both bools, an empty and a marked-up string (two authored task
+// sizes for a plan task's size, which holds no other string), an empty list and a full one, and for
+// an actor, a timestamp or an ask, values of that kind's form.
 func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []any {
 	t.Helper()
 	switch attribute.Kind {
@@ -240,6 +241,9 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 	case BlockAttributeBool:
 		return []any{true, false}
 	case BlockAttributeString:
+		if block == "plan_task" && attribute.Name == SizeAttribute {
+			return []any{"45m", "1h30m"}
+		}
 		return []any{"", exchangeDelimiterText}
 	case BlockAttributeActor:
 		return []any{"user:zoë", "session:01a0"}

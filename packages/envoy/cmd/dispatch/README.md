@@ -9090,7 +9090,7 @@ Each item below names a path with its method and identity, then its purpose.
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`, and a spec whose markdown makes more than 65,536 elements (weighed as Element weights below lists) is `413 CAP_EXCEEDED`, naming the line that passes the limit;
   so is one whose markdown as stored (what `.../text` answers) would be longer than 1 MiB or make more than 65,536 elements.
   A spec holding a check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
-  A check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
+  Invalid `branches` the schema lets in are `400 INVALID_CHECK_BRANCHES` (Document errors below).
   With `DISPATCH_PARENT_STATUS_RULE` on, a create under a `done` parent is `409 PARENT_STATUS_CONFLICT` `{code, error, issues}`, with `issues` naming the parent (`POST /api/v1/issues/{key}/status-change`, below).
   A create under a parent and a close of that parent at the same moment never both go through: the one that reaches the parent's row second is refused.
   When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
@@ -10210,7 +10210,7 @@ Each item below names a path with its method and identity, then its purpose.
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A new version that is not a person's own and leaves out the block of an answered ask, or retypes it, is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
-  A check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
+  Where the block schema lets the write add or change `branches`, a check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   On an issue Legion runs, an upload of its spec or Verification document, a file under the name `verification.md` among them, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
@@ -10239,7 +10239,7 @@ Each item below names a path with its method and identity, then its purpose.
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A new version that is not a person's own and leaves out the block of an answered ask, or retypes it, is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
-  A check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
+  Where the block schema lets the write add or change `branches`, a check with an invalid `branches` value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
@@ -10265,7 +10265,7 @@ Each item below names a path with its method and identity, then its purpose.
   supplied markdown on a closed issue's document is `409 ISSUE_CLOSED`;
   supplied markdown held to a new document's limits - more than 65,536 elements, or stored as markdown longer than 1 MiB or making more than 65,536 elements - is `413 CAP_EXCEEDED`.
   Supplied markdown holding a check block that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
-  Supplied markdown holding a check with invalid `branches` is `400 INVALID_CHECK_BRANCHES` (Document errors below).
+  Where the block schema lets the write add or change `branches`, supplied markdown holding a check with invalid `branches` is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   The latest saved version rebuilds whatever it weighs, except a document whose tree is more items than ygo decodes in one update (1,048,576), which no document can hold and which is `413 CAP_EXCEEDED` naming the count, from either source.
   A refused or failed rebuild leaves the document unchanged.
   It answers the report, whose `source_version` is the version the rebuilt document holds: its latest saved version, or the version supplied markdown wrote.
@@ -10308,7 +10308,7 @@ Each item below names a path with its method and identity, then its purpose.
   an ask it carries through unchanged is not its to refuse.
   A batch that is not a person's own whose result drops the block of an answered ask, or retypes it, is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block it adds or changes that breaks a `ci_check` or `ci_repo` rule is `400 INVALID_CI_CHECK` (Document errors below).
-  An edit that adds or changes a check's `branches` to an invalid value is `400 INVALID_CHECK_BRANCHES`.
+  Where the block schema lets the edit add or change `branches`, an edit that adds or changes a check's `branches` to an invalid value is `400 INVALID_CHECK_BRANCHES` (Document errors below).
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
@@ -11203,12 +11203,16 @@ Each item below names a status and code, then its meaning.
 
 - `400 INVALID_CHECK_BRANCHES`
 
-  A document write adds or changes a check's `branches` attribute and the new list is empty or contains an invalid entry.
+  A document write adds or changes a check's `branches` attribute, where the block schema lets it, and the new list is empty or contains an invalid entry.
   Separate entries with whitespace.
   An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
   The repository name cannot end in `.git`, regardless of letter case.
   The error names the block and, if present, the invalid name.
-  A markdown round trip with `new_document: true` applies the same rule as a new document upload.
+  This build serves block schema version 16, and `branches` is created from version 17, its `creatable_since`: until a build serves that version, the schema lets a write add or change `branches` only in a document that already holds it (Stored documents: the elements this build reads and creates, above).
+  Before then a new document holding `branches`, an issue's spec at its create among them, and a rebuild's supplied markdown holding it, which creates every element it holds, are refused earlier as `400 INVALID_MARKDOWN`, an element this build cannot create yet, and so is an upload of a version that adds `branches` to a document that does not already hold it.
+  An edit that adds `branches` to such a document is refused first too, as an element this build cannot create yet.
+  A markdown round trip with `new_document: true` applies the same rules as a new document upload, so this build answers a text holding `branches` with `400 INVALID_MARKDOWN` first.
+  A round trip without it is answered as the most permissive replacement, one over a document that already holds what the text holds, which relaxes the branch check.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`
 

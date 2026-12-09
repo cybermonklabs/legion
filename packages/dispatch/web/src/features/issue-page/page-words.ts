@@ -1315,6 +1315,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   serves: "serves",
   /** The spec blocks a decision, or the answer of an ask, shaped. */
   shaped: "shaped",
+  size: "size",
   state: "state",
   /** The steps of Legion a plan task runs, in their order. */
   steps: "steps",

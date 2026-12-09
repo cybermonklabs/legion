@@ -32,8 +32,9 @@ body: |-
   A check that names a repository in `ci_repo` is a check of that repository alone:
   it uses only that repository's heads, and with no `branches` it is not yet due only while
   a matching pull request in that repository is open.
-  A document write that adds or changes `branches` is refused with `400 INVALID_CHECK_BRANCHES`
-  if the list is empty or an entry has an invalid Git branch name or GitHub owner or repository name.
+  Where the block schema lets a document write add or change `branches`, the write is refused
+  with `400 INVALID_CHECK_BRANCHES` if the list is empty or an entry has an invalid Git branch
+  name or GitHub owner or repository name.
   A repository name ending in `.git` is invalid regardless of letter case.
   The Dispatch page shows a check that is not yet due as a state of its own, with its glyph
   and a "Not yet due" pill, and it shows the branches a check names and why a check

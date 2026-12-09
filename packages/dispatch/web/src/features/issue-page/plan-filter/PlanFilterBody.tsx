@@ -123,10 +123,11 @@ export type PlanReads =
  *   and not the plan's.
  * - **A bar's place** is worked out here from the `needs` the plan document holds, since no read
  *   gives a task its place.
- * - **A bar's length** is the task's size, and the `plan_task` block declares none, so every
- *   bar is one unit long and its row says "No size". The points of work and the longest path
- *   the picture names need sizes, so the view draws neither; the axis draws its units as lines
- *   and no numbers, since a number would be a size nobody recorded.
+ * - **A bar's length** uses no authored size: a `plan_task` block may hold one (`size`), but it
+ *   is document metadata, not a chart length or a task's runtime data, so the chart reads none,
+ *   every bar is one unit long and its row says "No size". The points of work and the longest
+ *   path the picture names need sizes, so the view draws neither; the axis draws its units as
+ *   lines and no numbers, since a number would be a size the chart does not have.
  * - **A step's state** is drawn nowhere: the model holds none, so the page draws none, and the
  *   states the pictures show are made up.
  * - **Who carries a step out**, and a parent's children's tasks in its own Plan filter, are
@@ -914,7 +915,7 @@ function PlanChart({
       {/* Decoration over the rows: the words on each row say what a step needs. The lines of
           the step the reader is on are drawn heavier in the step's colour, as the prototype's
           are, and the rest in the quiet grey: the prototype's ink marks its longest path, which
-          today's model holds no sizes to find. */}
+          this chart cannot find: it reads no task's duration. */}
       <svg
         aria-hidden="true"
         className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
@@ -987,9 +988,9 @@ function CycleRow({
 }
 
 /** The axis: one faint line per unit of the chart (the prototype's `.grid-l`). It draws no
- *  number: a unit is a size, and today's plan holds none. The last line is drawn against the
- *  column's right edge, so every line stands inside the column that holds the axis: at
- *  `left: 100%` it would be one pixel past it. */
+ *  number: a unit is a size, and this chart reads no task's duration. The last line is drawn
+ *  against the column's right edge, so every line stands inside the column that holds the
+ *  axis: at `left: 100%` it would be one pixel past it. */
 const Units = memo(function Units({ end }: { end: number }): ReactNode {
   const unit = 100 / end;
   return (

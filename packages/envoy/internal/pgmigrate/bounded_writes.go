@@ -144,8 +144,7 @@ type boundedVerdict struct {
 //
 // why is "" where no statement that touches the table is an insert or an update: a migration that
 // writes none of the table's rows took no bounded route, and its refusal is on the size alone.
-// A delete of graph_tuples is the exception: its refusal also names the delete. graph_tuples is
-// the one table admitted beside triggers off the list, by a proof that covers inserts alone, and
+// A delete of graph_tuples is the exception: its refusal also names the delete.
 // graph_tuples_question_revisions_deleted runs for a delete by the rows it meets, whose values the
 // census does not read, so no delete of the table takes that route, however few rows it names. A
 // refusal on the size alone would read as if a smaller delete could pass; this one names the write
