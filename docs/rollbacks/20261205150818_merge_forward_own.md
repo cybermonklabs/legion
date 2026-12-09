@@ -8,7 +8,7 @@ Its third statement deletes its version row alone, so that the roll-forward mark
 
 ## Rolling back the release that marks an ask to merge forward made at the task's implementation step
 
-Run this way back first, before [plan roles](20261205150814_plan_roles.md), [sign-off wake](20261206053940_sign_off_wake.md), [status write identities](20261207052802_status_write_ids.md), [release claims](20261203182606_release_suspends_claims.md) and the older releases' ways back, each where recorded and absent from the target release.
+Run this way back first, before [plan roles](20261205150814_plan_roles.md), [step commits](20261208143936_step_commits.md), [status write identities](20261207052802_status_write_ids.md), [sign-off wake](20261206053940_sign_off_wake.md), [release claims](20261203182606_release_suspends_claims.md) and the older releases' ways back, each where recorded and absent from the target release.
 Stop every daemon using the database and run it with `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` before the earlier image starts.
 The migration's header carries the same transaction:
 

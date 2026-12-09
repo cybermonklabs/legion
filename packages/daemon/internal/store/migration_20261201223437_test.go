@@ -356,11 +356,13 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The test migrates the store
-// through 20261207001429_production_check_of_each_merge and runs the ways back of the migrations
-// above this one that it holds, as the guide orders them: those of the release that reached main
-// last first of all, 20261205150818_merge_forward_own's, then 20261205150814_plan_roles', which
-// drops plan_roles before the older plan migration's way back drops issue_plans, then
-// 20261206053940_sign_off_wake's, then those whose releases reached main before it,
+// through 20261207001429_production_check_of_each_merge by stamp, so of the migrations above this
+// one it lacks only 20261207052802_status_write_ids and 20261208143936_step_commits. Stamps do not
+// give release order. It runs the ways back of the migrations above this one that it holds, as
+// the guide orders them: those of the release that reached main last first of all,
+// 20261205150818_merge_forward_own's, then 20261205150814_plan_roles', which drops plan_roles
+// before the older plan migration's way back drops issue_plans, then
+// 20261206053940_sign_off_wake's, then the three claim-token releases',
 // 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
 // production check of each merge's, 20261205212853_claim_launch_failure_times', which takes its
@@ -503,7 +505,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	// The store holds every migration, and seeded first runs the ways back it needs before block
 	// A, newest release first, as the guide orders them. Merge-forward own's runs before plan
 	// roles', which drops plan_roles before the older plan migration drops issue_plans.
-	// It runs none of the ways back of 20261206053940_sign_off_wake, the production check of each
+	// It runs none of the ways back of 20261208143936_step_commits,
+	// 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the production check of each
 	// merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt.
 	// The status-write way back only changes queued next-change-todo status rows, which this test
 	// does not seed. 20261205224500_pod_releases_issue_suspending carries no way back.
@@ -610,11 +613,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated
 // through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
 // migration_20261204000200_test.go, migration_20261204000201_test.go,
-// migration_20261204000300_test.go, migration_20261205154717_test.go and
-// migration_20261205212853_test.go build databases through the versions below
-// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
-// 20261204000300_delivery_branch, 20261205154717_claim_starting_since and
-// 20261205212853_claim_launch_failure_times and migrate them.
+// migration_20261204000300_test.go, migration_20261205154717_test.go,
+// migration_20261205212853_test.go and migration_20261208143936_test.go build databases through the
+// versions below 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
+// 20261204000300_delivery_branch, 20261205154717_claim_starting_since,
+// 20261205212853_claim_launch_failure_times and 20261208143936_step_commits and migrate them.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

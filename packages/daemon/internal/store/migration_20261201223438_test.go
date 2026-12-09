@@ -168,9 +168,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
 // The store holds no migration above 20261204000400. The index of pod releases has no way back
 // and stays. An operator runs the omitted ways back in the guide's order: merge_forward_own's,
-// plan_roles', sign_off_wake's and status_write_ids' before the claim-token ways back, in that
-// order, and the others afterward and before the tree run's. So the release before done-by-checks
-// is the database of every migration below 20261201223437.
+// plan_roles', step_commits', status_write_ids' and sign_off_wake's before the claim-token ways
+// back, in that order, and the others afterward and before the tree run's. So the release before
+// done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

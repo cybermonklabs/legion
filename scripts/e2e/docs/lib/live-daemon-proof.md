@@ -50,6 +50,9 @@ On any exit it stops the `nats-server`, removes the work directory and prints it
 That line is `LABEL e2e: PASS in <n>s (evidence: <dir>)` only when `live_daemon_proof` reached its own last statement, `run_end`, and the shell exits 0.
 Every other exit prints `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` on stderr.
 A run that ended before its last check with status 0 says so on the line before, and exits 1, or with the signal's status when a signal (TERM, INT or HUP) ended it: bash runs the exit trap with status 0 then, so the status alone would read such a run as a pass.
+After the PASS or FAIL line, the run's last, a run that exits on its own waits until the transcript's `tee` has written that line and every line before it ([`lib/transcript.sh`](./transcript.md#libtranscriptsh)'s `transcript_close`), and then exits with the status `run_verdict` gave.
+So a script that makes the run in a subshell, or in a shell of its own as [`plan-guidance.sh`](../plan-guidance.md#plan-guidancesh) makes its control, prints its own next line after all of the run's.
+A run that a signal ended does not wait, so there the script's next line can come before the run's last lines.
 
 | argument | is |
 | :--- | :--- |
