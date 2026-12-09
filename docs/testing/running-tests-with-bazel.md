@@ -21,6 +21,7 @@ A value a test reads must be the same in every kind of run, or its key differs i
 `.bazelrc`'s ci configuration fixes the daemon's fuzz and property counts (`LEGION_RUN_FUZZ_ITERS=2000`, `LEGION_KEPT_PROPERTY_RUNS=8`), and each service a CI job starts for its tests is at a fixed `localhost` address with a published port.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 A test that starts Bun, Node.js or the Go command names it in its macro's `tools` list (`bazel/tools/defs.bzl`), even when it only looks the command up to decide whether to skip.
 The macro adds the tool's files to `data`, and `//bazel/tools:with_tools` puts its directory first on `PATH`; the Go SDK also supplies `gofmt`.
 A Bun target already holds Bun and puts both `bun` and `bunx` on its own `PATH`.

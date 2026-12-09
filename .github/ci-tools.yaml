@@ -330,17 +330,17 @@ tools:
   # unlike mise's resolution of the pin through the API, and the second source is a copy, filled
   # from the primary itself, so a release-asset outage fails no job that installs it.
   - name: omp
-    version: 18.18.6-sami.20261206-172929
-    digest: 74db9d18965490b9ad69cc2cece26301f78d3e496182a3ff2e9f3a461d4430a0
-    digest_of: the release tarball omp-v18.18.6-sami.20261206-172929-linux-x64.tar.gz, whole
+    version: 18.18.6-sami.20261209-063202
+    digest: 24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1
+    digest_of: the release tarball omp-v18.18.6-sami.20261209-063202-linux-x64.tar.gz, whole
     primary_source: github-release
-    primary: https://github.com/cybermonklabs/oh-my-pi/releases/download/v18.18.6-sami.20261206-172929/omp-v18.18.6-sami.20261206-172929-linux-x64.tar.gz
+    primary: https://github.com/cybermonklabs/oh-my-pi/releases/download/v18.18.6-sami.20261209-063202/omp-v18.18.6-sami.20261209-063202-linux-x64.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/cybermonklabs/oh-my-pi/releases/download/v18.18.6-sami.20261206-172929/omp-v18.18.6-sami.20261206-172929-linux-x64.tar.gz
+    mirror_from: https://github.com/cybermonklabs/oh-my-pi/releases/download/v18.18.6-sami.20261209-063202/omp-v18.18.6-sami.20261209-063202-linux-x64.tar.gz
     mirror_member: ""
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:

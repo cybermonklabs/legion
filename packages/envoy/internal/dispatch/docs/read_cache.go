@@ -173,11 +173,6 @@ func (r *documentReads) removeLocked(element *list.Element) {
 // own struct with its list element and its slot in the cache's map; and a path's slot in the paths
 // map, its key and value and the slot's control byte, at the load a map's table holds just after it
 // grows (7/16 of its slots), so no map is counted as holding fewer slots than it allocated.
-// TestADocumentReadWeighsAboutTheHeapItHolds (read_cache_weight_test.go) holds the weight they make
-// within 0.97-1.25x of the heap a read holds. The LEGION-530 replay measured the cache's heap at
-// 1.04-1.14x its weight under production's documents, at d91051ba, before a table's headers, its
-// ordinals and a block's DescendantIDs were counted
-// (dispatch://LEGION-530/artifact/replay-before-after-md).
 const (
 	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7
@@ -194,6 +189,11 @@ func (read *documentRead) measure() int64 {
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
 		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
+		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
+		for index := range block.Attributes {
+			attribute := &block.Attributes[index]
+			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+		}
 		for _, id := range block.DescendantIDs {
 			weight += int64(len(id))
 		}

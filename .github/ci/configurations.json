@@ -891,6 +891,7 @@
           "from": "envoy-go-build/services",
           "patterns": [
             "//packages/envoy/cmd/dispatch:dispatch",
+            "//packages/envoy/cmd/github-native-cost:github-native-cost",
             "//packages/envoy/cmd/listener:listener",
             "//packages/envoy/internal/cipher/wake:wake",
             "//packages/envoy/internal/dispatch/envoy:envoy",

@@ -39,6 +39,7 @@ import {
 } from "@legion/test-fixtures/timer-record";
 import { settled } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 
 // The phase-stall follow-up on the real Oh My Pi (src/phase-stall.ts): only the real binary
 // shows when the host fires `session_stop`, how it turns the returned follow-up into the next turn,
@@ -85,12 +86,6 @@ interface StallPane extends Omit<LegionPane, "resume"> {
     prompt: string | readonly (string | StallStep)[]
   ) => Promise<void>;
 }
-
-/** `POST /legion/v1/claims/activity`, the session's own report of what it is doing
- * (packages/pi-shared/src/session-activity.ts): the plugin sends it after each turn and whenever
- * the report's content changes, so how many a case sees is the host's timing and no case here is
- * about it. What those reports hold is asserted in extensions/legion-session-activity-omp.test.ts. */
-const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
 
 /** Every daemon route the pane called, in order, the activity heartbeat left out. */
 function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
@@ -172,23 +167,6 @@ function entryField(data: unknown, field: "state" | "count"): unknown {
   return typeof data === "object" && data !== null && field in data
     ? (data as Record<string, unknown>)[field]
     : undefined;
-}
-
-/** What each activity report the pane sent after its `turn`th turn's model request says of the
- *  reminder wake, in order: how far ahead of itself the report put the wake it named, in ms (its
- *  `phase.nextReminderAt` less its own `at`, both on the pane's clock), or null for a report that
- *  names no live wake. */
-function wakeReportsAfter(pane: LegionPaneProgress, turn: number): (number | null)[] {
-  const request = pane.turns()[turn - 1];
-  const from = request === undefined ? -1 : pane.requests.indexOf(request);
-  if (from < 0) return [];
-  return pane.requests.slice(from + 1).flatMap((later) => {
-    if (later.path !== ACTIVITY_ROUTE) return [];
-    const { at, phase } = LegionActivityRequest.parse(later.body).activity;
-    return [
-      phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt) - Date.parse(at),
-    ];
-  });
 }
 
 /** The live wakes of `wakeReportsAfter`: a report that names no live wake is left out. */

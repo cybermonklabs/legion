@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "carry.go",
         "settle.go",
+        "whole.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/moves/internal/carry",
     visibility = ["//tools/moves:__subpackages__"],
@@ -37,17 +38,19 @@ go_test(
     # and go vet of each tree the carry writes, and go list -export of the standard library), which
     # write the build cache that GOCACHE names: outside the sandbox, which mounts the runner's HOME
     # read-only (.bazelrc). Its TypeScript test starts a bridge in Bun, which installs the bridge's
-    # TypeScript with `bun install --frozen-lockfile` from npm's registry.
+    # TypeScript with `bun install --frozen-lockfile` from npm's registry. Its split recovery tests
+    # run the prebuilt legion-carry that LEGION_CARRY_BIN names.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The tree's Bun and jj (bazel/tools/defs.bzl's _GO_TOOLS), and that Go SDK, each first on its
-    # PATH.
+    # The tree's Bun and jj (bazel/tools/defs.bzl's _GO_TOOLS), that Go SDK and legion-carry, each
+    # first on its PATH or named by its variable.
     tools = [
         "bun",
         "go",
         "jj",
+        "legion_carry",
     ],
     deps = [
         "//tools/moves/internal/gitx",
@@ -56,5 +59,6 @@ go_test(
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
+        "//tools/moves/internal/vcs",
     ],
 )
