@@ -281,7 +281,7 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 	}
 
 	// The node row is the projection of its tuples: its state column holds the newest value.
-	node, found, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, subject)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, subject)
 	if err != nil || !found {
 		t.Fatalf("read the node of %s: found %t, %v", subject, found, err)
 	}

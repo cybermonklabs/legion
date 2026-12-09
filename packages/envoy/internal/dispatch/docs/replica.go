@@ -852,11 +852,11 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrDocOutsideSchema):
-			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", LoggedError(err))
 		case errors.Is(err, ErrDocNewerContent):
-			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", r.room, "error", err)
+			logTo(r.logger).Warn("dispatch: updated document holds an element this build cannot read", "room", r.room, "error", LoggedError(err))
 		default:
-			logTo(r.logger).Error("dispatch: read updated document", "room", r.room, "error", err)
+			logTo(r.logger).Error("dispatch: read updated document", "room", r.room, "error", LoggedError(err))
 		}
 		verdict := verdictOf(err)
 		r.rendering, r.asks = nil, nil
