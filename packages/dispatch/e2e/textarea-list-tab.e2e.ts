@@ -811,9 +811,7 @@ for (const [key, before, moved] of [
     await field.press(key);
     await expect(field).toHaveValue(moved);
     // CommonMark reads the box's Markdown as the editor's items; it reads no item numbers.
-    expect(markdownItems(await field.inputValue())).toEqual(
-      editorItems.map((item) => item.slice(0, 2))
-    );
+    expect(markdownItems(moved)).toEqual(editorItems.map((item) => item.slice(0, 2)));
     await expect(field).toBeFocused();
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
@@ -846,14 +844,13 @@ test("comment: Tab on a selection from One's words into Two's marker moves One a
   const editorItems = await listItems(editor);
   await expect(editor).toBeFocused();
 
+  const moved = "- Zero\n  - One\n- Two\n- Three";
   const { field } = await openBox(page, world, "comment");
   await field.fill(before);
   await select(field, before.indexOf("One") + 1, before.indexOf("- Two") + 1);
   await field.press("Tab");
-  await expect(field).toHaveValue("- Zero\n  - One\n- Two\n- Three");
-  expect(markdownItems(await field.inputValue())).toEqual(
-    editorItems.map((item) => item.slice(0, 2))
-  );
+  await expect(field).toHaveValue(moved);
+  expect(markdownItems(moved)).toEqual(editorItems.map((item) => item.slice(0, 2)));
   await expect(field).toBeFocused();
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(before);
@@ -961,15 +958,21 @@ for (const { after, before, keys, paragraph, quote } of [
     const unsplit = gfmItems(await stored());
     await page.keyboard.press("Enter");
     // The document stores the split a moment after the key, and GFM then reads other items.
-    await expect.poll(async () => gfmItems(await stored())).not.toEqual(unsplit);
-    const editorItems = gfmItems(await stored());
+    let editorItems = unsplit;
+    await expect
+      .poll(async () => {
+        editorItems = gfmItems(await stored());
+        return editorItems;
+      })
+      .not.toEqual(unsplit);
 
     const { field } = await openBox(page, world, "comment");
     await field.fill(before);
     await caret(field, before.indexOf("\n"));
     await field.press("Enter");
     await expect(field).toHaveValue(after);
-    expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+    expect(gfmItems(after)).toEqual(editorItems);
+    await expect(field).toBeFocused();
     // The caret ends at the end of the new item's marker line, after its box where it has one.
     await expectCaret(field, after.indexOf("\n", after.indexOf("\n") + 1));
     await field.press("ControlOrMeta+z");
