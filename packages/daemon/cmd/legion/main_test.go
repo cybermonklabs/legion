@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnkeys"
 
