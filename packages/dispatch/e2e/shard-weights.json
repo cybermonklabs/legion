@@ -107,7 +107,7 @@
       "header-only-table.e2e.ts": 5.41,
       "heavy-streamed-turn.e2e.ts": 6.09,
       "held-sends.e2e.ts": 2.66,
-      "inbox-answer-dismisses.e2e.ts": 11.05,
+      "inbox-answer-dismisses.e2e.ts": 13.08,
       "inbox-approval-message.e2e.ts": 2.48,
       "inbox-cli.e2e.ts": 7.66,
       "inbox-compose.e2e.ts": 11.03,
@@ -1706,8 +1706,8 @@
         "an Agents row send refused while the reader is on the Inbox is there on the return": 2.41
       },
       "inbox-answer-dismisses.e2e.ts": {
-        "an answer takes the thread out and a reply keeps it, until somebody else writes, at 1280 px": 10.99,
-        "an answer takes the thread out and a reply keeps it, until somebody else writes, at 390 px": 10.99,
+        "an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at 1280 px": 14.46,
+        "an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at 390 px": 13.67,
         "the focus after an own Answer goes to the column's own stop, and after an own reply stays on its Send": 11.1
       },
       "inbox-approval-message.e2e.ts": {

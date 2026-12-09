@@ -311,10 +311,12 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 					map[string]string{"wave": "How many regions take the first wave?"})
 				return ownWrite{person: "alice", rootID: asks["wave"]}
 			}},
-		{name: "comment reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to)", keeps: true, drive: f.commentReply("v1", "issues/"+f.issue)},
-		{name: "comment reply v2", site: commentSite, route: "POST /api/v2/issues/{key}/comments (reply_to)", keeps: true, drive: f.commentReply("v2", "issues/"+f.issue)},
-		{name: "document comment reply", site: commentSite, route: "POST /api/v1/artifacts/{id}/comments (reply_to)", keeps: true, drive: f.commentReply("v1", "artifacts/"+f.document)},
-		{name: "document comment reply v2", site: commentSite, route: "POST /api/v2/artifacts/{id}/comments (reply_to)", keeps: true, drive: f.commentReply("v2", "artifacts/"+f.document)},
+		{name: "comment reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to)", keeps: true, drive: f.commentReply("v1", "issues/"+f.issue, seededByBob)},
+		{name: "comment reply v2", site: commentSite, route: "POST /api/v2/issues/{key}/comments (reply_to)", keeps: true, drive: f.commentReply("v2", "issues/"+f.issue, seededByBob)},
+		{name: "comment reply after a session's reply", site: commentSite, route: "POST /api/v1/issues/{key}/comments (reply_to)", keeps: true, drive: f.commentReply("v1", "issues/"+f.issue, seededBySession)},
+		{name: "document comment reply", site: commentSite, route: "POST /api/v1/artifacts/{id}/comments (reply_to)", keeps: true, drive: f.commentReply("v1", "artifacts/"+f.document, seededByBob)},
+		{name: "document comment reply v2", site: commentSite, route: "POST /api/v2/artifacts/{id}/comments (reply_to)", keeps: true, drive: f.commentReply("v2", "artifacts/"+f.document, seededByBob)},
+		{name: "document comment reply after a session's reply", site: commentSite, route: "POST /api/v1/artifacts/{id}/comments (reply_to)", keeps: true, drive: f.commentReply("v1", "artifacts/"+f.document, seededBySession)},
 		{name: "ask comment reply", site: queueCommentSite, route: "POST /api/v1/issues/{key}/comments (ask_id)", keeps: true,
 			drive: func(t *testing.T) ownWrite {
 				ask := f.createAsk(t, "bob", "v1")
@@ -322,6 +324,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "I agree.", "ask_id": ask.ID}, "alice")
 				return ownWrite{person: "alice", rootID: ask.ID, at: reply.CreatedAt}
 			}},
+		{name: "answered ask comment reply", site: queueCommentSite, route: "POST /api/v1/issues/{key}/comments (ask_id), after the person's own answer", keeps: true, drive: f.answeredAskReply},
 		{name: "root comment", site: queueCommentSite, route: "POST /api/v1/issues/{key}/comments",
 			drive: func(t *testing.T) ownWrite {
 				root := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Who owns the rollback?"}, "alice")
@@ -343,8 +346,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "session's comment reply", site: sessionCommentSite, route: "POST /api/v1/comments/{id}/reply", drive: f.sessionCommentReply("v1")},
 		{name: "session's comment reply v2", site: sessionCommentSite, route: "POST /api/v2/comments/{id}/replies", drive: f.sessionCommentReply("v2")},
-		{name: "issue message reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1")},
-		{name: "issue message reply v2", site: issueMessageSite, route: "POST /api/v2/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v2")},
+		{name: "issue message reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1", seededByBob)},
+		{name: "issue message reply v2", site: issueMessageSite, route: "POST /api/v2/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v2", seededByBob)},
+		{name: "issue message reply after a session's reply", site: issueMessageSite, route: "POST /api/v1/issues/{key}/messages (in_reply_to)", keeps: true, drive: f.issueMessageReply("v1", seededBySession)},
 		{name: "root issue message", site: messageSite, route: "POST /api/v1/issues/{key}/messages",
 			drive: func(t *testing.T) ownWrite {
 				root := ownDismissMessage(t, f.handler, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Who takes the pager tonight?"}, "alice")
@@ -522,12 +526,26 @@ func (f *ownDismissFixture) answeredWrite(t *testing.T, id string) ownWrite {
 	return ownWrite{person: "alice", rootID: id, at: ask.Answer.At}
 }
 
-func (f *ownDismissFixture) commentReply(version, owner string) func(*testing.T) ownWrite {
+// replySeed is who writes the reply that puts a thread in alice's Inbox, unread, before her own
+// reply in it: bob, a person, or the shared token's session.
+type replySeed int
+
+const (
+	seededByBob replySeed = iota
+	seededBySession
+)
+
+func (f *ownDismissFixture) commentReply(version, owner string, by replySeed) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		seed := "/api/v1/" + owner + "/comments"
 		root := ownDismissComment(t, f.handler, seed, map[string]any{"body": "Ready to merge?"}, "bob")
 		ownDismissComment(t, f.handler, seed, map[string]any{"body": "Running checks.", "reply_to": root.ID}, "alice")
-		ownDismissComment(t, f.handler, seed, map[string]any{"body": "Checks passed.", "reply_to": root.ID}, "bob")
+		unread := map[string]any{"body": "Checks passed.", "reply_to": root.ID}
+		if by == seededBySession {
+			sessionComment(t, f.handler, seed, unread)
+		} else {
+			ownDismissComment(t, f.handler, seed, unread, "bob")
+		}
 		f.requireInboxThread(t, root.ID)
 		path := "/api/" + version + "/" + owner + "/comments"
 		reply := ownDismissComment(t, f.handler, path, map[string]any{"body": "Merging now.", "reply_to": root.ID}, "alice")
@@ -535,17 +553,38 @@ func (f *ownDismissFixture) commentReply(version, owner string) func(*testing.T)
 	}
 }
 
-func (f *ownDismissFixture) issueMessageReply(version string) func(*testing.T) ownWrite {
+func (f *ownDismissFixture) issueMessageReply(version string, by replySeed) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		resource := "/issues/" + f.issue + "/messages"
 		seed := "/api/v1" + resource
 		root := ownDismissMessage(t, f.handler, seed, map[string]any{"body": "Is the deploy window open?"}, "bob")
 		ownDismissMessage(t, f.handler, seed, map[string]any{"body": "Checking.", "in_reply_to": root.ID}, "alice")
-		ownDismissMessage(t, f.handler, seed, map[string]any{"body": "Until six.", "in_reply_to": root.ID}, "bob")
+		unread := map[string]any{"body": "Until six.", "in_reply_to": root.ID}
+		if by == seededBySession {
+			unread["actor"] = sessionActor()
+			sessionMessage(t, f.handler, f.issue, unread)
+		} else {
+			ownDismissMessage(t, f.handler, seed, unread, "bob")
+		}
 		f.requireInboxThread(t, root.ID)
 		reply := ownDismissMessage(t, f.handler, "/api/"+version+resource, map[string]any{"body": "Thanks.", "in_reply_to": root.ID}, "alice")
 		return ownWrite{person: "alice", rootID: root.ID, at: reply.CreatedAt}
 	}
+}
+
+// answeredAskReply is alice's comment on the thread of bob's ask once she has answered it. Her
+// answer takes the thread out of her Inbox, a session's comment after the answer puts it back
+// unread, and her comment then keeps it there.
+func (f *ownDismissFixture) answeredAskReply(t *testing.T) ownWrite {
+	t.Helper()
+	ask := f.createAsk(t, "bob", "v1")
+	f.seedAskWithReaderThread(t, f.issue, ask.ID)
+	answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
+	requireOwnDismissal(t, f, f.answeredWrite(t, ask.ID))
+	sessionComment(t, f.handler, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "The canary is out.", "ask_id": ask.ID})
+	requireOwnDismissalCleared(t, f, ownWrite{person: "alice", rootID: ask.ID})
+	reply := createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Tell me when every region has it.", "ask_id": ask.ID}, "alice")
+	return ownWrite{person: "alice", rootID: ask.ID, at: reply.CreatedAt}
 }
 
 func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T) ownWrite {

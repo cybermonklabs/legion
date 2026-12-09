@@ -13,12 +13,15 @@ import {
   dismissInbox,
   listMyReplies,
   replyToMessageDelivery,
+  requestApproval,
+  withOpenedAsk,
 } from "./api";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
   backToList,
+  headControls,
   inboxList,
   inboxPane,
   listScrollTop,
@@ -165,6 +168,17 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
   await expectNotDismissed(context, [rowId]);
 }
 
+/** That the Inbox moved the selection to row `id` by itself once the reader's own Answer or
+ *  Approve took the selected row away: selected beside the column, or open in the reading view
+ *  below 1280 px. */
+async function expectHandedTo(page: Page, id: string) {
+  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", id);
+  } else {
+    await expect(readingViewOf(page, id)).toBeVisible();
+  }
+}
+
 /**
  * An ask that waits on the reader, whose thread they wrote in before and bob replied in after
  * them, so they hold a row of that thread. Its issue is assigned to them.
@@ -180,17 +194,30 @@ async function seedAskWithReaderThread(issueKey: string, question: string): Prom
   return ask.id;
 }
 
-// SLOW(>=2s): an answer and two replies sent from the pane or the reading view, then three
-// replies by others waited back live; the Dismissed view is read four times, each on a page of
-// its own.
+/**
+ * A request to approve the spec of a new issue of CORE, which waits on the reader, and whose
+ * thread they wrote in before and bob replied in after them, as `seedAskWithReaderThread`'s.
+ */
+async function seedApprovalWithReaderThread(title: string): Promise<string> {
+  const issue = await createIssue({ project: "CORE", spec: "Roll the canary east first.", title });
+  const { ask } = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, asSession()));
+  await createComment(issue.key, { ask_id: ask.id, body: "Is the rollback written down?" });
+  await createComment(issue.key, { ask_id: ask.id, body: "Under Rollback." }, { login: "bob" });
+  return ask.id;
+}
+
+// SLOW(>=2s): an answer, an Approve and two replies sent from the pane or the reading view, then
+// three replies by others waited back live; the Dismissed view is read five times, each on a page
+// of its own.
 for (const width of [READING_PANE_WIDTH, 390] as const) {
-  test(`an answer takes the thread out and a reply keeps it, until somebody else writes, at ${width} px`, async ({
+  test(`an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at ${width} px`, async ({
     browser,
   }) => {
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
     const ask = await seedAskWithReaderThread(issue.key, "Ship the canary today?");
+    const approval = await seedApprovalWithReaderThread("Canary rollout plan");
     const comment = await seedCommentThread(issue.key, "Who holds the pager?", "I do, until six.");
     const agent = await seedAgentThread({ body: "Is the mirror warm?", replies: ["Warming it."] });
 
@@ -198,23 +225,28 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
     try {
       const page = await inboxPage(alice, "/", width);
       const dismisses = watchDismisses(page);
-      // The reader holds a row of the ask's thread, with bob's reply after their own. The Inbox
-      // draws no Reply row for it while the ask waits on them: it lists the ask instead.
+      // The reader holds a row of each ask's thread, with bob's reply after their own. The Inbox
+      // draws no Reply row for either while the ask waits on them: it lists the ask instead.
       const ownThreadRows = await sql(
-        `select count(*) from user_threads where login = 'alice' and thread_id = '${ask}' and kind = 'ask' and replied_at is not null and dismissed_at is null`
+        `select count(*) from user_threads where login = 'alice' and thread_id in ('${ask}', '${approval}') and kind = 'ask' and replied_at is not null and dismissed_at is null`
       );
-      expect(Number(ownThreadRows), "alice's own row of the ask's thread before she answers").toBe(
-        1
-      );
-      // Before: the ask the reader is waited on, the comment thread and the Agent row.
-      for (const id of [ask, replyRowId(comment), agentRowId(agent)]) {
-        await expect(row(page, id)).toBeAttached();
+      expect(
+        Number(ownThreadRows),
+        "alice's own rows of the asks' threads before she answers"
+      ).toBe(2);
+      // Before: the Agent row, the comment thread, the approval request and the ask the reader is
+      // waited on, newest first. So each row an own answer takes away is the list's last, and the
+      // Inbox selects the row above it next.
+      const listed = inboxList(page).locator("[data-inbox-row]");
+      await expect(listed).toHaveCount(4);
+      for (const [place, id] of [agentRowId(agent), replyRowId(comment), approval, ask].entries()) {
+        await expect(listed.nth(place)).toHaveAttribute("data-inbox-row", id);
       }
-      await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(3);
 
-      // The answer, in the reading pane or view. Once the page has read its Inbox again after the
-      // answer landed, no row of that ask stays, neither the ask's nor its thread's. The thread
-      // stands in the Dismissed view.
+      // The answer, in the reading pane or view. Once the page has read its threads again after
+      // the answer landed, no row of that ask stays, neither its thread's nor, once the page's own
+      // read of its asks is in too, the ask's; and the Inbox has selected the approval request
+      // with no select in between. The thread stands in the Dismissed view.
       await selectRow(page, ask);
       const pane = inboxPane(page);
       await pane.getByRole("radio", { name: "Ship" }).check();
@@ -227,17 +259,40 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
       await pane.getByRole("button", { exact: true, name: "Answer" }).click();
       await refreshed;
       await frameAndTask(page);
-      const standing = await inboxList(page)
-        .locator(`[data-inbox-row="${ask}"], [data-inbox-row="${replyRowId(ask)}"]`)
-        .count();
-      expect(standing, "the rows of the answered ask the Inbox still draws after its refresh").toBe(
-        0
-      );
+      await expect(
+        inboxList(page).locator(`[data-inbox-row="${ask}"], [data-inbox-row="${replyRowId(ask)}"]`),
+        "the rows of the answered ask the Inbox still draws after its refresh"
+      ).toHaveCount(0);
+      await expectHandedTo(page, approval);
       await expectDismissed(alice, replyRowId(ask));
 
-      // A reply in the comment thread's box, and in the Agent row's box, keeps each in the Inbox:
-      // the row stays where it was, drawn read, and the selection does not move.
-      await selectRow(page, replyRowId(comment));
+      // The Approve, at the head of the approval request's pane, or under the reading view's More,
+      // on the row the Inbox selected: no row of the request stays, the Inbox selects the comment
+      // thread with no select in between, and the request's thread stands in the Dismissed view.
+      const approved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/asks/${approval}/answer`
+      );
+      const afterApprove = inboxReadAfter(page, approved);
+      await (await headControls(page))
+        .getByRole("button", { exact: true, name: "Approve" })
+        .click();
+      expect((await approved).ok()).toBe(true);
+      await afterApprove;
+      await frameAndTask(page);
+      await expect(
+        inboxList(page).locator(
+          `[data-inbox-row="${approval}"], [data-inbox-row="${replyRowId(approval)}"]`
+        ),
+        "the rows of the approved request the Inbox still draws after its refresh"
+      ).toHaveCount(0);
+      await expectHandedTo(page, replyRowId(comment));
+      await expectDismissed(alice, replyRowId(approval));
+
+      // A reply in the box of the comment thread the Inbox selected, and in the Agent row's box,
+      // keeps each in the Inbox: the row stays where it was, drawn read, and the selection does
+      // not move.
       const replied = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&

@@ -30,9 +30,17 @@ func directPersonLogin(actor model.Actor) string {
 // ask's owner lock. An answer's user_threads trigger has moved the answerer's read mark to the
 // answer's time, the transaction's now() (answerTransition, migration 0096); a decline writes no
 // answer, so the statement moves the read mark itself, as a Dismiss does, to the transaction's
-// now(). A reply that committed while the close waited for the lock carries a later time than
-// that, so dismiss only if another actor replied and nothing they wrote is newer than the read
-// mark.
+// now(). That now() is the clock at the close's transaction start, and another writer's reply is
+// stamped at its own transaction's start (migration 20261105093501), so a reply that committed
+// while the close waited for the lock need not carry a later time than the read mark. The clock
+// does not keep such a reply unread; three things do together. Every writer of the ask's thread
+// takes the ask's owner lock first, and the close holds it exclusively: no other write commits
+// between this statement and the close's commit, and one that waited for the close clears the
+// dismissal in its own trigger. The statement reads a fresh snapshot, taken after the lock was
+// granted, so it sees each reply that committed while the close waited. And it dismisses the row
+// only where replied_at is at or before the read mark it writes, greatest(read_through, now()): a
+// reply stamped at or before that mark is marked read with the thread, and one stamped after it
+// leaves the row in the Inbox, unread.
 // It answers how many threads it dismissed, 0 or 1: a row it updated that was already dismissed
 // (a close sent from the Dismissed view) was not in the Inbox, so it is not counted. The count
 // reads the row as the statement's snapshot holds it, from before the update, and that snapshot
