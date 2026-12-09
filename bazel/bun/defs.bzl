@@ -156,8 +156,9 @@ def bun_script_test(
         **kwargs):
     """One step of a package that bun_test does not run: `bun run <script>`, or command.
 
-    Such a step is a package script, a typecheck, or one test file that its command runs under a
-    process deadline of its own and that writes Bun's JUnit to $XML_OUTPUT_FILE itself.
+    Such a step is, for example, a package script, a typecheck, a lint or a pack, or one test file
+    that its command runs under a process deadline of its own and that writes Bun's JUnit to
+    $XML_OUTPUT_FILE itself.
 
     Args:
       name: the step's name, which is also the script's unless script or command says another.
