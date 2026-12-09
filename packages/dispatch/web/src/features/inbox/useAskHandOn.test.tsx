@@ -222,10 +222,9 @@ test("a frame of the Inbox's view held behind a hand-on lands on the hand-on's o
   }
 });
 
-// The reader's ask counts hold no row a hand-on could
-// patch on its press, so the Inbox number moves on the hand-on's own answer as well as on its
-// `ask.asked_of` event. A hand-on reads the counts again once it settles, taken or refused, and not
-// while it is out.
+// The reader's ask counts hold no row a hand-on could patch on its press, so the Inbox number
+// moves on the hand-on's own answer as well as on its `ask.asked_of` event. A hand-on reads the
+// counts again once it settles, taken or refused, and not while it is out.
 test("a settled hand-on reads the reader's ask counts again, taken or refused", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });

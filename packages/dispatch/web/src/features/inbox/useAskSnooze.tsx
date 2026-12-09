@@ -311,11 +311,10 @@ export interface AskSnoozeManyWrite {
 /**
  * The bulk form of a row's snooze (`useAskSnoozeWrites`), over the same route once per ask: the
  * marked rows take the moment on the pick through the same optimistic write on every inbox
- * cache, and the reader's ask counts refetch once the whole set has settled.
- * Outside the Blocked on you narrowing, which lists no snoozed ask and keeps a row only while the
- * reader's hand is on it, the Inbox keeps the rows where the reader saw them until `submit`'s
- * promise settles (`useInboxSelection`'s `snoozing`), so they move into `Later` once the whole
- * set has landed.
+ * cache, and the reader's ask counts refetch once the whole set has settled. Outside the Blocked
+ * on you narrowing, which lists no snoozed ask and keeps a row only while the reader's hand is on
+ * it, the Inbox keeps the rows where the reader saw them until `submit`'s promise settles
+ * (`useInboxSelection`'s `snoozing`), so they move into `Later` once the whole set has landed.
  * Each ask is a write of its own, under a key of its own and tried until Dispatch decides it, so
  * a transport failure is tried again rather than counted a refusal, and each settles on its own:
  * a refusal rolls back that row alone - to the moment it had before, not to null, which would

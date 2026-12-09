@@ -150,11 +150,11 @@ function ownerAskLists(ask: Ask): QueryKey[] {
  * row alone - a change to a recorded answer, a question back, a reply, and an Inbox Send, whose
  * own read-back waits for its outcome in the Inbox (`readInboxAfterSend`) - takes nothing out
  * and holds no read. Every write of these reads the reader's ask counts again once it settles
- * (`myAsksKey`): an answer, a decline or a question back
- * moves whose turn the ask is, which the Inbox number counts, and the
- * counts hold no row to take out at once. The write is inline: the surface shows a refusal
- * itself, over what the reader wrote, so the shell's indicator carries the write only while it is
- * out. Each press keeps the press it began under (`pressOfWrite`), which its landing hands on.
+ * (`myAsksKey`): an answer, a decline or a question back moves whose turn the ask is, which the
+ * Inbox number counts, and the counts hold no row to take out at once. The write is inline: the
+ * surface shows a refusal itself, over what the reader wrote, so the shell's indicator carries
+ * the write only while it is out. Each press keeps the press it began under (`pressOfWrite`),
+ * which its landing hands on.
  * Each press carries `OUTSTANDING_ANSWERS`, so a surface that lists the ask from a read of its
  * own leaves it out with the Inbox's row (`useAsksTakenOut`), and a press that takes the row out
  * holds that surface's reads too, the owner's own ask lists (`ownerAskLists`): a read of one that
