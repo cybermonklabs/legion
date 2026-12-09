@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -341,6 +341,14 @@ export function RefPickerList({
   words?: RefPickerWords;
 }): ReactNode {
   const rowIdPrefix = useId();
+  const activeOption = useRef<HTMLDivElement | null>(null);
+  // Keep a newly active row in view before paint, through the call that records the move.
+  // Query updates and other renders of the same active row must not measure or move the page.
+  useLayoutEffect(() => {
+    if (picker.activeId !== undefined && activeOption.current !== null) {
+      placeInView(activeOption.current, { block: "nearest" });
+    }
+  }, [picker.activeId]);
   // A row's detail is cut to one line, and its `title` gives the whole detail back. A surface
   // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
   // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
@@ -393,17 +401,7 @@ export function RefPickerList({
       }}
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => picker.highlight(one.id)}
-      // The active row is kept in view through the call that records the move (`placeInView`,
-      // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
-      // row near the list's edge can move the page or the Inbox's reading column, which a landing
-      // correction watches.
-      ref={
-        one.id === picker.activeId
-          ? (element) => {
-              if (element !== null) placeInView(element, { block: "nearest" });
-            }
-          : undefined
-      }
+      ref={one.id === picker.activeId ? activeOption : undefined}
       data-ref-kind={one.kind}
       role="option"
       tabIndex={-1}

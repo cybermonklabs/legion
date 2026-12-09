@@ -998,9 +998,11 @@ function publish(): void {
  * around it grows or shrinks - agents joining or leaving the Agents list - and neither a
  * `ResizeObserver` on the element nor a `window` resize reports either move. So while such an
  * element has a box and is not sticky to the top, the hook also measures it on any scroll of a
- * container that holds it, once per animation frame, and whenever its parent changes size: the
- * parent element itself, or, where that is `display: contents` and has no box, the nearest
- * ancestor that has one, found again at each measure, since a resize can change which that is.
+ * container that holds it, and whenever its parent changes size. Scrolls and size observations
+ * share one measure per animation frame, so observing both the element and its parent does not
+ * force layout between resize callbacks. Mount and window resize still measure immediately.
+ * The parent is the parent element itself, or, where that is `display: contents` and has no box,
+ * the nearest ancestor that has one, found again at each measure, since a resize can change it.
  *
  * A float is measured when its own size changes, when the window resizes, and at the start of
  * each pass over the scrollers (`clearScrollers`). The hook reads its height, floor
@@ -1032,7 +1034,6 @@ export function useFootInset(
   useLayoutEffect(() => {
     const element = ref.current;
     if (!active || element === null) return;
-    const sizes = new ResizeObserver(() => measure());
     let frame = 0;
     const measureNextFrame = () => {
       if (frame !== 0) return;
@@ -1041,6 +1042,7 @@ export function useFootInset(
         measure();
       });
     };
+    const sizes = new ResizeObserver(layer === "page" ? measureNextFrame : () => measure());
     // The scroll listener captures, since a scroll event does not bubble: it hears the scroll of
     // any container, and measures for one that holds the element. A page's own scroll targets the
     // document, which holds every element.
@@ -1091,7 +1093,14 @@ export function useFootInset(
       measureFloat(floats, element);
       publish();
     };
-    const measure = layer === "page" ? measurePage : measureLayerFloat;
+    const measure = () => {
+      if (frame !== 0) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (layer === "page") measurePage();
+      else measureLayerFloat();
+    };
     sizes.observe(element);
     window.addEventListener("resize", measure);
     if (topProperty !== undefined) {

@@ -19,6 +19,7 @@ import type {
   SearchResponse,
   SearchResult,
 } from "../../api/types";
+import * as readersPlace from "../doc/readers-place";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
@@ -762,6 +763,41 @@ test("the picker filters as the reader types, moves with the arrows and takes th
   await waitFor(() =>
     expect(comment.value).toBe("[@bob@example.com](dispatch://person/bob@example.com)")
   );
+});
+
+test("the active option scrolls only when its id changes, not when typing keeps the same row active", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  try {
+    renderHost();
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+
+    const first = screen.getByRole("option", { selected: true });
+    expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
+    placed.mockClear();
+
+    // Filtering redraws the list, but Planner remains the active option.
+    await user.keyboard("plann");
+    expect(screen.getByRole("option", { selected: true })).toBe(first);
+    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    const second = screen.getByRole("option", { selected: true });
+    expect(second.id).not.toBe(first.id);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(second, { block: "nearest" });
+
+    // Returning to an earlier id is a new selection too.
+    await user.keyboard("{ArrowUp}");
+    expect(placed).toHaveBeenCalledTimes(2);
+    expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
+  } finally {
+    placed.mockRestore();
+  }
 });
 
 test("Tab takes the highlighted row, and a party is written as the mention naming the party", async () => {

@@ -7,6 +7,8 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   architectureTree,
   issueCollaborators,
@@ -14,8 +16,9 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { pageComposer } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { MentionField } from "./MentionField";
+import { MentionField, type MentionFieldHandle } from "./MentionField";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -237,5 +240,117 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();
+  }
+});
+
+/** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
+ *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
+ *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
+function renderLookLine(body = "") {
+  let width = 300;
+  const readAtHeights: string[] = [];
+  const size = (handle: MentionFieldHandle | null) => {
+    const node = handle?.textarea();
+    if (node === undefined || node === null) return;
+    Object.defineProperties(node, {
+      clientHeight: {
+        configurable: true,
+        get: () => Math.max(26, Number.parseFloat(node.style.height) || 0),
+      },
+      clientWidth: { configurable: true, get: () => width },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(node.style.height);
+          const columns = Math.max(1, Math.floor(width / 10));
+          const lines = node.value
+            .split("\n")
+            .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / columns)), 0);
+          return Math.max(26 * lines, node.clientHeight);
+        },
+      },
+    });
+  };
+  const line = (text: string) => (
+    <MemoryRouter>
+      <MentionField
+        body={text}
+        fieldRef={size}
+        label="Comment"
+        look={pageComposer.field}
+        onChange={() => undefined}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
+      />
+    </MemoryRouter>
+  );
+  const view = renderWithQueries(line(body));
+  return {
+    field: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
+    readAtHeights,
+    rerender: (text: string) => view.rerender(line(text)),
+    setWidth: (next: number) => {
+      width = next;
+    },
+    unmount: view.unmount,
+  };
+}
+
+test("a look line that still fits its minimum height is not reset while typing", () => {
+  const line = renderLookLine();
+  try {
+    expect(line.field.style.height).toBe("26px");
+    line.readAtHeights.length = 0;
+    line.rerender("a");
+    line.rerender("ab");
+    line.rerender("a");
+    expect(line.field.style.height).toBe("26px");
+    expect(line.readAtHeights).toEqual(["26px", "26px", "26px"]);
+  } finally {
+    line.unmount();
+  }
+});
+
+test("a look line grows up to 150px and shrinks after deletions and host writes", () => {
+  const line = renderLookLine("x".repeat(120));
+  try {
+    expect(line.field.style.height).toBe("104px");
+    line.rerender("x".repeat(300));
+    expect(line.field.style.height).toBe("150px");
+    line.rerender("x".repeat(60));
+    expect(line.field.style.height).toBe("52px");
+
+    // Equal-length replacement can remove line breaks, so length alone cannot decide a shrink.
+    line.rerender("x\n".repeat(15));
+    expect(line.field.style.height).toBe("150px");
+    line.rerender("x".repeat(30));
+    expect(line.field.style.height).toBe("26px");
+    line.rerender("");
+    expect(line.field.style.height).toBe("26px");
+  } finally {
+    line.unmount();
+  }
+});
+
+test("a look line refits after width changes but ignores height-only observations", () => {
+  const sizes = installResizeObserver();
+  const line = renderLookLine("x".repeat(60));
+  try {
+    expect(line.field.style.height).toBe("52px");
+    line.setWidth(100);
+    sizes.resize(line.field);
+    expect(line.field.style.height).toBe("150px");
+
+    line.setWidth(600);
+    sizes.resize(line.field);
+    expect(line.field.style.height).toBe("26px");
+    line.readAtHeights.length = 0;
+    sizes.resize(line.field);
+    expect(line.readAtHeights).toEqual([]);
+
+    line.rerender("x".repeat(61));
+    expect(line.field.style.height).toBe("52px");
+  } finally {
+    line.unmount();
+    sizes.restore();
   }
 });
