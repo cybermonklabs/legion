@@ -1116,3 +1116,50 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
     ).toEqual([]);
   });
 });
+
+test("a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedRows, async (page, seeded) => {
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    await page.route("**/api/v1/reference-targets**", async (route) => {
+      held = true;
+      await release.promise;
+      await route.continue();
+    });
+    const rowId = `${seeded.slugs.spec}#b-r-one`;
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    const body = nodeRow(page, rowId).first().locator(".dispatch-markdown").first();
+    await expect(body).toBeVisible();
+    await expect.poll(() => held).toBe(true);
+
+    // Capture the outer .dispatch-markdown node drawn from the client parse before reference-targets arrives.
+    const captured = await page.evaluate((id) => {
+      const node = document.querySelector(`[data-node-row][data-node-id="${id}"] .dispatch-markdown`);
+      if (node === null) return false;
+      (window as unknown as { __rowTextBody?: Element }).__rowTextBody = node;
+      return true;
+    }, rowId);
+    expect(captured, "the row drew no markdown body before reference-targets").toBe(true);
+
+    const targetsResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/v1/reference-targets") && response.status() === 200
+    );
+    release.resolve();
+    await targetsResponse;
+    await nextFrames(page);
+
+    const sameNode = await page.evaluate((id) => {
+      const current = document.querySelector(
+        `[data-node-row][data-node-id="${id}"] .dispatch-markdown`
+      );
+      return current !== null && current === (window as unknown as { __rowTextBody?: Element }).__rowTextBody;
+    }, rowId);
+    expect(sameNode, "arriving server tree unmounted and remounted RowText's body container").toBe(
+      true
+    );
+  });
+});
