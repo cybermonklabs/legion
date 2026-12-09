@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -11,17 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The meaning statements of the present leave out the document and comment arms
 // (searchMeaningUnindexedKinds), and a search of the present naming no other kind runs its keyword
 // statement (searchKinds.readsMeaning). A search at a cut keeps both arms.
-
-// unindexedKindsQuery is the query of TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning:
-// searchAtCutQuery, which no text of the test holds, so every hit it answers is a meaning hit.
-const unindexedKindsQuery = searchAtCutQuery
 
 // unindexedKindsAnswer is a search's answer as these tests read it: the id of each hit by its
 // kind, the degraded mark, and the id of the search's record.
@@ -51,6 +47,7 @@ func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) uni
 // present's meaning statement to reading no comment or document window: over a corpus whose
 // comment and document windows are the nearest to the query of any, each search of the present
 // answers the issue, the ask and the message by meaning, and no comment and no document. The
+// query is searchAtCutQuery, which no text of the test holds, so every hit is a meaning hit. The
 // shapes are a search of every project, of one project once the embeddings project_key fill is
 // done, of one project narrowed by an author (the joined statement), and through
 // GET /api/v2/search-results of several projects, of several narrowed by an author, and of one and
@@ -90,13 +87,13 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	for _, row := range []struct {
 		name, target, shape string
 	}{
-		{"every project", v1(url.Values{"q": {unindexedKindsQuery}}), searchShapeMeaningEvery},
-		{"one project, the fill done", v1(url.Values{"q": {unindexedKindsQuery}, "project": {project}}), searchShapeMeaningScoped},
-		{"one project, narrowed by an author", v1(url.Values{"q": {unindexedKindsQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
-		{"several projects", v2(url.Values{"q": {unindexedKindsQuery}, "project": several}), searchShapeMeaningScoped},
-		{"several projects, narrowed by an author", v2(url.Values{"q": {unindexedKindsQuery}, "project": several, "author": {"alice"}}), searchShapeMeaningJoined},
-		{"one project to a date window's end", v2(url.Values{"q": {unindexedKindsQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined},
-		{"several projects to a date window's end", v2(url.Values{"q": {unindexedKindsQuery}, "project": several, "to": {end}}), searchShapeMeaningJoined},
+		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
+		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
+		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
+		{"several projects, narrowed by an author", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "author": {"alice"}}), searchShapeMeaningJoined},
+		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined},
+		{"several projects to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "to": {end}}), searchShapeMeaningJoined},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := searchUnindexedKinds(t, w.handler, row.target)
@@ -119,13 +116,13 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			}
 		})
 	}
-	onlyComments := v1(url.Values{"q": {unindexedKindsQuery}, "kind": {"comment"}})
+	onlyComments := v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment"}})
 	if answer := searchUnindexedKinds(t, w.handler, onlyComments); len(answer.hits) != 0 || answer.degraded != "" {
 		t.Errorf("%s answered %v, degraded %q, want no hit and no mark: it runs its keyword statement", onlyComments, answer.hits, answer.degraded)
 	}
 
 	w.fill(t, cut)
-	at := w.searchAt(t, meaning(unindexedKindsQuery), cut)
+	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut answered degraded %q: its meaning statement did not answer", at.Degraded)
 	}
@@ -134,7 +131,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			t.Errorf("the search at the cut misses the %s %s by meaning, so the control decides nothing: %+v", hit[0], hit[1], at.Results)
 		}
 	}
-	commentsAt := url.Values{"q": {unindexedKindsQuery}, "kind": {"comment"}}
+	commentsAt := url.Values{"q": {searchAtCutQuery}, "kind": {"comment"}}
 	if at := w.searchAt(t, commentsAt, cut); len(at.Results) != 1 || at.hit("comment", comment) == nil {
 		t.Errorf("the search at the cut naming comments alone answers %+v, want the comment %s by meaning", at.Results, comment)
 	}
@@ -174,7 +171,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 			if answer.degraded != "" {
 				t.Errorf("%s answered degraded %q, want no mark", row.target, answer.degraded)
 			}
-			if fmt.Sprint(answer.hits) != fmt.Sprint(row.want) {
+			if !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 				t.Errorf("%s answered %v, want %v", row.target, answer.hits, row.want)
 			}
 			served.detached.wait()
@@ -193,8 +190,14 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 }
 
 // presentMeaningReadKinds are the windows a meaning statement of the present may read: the
-// kinds of the issue, ask and message arms.
-var presentMeaningReadKinds = []string{"issue", "ask_part", "message_block"}
+// window kind of each arm the present keeps, every kind but searchMeaningUnindexedKinds'.
+var presentMeaningReadKinds = func() []string {
+	var kinds []string
+	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+		kinds = append(kinds, searchMeaningArmKinds[kind])
+	}
+	return kinds
+}()
 
 // embeddingsKindBounds matches each form a plan or an index predicate writes a bound on
 // embeddings.kind in: one kind (`kind = 'issue'::text`), a list (`kind = ANY (ARRAY['issue'::text,
@@ -340,10 +343,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	// eight with the check's own depth, the meaning stage's three, the chosen lexemes and their idf,
 	// the owners an excluding statement leaves out, and the acting credential.
 	related := func(project string, excluding bool) []any {
-		word := documentSearchWord
-		bound := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
-			fixture.meaningArguments(), []any{[]string{word}, []float64{2.5}})
+		_, bound := fixture.relatedArgumentsFor(project)
 		if excluding {
 			bound = append(bound, []string{"issue:" + fixture.issueKey})
 		}

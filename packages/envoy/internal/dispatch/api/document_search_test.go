@@ -256,15 +256,20 @@ func (f documentSearchFixture) meaningArguments() []any {
 	return []any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()}
 }
 
-// relatedArguments is what relatedSearch passes the related-item check's keyword and meaning
-// statements over this fixture: search's own eight, the meaning stage's further three, and the
-// chosen lexemes and their idf last. Both shapes of each statement are run with them, so the
-// plain pair and the excluding pair differ in the filter and in nothing else. The check's $1 is
-// a tsquery already built (relatedQOpener), never re-stemmed, so it is written here as the
-// picker writes it.
+// relatedArguments is relatedArgumentsFor's pair for a check of the fixture's project.
 func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
+	return f.relatedArgumentsFor(f.project)
+}
+
+// relatedArgumentsFor is what relatedSearch passes the related-item check's keyword and meaning
+// statements over this fixture for a check of project (every project when empty): search's own
+// eight, the meaning stage's further three, and the chosen lexemes and their idf last. Both
+// shapes of each statement are run with them, so the plain pair and the excluding pair differ in
+// the filter and in nothing else. The check's $1 is a tsquery already built (relatedQOpener),
+// never re-stemmed, so it is written here as the picker writes it.
+func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
 	word := documentSearchWord
-	search := []any{"'" + word + "'", f.project, suggestionSearchDepth, word, headlineOptions,
+	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	lexemes, weights := []string{word}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),

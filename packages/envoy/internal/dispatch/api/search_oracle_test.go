@@ -2252,10 +2252,10 @@ const searchWithoutUnindexedWindows = `delete from embeddings where kind in ('do
 // page are still held to main's, and the two arms it no longer runs at the present are not:
 // those run at a cut, whose statements TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable
 // holds to main's. A set that ranks documents, comments or both and no other kind builds no
-// meaning text (searchKinds.statements), and runSearch answers each of its searches by its
-// keyword statement (searchKinds.readsMeaning), so for that set each meaning statement is held to
-// being empty, and its answer is searchQuery's for the same set, filter and project, which is
-// held to main's.
+// meaning text (searchKinds.statements, which TestEverySearchStatementRunsInsideItsBoundedTransaction
+// holds), and runSearch answers each of its searches by its keyword statement
+// (searchKinds.readsMeaning), so for that set no meaning statement is read, and its answer is
+// searchQuery's for the same set, filter and project, which is held to main's.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -2326,14 +2326,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								if statement.generic && project != every {
 									settings = append(settings, searchGenericPlanSetting)
 								}
-								live := statement.selectText(parameters.kinds.statements())
 								if statement.meaning && !parameters.kinds.readsMeaning() {
-									if live != "" {
-										t.Fatalf("set %d builds a %s text, want none: it ranks no kind but documents or comments, whose windows the present's meaning statements leave out",
-											parameters.kinds, statement.name)
-									}
 									return
 								}
+								live := statement.selectText(parameters.kinds.statements())
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
 								referenceSettings := settings
 								if statement.meaning {

@@ -827,8 +827,8 @@ const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searc
 // readsMeaning reports whether the meaning statement of the present over this set reads any
 // window: whether the set ranks a kind outside searchMeaningUnindexedKinds. A search of the
 // present whose kinds are documents or comments alone has a meaning half with nothing to read,
-// so runSearch answers it by the set's keyword statement, as it answers keywords_only, on a
-// server with an embedder (runSearch).
+// so on a server with an embedder runSearch answers it by the set's keyword statement, as it
+// answers keywords_only, and searchKinds.statements builds that set no meaning text.
 func (k searchKinds) readsMeaning() bool {
 	return k|searchMeaningUnindexedKinds != searchNoKind
 }
@@ -857,7 +857,10 @@ func (k searchKinds) ranked() []string {
 // search that asks for it - and kept for the life of the process, rather than built again for
 // every request a reader's typing makes. The three meanings are the three project scopes
 // `meaningStatementFor` chooses between, built here so the choice of scope and the choice of
-// kinds compose rather than one overriding the other.
+// kinds compose rather than one overriding the other. The seven meaning texts are empty for a set
+// whose meaning statement of the present would read no window (searchKinds.readsMeaning):
+// runSearch answers that set's searches by its keyword statement, so no search runs them
+// (statements).
 type searchStatements struct {
 	once                      sync.Once
 	keyword                   string
@@ -1436,7 +1439,9 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 // project scope, date window and kinds so the fused result observes the same filters. It
 // leaves out the document and comment arms whatever kinds selects (searchMeaningUnindexedKinds):
 // they stay written here, and keywordLegs and exclude still rank, count and page those kinds'
-// keyword rows, so only their meaning rows are gone.
+// keyword rows, so only their meaning rows are gone. kinds must rank a kind outside
+// searchMeaningUnindexedKinds (searchKinds.readsMeaning): a body with no meaning arm does not
+// prepare (statements).
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -825,11 +826,13 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	for set := range searchKinds(sets) {
 		own := set.statements()
 		// meaning is the text a meaning-shaped search of the set runs: its own meaning text, or
-		// its keyword text where the set's meaning statement would read no window, since runSearch
-		// answers every search of such a set by its keyword statement (searchKinds.readsMeaning).
-		meaning, answeredBy := func(text string) string { return text }, ""
+		// its keyword text where that field is empty, since runSearch answers every search of such
+		// a set by its keyword statement (searchKinds.readsMeaning; the loop above holds that a
+		// meaning field is empty exactly for such a set).
+		meaning := func(text string) string { return cmp.Or(text, own.keyword) }
+		answeredBy := ""
 		if !set.readsMeaning() {
-			meaning, answeredBy = func(string) string { return own.keyword }, ", answered by its keyword statement"
+			answeredBy = ", answered by its keyword statement"
 		}
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit}

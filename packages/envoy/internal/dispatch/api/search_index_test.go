@@ -931,9 +931,10 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // say nothing of that arm. The arm of a kind the set leaves out may be in the plan or not - the
 // set drops its rows above the union either way - and is held to the same when it is. A set that
 // ranks documents or comments alone, or no kind, has no meaning statement
-// (searchKinds.readsMeaning), so its keyword statement alone is read, and its meaning fields must
-// be empty. Each set's statements are prepared under names of their own, and each failure names
-// the set (`set 5 meaningScoped`).
+// (searchKinds.readsMeaning), so its keyword statement alone is read; that its meaning fields
+// are empty is TestEverySearchStatementRunsInsideItsBoundedTransaction's to hold. Each set's
+// statements are prepared under names of their own, and each failure names the set (`set 5
+// meaningScoped`).
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -1018,12 +1019,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				run(field, ", every project", searchQueryArguments(subject("")), false)
 				run(field, ", one project", searchQueryArguments(subject(fixture.project)), false)
 			case !set.readsMeaning():
-				// runSearch answers such a set by its keyword statement, so the set builds no
-				// meaning text.
-				if field.text != "" {
-					t.Errorf("%s: the set ranks no kind the present reads by meaning, and holds a meaning text",
-						searchSetStatementName(set, field.name))
-				}
+				// runSearch answers such a set by its keyword statement, and the set builds no
+				// meaning text to read.
 			case field.name == searchMeaningEveryField:
 				run(field, "", meaning(""), true)
 			default:
