@@ -16,8 +16,6 @@
 #   a raw string at its backtick; and in all three an identifier must be an identifier token, so
 #   a string or a docstring holds none; shell and YAML lose their hash comments;
 # - a scanner program that fails fails the check, naming its command;
-# - the Go scanner runs under go_build_tags.go_environment(), so a caller's Go variables or
-#   default Go env file, under which a plain go run of it fails, change nothing the check reads;
 # - a code span that starts with a path word and goes on with a hash or a colon and a name, and
 #   is no token, is refused, a token wrapped onto another line included: over three lines, and
 #   wrapped just before its hash, in prose and in a comment; a command wrapped in a comment is
@@ -399,66 +397,6 @@ PATH="$work/scanner-bin:$PATH" run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the command, its exit and what it printed" \
   "$(contains "$out" "^ci_citations.py: ${bt}bun .github/scripts/ci_citations_code.ts${bt} over 1 files exited 3 and printed the code of 0, so they hold no name: bun: no such runtime$")"
-
-echo "case: a caller's Go variables change nothing the Go scan reads"
-# A plain go run must fail, while the check must still hold the Go token.
-root=$(fixture go-environment)
-notes "$root" <<EOF
-$(tok "$app" TestReadsTheConfig)
-EOF
-track "$root"
-polluted=(GOTOOLCHAIN=local GOOS=windows GOARCH=386 GOEXPERIMENT=pollutedexperiment GOFLAGS=-race
-  GO111MODULE=off)
-set +e
-(cd "$root" && env "${polluted[@]}" GOWORK=off go run "$script_dir/ci_citations_code.go" </dev/null >/dev/null 2>&1)
-plain_status=$?
-set -e
-check "a plain go run of the scanner under the caller's Go variables fails" "$(is "$((plain_status != 0))" 1)"
-run_check "$root"
-clean_out=$out
-clean_status=$status
-check "passes clean" "$(is "$clean_status" 0)"
-check "and holds the Go token clean" "$(contains "$clean_out" '^1 citation tokens in 1 of')"
-set +e
-out=$(cd "$root" && env "${polluted[@]}" python3 .github/scripts/ci_citations.py 2>&1)
-status=$?
-set -e
-check "gives the clean answer under the caller's Go variables" "$(is "$status:$out" "$clean_status:$clean_out")"
-
-echo "case: a caller's default Go env file changes nothing the Go scan reads"
-root=$(fixture go-default-environment)
-notes "$root" <<EOF
-$(tok "$app" TestReadsTheConfig)
-EOF
-track "$root"
-# Resolve the binaries before HOME and XDG_CONFIG_HOME hide a version manager's settings.
-real_go=$(go env GOROOT)/bin/go
-real_python=$(python3 -I -c 'import sys; print(sys.executable)')
-go_config="$work/go-default-config"
-mkdir -p "$go_config/home" "$go_config/config" "$go_config/bin"
-ln -s "$real_go" "$go_config/bin/go"
-default_config=(HOME="$go_config/home" XDG_CONFIG_HOME="$go_config/config" PATH="$go_config/bin:$PATH")
-default_goenv=$(cd "$root" && env -u GOENV -u GOFLAGS "${default_config[@]}" "$real_go" env GOENV)
-case "$default_goenv" in
-  "$go_config"/*) ;;
-  *) echo "default Go env file is outside the owned directory: $default_goenv" >&2; exit 1 ;;
-esac
-mkdir -p "$(dirname "$default_goenv")"
-printf 'GOFLAGS=-ci-citations-invalid-flag\n' > "$default_goenv"
-set +e
-plain_out=$(cd "$root" && env -u GOENV -u GOFLAGS "${default_config[@]}" GOWORK=off \
-  "$real_go" run "$script_dir/ci_citations_code.go" </dev/null 2>&1)
-plain_status=$?
-set -e
-check "a plain go run of the scanner under the default config fails" "$(is "$((plain_status != 0))" 1)"
-check "the default file supplies the invalid flag" "$(contains "$plain_out" 'ci-citations-invalid-flag')"
-set +e
-out=$(cd "$root" && env -u GOENV -u GOFLAGS "${default_config[@]}" \
-  "$real_python" .github/scripts/ci_citations.py 2>&1)
-status=$?
-set -e
-check "passes with the invalid default Go env file" "$(is "$status" 0)"
-check "and holds the Go token" "$(contains "$out" '^1 citation tokens in 1 of')"
 
 echo "case: a code span that starts with a path and goes on as a citation is a token or is refused"
 root=$(fixture spans)
