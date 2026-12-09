@@ -393,6 +393,9 @@ def verdict(proof, changes, reached, evidence, receipts, run_id, run_attempt, pl
             if outcomes.get(str(leg)) != "success":
                 raise Refused(f"planned leg {leg} ended {outcomes.get(str(leg), 'missing')}, not success")
             folder = Path(evidence) / f"{proof.artifact_prefix}-{leg}"
+            if not folder.is_dir():
+                # Two or more planned legs and one uploaded artifact: it lands in evidence itself.
+                raise Refused(f"planned leg {leg} has no {folder.name} artifact")
             row = evaluate_leg(folder, planned, proof)
             if seen & set(row["targets"]):
                 raise Refused("selected target membership overlaps between legs")
@@ -475,9 +478,15 @@ def main():
         result = {"schema": 1, "name": proof.name, "state": "refused", "reasons": [str(error)]}
     print(json.dumps(result, sort_keys=True))
     if args.github_output:
+        # actions/download-artifact extracts a lone match into its path itself, so the action
+        # downloads one planned leg by name into a folder of that name, and more by pattern.
+        legs, prefix = result.get("planned_legs", []), proof.artifact_prefix
+        name = f"{prefix}-{legs[0]}" if prefix and len(legs) == 1 else ""
+        pattern = f"{prefix}-*" if prefix and len(legs) > 1 else ""
         with args.github_output.open("a") as output:
             output.write(f"state={result['state']}\n")
-            output.write(f"artifact-pattern={proof.artifact_prefix + '-*' if proof.artifact_prefix else ''}\n")
+            output.write(f"artifact-name={name}\n")
+            output.write(f"artifact-pattern={pattern}\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as output:

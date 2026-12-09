@@ -1679,7 +1679,7 @@ Neither posts a check run: the job's own check is the result, in the suite of it
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
-| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `envoy-infra-build/envoy-infra-build` of `ci-job-envoy-infra-go.yaml` |
+| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1707,6 +1707,8 @@ A failed selector, unreadable plan or repeated leg returns `refused` and fails t
 
 The planned legs come from the selector's answer (`bazel_units` and the files of `bazel-reached`), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, the BEP file and each target's `test.xml`.
+With one planned leg, `.github/actions/ci-unit-result` downloads that leg's artifact by name into a directory named for it, because `actions/download-artifact` extracts a lone match into its `path` itself, as .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in says.
+With two or more, it downloads them by pattern, each into a directory named for it, and a planned leg with no such directory is refused, so one artifact for two planned legs never proves a unit.
 A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
 An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.

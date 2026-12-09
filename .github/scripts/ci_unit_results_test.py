@@ -413,28 +413,40 @@ class StableProofEvaluatorTest(unittest.TestCase):
 
     def test_github_output_reports_plan_and_evaluation_states(self):
         self.write_reached("envoy-go", "legs", 1, ["//pkg/a:a_test"])
+        self.write_reached("envoy-go", "legs", 2, ["//pkg/b:b_test"])
         make_bep(self.evidence / "bazel-bep-envoy-go-legs-1", ["//pkg/a:a_test"])
         output = self.root / "github-output"
-        for mode, selected, outcome, expected_code, expected_state in (
-            ("plan", True, "success", 0, "planned"),
-            ("evaluate", True, "success", 0, "proven"),
-            ("evaluate", True, "failure", 1, "refused"),
-            ("plan", False, "success", 3, "absent"),
-            ("evaluate", False, "success", 3, "absent"),
+        one = ("artifact-name=bazel-bep-envoy-go-legs-1", "artifact-pattern=")
+        none = ("artifact-name=", "artifact-pattern=")
+        for mode, legs, outcome, expected_code, expected_state, artifacts in (
+            ("plan", [1], "success", 0, "planned", one),
+            ("plan", [1, 2], "success", 0, "planned", ("artifact-name=", "artifact-pattern=bazel-bep-envoy-go-legs-*")),
+            ("evaluate", [1], "success", 0, "proven", one),
+            ("evaluate", [1], "failure", 1, "refused", one),
+            ("plan", None, "success", 3, "absent", none),
+            ("evaluate", None, "success", 3, "absent", none),
         ):
-            with self.subTest(mode=mode, selected=selected, outcome=outcome):
-                self.write_changes({"envoy-go": {"legs": [1]}} if selected else {})
+            with self.subTest(mode=mode, legs=legs, outcome=outcome):
+                self.write_changes({"envoy-go": {"legs": legs}} if legs else {})
                 self.write_outcomes({"1": outcome})
                 output.write_text("")
                 code, data = self.evaluate("--unit", "envoy-go/legs", mode=mode, github_output=output)
                 self.assertEqual((code, data["state"]), (expected_code, expected_state))
                 if expected_state in ("refused", "absent"):
-                    reason = "ended failure, not success" if selected else "envoy-go/legs was not selected"
+                    reason = "ended failure, not success" if legs else "envoy-go/legs was not selected"
                     self.assertIn(reason, "\n".join(data["reasons"]))
-                self.assertEqual(output.read_text().splitlines(), [
-                    f"state={expected_state}",
-                    "artifact-pattern=bazel-bep-envoy-go-legs-*",
-                ])
+                self.assertEqual(output.read_text().splitlines(), [f"state={expected_state}", *artifacts])
+
+    def test_lone_artifact_of_two_planned_legs_is_refused(self):
+        self.write_changes({"envoy-go": {"legs": [1, 2]}})
+        self.write_outcomes({"1": "success", "2": "success"})
+        self.write_reached("envoy-go", "legs", 1, ["//pkg/a:a_test"])
+        self.write_reached("envoy-go", "legs", 2, ["//pkg/b:b_test"])
+        # The pattern download extracts a lone match into the evidence folder itself.
+        make_bep(self.evidence, ["//pkg/a:a_test"])
+        code, data = self.evaluate("--unit", "envoy-go/legs")
+        self.assertEqual((code, data["state"]), (1, "refused"))
+        self.assertIn("planned leg 1 has no bazel-bep-envoy-go-legs-1 artifact", "\n".join(data["reasons"]))
 
     def test_native_openapi_requires_real_execution_over_both_versions(self):
         self.write_changes({})
