@@ -62,6 +62,7 @@ type regFixture struct {
 	regServer      *httptest.Server
 	regCanaries    []string
 	regPhase       string
+	regConsumer    int
 }
 
 func regTestContext(t *testing.T, bound time.Duration) context.Context {
@@ -431,10 +432,12 @@ func (fixture *regFixture) regManifest(t *testing.T, rows []regTool) string {
 func (fixture *regFixture) regSave(t *testing.T, name string, data []byte) {
 	t.Helper()
 	leak := regCanaryCheck(data, fixture.regCanaries)
-	regWrite(t, filepath.Join(fixture.regWork, name), []byte(regSanitize(string(data), fixture.regCanaries)), 0600)
+	sanitized := []byte(regSanitize(string(data), fixture.regCanaries))
+	regWrite(t, filepath.Join(fixture.regWork, name), sanitized, 0600)
 	if leak != nil {
 		t.Fatal(leak)
 	}
+	procEvidence(t, name, sanitized)
 }
 
 func (fixture *regFixture) regCopier(t *testing.T, rows []regTool) (int, string, []regRequest) {
@@ -468,6 +471,11 @@ func (fixture *regFixture) regCopier(t *testing.T, rows []regTool) (int, string,
 		t.Fatal(err)
 	}
 	fixture.regSave(t, fixture.regPhase+".copier.log", []byte(output))
+	status, err := json.Marshal(map[string]any{"phase": fixture.regPhase, "exit_code": code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.regSave(t, fixture.regPhase+".copier.status.json", append(status, '\n'))
 	data, err := json.Marshal(records[len(before):])
 	if err != nil {
 		t.Fatal(err)
@@ -505,8 +513,17 @@ func (fixture *regFixture) regAudit(t *testing.T, requireOras bool) {
 	}
 }
 
-func (fixture *regFixture) regConsumerCommand(t *testing.T, source, body string, args, env []string) (int, string) {
+func (fixture *regFixture) regConsumerCommand(t *testing.T, label, source, body string, row regTool, args, env []string) (int, string) {
 	t.Helper()
+	fixture.regConsumer++
+	receipt := fmt.Sprintf("%s.consumer-%03d.%s", fixture.regPhase, fixture.regConsumer, label)
+	input, err := json.Marshal(map[string]any{
+		"consumer": label, "helper": source, "helper_sha256": regSHA(regRead(t, source)),
+		"body": body, "args": args, "registry": fixture.regRegistry, "tool": row,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(fixture.regContext, 150*time.Second)
 	defer cancel()
 	argv := append([]string{"-c", `source "$1"; shift; ` + body, "registry-consumer", source}, args...)
@@ -517,7 +534,7 @@ func (fixture *regFixture) regConsumerCommand(t *testing.T, source, body string,
 	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	code := 0
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -530,6 +547,14 @@ func (fixture *regFixture) regConsumerCommand(t *testing.T, source, body string,
 	if err := regCanaryCheck([]byte(output), fixture.regCanaries); err != nil {
 		t.Fatal(err)
 	}
+	fixture.regSave(t, receipt+".input.json", append(input, '\n'))
+	fixture.regSave(t, receipt+".stdout", stdout.Bytes())
+	fixture.regSave(t, receipt+".stderr", stderr.Bytes())
+	status, err := json.Marshal(map[string]any{"phase": fixture.regPhase, "exit_code": code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.regSave(t, receipt+".status.json", append(status, '\n'))
 	return code, regSanitize(output, fixture.regCanaries)
 }
 
@@ -596,7 +621,7 @@ func (fixture *regFixture) regConsumers(t *testing.T, row regTool, data []byte, 
 	helper := filepath.Join(fixture.regRoot, ".github/scripts/ci-tools.sh")
 	for _, consumer := range []struct{ label, source string }{{"delivered", helper}, {"base", fixture.regBase}} {
 		destination := filepath.Join(fixture.regWork, fixture.regPhase+"."+consumer.label+".payload")
-		code, output := fixture.regConsumerCommand(t, consumer.source, `ci_tools_fetch_fallback "$1" "$2"`, []string{row.regString("name"), destination}, env)
+		code, output := fixture.regConsumerCommand(t, consumer.label, consumer.source, `ci_tools_fetch_fallback "$1" "$2"`, row, []string{row.regString("name"), destination}, env)
 		fixture.regSave(t, fixture.regPhase+"."+consumer.label+".log", []byte(output))
 		if code != 0 {
 			t.Fatalf("%s consumer exit %d: %s", consumer.label, code, output)
@@ -646,7 +671,7 @@ func (fixture *regFixture) regRefuseCorruptConsumers(t *testing.T, row regTool) 
 	env := regEnv(fixture.regEnvironment, map[string]string{"CI_TOOLS_MANIFEST": fixture.regManifest(t, []regTool{row, fixture.regBootstrap})})
 	for _, consumer := range []struct{ label, source string }{{"delivered", filepath.Join(fixture.regRoot, ".github/scripts/ci-tools.sh")}, {"base", fixture.regBase}} {
 		destination := filepath.Join(fixture.regWork, "corrupt-"+consumer.label)
-		code, output := fixture.regConsumerCommand(t, consumer.source, `ci_tools_fetch_fallback "$1" "$2"`, []string{row.regString("name"), destination}, env)
+		code, output := fixture.regConsumerCommand(t, consumer.label, consumer.source, `ci_tools_fetch_fallback "$1" "$2"`, row, []string{row.regString("name"), destination}, env)
 		fixture.regSave(t, fixture.regPhase+"."+consumer.label+".log", []byte(output))
 		if code == 0 || !strings.Contains(output, "not the pinned ones") {
 			t.Fatalf("%s accepted damaged stored layer", consumer.label)
@@ -667,7 +692,7 @@ func regObserverFixture(t *testing.T, ctx context.Context, options regOptions) *
 		t.Fatal(err)
 	}
 	return &regFixture{
-		regContext: ctx, regRoot: regRepoRoot(t), regWork: work, regOptions: options,
+		regContext: ctx, regRoot: regRepoRoot(t), regWork: work, regOptions: options, regPhase: "observer",
 		regEnvironment: regEnv(os.Environ(), map[string]string{
 			"HOME": home, "RUNNER_TEMP": work, "TMPDIR": work,
 		}, "GITHUB_TOKEN", "GITHUB_ACTOR", "GH_TOKEN", "DOCKER_CONFIG"),
@@ -770,6 +795,7 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 	fixture.regCanaries = append(fixture.regCanaries, auth.Token)
 	registryURL := base + "/v2/" + repository
 	body := regPublicGET(t, fixture.regContext, client, registryURL+"/manifests/"+row.regTag(), auth.Token, regManifestMedia, fixtureHTTP)
+	fixture.regSave(t, "observer.published-manifest.json", body)
 	var published struct {
 		MediaType string `json:"mediaType"`
 		Layers    []struct {
@@ -785,7 +811,17 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 		t.Fatal("probe layer descriptor differs from pinned digest")
 	}
 	blob := regPublicGET(t, fixture.regContext, client, registryURL+"/blobs/"+layer.Digest, auth.Token, "blob", fixtureHTTP)
-	if regSHA(blob) != row.regString("digest") || len(blob) != layer.Size {
+	blobDigest := regSHA(blob)
+	layerReceipt, err := json.Marshal(map[string]any{
+		"registry": fixture.regRegistry, "tag": row.regTag(), "pinned_digest": "sha256:" + row.regString("digest"),
+		"descriptor_digest": layer.Digest, "descriptor_size": layer.Size,
+		"blob_digest": "sha256:" + blobDigest, "blob_size": len(blob),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.regSave(t, "observer.layer.json", append(layerReceipt, '\n'))
+	if blobDigest != row.regString("digest") || len(blob) != layer.Size {
 		t.Fatal("probe blob bytes differ from pinned digest or size")
 	}
 	primaryURL := row.regString("primary")
@@ -793,7 +829,18 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 		primaryURL = origin + strings.TrimPrefix(primaryURL, "https://github.com")
 	}
 	primary := regPublicGET(t, fixture.regContext, client, primaryURL, "", "primary", fixtureHTTP)
-	if regSHA(primary) != row.regString("digest") || !bytes.Equal(primary, blob) {
+	primaryDigest := regSHA(primary)
+	primaryEqual := bytes.Equal(primary, blob)
+	primaryReceipt, err := json.Marshal(map[string]any{
+		"registry": fixture.regRegistry, "tag": row.regTag(), "pinned_digest": "sha256:" + row.regString("digest"),
+		"primary_url": row.regString("primary"), "primary_digest": "sha256:" + primaryDigest, "primary_size": len(primary),
+		"blob_digest": "sha256:" + blobDigest, "blob_size": len(blob), "bytes_equal": primaryEqual,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.regSave(t, "observer.primary-comparison.json", append(primaryReceipt, '\n'))
+	if primaryDigest != row.regString("digest") || !primaryEqual {
 		t.Fatal("probe blob differs from independently fetched primary bytes")
 	}
 	// ci_tools_fetch must take the ghcr second source, not silently succeed
@@ -809,7 +856,7 @@ func (fixture *regFixture) regObserveProbe(t *testing.T, manifest string, row re
 		{"base", fixture.regBase, `ci_tools_fetch_fallback "$1" "$2"`},
 	} {
 		destination := filepath.Join(fixture.regWork, consumer.label+".payload")
-		code, output := fixture.regConsumerCommand(t, consumer.source, consumer.body, []string{row.regString("name"), destination}, env)
+		code, output := fixture.regConsumerCommand(t, consumer.label, consumer.source, consumer.body, row, []string{row.regString("name"), destination}, env)
 		if code != 0 || !strings.Contains(output, "ghcr-mirror served the bytes") {
 			t.Fatalf("%s consumer did not read the second source (exit %d): %s", consumer.label, code, output)
 		}

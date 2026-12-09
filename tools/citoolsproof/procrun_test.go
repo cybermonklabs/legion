@@ -1,4 +1,4 @@
-//go:build citoolsproof_native || citoolsproof_workflow
+//go:build citoolsproof_native || citoolsproof_workflow || citoolsproof_registry
 
 package citoolsproof
 

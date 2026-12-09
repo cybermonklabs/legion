@@ -372,6 +372,7 @@ jobs:
           binary="$execroot/$binary"
           export CI_TOOLS_CONFTEST="$output_base/$parser"
           export PATH="${CI_TOOLS_CONFTEST%/*}:$PATH"
+          export CI_TOOLS_TEST_EVIDENCE_DIR="$RUNNER_TEMP/bazel-results/registry-proof"
           cd "$binary.runfiles/_main"
           listed=$("$binary" -test.list '^TestRegistryRoundtrip$')
           printf '%s\n' "$listed"
