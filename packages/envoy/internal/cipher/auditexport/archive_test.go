@@ -388,11 +388,13 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 			t.Fatal("a conflicting positional object was accepted")
 		}
 		requireKind(t, err, kind)
-		if _, held := bucket.Inspect(indexKey(start)); held || batch.Rows() != 0 {
+		if _, held := bucket.Inspect(indexKey(start)); held {
 			t.Fatal("a refused row reached an index")
 		}
-		if _, err := batch.Publish(t.Context(), nil); err == nil {
-			t.Fatal("an empty batch published")
+		// Publish refuses a batch that holds no row, so this answer shows the refused row is not in
+		// the batch.
+		if _, err := batch.Publish(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "nothing to publish") {
+			t.Fatalf("publishing the batch after its refused row answered %v; want nothing to publish, the batch empty", err)
 		}
 	}
 
@@ -859,7 +861,7 @@ func (w fillingWindow) Window(ctx context.Context, dst []byte) (int, bool, error
 func counted(f fixture, count *fillCount) auditexport.Row {
 	return auditexport.Row{Cursor: f.cursor, Open: func(version uint32) (auditexport.Window, error) {
 		count.opens++
-		p, err := audit.NewProjection(version, f.identity(), f.source(), audit.Redactor{})
+		p, err := audit.NewProjection(version, f.identity(), f.source())
 		if err != nil {
 			return nil, err
 		}

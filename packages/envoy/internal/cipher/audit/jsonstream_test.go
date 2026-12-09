@@ -33,7 +33,7 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 		trim := bytes.TrimSpace([]byte(doc))
 		want := json.Valid([]byte(doc)) && utf8.ValidString(doc) && len(trim) > 0 && trim[0] == '{'
 		for _, size := range []int{1, 2, 3, 7, 4096} {
-			err := validateProjectionJSON(shortJSONReader{strings.NewReader(doc), size})
+			err := scanProjectionJSON(shortJSONReader{strings.NewReader(doc), size}, nil)
 			if (err == nil) != want {
 				t.Fatalf("oracle mismatch for fixture length=%d chunk=%d: %v", len(doc), size, err)
 			}
@@ -50,18 +50,18 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 			prefix := doc[:cut]
 			trim := bytes.TrimSpace([]byte(prefix))
 			want := json.Valid([]byte(prefix)) && utf8.ValidString(prefix) && len(trim) > 0 && trim[0] == '{'
-			if err := validateProjectionJSON(shortJSONReader{strings.NewReader(prefix), 1}); (err == nil) != want {
+			if err := scanProjectionJSON(shortJSONReader{strings.NewReader(prefix), 1}, nil); (err == nil) != want {
 				t.Fatalf("truncation oracle mismatch at %d/%d: %v", cut, len(doc), err)
 			}
 		}
 	}
 	for _, raw := range []string{`{"x":"\ud800"}`, `{"x":"\udc00"}`} {
 		// encoding/json accepts unpaired escaped surrogates; v1 validation does too.
-		if err := validateProjectionJSON(strings.NewReader(raw)); err != nil {
+		if err := scanProjectionJSON(strings.NewReader(raw), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := validateProjectionJSON(&failedJSONReader{data: []byte(`{}`)}); err == nil {
+	if err := scanProjectionJSON(&failedJSONReader{data: []byte(`{}`)}, nil); err == nil {
 		t.Fatal("a read error after a valid object was treated as complete EOF")
 	}
 }
@@ -99,7 +99,7 @@ func TestASourceErrorIsNotTheEndOfAString(t *testing.T) {
 	for _, failure := range []error{errors.New(secret), io.EOF} {
 		for _, window := range []int{1, 7, 4096} {
 			source := failingSpanSource{memoryFixture(t, projectionFixture(raw, nil), 3, 2), 33, failure}
-			p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source, Redactor{})
+			p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,11 +140,11 @@ func TestLargeScalarsDoNotChangeAtWindowBoundaries(t *testing.T) {
 	want := canonicalFixture(t, whole)
 	for _, config := range [][3]int{{1 << 10, 1, 4093}, {65521, 3, 65519}, {256 << 10, 16, 4 << 20}} {
 		source := memoryFixture(t, projectionFixture(raw, nil), config[0], config[1])
-		got := streamFixture(t, source, Redactor{}, config[2], 0)
+		got := streamFixture(t, source, config[2], 0)
 		if !bytes.Equal(projectedField(t, got, "detail"), want) {
 			t.Fatalf("large scalar changed: piece=%d batch=%d window=%d", config[0], config[1], config[2])
 		}
-		if err := validateProjectionJSON(shortJSONReader{bytes.NewReader(got), 31}); err != nil {
+		if err := scanProjectionJSON(shortJSONReader{bytes.NewReader(got), 31}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,11 +153,11 @@ func TestLargeScalarsDoNotChangeAtWindowBoundaries(t *testing.T) {
 func TestTheStreamingVerifierHasNoInputDepthCap(t *testing.T) {
 	const depth = 12000
 	deep := `{"x":` + strings.Repeat("[", depth) + `{"snow":"雪🙂"}` + strings.Repeat("]", depth) + `}`
-	if err := validateProjectionJSON(shortJSONReader{strings.NewReader(deep), 3}); err != nil {
+	if err := scanProjectionJSON(shortJSONReader{strings.NewReader(deep), 3}, nil); err != nil {
 		t.Fatalf("valid nesting beyond encoding/json's oracle range was refused: %v", err)
 	}
 	mismatched := `{"x":` + strings.Repeat("[", depth) + `0}` + strings.Repeat("]", depth) + `}`
-	if err := validateProjectionJSON(shortJSONReader{strings.NewReader(mismatched), 3}); err == nil {
+	if err := scanProjectionJSON(shortJSONReader{strings.NewReader(mismatched), 3}, nil); err == nil {
 		t.Fatal("a mismatched closing delimiter at depth 12,000 was accepted")
 	}
 }
@@ -172,7 +172,7 @@ func TestTheRootInspectorReadsTheFrozenIdentityOnce(t *testing.T) {
 	for _, xact := range []json.RawMessage{json.RawMessage(`"18446744073709551615"`), nil} {
 		fields := projectionFixture(detail, json.RawMessage(`{"session":"kept"}`))
 		fields[SegmentXactID] = xact
-		got := streamFixture(t, memoryFixture(t, fields, 3, 2), Redactor{}, 4096, 0)
+		got := streamFixture(t, memoryFixture(t, fields, 3, 2), 4096, 0)
 		root, err := InspectProjectionJSON(ProjectionVersion1, shortJSONReader{bytes.NewReader(got), 7})
 		identity := fixtureIdentity()
 		want := Cursor{Generation: identity.SourceGeneration, Phase: CursorXact, XactID: 18446744073709551615, AuditID: identity.AuditID}

@@ -227,10 +227,10 @@ func (h *projectionHarness) storedColumns(id int64) map[audit.ProjectionSegment]
 // fetchRows spans, pure windows of at most pure bytes and caller fills of fill bytes (0 for the
 // defaults), and holds every fill to giving its connection back. It answers the bytes, each
 // fill's length and the projection.
-func (h *projectionHarness) read(identity audit.ProjectionIdentity, redactor audit.Redactor, fetchRows, pure, fill int) ([]byte, []int, *AuditProjection) {
+func (h *projectionHarness) read(identity audit.ProjectionIdentity, fetchRows, pure, fill int) ([]byte, []int, *AuditProjection) {
 	h.t.Helper()
 	ctx := context.Background()
-	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, redactor)
+	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -498,9 +498,9 @@ func jsonbKeyOrder(object map[string]any) []string {
 }
 
 // readMemory reads identity's projection from source with pure windows of window bytes.
-func readMemory(t *testing.T, identity audit.ProjectionIdentity, source audit.ProjectionSpanSource, redactor audit.Redactor, window int) []byte {
+func readMemory(t *testing.T, identity audit.ProjectionIdentity, source audit.ProjectionSpanSource, window int) []byte {
 	t.Helper()
-	p, err := audit.NewProjection(audit.ProjectionVersion1, identity, source, redactor)
+	p, err := audit.NewProjection(audit.ProjectionVersion1, identity, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,12 +646,12 @@ func TestProjectionWindowsKeepLargeScalarsAndNumbers(t *testing.T) {
 				facts = canonical(t, raw)
 			}
 			want := expectedRow(t, identity, columns, canonical(t, columns[audit.SegmentDetail]), facts)
-			if memory := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), audit.Redactor{}, 1<<20); !bytes.Equal(memory, want) {
+			if memory := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), 1<<20); !bytes.Equal(memory, want) {
 				t.Fatalf("the in-memory source's row differs from the independent rendering (%d and %d bytes)", len(memory), len(want))
 			}
 			for _, size := range []struct{ fetch, pure, fill int }{{0, 0, 8 << 20}, {1, 64 << 10, 512 << 10}, {3, 0, 100 << 10}} {
 				h.trace.reset()
-				got, fills, _ := h.read(identity, audit.Redactor{}, size.fetch, size.pure, size.fill)
+				got, fills, _ := h.read(identity, size.fetch, size.pure, size.fill)
 				if !bytes.Equal(got, want) {
 					t.Fatalf("fetch %d, pure %d, fill %d: the projection (%d bytes, sha256 %x) differs from the independent rendering (%d bytes, sha256 %x)",
 						size.fetch, size.pure, size.fill, len(got), sha256.Sum256(got), len(want), sha256.Sum256(want))
@@ -673,7 +673,7 @@ func TestProjectionWindowsKeepLargeScalarsAndNumbers(t *testing.T) {
 		}
 		want := expectedRow(t, identity, columns, []byte(deep), nil)
 		h.trace.reset()
-		got, _, _ := h.read(identity, audit.Redactor{}, 0, 0, 64<<10)
+		got, _, _ := h.read(identity, 0, 0, 64<<10)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("the deep detail's projection (%d bytes) differs from the independent rendering (%d bytes)", len(got), len(want))
 		}
@@ -725,14 +725,14 @@ func TestProjectionFillHasOneSelectedAuditRow(t *testing.T) {
 	}
 	identity := h.insert(sourceRow{kind: string(audit.KindRequestJudged), actor: "judge:model-1", request: new(uuid.NewString()), detail: string(detail)})
 	columns := h.storedColumns(identity.AuditID)
-	want := readMemory(t, identity, newMemorySource(t, columns, 4093, 3), audit.Redactor{}, 1<<20)
+	want := readMemory(t, identity, newMemorySource(t, columns, 4093, 3), 1<<20)
 	if !bytes.Contains(want, []byte("[redacted]")) || bytes.Contains(want, []byte(token)) {
 		t.Fatal("the fixture's token is not redacted in the in-memory source's row")
 	}
 
 	probes := h.probeFills(auditProjectionCursor)
 	h.trace.reset()
-	got, sizes, p := h.read(identity, audit.Redactor{}, 0, 0, 32<<10)
+	got, sizes, p := h.read(identity, 0, 0, 32<<10)
 	h.trace.setStart(nil)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("the store's projection (%d bytes) differs from the in-memory source's (%d bytes)", len(got), len(want))
@@ -861,7 +861,7 @@ func TestProjectionFillAnswersRereadsFromItsLastFetch(t *testing.T) {
 	}
 	identity := h.insert(sourceRow{kind: string(audit.KindRequestJudged), actor: "judge:model-1", request: new(uuid.NewString()), detail: string(detail)})
 	columns := h.storedColumns(identity.AuditID)
-	want := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), audit.Redactor{}, 1<<20)
+	want := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), 1<<20)
 	counts, _ := h.header(identity.AuditID)
 	spans, bound := int64(0), int64(0)
 	for _, count := range counts {
@@ -875,7 +875,7 @@ func TestProjectionFillAnswersRereadsFromItsLastFetch(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	h.trace.reset()
-	got, sizes, p := h.read(identity, audit.Redactor{}, 0, 0, 8<<20)
+	got, sizes, p := h.read(identity, 0, 0, 8<<20)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("the store's projection (%d bytes, sha256 %x) differs from the in-memory source's (%d bytes, sha256 %x)", len(got), sha256.Sum256(got), len(want), sha256.Sum256(want))
 	}
@@ -935,9 +935,9 @@ func TestProjectionContinuationUsesImmutableSources(t *testing.T) {
 		values ($1, $2, 'ship it', 'pending', 'ada@example.com', 'v1', 3600)`, request, enrollment)
 	identity := h.insert(sourceRow{kind: string(audit.KindRequestCreated), actor: "session:" + enrollment, enrollment: &enrollment, request: &request,
 		detail: `{"state":"pending","secrets":["ALPHA_KEY"],"service":"verified-service","note":"` + strings.Repeat("n", 5000) + `"}`})
-	before, _, _ := h.read(identity, audit.Redactor{}, 0, 0, 1<<20)
+	before, _, _ := h.read(identity, 0, 0, 1<<20)
 
-	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, audit.Redactor{})
+	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -968,7 +968,7 @@ func TestProjectionContinuationUsesImmutableSources(t *testing.T) {
 	if !bytes.Equal(got.Bytes(), before) {
 		t.Fatalf("the fills after the changes finished\n%s\nwant the bytes read before them\n%s", got.Bytes(), before)
 	}
-	after, _, _ := h.read(identity, audit.Redactor{}, 0, 0, 1<<20)
+	after, _, _ := h.read(identity, 0, 0, 1<<20)
 	if !bytes.Equal(after, before) {
 		t.Fatalf("a fresh read after the changes answers\n%s\nwant\n%s", after, before)
 	}
@@ -1000,11 +1000,9 @@ func TestProjectionContinuationUsesImmutableSources(t *testing.T) {
 // (TestEveryProjectionScalarFormIsLossless, TestProjectionV1FieldBytesStayFrozen) and its shared
 // field rules (TestProjectionUsesTheSharedFieldRules). PostgreSQL's jsonb holds no \u0000 and no
 // number beyond numeric's range, so a case that has one has it removed or brought into range.
-func projectionCorpus(t *testing.T) (rows []sourceRow, redactors []audit.Redactor) {
+func projectionCorpus(t *testing.T) []sourceRow {
 	t.Helper()
 	shaped := func(parts ...string) string { return strings.Join(parts, "") }
-	values := []string{"seven7b", "eight8b8", "longer-value", "abcdefghij", "efghijklmn", "11111111", "22222222", "雪🙂x", "🙂🙂"}
-	redact := audit.NewRedactor(values)
 	texts := []string{
 		"", "snow 雪🙂 end", "seven7b/eight8b8/longer-value", "abcdefghijklmn!", "1111111122222222",
 		"雪🙂x!🙂🙂!雪🙂",
@@ -1016,13 +1014,13 @@ func projectionCorpus(t *testing.T) (rows []sourceRow, redactors []audit.Redacto
 		"\x01\b\f\n\r\t\"\\<>&\u2028\u2029雪🙂xoxb-token!",
 		"ghp_short", "-----BEGIN PRIVATE KEY----", "abcdefghijghp_" + strings.Repeat("x", 36),
 	}
+	var rows []sourceRow
 	for _, text := range texts {
 		encoded, err := json.Marshal(text)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rows = append(rows, sourceRow{kind: "legacy.kind", actor: "broker:test", detail: string(encoded)})
-		redactors = append(redactors, redact)
 	}
 	deep := strings.Repeat("[", 160) + `{"x":[]}` + strings.Repeat("]", 160)
 	for _, detail := range []string{
@@ -1031,16 +1029,14 @@ func projectionCorpus(t *testing.T) (rows []sourceRow, redactors []audit.Redacto
 		`[-0,9007199254740993,1.2300e-999,true,false,null,"雪🙂"]`,
 	} {
 		rows = append(rows, sourceRow{kind: "legacy.kind", actor: "broker:test", detail: detail, facts: new("null")})
-		redactors = append(redactors, audit.Redactor{})
 	}
 	token := "xo" + "xb-fixture!"
 	for _, kind := range []audit.Kind{audit.KindGrantUsed, audit.KindRequestJudged, audit.KindEnrollmentCreated, "legacy.kind"} {
 		rows = append(rows, sourceRow{kind: string(kind), actor: "broker:test",
 			detail: fmt.Sprintf(`{"reason":%q,"runtime_id":%q,"unknown":{"deep":%q},"calls":[{"key":%q,"reason":%q}],"command":[%q]}`, token, token, token, token, token, token),
 			facts:  new(fmt.Sprintf(`{"person":%q,"reason":%q,"detail":%q,"new_field":%q,"raw":{"reason":%q}}`, token, token, token, token, token))})
-		redactors = append(redactors, audit.Redactor{})
 	}
-	return rows, redactors
+	return rows
 }
 
 // TestProjectionDatabaseSourceMatchesTheMemorySource reads every row of the bounded corpus through
@@ -1051,15 +1047,14 @@ func projectionCorpus(t *testing.T) (rows []sourceRow, redactors []audit.Redacto
 // contract, Redactor.Text.
 func TestProjectionDatabaseSourceMatchesTheMemorySource(t *testing.T) {
 	h := newProjectionHarness(t)
-	rows, redactors := projectionCorpus(t)
+	rows := projectionCorpus(t)
 	sizes := []struct{ fetch, pure, fill int }{{16, 0, 1 << 20}, {3, 5, 64}, {1, 0, 64}, {2, 1, 17}, {16, 7, 4096}}
 	for i, row := range rows {
 		identity := h.insert(row)
 		columns := h.storedColumns(identity.AuditID)
-		redactor := redactors[i]
-		want := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), redactor, 4096)
+		want := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), 4096)
 		for _, memory := range []struct{ piece, batch, window int }{{1, 1, 1}, {3, 2, 7}, {2, 3, 64}} {
-			if got := readMemory(t, identity, newMemorySource(t, columns, memory.piece, memory.batch), redactor, memory.window); !bytes.Equal(got, want) {
+			if got := readMemory(t, identity, newMemorySource(t, columns, memory.piece, memory.batch), memory.window); !bytes.Equal(got, want) {
 				t.Fatalf("row %d: the in-memory source at piece %d, batch %d, window %d answers\n%s\nwant\n%s", i, memory.piece, memory.batch, memory.window, got, want)
 			}
 		}
@@ -1068,13 +1063,13 @@ func TestProjectionDatabaseSourceMatchesTheMemorySource(t *testing.T) {
 			if err := json.Unmarshal([]byte(row.detail), &text); err != nil {
 				t.Fatal(err)
 			}
-			contract, _ := json.Marshal(redactor.Text(text).String())
+			contract, _ := json.Marshal(audit.Redactor{}.Text(text).String())
 			if !bytes.Contains(want, append(append([]byte(`,"detail":`), contract...), `,"facts":null}`...)) {
 				t.Fatalf("row %d: the in-memory source's detail differs from Redactor.Text's %s", i, contract)
 			}
 		}
 		for _, size := range sizes {
-			got, _, _ := h.read(identity, redactor, size.fetch, size.pure, size.fill)
+			got, _, _ := h.read(identity, size.fetch, size.pure, size.fill)
 			if !bytes.Equal(got, want) {
 				t.Fatalf("row %d at fetch %d, pure %d, fill %d: the store answers\n%s\nwant the in-memory source's\n%s", i, size.fetch, size.pure, size.fill, got, want)
 			}
@@ -1150,7 +1145,7 @@ func TestProjectionRewindFixtureIsReconstructedExactly(t *testing.T) {
 	movedBack := 0
 	for _, fill := range []int{8 << 20, 8 << 20, 4 << 20, 4 << 20} {
 		h.trace.reset()
-		got, sizes, p := h.read(identity, audit.Redactor{}, 0, 0, fill)
+		got, sizes, p := h.read(identity, 0, 0, fill)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("fills of %d bytes: the projection is %d bytes, sha256 %x; want %d bytes, sha256 %x", fill, len(got), sha256.Sum256(got), len(want), sha256.Sum256(want))
 		}
@@ -1222,7 +1217,7 @@ func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
 				position = cursorAfter(position, sql)
 			})
 			defer h.trace.setStart(nil)
-			p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, audit.Redactor{})
+			p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1247,7 +1242,7 @@ func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
 				t.Fatalf("the work pool still holds %d connections after the one whose answer was lost", total)
 			}
 			t.Logf("the fill failed with: %v", err)
-			got, _, _ := h.read(identity, audit.Redactor{}, 0, 0, 8<<20)
+			got, _, _ := h.read(identity, 0, 0, 8<<20)
 			if !bytes.Equal(got, want) {
 				t.Fatalf("the retry read %d bytes, sha256 %x; want %d bytes, sha256 %x", len(got), sha256.Sum256(got), len(want), sha256.Sum256(want))
 			}
@@ -1301,7 +1296,7 @@ func TestProjectionCancelRollsBackAndKeepsAConfirmedConnection(t *testing.T) {
 			observed <- errors.New("the header FETCH was never seen active")
 		}()
 	})
-	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, audit.Redactor{})
+	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1339,7 +1334,7 @@ func TestProjectionCancelRollsBackAndKeepsAConfirmedConnection(t *testing.T) {
 	}
 
 	h.trace.reset()
-	got, _, _ := h.read(identity, audit.Redactor{}, 0, 0, 16<<20)
+	got, _, _ := h.read(identity, 0, 0, 16<<20)
 	if fills := h.trace.fills(); len(fills) == 0 || fills[0][0].pid != pid {
 		t.Fatalf("the next fill ran on another backend than %d, the one the confirmed ROLLBACK kept", pid)
 	}
@@ -1357,14 +1352,14 @@ func TestProjectionFillEndsAtExactRowBoundary(t *testing.T) {
 	h := newProjectionHarness(t)
 	identity := h.insert(sourceRow{kind: "legacy.kind", actor: "broker:test", detail: `{"x":"snow 雪🙂"}`})
 	columns := h.storedColumns(identity.AuditID)
-	want := readMemory(t, identity, newMemorySource(t, columns, 3, 1), audit.Redactor{}, 7)
-	got, sizes, p := h.read(identity, audit.Redactor{}, 1, 5, len(want))
+	want := readMemory(t, identity, newMemorySource(t, columns, 3, 1), 7)
+	got, sizes, p := h.read(identity, 1, 5, len(want))
 	if !bytes.Equal(got, want) || len(sizes) != 1 || !p.done {
 		t.Fatalf("exact-length buffer: %d bytes in %v, done %t; want %d bytes in one completed fill", len(got), sizes, p.done, len(want))
 	}
 	missing := identity
 	missing.AuditID++
-	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, missing, audit.Redactor{})
+	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, missing)
 	if err != nil {
 		t.Fatal(err)
 	}

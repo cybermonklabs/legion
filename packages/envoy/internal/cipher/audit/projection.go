@@ -126,22 +126,20 @@ type projectionContinuation struct {
 //   - keys are never redacted; broker/operator headers are kept; detail and calls
 //     use ProjectDetail's per-kind tables; facts use the source table above; unknown
 //     fields' strings are redacted; transport cuts NEVER invoke CutText/Command;
-//   - knownCredential's actual regexp priority/nonoverlap, exact release values
-//     of at least eight bytes, union of overlapping/adjacent intervals, one mark;
+//   - knownCredential's actual regexp priority/nonoverlap, union of adjacent
+//     intervals, one mark;
 //   - ProjectionFragmentBytes consecutive bytes per nonfinal archive fragment.
 //
 // The source is immutable and replayable for this object's entire lifetime.
 // Projection is not safe for concurrent use. It retains O(structural depth) small
-// frames, three 16-span native batches, an 8-KiB lookahead workspace and KMP
-// tables for given release values, not a scalar, row, or payload history.
+// frames, three 16-span native batches and an 8-KiB lookahead workspace, not a
+// scalar, row, or payload history.
 // Known-shape searches retain only a fixed array of anchor offsets and its native
 // piece tag in private scalar state.
 type Projection struct {
 	source       projectionSource
 	state        projectionContinuation
 	failed       error
-	exact        []exactPattern
-	exactState   []int
 	structure    spanBatch
 	outputReader scalarReader
 	matchReader  scalarReader
@@ -150,7 +148,7 @@ type Projection struct {
 
 // NewProjection dispatches on the RECORDED codec version, refusing unknown ones.
 // The returned object's private continuation is the only way to resume a window.
-func NewProjection(version uint32, identity ProjectionIdentity, source ProjectionSpanSource, redactor Redactor) (*Projection, error) {
+func NewProjection(version uint32, identity ProjectionIdentity, source ProjectionSpanSource) (*Projection, error) {
 	if version != ProjectionVersion1 {
 		return nil, &ProjectionError{Code: "version"}
 	}
@@ -160,10 +158,7 @@ func NewProjection(version uint32, identity ProjectionIdentity, source Projectio
 	if year := identity.At.UTC().Year(); year < 0 || year > 9999 {
 		return nil, &ProjectionError{Code: "timestamp"}
 	}
-	p := &Projection{source: projectionSource{ProjectionSpanSource: source}, exact: exactPatterns(redactor)}
-	if len(p.exact) > 0 {
-		p.exactState = make([]int, len(p.exact))
-	}
+	p := &Projection{source: projectionSource{ProjectionSpanSource: source}}
 	var header [192]byte
 	buf := append(header[:0], `{"source_generation":"`...)
 	buf = SourceGeneration(identity.SourceGeneration).appendTo(buf)

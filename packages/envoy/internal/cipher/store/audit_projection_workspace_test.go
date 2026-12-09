@@ -30,7 +30,7 @@ func TestProjectionReusesClearedWorkspaceBetweenFills(t *testing.T) {
 	t.Parallel()
 	h := newProjectionHarness(t)
 	tiny := h.insert(sourceRow{kind: "legacy.kind", actor: "broker:test", detail: `"tiny"`})
-	_, _, small := h.read(tiny, audit.Redactor{}, 0, 0, 4096)
+	_, _, small := h.read(tiny, 0, 0, 4096)
 	if cap(small.data) == 0 || cap(small.data) >= audit.MaxProjectionPayloadBytes {
 		t.Fatalf("a tiny row retained capacity %d; want a lazily allocated small workspace", cap(small.data))
 	}
@@ -44,7 +44,7 @@ func TestProjectionReusesClearedWorkspaceBetweenFills(t *testing.T) {
 	identity := h.insert(sourceRow{kind: "legacy.kind", actor: "broker:test", detail: string(encoded)})
 	columns := h.storedColumns(identity.AuditID)
 	want := expectedRow(t, identity, columns, encoded, nil)
-	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, audit.Redactor{})
+	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestProjectionReturnsClearedWorkspaceAfterFailures(t *testing.T) {
 	identity := h.insert(sourceRow{kind: "legacy.kind", actor: "broker:test", detail: string(encoded)})
 	for _, site := range []string{"source", "cancel", "close", "commit"} {
 		t.Run(site, func(t *testing.T) {
-			p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, audit.Redactor{})
+			p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 			if err != nil {
 				t.Fatal(err)
 			}

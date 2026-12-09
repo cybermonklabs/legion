@@ -157,7 +157,7 @@ func exportRunBytes(t *testing.T, x *exportRun) {
 // fill at most len(buf) bytes, as the exporter's per-row fills read it.
 func exportPerRowProjection(t *testing.T, ctx context.Context, st *store.Store, identity audit.ProjectionIdentity, buf []byte) []byte {
 	t.Helper()
-	p, err := store.NewAuditProjection(st, audit.ProjectionVersion1, identity, audit.Redactor{})
+	p, err := store.NewAuditProjection(st, audit.ProjectionVersion1, identity)
 	if err != nil {
 		t.Fatal(err)
 	}

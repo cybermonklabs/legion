@@ -372,12 +372,10 @@ func exportDecodedRunBytes(ctx context.Context, db *pgx.Conn, generation string,
 // projection run" and "audit projection fill" lines, and the SQL of every statement its relays
 // saw. above names the audit ids of rows above the run bound, each of which must leave a run for
 // the per-row fill; decoded answers the decoded run bytes of a row that left a run. Observed is
-// true only when every batch line carried each counter and an observed pure Window count.
+// true only when every batch line carried each counter.
 func exportDrainOperations(batches, runs, fills []map[string]any, statements []string, above map[int64]bool, decoded func(generation string, id int64) int64) exportDrainCounts {
 	c := exportDrainCounts{Batches: len(batches), Observed: len(batches) > 0, RunLines: len(runs)}
 	for _, line := range batches {
-		observed, _ := line["window_calls_observed"].(bool)
-		c.Observed = c.Observed && observed
 		for _, field := range []struct {
 			name string
 			sum  *int
@@ -456,7 +454,7 @@ func exportBatchOperations(t *testing.T, x *exportRun, r *exportRig, name string
 		for _, line := range recordsWith(log, "audit export batch confirmed", nil) {
 			batches = append(batches, line)
 			counters := map[string]any{"case": name, "broker": slot, "rows": line["rows"], "index": line["index"]}
-			for _, field := range []string{"source_fills", "window_calls", "window_calls_observed", "discovery_reads", "runs", "run_rows", "run_rows_left", "per_row_selections"} {
+			for _, field := range []string{"source_fills", "window_calls", "discovery_reads", "runs", "run_rows", "run_rows_left", "per_row_selections"} {
 				counters[field] = line[field]
 			}
 			x.e.record("", "batch-operations", auditPass, "observed production counters per batch: discovery reads, caller fills and pure Windows, runs and the rows they served or that left them, and per-row fill selections", counters)
@@ -486,7 +484,7 @@ func exportBatchOperations(t *testing.T, x *exportRun, r *exportRig, name string
 		return
 	}
 	if !c.Observed {
-		x.unknown("drain-operations", name, "the tested binary did not expose an observed pure Window count and its run and per-row counters on every confirmed batch")
+		x.unknown("drain-operations", name, "the tested binary did not expose its pure Window count and its run and per-row counters on every confirmed batch")
 		return
 	}
 	x.judge("drain-operations", name, c.operations(), "discovery, caller fills, pure Windows, runs and per-row fills are counted apart, and the relays saw a DECLARE for each run and per-row fill counted", c)

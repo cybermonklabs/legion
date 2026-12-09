@@ -29,9 +29,9 @@ func fixtureIdentity() ProjectionIdentity {
 	return ProjectionIdentity{AuditID: 9007199254740993, At: time.Date(2026, 1, 2, 3, 4, 5, 6000, time.FixedZone("fixture", 3600))}
 }
 
-func streamFixture(t *testing.T, source ProjectionSpanSource, redact Redactor, window, first int) []byte {
+func streamFixture(t *testing.T, source ProjectionSpanSource, window, first int) []byte {
 	t.Helper()
-	p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source, redact)
+	p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestEveryProjectionScalarFormIsLossless(t *testing.T) {
 	for _, piece := range []int{1, 2, 3, 7, 256 << 10} {
 		for _, batch := range []int{1, 3, 16} {
 			s := memoryFixture(t, projectionFixture(detail, nil), piece, batch)
-			got := streamFixture(t, s, Redactor{}, 7, 0)
+			got := streamFixture(t, s, 7, 0)
 			if !bytes.Equal(projectedField(t, got, "detail"), canonicalFixture(t, detail)) {
 				t.Fatalf("scalar inventory changed at piece=%d batch=%d", piece, batch)
 			}
@@ -147,7 +147,7 @@ func TestEveryProjectionScalarFormIsLossless(t *testing.T) {
 			}
 		}
 	}
-	fixed := streamFixture(t, memoryFixture(t, projectionFixture(json.RawMessage(`{"z":-0,"aa":"<&雪"}`), nil), 2, 1), Redactor{}, 3, 0)
+	fixed := streamFixture(t, memoryFixture(t, projectionFixture(json.RawMessage(`{"z":-0,"aa":"<&雪"}`), nil), 2, 1), 3, 0)
 	const want = `{"source_generation":"00000000-0000-0000-0000-000000000000","audit_id":9007199254740993,"at":"2026-01-02T02:04:05.000006Z","xact_id":"18446744073709551615","kind":"legacy.kind","enrollment_id":null,"request_id":null,"grant_id":null,"actor":"broker:test","detail":{"z":-0,"aa":"\u003c\u0026雪"},"facts":null}`
 	if string(fixed) != want {
 		t.Fatalf("v1 bytes changed:\n%s\nwant:\n%s", fixed, want)
@@ -155,14 +155,12 @@ func TestEveryProjectionScalarFormIsLossless(t *testing.T) {
 	if ProjectionFragmentBytes != 4<<20 {
 		t.Fatal("v1 fragment recipe changed")
 	}
-	if _, err := NewProjection(ProjectionVersion1+1, fixtureIdentity(), memoryFixture(t, projectionFixture(detail, nil), 4, 2), Redactor{}); err == nil {
+	if _, err := NewProjection(ProjectionVersion1+1, fixtureIdentity(), memoryFixture(t, projectionFixture(detail, nil), 4, 2)); err == nil {
 		t.Fatal("unknown recorded version accepted")
 	}
 }
 
 func TestWindowRedactionMatchesTheExistingContractAtEveryCut(t *testing.T) {
-	values := []string{"seven7b", "eight8b8", "longer-value", "abcdefghij", "efghijklmn", "11111111", "22222222", "雪🙂x", "🙂🙂"}
-	redact := NewRedactor(values)
 	corpus := []string{
 		"", "snow 雪🙂 end", "seven7b/eight8b8/longer-value", "abcdefghijklmn!", "1111111122222222",
 		"雪🙂x!🙂🙂!雪🙂",
@@ -176,17 +174,17 @@ func TestWindowRedactionMatchesTheExistingContractAtEveryCut(t *testing.T) {
 	}
 	for ci, text := range corpus {
 		raw, _ := json.Marshal(text)
-		want, _ := json.Marshal(redact.Text(text).String())
+		want, _ := json.Marshal(Redactor{}.Text(text).String())
 		// Every native and output budget in this range, plus every first
 		// output cut through the encoded scalar. No cut is a text EOF.
 		for piece := 1; piece <= 5; piece++ {
 			for window := 1; window <= 5; window++ {
 				s := memoryFixture(t, projectionFixture(raw, nil), piece, 1+(piece+window)%3)
 				// The fixed envelope occupies this many bytes before the detail.
-				base := streamFixture(t, s, redact, 4096, 0)
+				base := streamFixture(t, s, 4096, 0)
 				start := bytes.Index(base, []byte(`,"detail":`)) + len(`,"detail":`)
 				for cut := range len(want) + 1 {
-					got := streamFixture(t, s, redact, window, start+cut)
+					got := streamFixture(t, s, window, start+cut)
 					if !bytes.Equal(projectedField(t, got, "detail"), want) {
 						t.Fatalf("case=%d piece=%d window=%d cut=%d: streamed value differs from Text", ci, piece, window, cut)
 					}
@@ -195,7 +193,7 @@ func TestWindowRedactionMatchesTheExistingContractAtEveryCut(t *testing.T) {
 		}
 		// Each possible first native cut as well, including a split rune.
 		for piece := 1; piece <= len(text)+1; piece++ {
-			got := streamFixture(t, memoryFixture(t, projectionFixture(raw, nil), piece, 2), redact, 7, 0)
+			got := streamFixture(t, memoryFixture(t, projectionFixture(raw, nil), piece, 2), 7, 0)
 			if !bytes.Equal(projectedField(t, got, "detail"), want) {
 				t.Fatalf("case=%d native cut=%d", ci, piece)
 			}
@@ -268,7 +266,7 @@ func TestProjectionRefusesDiscontinuousSpans(t *testing.T) {
 					s.Offset = 0
 				}
 			}}
-			p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), bad, Redactor{})
+			p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), bad)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +300,7 @@ func TestProjectionUsesTheSharedFieldRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := streamFixture(t, memoryFixture(t, fields, 3, 1), Redactor{}, 2, 0)
+		got := streamFixture(t, memoryFixture(t, fields, 3, 1), 2, 0)
 		if !bytes.Equal(projectedField(t, got, "detail"), canonicalFixture(t, whole)) {
 			t.Fatalf("shared field rule differs for %s", kind)
 		}
@@ -317,7 +315,7 @@ func TestProjectionUsesTheSharedFieldRules(t *testing.T) {
 	// Transport cuts never invoke Command's deliberate write-time suffix rule.
 	fields := projectionFixture(json.RawMessage(`{"command":["ghp_short"]}`), nil)
 	fields[SegmentKind] = json.RawMessage(`"grant.used"`)
-	got := streamFixture(t, memoryFixture(t, fields, 1, 1), Redactor{}, 1, 0)
+	got := streamFixture(t, memoryFixture(t, fields, 1, 1), 1, 0)
 	if !bytes.Contains(projectedField(t, got, "detail"), []byte("ghp_short")) {
 		t.Fatal("a transport cut was treated as a clipped command")
 	}
@@ -345,7 +343,7 @@ func TestProjectionV1FieldBytesStayFrozen(t *testing.T) {
 		fields := projectionFixture(json.RawMessage(fixture.detail), nil)
 		fields[SegmentKind], _ = json.Marshal(fixture.kind)
 		for window := 1; window <= 19; window++ {
-			got := streamFixture(t, memoryFixture(t, fields, 3, 2), Redactor{}, window, 0)
+			got := streamFixture(t, memoryFixture(t, fields, 3, 2), window, 0)
 			if string(projectedField(t, got, "detail")) != fixture.want {
 				t.Fatalf("v1 field bytes changed for %s, window=%d: %s", fixture.kind, window, projectedField(t, got, "detail"))
 			}
@@ -354,7 +352,7 @@ func TestProjectionV1FieldBytesStayFrozen(t *testing.T) {
 	// Exercise the number lexical state at every short output budget as well.
 	raw := json.RawMessage(`[-0,9007199254740993,1.2300e-99999,true,false,null,"雪🙂"]`)
 	for window := 1; window <= 19; window++ {
-		got := streamFixture(t, memoryFixture(t, projectionFixture(raw, nil), 1, 1), Redactor{}, window, 0)
+		got := streamFixture(t, memoryFixture(t, projectionFixture(raw, nil), 1, 1), window, 0)
 		if !bytes.Equal(projectedField(t, got, "detail"), raw) {
 			t.Fatalf("v1 numeric bytes changed at window=%d", window)
 		}
@@ -385,7 +383,7 @@ func TestProjectionCanReplayBorrowedNativeBuffers(t *testing.T) {
 	want, _ := json.Marshal(Redactor{}.Text(text).String())
 	for _, window := range []int{1, 7, 4093, 32768} {
 		borrowed := &borrowingSpanSource{ProjectionSpanSource: memoryFixture(t, projectionFixture(raw, nil), 4091, 3)}
-		got := streamFixture(t, borrowed, Redactor{}, window, 0)
+		got := streamFixture(t, borrowed, window, 0)
 		if !bytes.Equal(projectedField(t, got, "detail"), want) {
 			t.Fatalf("borrowed source buffer was reused at window=%d", window)
 		}
@@ -428,7 +426,7 @@ func TestProjectionV1CredentialBytesStayFrozen(t *testing.T) {
 			want, _ := json.Marshal(fixture.want)
 			for piece := 1; piece <= 3; piece++ {
 				for window := 1; window <= 5; window++ {
-					got := streamFixture(t, memoryFixture(t, projectionFixture(raw, nil), piece, 2), Redactor{}, window, 0)
+					got := streamFixture(t, memoryFixture(t, projectionFixture(raw, nil), piece, 2), window, 0)
 					if !bytes.Equal(projectedField(t, got, "detail"), want) {
 						t.Fatalf("v1 credential bytes changed at piece=%d window=%d", piece, window)
 					}

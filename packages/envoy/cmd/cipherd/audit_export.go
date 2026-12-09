@@ -228,15 +228,15 @@ func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.
 	if err != nil {
 		return err
 	}
-	rows := func(identity audit.ProjectionIdentity, version uint32) (auditexport.Window, error) {
-		projection, err := store.NewAuditProjection(st, version, identity, audit.Redactor{})
+	rows := func(identity audit.ProjectionIdentity, version uint32) (auditexport.CountedWindow, error) {
+		projection, err := store.NewAuditProjection(st, version, identity)
 		if err != nil {
 			return nil, err
 		}
 		return projection, nil
 	}
 	runs := func(identities []audit.ProjectionIdentity, version uint32) (*store.AuditProjectionRun, error) {
-		return store.NewAuditProjectionRun(st, version, identities, audit.Redactor{})
+		return store.NewAuditProjectionRun(st, version, identities)
 	}
 	exporter, err := auditexport.NewExporter(auditexport.ExporterConfig{Pool: work, Archive: auditexport.NewArchive(gcs), Rows: rows, Runs: runs, Log: slog.Default()})
 	if err != nil {

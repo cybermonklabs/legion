@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -288,10 +287,10 @@ func TestStreamingKnownCredentialsPreserveUTF8AndSourceFailures(t *testing.T) {
 	}
 }
 
-// This rendering oracle starts with the original unanchored reader's intervals,
-// adds all overlapping exact-value intervals, sorts and unions them, then uses
-// encoding/json. It shares neither streaming search nor production union code.
-func originalReaderRedaction(text string, values []string) string {
+// This rendering oracle takes the original unanchored reader's intervals, unions
+// each with the next one that starts where it ends, then uses encoding/json. It
+// shares neither streaming search nor production union code.
+func originalReaderRedaction(text string) string {
 	var intervals [][2]int
 	for from := 0; from < len(text); {
 		match := knownCredential.FindReaderIndex(strings.NewReader(text[from:]))
@@ -301,26 +300,6 @@ func originalReaderRedaction(text string, values []string) string {
 		intervals = append(intervals, [2]int{from + match[0], from + match[1]})
 		from += match[1]
 	}
-	for _, value := range values {
-		if len(value) < minRedactedBytes {
-			continue
-		}
-		for from := 0; from <= len(text)-len(value); {
-			found := strings.Index(text[from:], value)
-			if found < 0 {
-				break
-			}
-			start := from + found
-			intervals = append(intervals, [2]int{start, start + len(value)})
-			from = start + 1
-		}
-	}
-	slices.SortFunc(intervals, func(a, b [2]int) int {
-		if a[0] != b[0] {
-			return a[0] - b[0]
-		}
-		return a[1] - b[1]
-	})
 	var out strings.Builder
 	at := 0
 	for i := 0; i < len(intervals); {
@@ -338,28 +317,26 @@ func originalReaderRedaction(text string, values []string) string {
 	return out.String()
 }
 
-func originalReaderProjection(text string, values []string) []byte {
-	encoded, _ := json.Marshal(originalReaderRedaction(text, values))
+func originalReaderProjection(text string) []byte {
+	encoded, _ := json.Marshal(originalReaderRedaction(text))
 	const prefix = `{"source_generation":"00000000-0000-0000-0000-000000000000","audit_id":9007199254740993,"at":"2026-01-02T02:04:05.000006Z","xact_id":"18446744073709551615","kind":"legacy.kind","enrollment_id":null,"request_id":null,"grant_id":null,"actor":"broker:test","detail":`
 	return append(append([]byte(prefix), encoded...), `,"facts":null}`...)
 }
 
 func TestStreamingKnownCredentialsRenderOriginalReaderBytesAtEveryCut(t *testing.T) {
 	t.Parallel()
-	values := []string{"abcdefghij", "efghijklmn", "exact888", "雪🙂x", "ya29.a!exact888"}
 	corpus := streamingAnchorCorpus()[:15]
 	corpus = append(corpus, "abcdefghijklmn!exact888ya29.a!", "ya29.a!exact888!雪🙂x", "abcdefghijya29.a!efghijklmn")
-	redactor := NewRedactor(values)
 	source := &borrowingSpanSource{}
 	for ci, text := range corpus {
 		raw, _ := json.Marshal(text)
-		want := originalReaderProjection(text, values)
-		encoded, _ := json.Marshal(originalReaderRedaction(text, values))
+		want := originalReaderProjection(text)
+		encoded, _ := json.Marshal(originalReaderRedaction(text))
 		start := bytes.Index(want, []byte(`,"detail":`)) + len(`,"detail":`)
 		for piece := 1; piece <= len(text)+1; piece++ {
 			source.ProjectionSpanSource = memoryFixture(t, projectionFixture(raw, nil), piece, 1)
 			for cut := range len(encoded) + 1 {
-				got := streamFixture(t, source, redactor, 1+(piece+cut)%7, start+cut)
+				got := streamFixture(t, source, 1+(piece+cut)%7, start+cut)
 				if !bytes.Equal(got, want) {
 					t.Fatalf("case=%d native=%d output=%d: complete rendered bytes differ from original reader", ci, piece, cut)
 				}
@@ -443,7 +420,7 @@ func TestStreamingAnchorSearchClearsWorkspaceOnEveryWindowReturn(t *testing.T) {
 				}
 				return nil
 			}
-			p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source, Redactor{})
+			p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -496,13 +473,13 @@ func TestStreamingAnchorSearchClearsWorkspaceOnEveryWindowReturn(t *testing.T) {
 			if failed != wantFailure || strings.HasSuffix(mode, "error") && !fired {
 				t.Fatalf("mode=%s failed=%t injected=%t", mode, failed, fired)
 			}
-			if !failed && !bytes.Equal(out.Bytes(), originalReaderProjection(text, nil)) {
+			if !failed && !bytes.Equal(out.Bytes(), originalReaderProjection(text)) {
 				t.Fatal("successful Window bytes differ from the original reader")
 			}
 			if fired {
 				source.fault = nil
-				retry := streamFixture(t, source, Redactor{}, 4093, 0)
-				if !bytes.Equal(retry, originalReaderProjection(text, nil)) {
+				retry := streamFixture(t, source, 4093, 0)
+				if !bytes.Equal(retry, originalReaderProjection(text)) {
 					t.Fatal("a fresh projection after the native error did not reproduce the complete original-reader bytes")
 				}
 			}

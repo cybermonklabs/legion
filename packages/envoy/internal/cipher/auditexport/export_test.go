@@ -3,7 +3,6 @@ package auditexport_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -117,63 +116,9 @@ func localRow(t *testing.T, st *store.Store, name string) store.AuditExportCandi
 	return row
 }
 
-// rowDetail is the detail the tests' row source serves for audit id.
-func rowDetail(id int64) any { return object{{"row", strconv.FormatInt(id, 10)}} }
-
-// rowFixture is the row the tests' row source serves for one selected identity, at c.
-func rowFixture(c audit.Cursor, at time.Time) fixture {
-	return fixture{cursor: c, at: at, kind: "grant.used", detail: rowDetail(c.AuditID), facts: absent{}}
-}
-
-// testRows is the tests' row source in place of the store's per-row source. Each Window call is
-// one source operation, as the store's is: on its first, it reads the selected row's own
-// transaction id from the database, by the identity discovery selected, in one short query that
-// ends before it goes on, and each call fills the caller's buffer from the row's projection, its
-// columns served from the bounded fixture source (archive_source_test.go) as structural spans,
-// until the buffer is full or the row ends.
-func testRows(pool *pgxpool.Pool) auditexport.RowSource {
-	return func(identity audit.ProjectionIdentity, version uint32) (auditexport.Window, error) {
-		if version != audit.ProjectionVersion1 {
-			return nil, fmt.Errorf("test row source: projection version %d", version)
-		}
-		return &testRow{pool: pool, identity: identity, version: version}, nil
-	}
-}
-
-type testRow struct {
-	pool       *pgxpool.Pool
-	identity   audit.ProjectionIdentity
-	version    uint32
-	projection *audit.Projection
-}
-
-func (r *testRow) Window(ctx context.Context, dst []byte) (int, bool, error) {
-	if r.projection == nil {
-		var xact *string
-		if err := r.pool.QueryRow(ctx, `select xact_id::text from audit where source_generation = $1 and id = $2 and at = $3`,
-			uuid.UUID(r.identity.SourceGeneration), r.identity.AuditID, r.identity.At).Scan(&xact); err != nil {
-			return 0, false, err
-		}
-		c := audit.Cursor{Generation: r.identity.SourceGeneration, Phase: audit.CursorLegacy, AuditID: r.identity.AuditID}
-		if xact != nil {
-			id, err := strconv.ParseUint(*xact, 10, 64)
-			if err != nil {
-				return 0, false, err
-			}
-			c.Phase, c.XactID = audit.CursorXact, id
-		}
-		projection, err := audit.NewProjection(r.version, r.identity, rowFixture(c, r.identity.At).source(), audit.Redactor{})
-		if err != nil {
-			return 0, false, err
-		}
-		r.projection = projection
-	}
-	return fillFrom(ctx, r.projection, dst)
-}
-
-func newExporter(t *testing.T, pool *pgxpool.Pool, archive *auditexport.Archive) *auditexport.Exporter {
+func newExporter(t *testing.T, st *store.Store, pool *pgxpool.Pool, archive *auditexport.Archive) *auditexport.Exporter {
 	t.Helper()
-	exporter, err := auditexport.NewExporter(auditexport.ExporterConfig{Pool: pool, Archive: archive, Rows: testRows(pool)})
+	exporter, err := auditexport.NewExporter(auditexport.ExporterConfig{Pool: pool, Archive: archive, Rows: storeRows(st), Runs: storeRuns(st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +234,7 @@ func TestRowsCommittedOutOfIdOrderAreExportedOnce(t *testing.T) {
 	ctx := t.Context()
 	st, pool := exportDB(t)
 	archive, bucket := newArchive(t)
-	exporter := newExporter(t, pool, archive)
+	exporter := newExporter(t, st, pool, archive)
 	generation := activeGeneration(t, st)
 
 	a := begin(t, st)
@@ -382,7 +327,7 @@ func TestAnExporterThatStopsAfterItsWriteCopiesNoRowTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := newExporter(t, pool, auditexport.NewArchive(client))
+	first := newExporter(t, st, pool, auditexport.NewArchive(client))
 	firstKey := keyOf(audit.GenerationStart(generation))
 	// All three rows are below a snapshot's xmin first, so the stopped write holds all three.
 	testwait.Eventually(t, "the three rows below the snapshot's xmin", func() bool {
@@ -407,7 +352,7 @@ func TestAnExporterThatStopsAfterItsWriteCopiesNoRowTwice(t *testing.T) {
 	release(t, st, "r4")
 	release(t, st, "r5")
 	archive := auditexport.NewArchive(mustGCS(t, bucket))
-	second := newExporter(t, pool, archive)
+	second := newExporter(t, st, pool, archive)
 	running, end := context.WithCancel(ctx)
 	ran := make(chan struct{})
 	go func() {
@@ -468,7 +413,7 @@ func TestAReleaseSucceedsWhileTheBucketRefusesWrites(t *testing.T) {
 	ctx := t.Context()
 	st, pool := exportDB(t)
 	archive, bucket := newArchive(t)
-	exporter := newExporter(t, pool, archive)
+	exporter := newExporter(t, st, pool, archive)
 	generation := activeGeneration(t, st)
 	release(t, st, "before")
 	before := localRow(t, st, "before")
@@ -577,7 +522,7 @@ func TestASealedGenerationDoesNotUseTheDestinationHorizon(t *testing.T) {
 	ctx := t.Context()
 	st, pool := exportDB(t)
 	archive, bucket := newArchive(t)
-	exporter := newExporter(t, pool, archive)
+	exporter := newExporter(t, st, pool, archive)
 	copied := activeGeneration(t, st)
 	ahead := currentXact(t, st) + 1_000_000
 	copyRows(t, st, copied, []int64{900_000_001, 900_000_002, 900_000_003}, []uint64{ahead, ahead, ahead + 5})
@@ -604,15 +549,15 @@ func TestASealedGenerationDoesNotUseTheDestinationHorizon(t *testing.T) {
 	requireArchivedOnce(t, st, archive, bucket, fresh, newRows...)
 }
 
-// otherWriter is a batch of rows another exporter published at start, each row with detail's
-// content, through its own archive client of the same bucket.
-func otherWriter(t *testing.T, bucket *gcstest.GCS, start audit.Cursor, rows []store.AuditExportCandidate, detail func(int64) any) auditexport.IndexSummary {
+// otherWriter publishes the local rows at start through the per-row source, using another
+// archive client of the same bucket.
+func otherWriter(t *testing.T, st *store.Store, bucket *gcstest.GCS, start audit.Cursor, rows []store.AuditExportCandidate) auditexport.IndexSummary {
 	t.Helper()
 	batch := newBatch(t, auditexport.NewArchive(mustGCS(t, bucket)), start)
 	for _, row := range rows {
-		f := rowFixture(row.Cursor, row.At)
-		f.detail = detail(row.Cursor.AuditID)
-		mustAdd(t, batch, f)
+		if added, err := batch.Add(t.Context(), storeRow(st, row)); err != nil || !added {
+			t.Fatalf("add %s to the other writer's batch: added=%v, error=%v", position(row.Cursor), added, err)
+		}
 	}
 	return mustPublish(t, batch)
 }
@@ -631,7 +576,7 @@ func TestReconciliationUsesTheObjectProjectionVersion(t *testing.T) {
 		ctx := t.Context()
 		st, pool := exportDB(t)
 		archive, bucket := newArchive(t)
-		exporter := newExporter(t, pool, archive)
+		exporter := newExporter(t, st, pool, archive)
 		old := activeGeneration(t, st)
 		release(t, st, "old-1")
 		release(t, st, "old-2")
@@ -644,7 +589,7 @@ func TestReconciliationUsesTheObjectProjectionVersion(t *testing.T) {
 		// version 1 index.
 		scratch := gcstest.ServeGCS(t, testBucket)
 		scratch.Grant("storage.objects.create", "storage.objects.get")
-		summary := otherWriter(t, scratch, audit.GenerationStart(old), oldRows, rowDetail)
+		summary := otherWriter(t, st, scratch, audit.GenerationStart(old), oldRows)
 		stored, _ := scratch.Inspect(summary.Key)
 		stored.Metadata["projection_version"] = "2"
 		bucket.SeedObject(summary.Key, gcstest.Seed{ContentType: stored.ContentType, Body: stored.Body, Metadata: stored.Metadata})
@@ -677,12 +622,17 @@ func TestReconciliationUsesTheObjectProjectionVersion(t *testing.T) {
 		ctx := t.Context()
 		st, pool := exportDB(t)
 		archive, bucket := newArchive(t)
-		exporter := newExporter(t, pool, archive)
+		exporter := newExporter(t, st, pool, archive)
 		generation := activeGeneration(t, st)
 		release(t, st, "one")
 		release(t, st, "two")
 		rows := []store.AuditExportCandidate{localRow(t, st, "one"), localRow(t, st, "two")}
-		summary := otherWriter(t, bucket, audit.GenerationStart(generation), rows, func(int64) any { return object{{"row", "another projection"}} })
+		batch := newBatch(t, archive, audit.GenerationStart(generation))
+		for _, row := range rows {
+			mustAdd(t, batch, fixture{cursor: row.Cursor, at: row.At, kind: "grant.used",
+				detail: object{{"row", "another projection"}}, facts: absent{}})
+		}
+		summary := mustPublish(t, batch)
 		testwait.Eventually(t, "a round that reads the conflicting index", func() bool {
 			return errors.Is(exporter.Drain(ctx), auditexport.ErrCorrupt)
 		})
@@ -697,13 +647,13 @@ func TestReconciliationUsesTheObjectProjectionVersion(t *testing.T) {
 		t.Parallel()
 		st, pool := exportDB(t)
 		archive, bucket := newArchive(t)
-		exporter := newExporter(t, pool, archive)
+		exporter := newExporter(t, st, pool, archive)
 		generation := activeGeneration(t, st)
 		for _, name := range []string{"one", "two", "three"} {
 			release(t, st, name)
 		}
 		rows := []store.AuditExportCandidate{localRow(t, st, "one"), localRow(t, st, "two"), localRow(t, st, "three")}
-		winner := otherWriter(t, bucket, audit.GenerationStart(generation), rows[:2], rowDetail)
+		winner := otherWriter(t, st, bucket, audit.GenerationStart(generation), rows[:2])
 		drainUntil(t, exporter, "the rows after the adopted index", cursorAt(t, st, rows[2].Cursor))
 		keys := requireArchivedOnce(t, st, archive, bucket, generation, rows...)
 		if len(keys) != 2 || keys[0] != winner.Key {
@@ -732,7 +682,7 @@ func TestCommittedBacklogLagIncludesRowsBehindXmin(t *testing.T) {
 	ctx := t.Context()
 	st, pool := exportDB(t)
 	archive, _ := newArchive(t)
-	exporter := newExporter(t, pool, archive)
+	exporter := newExporter(t, st, pool, archive)
 	generation := activeGeneration(t, st)
 	if lag, known := exporter.Lag(); known {
 		t.Fatalf("the lag before any sample reads %v; want it absent", lag)
@@ -808,7 +758,7 @@ func TestAnActiveCursorWithoutItsAnchorStopsOnlyItsGeneration(t *testing.T) {
 	ctx := t.Context()
 	st, pool := exportDB(t)
 	archive, bucket := newArchive(t)
-	exporter := newExporter(t, pool, archive)
+	exporter := newExporter(t, st, pool, archive)
 	sealed := activeGeneration(t, st)
 	release(t, st, "sealed-row")
 	sealedRow := localRow(t, st, "sealed-row")
@@ -859,7 +809,7 @@ func TestAHistoryMismatchDropsTheExportersVerifiedPosition(t *testing.T) {
 	ctx := t.Context()
 	st, pool := exportDB(t)
 	archive, _ := newArchive(t)
-	exporter := newExporter(t, pool, archive)
+	exporter := newExporter(t, st, pool, archive)
 	generation := activeGeneration(t, st)
 	for _, name := range []string{"before-1", "before-2"} {
 		release(t, st, name)

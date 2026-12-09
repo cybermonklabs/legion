@@ -52,7 +52,7 @@ type runRead struct {
 // a row its run does not serve starts a new run from that row, and a row that left its run is
 // read whole through the per-row fill (read). Once every run is closed the work pool holds no
 // connection.
-func (h *projectionHarness) readRuns(identities []audit.ProjectionIdentity, redactor audit.Redactor, c runConfig) runRead {
+func (h *projectionHarness) readRuns(identities []audit.ProjectionIdentity, c runConfig) runRead {
 	h.t.Helper()
 	ctx := context.Background()
 	fill := cmp.Or(c.fill, 8<<20)
@@ -73,7 +73,7 @@ func (h *projectionHarness) readRuns(identities []audit.ProjectionIdentity, reda
 		for row == nil {
 			fresh := run == nil
 			if fresh {
-				r, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities[i:], redactor)
+				r, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities[i:])
 				if err != nil {
 					h.t.Fatal(err)
 				}
@@ -98,7 +98,7 @@ func (h *projectionHarness) readRuns(identities []audit.ProjectionIdentity, reda
 				if b.Len() != 0 || n != 0 {
 					h.t.Fatalf("row %d left its run after %d bytes of it", i, b.Len()+n)
 				}
-				got, fills, _ := h.read(identity, redactor, 0, 0, fill)
+				got, fills, _ := h.read(identity, 0, 0, fill)
 				out.left = append(out.left, i)
 				out.leftFills = append(out.leftFills, len(fills))
 				b.Write(got)
@@ -216,8 +216,7 @@ func (h *projectionHarness) runFetched(mark int) (rows int, moved bool) {
 func TestAuditProjectionRunMatchesThePerRowFill(t *testing.T) {
 	t.Parallel()
 	h := newProjectionHarness(t)
-	corpus, redactors := projectionCorpus(t)
-	redactor := redactors[0]
+	corpus := projectionCorpus(t)
 	request, grant := uuid.NewString(), uuid.NewString()
 	small := sourceRow{kind: string(audit.KindGrantUsed), actor: "broker:test", request: &request, grant: &grant,
 		detail: `{"reason":"routine release","names":["alpha","beta"]}`, facts: new(`{"person":"ada@example.com","secrets":["ALPHA"]}`)}
@@ -267,7 +266,7 @@ func TestAuditProjectionRunMatchesThePerRowFill(t *testing.T) {
 
 	want := make([][]byte, len(identities))
 	for i, identity := range identities {
-		want[i], _, _ = h.read(identity, redactor, 0, 0, 8<<20)
+		want[i], _, _ = h.read(identity, 0, 0, 8<<20)
 	}
 	for _, c := range []runConfig{
 		{},
@@ -278,7 +277,7 @@ func TestAuditProjectionRunMatchesThePerRowFill(t *testing.T) {
 	} {
 		h.trace.reset()
 		mark := len(h.relay.Statements())
-		got := h.readRuns(identities, redactor, c)
+		got := h.readRuns(identities, c)
 		for i := range identities {
 			if !bytes.Equal(got.rows[i], want[i]) {
 				t.Fatalf("%+v: row %d (audit row %d) through runs is %d bytes\n%.300s\nwant the per-row fill's %d bytes\n%.300s",
@@ -331,8 +330,7 @@ func TestAuditProjectionRunReadsEachRowOnceInOneReadOnlyTransaction(t *testing.T
 	t.Parallel()
 	ctx := context.Background()
 	h := newProjectionHarness(t)
-	corpus, redactors := projectionCorpus(t)
-	redactor := redactors[0]
+	corpus := projectionCorpus(t)
 	encoded, err := json.Marshal("-----BEGIN " + strings.Repeat("A ", 12<<10) + "x")
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +348,7 @@ func TestAuditProjectionRunReadsEachRowOnceInOneReadOnlyTransaction(t *testing.T
 	natives := int64(0)
 	for i, identity := range identities {
 		var p *AuditProjection
-		want[i], _, p = h.read(identity, redactor, 0, 0, 8<<20)
+		want[i], _, p = h.read(identity, 0, 0, 8<<20)
 		if identity == replayed && p.windows <= p.fills {
 			t.Fatalf("the per-row read of the replayed row made %d pure Window calls in %d fills: the fixture holds no replay", p.windows, p.fills)
 		}
@@ -360,7 +358,7 @@ func TestAuditProjectionRunReadsEachRowOnceInOneReadOnlyTransaction(t *testing.T
 	probes := h.probeFills(auditProjectionRunCursor)
 	h.trace.reset()
 	mark := len(h.relay.Statements())
-	run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities, redactor)
+	run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +440,7 @@ func TestAuditProjectionRunEndsAtItsRowAndTimeLimits(t *testing.T) {
 		if h.natives(identity.AuditID) != natives {
 			t.Fatal("the rows are not of one shape")
 		}
-		want[i], _, _ = h.read(identity, audit.Redactor{}, 0, 0, 8<<20)
+		want[i], _, _ = h.read(identity, 0, 0, 8<<20)
 	}
 	half := natives / 2
 	for _, limit := range []struct {
@@ -458,7 +456,7 @@ func TestAuditProjectionRunEndsAtItsRowAndTimeLimits(t *testing.T) {
 	} {
 		h.trace.reset()
 		mark := len(h.relay.Statements())
-		got := h.readRuns(identities, audit.Redactor{}, limit.c)
+		got := h.readRuns(identities, limit.c)
 		for i := range identities {
 			if !bytes.Equal(got.rows[i], want[i]) {
 				t.Fatalf("%s: row %d through runs differs from the per-row fill's", limit.name, i)
@@ -513,7 +511,7 @@ func TestAuditProjectionRunSourceErrorFailsTheRun(t *testing.T) {
 	}
 	want := make([][]byte, len(identities))
 	for i, identity := range identities {
-		want[i], _, _ = h.read(identity, audit.Redactor{}, 0, 0, 8<<20)
+		want[i], _, _ = h.read(identity, 0, 0, 8<<20)
 	}
 	work, err := h.st.WorkPool(ctx)
 	if err != nil {
@@ -530,7 +528,7 @@ func TestAuditProjectionRunSourceErrorFailsTheRun(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			h := h.in(t)
 			h.trace.reset()
-			run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities, audit.Redactor{})
+			run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -608,7 +606,7 @@ func TestAuditProjectionRunSourceErrorFailsTheRun(t *testing.T) {
 				})
 			}
 			t.Logf("the failed fill answered: %v", err)
-			got := h.readRuns(identities[1:], audit.Redactor{}, runConfig{})
+			got := h.readRuns(identities[1:], runConfig{})
 			for i := range got.rows {
 				if !bytes.Equal(got.rows[i], want[i+1]) {
 					t.Fatalf("the retry's row %d differs from the per-row fill's", i+1)
@@ -650,10 +648,10 @@ func TestAuditProjectionRunCancelRollsBackAndKeepsAConfirmedConnection(t *testin
 	}
 	want := make([][]byte, len(identities))
 	for i, identity := range identities {
-		want[i], _, _ = h.read(identity, audit.Redactor{}, 0, 0, 16<<20)
+		want[i], _, _ = h.read(identity, 0, 0, 16<<20)
 	}
 	h.trace.reset()
-	run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities, audit.Redactor{})
+	run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +721,7 @@ func TestAuditProjectionRunCancelRollsBackAndKeepsAConfirmedConnection(t *testin
 	if state := h.backendState(pid); state != "idle" {
 		t.Fatalf("after the cancelled run its backend %d is %q; want idle, outside any transaction", pid, state)
 	}
-	got := h.readRuns(identities, audit.Redactor{}, runConfig{fill: 16 << 20})
+	got := h.readRuns(identities, runConfig{fill: 16 << 20})
 	for i := range identities {
 		if !bytes.Equal(got.rows[i], want[i]) {
 			t.Fatalf("after the cancellation row %d through runs differs from the per-row fill's", i)
@@ -749,9 +747,9 @@ func TestAuditProjectionRunAnswersAMissingRow(t *testing.T) {
 	identities := []audit.ProjectionIdentity{first, missing, last}
 	want := map[int64][]byte{}
 	for _, identity := range []audit.ProjectionIdentity{first, last} {
-		want[identity.AuditID], _, _ = h.read(identity, audit.Redactor{}, 0, 0, 4096)
+		want[identity.AuditID], _, _ = h.read(identity, 0, 0, 4096)
 	}
-	run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities, audit.Redactor{})
+	run, err := NewAuditProjectionRun(h.st, audit.ProjectionVersion1, identities)
 	if err != nil {
 		t.Fatal(err)
 	}
