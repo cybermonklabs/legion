@@ -324,7 +324,6 @@ export class DocWire {
   };
   private readonly queues: Record<Direction, Queued[]> = { in: [], out: [] };
   private readonly links: Link[] = [];
-  private connections = 0;
   private reloading = false;
   private harnessNavigations = 0;
 
@@ -391,9 +390,8 @@ export class DocWire {
 
   /** Routes one connection the page opened, between its page end and its server end. */
   connect(page: WireEnd, server: WireEnd): WireConnection {
-    this.connections += 1;
     const link: Link = {
-      id: `${this.page}#${this.connections}`,
+      id: `${this.page}#${this.links.length + 1}`,
       open: true,
       page,
       reload: this.reloading,

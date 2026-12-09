@@ -17,7 +17,7 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import type { WitnessStep } from "./cases";
-import { expectationOf } from "./judge";
+import { expectationOf, holdsWord } from "./judge";
 
 /** The cell types of a table, header cells included. */
 const CELLS: Readonly<Partial<Record<string, true>>> = { table_cell: true, table_header: true };
@@ -203,10 +203,9 @@ function itemDepth(tree: DocumentJSON, text: string): number | undefined {
 
 /** The words that directly show a step: its deleted words absent and its added words present. */
 function stepWordsShown(step: WitnessStep, words: readonly string[]): string | undefined {
-  const holds = (word: string) => words.some((token) => token.includes(word));
-  const kept = step.deletes.words.filter(holds);
+  const kept = step.deletes.words.filter((word) => holdsWord(words, word));
   if (kept.length > 0) return `the tree still holds ${kept.join(", ")}`;
-  const missing = step.adds.filter((word) => !holds(word));
+  const missing = step.adds.filter((word) => !holdsWord(words, word));
   return missing.length > 0 ? `the tree holds no ${missing.join(", ")}` : undefined;
 }
 
@@ -221,9 +220,7 @@ function wordsShown(
   const why = stepWordsShown(step, has);
   if (why !== undefined) return why;
   const deleted = new Set(step.deletes.words);
-  const lost = had.filter(
-    (word) => !deleted.has(word) && !has.some((token) => token.includes(word))
-  );
+  const lost = had.filter((word) => !deleted.has(word) && !holdsWord(has, word));
   return lost.length > 0 ? `the tree lost ${lost.join(", ")}` : undefined;
 }
 

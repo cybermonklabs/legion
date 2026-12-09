@@ -16,7 +16,7 @@ import type { DispatchProcess } from "../harness-processes";
 import type { ProxiedSocket } from "../round-robin-proxy";
 import { type Browser, expect, type TestInfo } from "../test";
 import type { RealStackControl } from "./cases";
-import { expectationOf } from "./judge";
+import { expectationOf, holdsWord } from "./judge";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { writerLogins } from "./run";
 import { readStored, sameStored, storedForRecord } from "./shadow";
@@ -32,7 +32,7 @@ import {
 /** A control reads words as the judge does, including words typed beside existing text. */
 function missingWords(tree: DocumentJSON, wanted: readonly string[]): string[] {
   const words = expectationOf(tree).words;
-  return wanted.filter((word) => !words.some((token) => token.includes(word)));
+  return wanted.filter((word) => !holdsWord(words, word));
 }
 
 export async function runStackControl(

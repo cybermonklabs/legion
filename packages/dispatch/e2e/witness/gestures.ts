@@ -184,16 +184,38 @@ const dragText: Gesture = async ({ place, step }) => {
   const target = documentEditor(page).locator("th, td").filter({ hasText: into });
   await expect(target).toHaveCount(1);
   await expect(target).toBeVisible();
-  const paragraph = target.locator("p");
-  await expect(paragraph).toHaveCount(1);
-  // Drop beside the cell's text, not its outer border, where posAtCoords can point between
-  // cells and ProseMirror fits the paragraph outside the table instead of into the cell.
-  const to = await paragraph.evaluate((node) => {
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    const box = range.getBoundingClientRect();
-    return { x: box.right - 1, y: box.y + box.height / 2 };
-  });
+  // Drop just before the caret after the cell's text, at a point the view itself maps back into
+  // that cell's paragraph. A point that maps to the row between cells makes ProseMirror wrap the
+  // dropped paragraph in a new cell rather than add its text to the cell.
+  const to = await page.evaluate((text) => {
+    const view = window.__unreadCaretView as unknown as EditorView | undefined;
+    if (view === undefined) throw new Error("the writer page holds no document view");
+    let end = -1;
+    view.state.doc.descendants((node, pos) => {
+      if (end >= 0) return false;
+      const at = node.isText ? (node.text ?? "").indexOf(text) : -1;
+      if (at >= 0) end = pos + at + text.length;
+      return end < 0;
+    });
+    if (end < 0) throw new Error(`no text node reads ${text}`);
+    const caret = view.coordsAtPos(end, -1);
+    const point = { x: caret.left - 1, y: (caret.top + caret.bottom) / 2 };
+    const mapped = view.posAtCoords({ left: point.x, top: point.y });
+    const $mapped = mapped === null ? null : view.state.doc.resolve(mapped.pos);
+    const cell = $mapped === null || $mapped.depth < 1 ? undefined : $mapped.node($mapped.depth - 1);
+    if (
+      $mapped === null ||
+      $mapped.parent.type.name !== "paragraph" ||
+      cell === undefined ||
+      !["table_cell", "table_header"].includes(cell.type.name) ||
+      !cell.textContent.includes(text)
+    ) {
+      throw new Error(
+        `the drop point beside ${text} maps to ${$mapped === null ? "no position" : `${$mapped.parent.type.name} at ${$mapped.pos}`}, not into its cell's paragraph`
+      );
+    }
+    return point;
+  }, into);
   if (from === null) throw new Error("the selected text has no box");
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();

@@ -47,7 +47,7 @@ import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type Page, type TestInfo } from "../test";
 import { type OrderId, ordersOf, type WitnessCase, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
-import { expectationOf, judge, judgeNotProducible, type SurfaceRead } from "./judge";
+import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
 import {
   emptyRecord,
   type PageRead,
@@ -236,11 +236,6 @@ function note(driving: Driving, what: string, detail?: unknown): void {
     what,
     ...(detail === undefined ? {} : { detail }),
   });
-}
-
-/** Whether `words`, a tree's words, hold `word`, inside a longer run of text or not. */
-function holdsWord(words: readonly string[], word: string): boolean {
-  return words.some((token) => token.includes(word));
 }
 
 /** Why `tree` does not show `step`, read from its words: a word it deletes still there, a word it

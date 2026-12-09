@@ -295,9 +295,14 @@ function take(runs: readonly Run[], word: string): Run | undefined {
   return undefined;
 }
 
+/** Whether `words` holds `word`, inside a longer run of text or not, as a word is read. */
+export function holdsWord(words: readonly string[], word: string): boolean {
+  return words.some((token) => token.includes(word));
+}
+
 /** Whether a list item holds `word`, inside a longer run of text or not, as a word is read. */
 function holds(item: ItemRead, word: string): boolean {
-  return item.words.some((token) => token.includes(word));
+  return holdsWord(item.words, word);
 }
 
 /** What the items of a surface holding any of `words` read as, for a box loss's sentence. */
