@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -51,4 +52,13 @@ func registryReport(ctx context.Context) (check.Report, error) {
 		return check.MergedRange(ctx, r, "HEAD", main)
 	}
 	return check.Head(ctx, ".", main)
+}
+
+// TestMain runs the tests in the checkout's directory of this package, whose history
+// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
+// test in its runfiles tree of links to the target's files, the directory this file's link
+// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
+// another repository's history changes into it itself (report_test.go).
+func TestMain(m *testing.M) {
+	testcheckout.Main(m, "registry_test.go")
 }

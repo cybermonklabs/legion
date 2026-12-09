@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads docs/kubernetes.md The rollback entry lookup uses shippedPages, which reads the guide and its migration list.
-//ci:reads docs/rollbacks/*.md TestTheRecordedStackedMergeWayBackIsTheDocsBlock compares the operator's rollback block with the migration header.
-
 import "testing"
 
 func TestTheRecordedStackedMergeWayBackIsTheDocsBlock(t *testing.T) {
