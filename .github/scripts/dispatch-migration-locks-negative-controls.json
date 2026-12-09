@@ -1,0 +1,70 @@
+{
+  "implementation_commit": "5622604a7c33858b1f7fbb9ac46436124ab2acae",
+  "mutations": [
+    {
+      "id": "M2",
+      "behavior": "Omit row-lock targets from observed and typed locks, retaining writes",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "func locksRows(mode string) bool { return mode == \"RowExclusiveLock\" || mode == \"RowShareLock\" }",
+          "new": "func locksRows(mode string) bool { return mode == \"RowExclusiveLock\" }"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "for _, name := range slices.Concat(s.RowEffects.Writes, s.RowEffects.RowLocks) {",
+          "new": "for _, name := range s.RowEffects.Writes {"
+        }
+      ],
+      "failures": {
+        "TestTheControls/two_table_row_locks": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fill_a, control_fill_b, ROW SHARE and \\[\\]: \\[\\]"
+        ],
+        "TestTheControls/one_table_fill_changing_a_foreign_key": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fk_mid, control_fk_parent, ROW SHARE and \\[\\]: \\[\\]"
+        ]
+      },
+      "survivors": []
+    },
+    {
+      "id": "M12",
+      "behavior": "Disable all one-table row counting: typed writes, row locks and trigger effects, plus observed ROW EXCLUSIVE and ROW SHARE; retain SHARE-or-stronger counting",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "\tstaticRows := j.staticRowTables()",
+          "new": "\tstaticRows := []string{}"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "func locksRows(mode string) bool { return mode == \"RowExclusiveLock\" || mode == \"RowShareLock\" }",
+          "new": "func locksRows(mode string) bool { return false }"
+        }
+      ],
+      "failures": {
+        "TestTheControls/two_table_fill": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fill_a, control_fill_b, ROW EXCLUSIVE and \\[\\]: \\[\\]"
+        ],
+        "TestTheControls/trigger_writes_second": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_sink, control_source, ROW EXCLUSIVE and \\[\\]: \\[\\]"
+        ],
+        "TestTheControls/two_table_row_locks": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fill_a, control_fill_b, ROW SHARE and \\[\\]: \\[\\]"
+        ],
+        "TestTheControls/one_table_fill_changing_a_foreign_key": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fk_mid, control_fk_parent, ROW SHARE and \\[\\]: \\[\\]"
+        ]
+      },
+      "survivors": [
+        "TestTheControls/question_map_original",
+        "TestTheControls/held_while_waiting"
+      ]
+    }
+  ]
+}
