@@ -2430,3 +2430,138 @@ test("a full journal walk after compaction restores sort time without changing d
   expect(frame?.kind === "message" && frame.message.at).toBe(101);
   expect(frame?.kind === "message" && frame.message.sortAt).toBe(100);
 });
+
+describe("a row's place in the conversation", () => {
+  /** Each message frame's id and `at`, in the order the frames came. */
+  const placed = (frames: readonly LiveFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" ? [[frame.message.id, frame.message.at] as const] : []
+    );
+
+  /** A publisher reading a journal, as Oh My Pi's does, which keeps every frame it publishes. */
+  function journalHarness() {
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      journalOrder: true,
+      now: () => 1_000,
+      publish: (_subject, payload) => {
+        published.push(JSON.parse(payload) as LiveFrame);
+      },
+    });
+    return { published, publisher };
+  }
+
+  test("rows a journal holds in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart", () => {
+    const journal = [
+      user(100, "A request."),
+      assistant(100, [{ text: "An answer.", type: "text" }]),
+      { id: "done", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      user(99, "A request the host stamped before the answer."),
+    ];
+    const expected: [string, number][] = [
+      ["u100", 100],
+      ["a100", 101],
+      ["e:done", 102],
+      ["u99", 103],
+    ];
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    for (const message of journal) publisher.record(SUBJECT, message, false, undefined, "journal");
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restarted = journalHarness().publisher;
+    restarted.restore(journal);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a row the host hands over before its journal holds it moves to the place its commit gives it, as a restart places it", () => {
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    const request = user(100, "A request.");
+    const draft = assistant(100, []);
+    const reply = assistant(100, [{ text: "The reply.", type: "text" }]);
+    const written = {
+      id: "written-while-it-streamed",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 100,
+    };
+    publisher.record(SUBJECT, request, false, undefined, "journal");
+    // Handed over as it starts, before the journal holds it: it stands after the request.
+    publisher.record(SUBJECT, draft, true);
+    // The journal holds this row before the reply, which it writes as the reply ends.
+    publisher.record(SUBJECT, written, false, undefined, "journal");
+    publisher.record(SUBJECT, reply, false);
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+
+    expect(placed(published)).toEqual([
+      ["u100", 100],
+      ["a100", 101],
+      ["e:written-while-it-streamed", 101],
+      ["a100", 101],
+      ["a100", 102],
+    ]);
+    const expected: [string, number][] = [
+      ["u100", 100],
+      ["e:written-while-it-streamed", 101],
+      ["a100", 102],
+    ];
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+    const restarted = journalHarness().publisher;
+    restarted.restore([request, written, reply]);
+    restarted.noteViewer();
+    expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a row a millisecond after a row of its own millisecond is published once when its commit leaves it there", () => {
+    const { published, publisher } = journalHarness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.noteViewer();
+    const turn = { id: "daemon-turn", origin: "Legion daemon", role: "event", timestamp: 101 };
+    const send = { ...user(101, "Take the assigned review."), tag: "m-1" };
+    publisher.record(SUBJECT, turn, false, undefined, "journal");
+    // Handed over before its journal holds it, a millisecond after the turn of its millisecond.
+    publisher.record(SUBJECT, send, false, "m-1");
+    // Its commit places it there too, so the frame already published stands.
+    publisher.record(SUBJECT, send, false, "m-1", "journal");
+
+    const expected: [string, number][] = [
+      ["e:daemon-turn", 101],
+      ["u101:m-1", 102],
+    ];
+    expect(placed(published)).toEqual(expected);
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("a row its host placed itself carries that place as `at`, and a correction moves that place and its journal position alone", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const context = { origin: "Claude Code date context", role: "event", timestamp: 50 };
+    const first = { ...context, id: "first" };
+    const second = { ...context, id: "second" };
+    publisher.record(SUBJECT, first, false, undefined, { at: 50, order: 1, sortAt: 50 });
+    publisher.record(SUBJECT, second, false, undefined, { at: 51, order: 2, sortAt: 50 });
+    // Drawn before the host has placed it, and placed once the host reads its row.
+    const prompt = { content: "A prompt.", role: "user", streamId: "u:prompt", timestamp: 50 };
+    publisher.record(SUBJECT, prompt, false);
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 52, order: 3, sortAt: 50 });
+
+    expect(placed(published)).toEqual([
+      ["e:first", 50],
+      ["e:second", 51],
+      ["u:prompt", 50],
+      ["u:prompt", 52],
+    ]);
+    const replayed = publisher
+      .replay("s1")
+      .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+    // The journal's sort time and order stay the host's, which a current viewer sorts by.
+    expect(replayed.map(({ at, id, order, sortAt }) => [id, at, sortAt, order])).toEqual([
+      ["e:first", 50, undefined, 1],
+      ["e:second", 51, 50, 2],
+      ["u:prompt", 52, 50, 3],
+    ]);
+  });
+});

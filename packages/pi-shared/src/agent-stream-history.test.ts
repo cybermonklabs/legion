@@ -8,6 +8,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  compareAgentStreamHistoryPosition,
   isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
@@ -704,4 +705,82 @@ test("a viewer is armed only once the whole transcript can be read, and is never
     { at: 152, id: "u65" },
     { at: 153, id: "u70" },
   ]);
+});
+
+/** More rows than a replay and a page hold, each stamped in one millisecond: events, which every
+ *  host keys by their own id. */
+function sameMillisecondRun() {
+  return Array.from({ length: historyMessages * 2 + 7 }, (_, index) => ({
+    content: `row ${index}`,
+    id: `run-${index}`,
+    origin: "Oh My Pi",
+    role: "event",
+    timestamp: 50,
+  }));
+}
+
+/** Every message the replay and the pages before it hold, oldest first, after checking that each
+ *  page edge falls inside the run: the replay and the next page are full, and the last page holds
+ *  the run's first seven rows. */
+async function readAcrossTwoEdges(stream: AgentStreamPublisher) {
+  const replay = stream.replay(SESSION);
+  expect(messagesOf(replay.frames)).toHaveLength(historyMessages);
+  const page = await older(stream, replay.earlier);
+  expect(messagesOf(page.frames)).toHaveLength(historyMessages);
+  const first = await older(stream, page.earlier);
+  expect(messagesOf(first.frames)).toHaveLength(7);
+  expect(first.earlier).toBeUndefined();
+  return messagesOf([...first.frames, ...page.frames, ...replay.frames]);
+}
+
+test.each(["restored from the journal", "committed live"])(
+  "a page edge inside a run of rows stamped in one millisecond brings each row once, a millisecond after the row before it (%s)",
+  async (fill) => {
+    const run = sameMillisecondRun();
+    const stream = new AgentStreamPublisher({
+      journalOrder: true,
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    stream.attachHistory(SESSION, { read: () => materializedHistory(run) });
+    if (fill === "committed live") {
+      for (const row of run) stream.record(SUBJECT, row, false, undefined, "journal");
+    } else {
+      stream.restore(run);
+    }
+    stream.noteViewer();
+
+    const shown = await readAcrossTwoEdges(stream);
+    const ids = run.map(({ id }) => `e:${id}`);
+    expect(shown.map(({ id }) => id)).toEqual(ids);
+    expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
+    // The journal's sort time is still the run's millisecond, which a current viewer sorts by.
+    expect(shown.every(({ at, sortAt }) => (sortAt ?? at) === 50)).toBe(true);
+    // A viewer that sorts by `at` and the tie alone draws the run in the order the journal holds.
+    expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
+  }
+);
+
+test("a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it", async () => {
+  const run = sameMillisecondRun();
+  let order = 0;
+  const stream = new AgentStreamPublisher({
+    nextOrder: () => ++order,
+    now: () => 1_000,
+    publish: () => undefined,
+  });
+  // The host's transcript reader gives each row the place the host gave it live.
+  const transcript = run.map((row, index) => ({ ...row, streamAt: 50 + index }));
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+  for (const [index, row] of run.entries()) {
+    stream.record(SUBJECT, row, false, undefined, { at: 50 + index, order: index + 1, sortAt: 50 });
+  }
+  stream.noteViewer();
+
+  const shown = await readAcrossTwoEdges(stream);
+  const ids = run.map(({ id }) => `e:${id}`);
+  expect(shown.map(({ id }) => id)).toEqual(ids);
+  expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
+  expect(shown.every(({ at, sortAt }) => (sortAt ?? at) === 50)).toBe(true);
+  expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
 });

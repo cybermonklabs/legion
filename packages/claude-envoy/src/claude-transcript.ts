@@ -21,7 +21,11 @@ import {
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
-import { readClaudeTranscriptEvent } from "./claude-transcript-events"
+import {
+  claudeTimelineAt,
+  isClaudeTimelineType,
+  readClaudeTranscriptEvent,
+} from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 
 /** The transcript-read warning before the error detail. */
@@ -288,7 +292,13 @@ interface ResponseGroup {
   identity?: ClaudeRowIdentity
 }
 
-type NativeMessage = { readonly timestamp: number } & (
+type NativeMessage = {
+  readonly timestamp: number
+  /** The row's place on the conversation's timeline (`claudeTimelineAt`), which the publisher
+   *  sends as its `at` (`HostMessage`'s `streamAt`): absent where a live identity says the live
+   *  view drew the row at its own `at` instead. */
+  readonly streamAt?: number
+} & (
   | { readonly role: "assistant"; readonly streamId: string; readonly group: ResponseGroup }
   | {
       readonly role: "user"
@@ -453,9 +463,9 @@ function describeNativeRow(
   ) {
     return undefined
   }
-  if (type !== "assistant" && type !== "user" && type !== "attachment" && type !== "system") {
-    return undefined
-  }
+  // The rows the transcript follower places on the conversation's timeline, which
+  // `transcriptMessages` places again in the same order.
+  if (!isClaudeTimelineType(type)) return undefined
   if (typeof uuid !== "string" || typeof timestamp !== "string") return undefined
   if (
     parentUuid !== null &&
@@ -632,6 +642,28 @@ function transcriptMessages(
     group.rows.push({ index: index ?? group.rows.length, row, summarized })
   }
 
+  // Each row's place on the conversation's timeline, given in file order as the transcript
+  // follower gives it live (`claudeTimelineAt`), so a row a page or a restore draws stands where
+  // the live view drew it.
+  const places = new Map<string, number>()
+  let placed = Number.NEGATIVE_INFINITY
+  for (const row of native.rows.values()) {
+    if (row.uuid === "") continue
+    placed = claudeTimelineAt(placed, row.at)
+    places.set(row.uuid, placed)
+  }
+  /** Where `row` stands on the timeline: always for a row read as one of the transcript's own
+   *  events, and for any other row unless its live identity says the live view drew it at its own
+   *  `at` (`ClaudeRowIdentity`'s `placed`). */
+  const placeOf = (
+    row: NativeRow,
+    identity?: ClaudeRowIdentity,
+  ): { readonly streamAt?: number } => {
+    if (identity !== undefined && identity.placed !== true) return {}
+    const streamAt = places.get(row.uuid)
+    return streamAt === undefined ? {} : { streamAt }
+  }
+
   const messages: NativeMessage[] = []
   const usedSteps = new Set<string>()
   let lastAt = 0
@@ -662,6 +694,7 @@ function transcriptMessages(
         origin: row.eventOrigin,
         row,
         timestamp,
+        ...placeOf(row),
         ...(summaries.has(row.uuid) && { summary: summaries.get(row.uuid) }),
       })
       lastAt = timestamp
@@ -675,6 +708,7 @@ function transcriptMessages(
     const identity = group === undefined ? identityOf(row.uuid) : kept
     // Keep native append order for records stamped in the same millisecond.
     const timestamp = identity?.at ?? Math.max(row.at, lastAt + 0.001)
+    const onTimeline = placeOf(row, identity)
     if (group !== undefined) {
       if (!group.shows) continue
       if (kept?.stepId !== undefined) usedSteps.add(kept.stepId)
@@ -686,6 +720,7 @@ function transcriptMessages(
             ? claudeResponseStreamId(group.id)
             : claudeStepStreamId(kept.stepId),
         timestamp,
+        ...onTimeline,
       })
     } else if (append !== undefined) {
       const visible = identity?.visible ?? (tagOf(row.uuid) === undefined ? undefined : true)
@@ -703,6 +738,7 @@ function transcriptMessages(
           streamId: claudeRowStreamId("user", row.uuid),
           tag: row.uuid,
           timestamp,
+          ...onTimeline,
         })
       } else if (cardOrigin !== undefined) {
         // The live view drew the row as the card this session claimed: an event under the
@@ -714,6 +750,7 @@ function transcriptMessages(
           role: "event",
           row,
           timestamp,
+          ...onTimeline,
         })
       } else if (append.results === undefined) {
         messages.push({
@@ -722,6 +759,7 @@ function transcriptMessages(
           streamId: claudeRowStreamId("user", row.uuid),
           tag: row.uuid,
           timestamp,
+          ...onTimeline,
         })
       } else {
         for (const { index, toolCallId } of append.results) {
@@ -730,6 +768,7 @@ function transcriptMessages(
             role: "toolResult",
             row,
             timestamp,
+            ...onTimeline,
             toolCallId,
             toolName: tools.get(toolCallId),
           })
@@ -868,7 +907,7 @@ function indexedBodies(
 }
 
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
-  const { at, card, dispatchMessageId, stepId, uuid, visible } = data
+  const { at, card, dispatchMessageId, placed, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
   return [
     uuid,
@@ -876,6 +915,7 @@ function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity
       at,
       ...(card === true && { card }),
       ...(typeof dispatchMessageId === "string" && { dispatchMessageId }),
+      ...(placed === true && { placed }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
       ...(typeof visible === "boolean" && { visible }),

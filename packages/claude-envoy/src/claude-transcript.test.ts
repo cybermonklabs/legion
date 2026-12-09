@@ -342,6 +342,74 @@ test("native response blocks group by message ID, tool results attach, and only 
   })
 })
 
+// A read gives each row the place the transcript follower gives it live: its own time, or a
+// millisecond after the row before it, whether that row shows or not. A row the live view drew at
+// that place, which its identity says (`placed`), is read at it; a row an older live view drew at
+// its own time is read at that time.
+test("a read places rows stamped in one millisecond a millisecond apart, as the live view drew them", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const project = join(projects, "-workspace")
+  await mkdir(project, { recursive: true })
+  const context = (uuid: string, parentUuid: string) =>
+    native(uuid, parentUuid, {
+      attachment: { type: "date" },
+      rendered: [{ content: `The date context of ${uuid}.` }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+  const rows = [
+    user("first", null, "The first prompt."),
+    context("context-1", "first"),
+    context("context-2", "context-1"),
+    user("placed", "context-2", "A prompt the live view drew at its place."),
+    context("context-3", "placed"),
+    user("drawn", "context-3", "A prompt an older live view drew at its own time."),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const identities = [
+    { at: AT, placed: true, uuid: "placed", visible: true },
+    { at: AT + 40, uuid: "drawn", visible: true },
+  ]
+  await writeFile(
+    join(projects, `.${SESSION}.envoy-stream.jsonl`),
+    identities.map((identity) => `${JSON.stringify(identity)}\n`).join(""),
+  )
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: () => AT,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  publisher.attachHistory(SESSION, source)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  const messages = messagesOf(publisher.replay(SESSION).frames)
+  expect(Object.fromEntries(messages.map(({ at, id }) => [id, at]))).toEqual({
+    "e:context-1": AT + 1,
+    "e:context-2": AT + 2,
+    "e:context-3": AT + 4,
+    "u:drawn": AT + 40,
+    "u:first": AT,
+    "u:placed": AT + 3,
+  })
+})
+
 // Claude Code 2.1.310 writes a batch of parallel tool calls as one call row on another, and each
 // result's parent is its own call row; the next response hangs off the result written last. So
 // the first call's result is on no parent chain from the newest row (real rows 27 to 31 of a

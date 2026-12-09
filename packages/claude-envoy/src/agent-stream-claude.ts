@@ -149,6 +149,10 @@ export interface ClaudeRowIdentity {
    *  read takes the router's answer first and this one after, and draws the row as the live view
    *  drew it, tagged with the same message. */
   readonly dispatchMessageId?: string
+  /** The live view drew the row at the place the transcript follower gave it on the conversation's
+   *  timeline (`claudeTimelineAt` in `./claude-transcript-events`), not at `at`: a read of the
+   *  transcript gives the row that place again from the file. */
+  readonly placed?: true
 }
 
 /** The effort the last `turn.step` of the session ran under, and the model it ran on. Claude Code

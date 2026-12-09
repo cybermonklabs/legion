@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A Dispatch web from before `sortAt` and `order` now draws the rows of an Oh My Pi session in
+    the order the session wrote them. That web orders rows by their time (`at`) alone, and two
+    rows of one time by a digest of their ids, so it drew two rows the session wrote in one
+    millisecond in digest order. Each row's time is now a millisecond after the row before it
+    wherever the session wrote the two in one millisecond or stamped the later one first, live, in
+    a replay, in an earlier page and after a restart. A row the view showed before the session
+    wrote it to its transcript moves to that time once the transcript holds it. The time a row
+    shows can be a few milliseconds later than the time the session stamped on it. The current
+    web orders rows as it did.
+time: 2026-12-09T15:00:00Z
+custom:
+    Issue: pr6995

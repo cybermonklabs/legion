@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A Dispatch web from before `sortAt` and `order` now draws the rows of a Claude Code session in
+    transcript order. That web orders rows by their time (`at`) alone, and rows of one time by a
+    digest of their ids, so it drew rows Claude Code wrote in one millisecond, such as the context
+    it attaches when a session opens, in digest order: the agent list above the tool list. Each
+    row's time is now its own time or a millisecond after the row before it in the transcript,
+    whichever is later, live, in a replay, in an earlier page and after a restart. A row the view
+    drew before it read the row's transcript line moves to that time once it reads the line. The
+    time a row shows can be a few milliseconds later than the time Claude Code stamped on it. The
+    current web orders rows as it did. The row identities the plugin keeps beside the transcript
+    now say which rows the view drew at their transcript time.
+time: 2026-12-09T15:00:00Z
+custom:
+    Issue: pr6995

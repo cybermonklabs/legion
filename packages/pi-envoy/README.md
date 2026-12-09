@@ -371,6 +371,13 @@ before the restart still showed the output. The ring keys a card that names no i
 the plugin's own notices, by what it says, since Oh My Pi hands `message_end` a copy of the
 message `message_start` was handed.
 
+Each message keeps one time (`at`) in the live view, a replay, a page of earlier turns and after a
+restart: its place in the order the session's journal holds it, which is its own stamp or a
+millisecond after the message before it, whichever is later. A viewer that orders messages by that
+time alone therefore draws them in journal order, messages the session wrote in one millisecond
+included. A message the live view shows before the journal holds it, such as an answer as it
+streams, moves to that place once the journal holds it.
+
 ## A `task` subagent
 
 A `task` subagent runs its own instance of this extension inside its parent's process and shares

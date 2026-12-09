@@ -883,6 +883,11 @@ where the session took it.
 The Agents page reads Claude Code history from the native transcript on the session's host.
 If the transcript read fails when the view opens, the view still shows recent live turns.
 **Load earlier turns** retries the read without reopening the view.
+Each row's time (`at`) is its place on the transcript's timeline: the row's own time, or a
+millisecond after the row before it in the transcript, whichever is later. The live view, a
+replay, a page and a read after a restart give a row the same place, so a viewer that orders rows
+by that time alone draws them in transcript order, rows Claude Code wrote in one millisecond
+included.
 For a Codex session, the plugin keeps an index of the rows it drew from the session's rollout,
 which holds where each row's line is in the file and no words (`src/codex/codex-history.ts`).
 **Load earlier turns** reads only the lines of the rows a page selects, and checks each line's
@@ -892,8 +897,9 @@ short gets no page, and the plugin says why on its standard error.
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
 timestamps, stream step IDs, visibility flags, whether a row is an Envoy card this session
-wrote, and the ID of the Dispatch message a row was drawn as, so a resumed session, and a page of
-earlier turns past the rows the session's own records still hold, can match rows it showed before.
+wrote, whether the live view drew a row at its place on the transcript's timeline, and the ID of
+the Dispatch message a row was drawn as, so a resumed session, and a page of earlier turns past
+the rows the session's own records still hold, can match rows it showed before.
 It contains no conversation text, provider request IDs or model inputs.
 The plugin only writes this file while the matching native transcript exists. Creating a
 transcript reader (for example, the next time a session starts with live view enabled) removes

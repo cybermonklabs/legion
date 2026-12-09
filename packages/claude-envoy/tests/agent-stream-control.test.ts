@@ -10,6 +10,7 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  compareAgentStreamHistoryPosition,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
@@ -830,8 +831,10 @@ test("Claude renders native context and one compaction summary in live and repla
     await waitFor(async () => live.answered("_INBOX.context") !== undefined, "the context replay")
     const replay = conversation(live.answered("_INBOX.context")?.frames ?? [])
     expect(conversation(live.frames(SESSION))).toEqual(replay)
+    // The 19 rows of this session's main chain before the boundary, all stamped 1 000, each take a
+    // millisecond of their own, so the boundary stands at the 20th.
     const compactions = replay.filter((message) => message.id === "e:compact")
-    expect(compactions.map((message) => message.at)).toEqual([1_000])
+    expect(compactions.map((message) => message.at)).toEqual([1_019])
     expect(replay.map((message) => message.parts)).toEqual(
       [
         ["Claude Code model identity:", "Native model"],
@@ -1152,6 +1155,9 @@ test("Claude projects public attachment text once in live and replay order", asy
     )
     const replay = conversation(live.answered("_INBOX.attachments")?.frames ?? [])
     expect(liveMessages()).toEqual(replay)
+    // Each journal row, all stamped 1 000, takes the millisecond after the row before it, whether
+    // or not it shows, and the second copy of `poll`'s row keeps the first's place. The queued
+    // input stands at its own journal row; the unrelated note names no row and keeps its time.
     expect(
       replay.map(({ at, id, parts }) => [
         at,
@@ -1160,122 +1166,122 @@ test("Claude projects public attachment text once in live and replay order", asy
       ]),
     ).toEqual([
       [1_000, "e:initial", "Claude Code model identity:", "Legacy model"],
-      [1_000, "e:new", "Claude Code future_context:", "New context."],
+      [1_001, "e:new", "Claude Code future_context:", "New context."],
       [
-        1_000,
+        1_002,
         "e:mcp",
         "Claude Code mcp_resource:",
         "Full contents of resource:\nRead the public guide.",
       ],
       [
-        1_000,
+        1_003,
         "e:env",
         "Claude Code environment context:",
         `Working directory: ${local} (was ${local})\nAdditional: ${local}`,
       ],
       [
-        1_000,
+        1_004,
         "e:env-root",
         "Claude Code environment context:",
         `Working directory: /\nAdditional: ${local}\nRead https://example.test/a/b and docs/guide.md.`,
       ],
       [
-        1_000,
+        1_005,
         "e:env-short",
         "Claude Code environment context:",
         `Working directory: ${local}\nEdit src/app/main.ts, see https://example.test/application, read ${local}/README.md and "${local}", keep /app.old, run ./app/x, end at ${local}. Last: ${local}`,
       ],
       [
-        1_000,
+        1_006,
         "e:env-sep",
         "Claude Code environment context:",
         `Working directory: ${local}\nRead ${local}x and src/data/x.`,
       ],
       [
-        1_000,
+        1_007,
         "e:env-long",
         "Claude Code environment context:",
         `Working directory: ${local}\nOld copy ${local}-old, build with -I${local}/include, clone ${local}.git.`,
       ],
       [
-        1_000,
+        1_008,
         "e:env-home",
         "Claude Code environment context:",
         `Working directory: ${local}\nOpen "${local}", keep ~/app-old.`,
       ],
       [
-        1_000,
+        1_009,
         "e:env-account",
         "Claude Code environment context:",
         `Working directory: ${local}\nAdditional: ${local}\nOld ${local}-old, share x${local}2.`,
       ],
       [
-        1_000,
+        1_010,
         "e:memory",
         "Claude Code nested_memory:",
         `Contents of ${local}:\n\nKeep the public instruction.`,
       ],
       [
-        1_000,
+        1_011,
         "e:plan",
         "Claude Code plan_mode:",
         `A plan exists at ${local}. Read it before making edits.`,
       ],
       [
-        1_000,
+        1_012,
         "e:blocked",
         "Claude Code PostToolUse hook blocking error:",
         `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: The hook declined.\n\n</system-reminder>`,
       ],
       [
-        1_000,
+        1_013,
         "e:blocked-bare",
         "Claude Code PostToolUse hook blocking error:",
         `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: Fix the ${hook}s.\n\n</system-reminder>`,
       ],
       [
-        1_000,
+        1_014,
         "e:success",
         "Claude Code UserPromptExpansion hook success:",
         "<system-reminder>success: UserPromptExpansion set the context.</system-reminder>",
       ],
       [
-        1_000,
+        1_015,
         "e:hook-context",
         "Claude Code UserPromptSubmit hook context:",
         "<system-reminder>\nadditional context: Use the UserPromptSubmit hook example.\n</system-reminder>",
       ],
       [
-        1_000,
+        1_016,
         "e:stopped",
         "Claude Code Stop hook stopped continuation:",
         "stopped continuation: Stop:fixture ended the turn.",
       ],
-      [1_000, "e:hook-no-words", "Claude Code hook context:"],
+      [1_017, "e:hook-no-words", "Claude Code hook context:"],
       [
-        1_000,
+        1_018,
         "e:mentions",
         "Claude Code at_mention_reference:",
         `The user @-mentioned ${publicMentions.join(", ")}${mentionSuffix}`,
       ],
-      [1_000, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
+      [1_019, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
       [
-        1_000,
+        1_024,
         "e:prefix",
         "Claude Code prefix_delta:",
         "The request prefix or system prompt changed.",
       ],
-      [1_000, "e:tool-snapshot", "Claude Code file context:", "[file]"],
-      [1_000, "e:poll", "Claude Code poll_events:", "Claude Code saved no words for this event."],
-      [1_000, "e:exact", "Claude Code exact_context:", exact],
+      [1_026, "e:tool-snapshot", "Claude Code file context:", "[file]"],
+      [1_027, "e:poll", "Claude Code poll_events:", "Claude Code saved no words for this event."],
+      [1_033, "e:exact", "Claude Code exact_context:", exact],
       [
-        1_000,
+        1_034,
         "e:poll-forged",
         "Claude Code poll_events:",
         "Claude Code saved no words for this event.",
       ],
-      [1_000, "e:overflow", "Claude Code large_context:", beforePair + marker],
-      [1_001, "u:queued", "My queued input."],
+      [1_035, "e:overflow", "Claude Code large_context:", beforePair + marker],
+      [1_036, "u:queued", "My queued input."],
       [1_001, "e:note", "Claude Code:", "Unrelated note."],
     ])
     const wire = JSON.stringify(live.frames(SESSION))
@@ -1784,11 +1790,13 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     )
     discovered.resolve(path)
     await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
+    // Each row takes its place on the journal's timeline: its own time, or a millisecond after the
+    // row before it. The step stands at its first response row's place.
     expect(shown(settled())).toEqual([
       [1_001, "First input."],
-      [1_001, "Claude Code date context:", "Today is March 24."],
-      [1_004, "One assistant step."],
-      [1_000, "Claude Code environment context:", "The shell is Bash."],
+      [1_002, "Claude Code date context:", "Today is March 24."],
+      [1_003, "One assistant step."],
+      [1_004, "Claude Code environment context:", "The shell is Bash."],
     ])
     const ids = settled()
       .filter((frame) => before.some((old) => old.message.id === frame.message.id))
@@ -1814,11 +1822,11 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     const replay = live.answered("_INBOX.journal-position")?.frames ?? []
     expect(shown(replay)).toEqual([
       [1_001, "First input."],
-      [1_001, "Claude Code date context:", "Today is March 24."],
-      [1_004, "One assistant step."],
-      [1_000, "Claude Code environment context:", "The shell is Bash."],
-      [1_005, "Second input."],
-      [1_005, "Claude Code date context:", "Today is March 25."],
+      [1_002, "Claude Code date context:", "Today is March 24."],
+      [1_003, "One assistant step."],
+      [1_004, "Claude Code environment context:", "The shell is Bash."],
+      [1_006, "Second input."],
+      [1_007, "Claude Code date context:", "Today is March 25."],
     ])
     // Only a live send carries `publishedAt`.
     expect(replay.filter((frame) => frame.kind === "message")).toEqual(
@@ -2829,5 +2837,111 @@ test("Claude native event rows remain pageable after the bounded replay", async 
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+})
+
+test("rows Claude Code writes in one millisecond take places in file order in a replay and in an earlier page, also after a restart", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const context = (uuid: string, parentUuid: string | null, at: number, kind: string) =>
+    journalLine(SESSION, uuid, at, {
+      attachment: { type: kind },
+      parentUuid,
+      rendered: [{ content: `The ${kind} of ${uuid}.` }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+  // The opening context Claude Code writes in one millisecond, in the order it writes it.
+  const opening = [
+    "date",
+    "environment",
+    "deferred_tools_delta",
+    "agent_listing_delta",
+    "skill_listing",
+    "mcp_instructions_delta",
+  ]
+  const lines = opening.map((kind, index) =>
+    context(`open-${index}`, index === 0 ? null : `open-${index - 1}`, 1_000, kind),
+  )
+  await writeFile(path, lines.join(""))
+  const expected = opening.map((_kind, index) => ({ at: 1_000 + index, id: `e:open-${index}` }))
+  const placed = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).map(({ at, id }) => ({ at, id }))
+  const { historyMessages } = AGENT_STREAM_LIMITS
+  const live = running(undefined, SESSION, {
+    now: () => 5_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.opening")
+    await waitFor(async () => live.answered("_INBOX.opening") !== undefined, "the opening replay")
+    const replayed = live.answered("_INBOX.opening")?.frames ?? []
+    expect(placed(replayed)).toEqual(expected)
+    const opened = conversation(replayed)
+    // A viewer that orders rows by `at` and its tie alone, as one older than `sortAt` and `order`
+    // does, draws them in the order Claude Code wrote them.
+    expect(opened.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(
+      expected.map(({ id }) => id),
+    )
+
+    // Newer rows take the ring, and the opening context is read back from the transcript.
+    await appendFile(
+      path,
+      Array.from({ length: historyMessages }, (_, index) =>
+        context(
+          `later-${index}`,
+          index === 0 ? `open-${opening.length - 1}` : `later-${index - 1}`,
+          2_000 + index,
+          "date",
+        ),
+      ).join(""),
+    )
+    const last = `e:later-${historyMessages - 1}`
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === last),
+      "the newer rows",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.newer")
+    await waitFor(async () => live.answered("_INBOX.newer") !== undefined, "the newer replay")
+    const newer = live.answered("_INBOX.newer")
+    expect(conversation(newer?.frames ?? []).map(({ id }) => id)).toEqual(
+      Array.from({ length: historyMessages }, (_, index) => `e:later-${index}`),
+    )
+    if (typeof newer?.earlier !== "string") throw new Error("Expected the opening context earlier")
+    await live.control(SESSION, historyRequest(newer.earlier), "_INBOX.opening-page")
+    await waitFor(
+      async () => live.answered("_INBOX.opening-page") !== undefined,
+      "the opening context's page",
+    )
+    expect(placed(live.answered("_INBOX.opening-page")?.frames ?? [])).toEqual(expected)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const restarted = running(undefined, SESSION, {
+    now: () => 6_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await restarted.control(SESSION, watchRequest)
+    await restarted.control(SESSION, replayRequest, "_INBOX.restarted")
+    await waitFor(
+      async () => restarted.answered("_INBOX.restarted") !== undefined,
+      "the restarted replay",
+    )
+    const replay = restarted.answered("_INBOX.restarted")
+    if (typeof replay?.earlier !== "string") throw new Error("Expected the restarted cursor")
+    await restarted.control(SESSION, historyRequest(replay.earlier), "_INBOX.restarted-page")
+    await waitFor(
+      async () => restarted.answered("_INBOX.restarted-page") !== undefined,
+      "the restarted page",
+    )
+    expect(placed(restarted.answered("_INBOX.restarted-page")?.frames ?? [])).toEqual(expected)
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
   }
 })

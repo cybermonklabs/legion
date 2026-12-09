@@ -521,6 +521,39 @@ export function readClaudeTranscriptEvent(
   }
 }
 
+/** A row type Claude Code writes into a session's conversation: a turn, an attachment or a system
+ *  row. */
+export type ClaudeTimelineType = "assistant" | "attachment" | "system" | "user"
+
+const TIMELINE_TYPES: Readonly<Record<ClaudeTimelineType, true>> = {
+  assistant: true,
+  attachment: true,
+  system: true,
+  user: true,
+}
+
+/**
+ * Whether a journal row of this session's main chain with this `type` takes a place on the
+ * conversation's timeline (`claudeTimelineAt`). Claude Code links each such row to the row before
+ * it, which the transcript reader (`./claude-transcript`) requires as well. The transcript follower
+ * places each such row as it reads it, and the reader places the same rows again from the file, so
+ * a row takes one place live, in a replay, after a restart and in a history page.
+ */
+export function isClaudeTimelineType(type: unknown): type is ClaudeTimelineType {
+  return typeof type === "string" && Object.hasOwn(TIMELINE_TYPES, type)
+}
+
+/**
+ * The place on the conversation's timeline of a row stamped `timestamp`, read after the row placed
+ * at `previous`: its own time, or a millisecond after the row before it, whichever is later. A row
+ * Claude Code wrote in the same millisecond as the row before it, or stamped before it, still
+ * stands after it, so a viewer that orders rows by `at` alone draws them in the order the file
+ * holds them.
+ */
+export function claudeTimelineAt(previous: number, timestamp: number): number {
+  return Math.max(timestamp, previous + 1)
+}
+
 export interface ClaudeTranscriptFollower {
   /** Cancel discovery as well as an open file follower. */
   stop(): void
@@ -531,7 +564,7 @@ export interface ClaudeTranscriptFollower {
 export function followClaudeTranscriptEvents(
   configDir: string,
   sessionId: string,
-  place: (uuid: string, sortAt: number) => AgentStreamPosition | undefined,
+  place: (uuid: string, sortAt: number, timestamp: number) => AgentStreamPosition | undefined,
   record: (row: PositionedAgentStreamEvent) => void,
   backfill: (rows: readonly PositionedAgentStreamEvent[]) => void,
   warn: (message: string) => void,
@@ -585,9 +618,10 @@ export function followClaudeTranscriptEvents(
           if (!Number.isFinite(timestamp)) return
           sortAt = Math.max(sortAt, timestamp)
           const id = row["uuid"]
-          if (typeof id !== "string" || id === "") return
-          // `place` is called in file order for every candidate, even when no event is exposed.
-          const position = place(id, sortAt)
+          if (typeof id !== "string" || id === "" || !isClaudeTimelineType(row["type"])) return
+          // `place` is called in file order for every row on the conversation's timeline, even
+          // when no event is exposed: each takes its place after the row before it.
+          const position = place(id, sortAt, timestamp)
           if (position === undefined) return
           if (row["type"] === "user" && row["isCompactSummary"] === true) {
             if (compaction !== undefined && row["parentUuid"] === compaction.event.id) {

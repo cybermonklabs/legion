@@ -80,15 +80,19 @@ export type OrderRole = "user" | "turn" | "none";
  * restore give one order.
  *
  * A position is (at, tie), as `compareHistory` compares them. The order keeps the newest position
- * of a turn it has counted. A user message whose own position sorts before it takes the position
- * just after it: that turn's `at` plus one millisecond, with the message's own tie. Oh My Pi stamps
- * a follow-up when it is queued and writes it only when the run would end, after turns stamped
- * later, and a reader that has already shown those turns side by side never looks between them.
- * One millisecond more than the newest turn's `at` sorts after that turn whatever the two ties are,
- * keeps the millisecond scale every other position has, and sorts before any turn stamped after
- * that millisecond. The tie is a digest of the message's key, and neither the key nor the frame's
- * id changes, so only the message's place does. A moved message counts as a turn, so two late
- * follow-ups keep the order the session wrote them in.
+ * of a turn it has counted. A user message stamped no later than that turn's millisecond takes the
+ * position just after it: that turn's `at` plus one millisecond, with the message's own tie. Oh My
+ * Pi stamps a follow-up when it is queued and writes it only when the run would end, after turns
+ * stamped later, and a reader that has already shown those turns side by side never looks between
+ * them. A message stamped in that turn's own millisecond moves too, whatever the two ties are: a
+ * reader that sorts by `at` alone and breaks an equal `at` by the tie, as a viewer older than
+ * `sortAt` and `order` does, would otherwise draw the two in digest order. One millisecond more
+ * than the newest turn's `at` keeps the millisecond scale every other position has, and sorts
+ * before any turn stamped after that millisecond. The tie is a digest of the message's key, and
+ * neither the key nor the frame's id changes, so only the message's place does. A moved message
+ * counts as a turn, so two late follow-ups keep the order the session wrote them in, each a
+ * millisecond after the one before. A record the order already holds as its newest keeps the place
+ * it was counted at rather than moving past itself.
  *
  * An assistant message is never moved: the host hands it over when it starts and writes it when it
  * ends, and another record can be written between the two, so its place in the session's order is
@@ -112,13 +116,18 @@ export class ConversationOrder {
 
   /** Where a record no copy has placed yet stands, which it counts at. */
   place<T extends OrderedHistoryEntry>(entry: T, role: OrderRole): T {
-    const newest = this.#newest;
-    const placed =
-      role === "user" && newest !== undefined && compareHistory(entry, newest) < 0
-        ? { ...entry, at: newest.at + 1 }
-        : entry;
+    const placed = this.peek(entry, role);
     this.count(placed, role);
     return placed;
+  }
+
+  /** Where a record would stand if it were placed now, without counting it: the place of a record
+   *  whose final place a later read decides (a journal's commit), held until then. */
+  peek<T extends OrderedHistoryEntry>(entry: T, role: OrderRole): T {
+    const newest = this.#newest;
+    if (role !== "user" || newest === undefined) return entry;
+    if (newest.key === entry.key) return { ...entry, at: newest.at };
+    return entry.at <= newest.at ? { ...entry, at: newest.at + 1 } : entry;
   }
 
   /** Count a record whose position a copy already holds, such as the ring's. */
