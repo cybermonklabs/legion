@@ -25,5 +25,7 @@ Keeping it out of the Postgres-backed `envoy-go-race-api/legs` unit prevents unr
 The existing database-free `text-checks` runner executes both units with separate target lists and flags.
 The job admits either selected unit, and each Bazel step tests its own unit's selection.
 When `changes` fails, both steps run their units whole through the Bazel action's existing fallback.
+The router harness (`.github/scripts/ci-router-outputs.test.sh`) tests job admission with only the job-level fail-open clause removed.
+It leaves the step clauses intact, so the negative control isolates job admission.
 Separate target lists and flags keep non-Go and plain targets out of the race-configured invocation.
 The job and test timeouts remain unchanged.
