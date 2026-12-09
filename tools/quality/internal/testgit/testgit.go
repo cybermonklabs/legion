@@ -1,7 +1,9 @@
 // Package testgit makes the temporary Git repositories the quality tool's tests read. Each
-// repository lives in the test's own t.TempDir, and every git command runs with a fixed identity
-// and without the user's or the system's Git configuration, so a signing key or a hook of the
-// machine never reaches a test.
+// repository lives in the test's own t.TempDir. Every git command this package runs stands in that
+// repository and inherits no GIT_* variable of the process, since one can name another repository
+// or add configuration, and it runs with a fixed identity and without the user's or the system's
+// Git configuration, so no other repository, signing key or hook of the machine reaches a fixture.
+// The code under test runs its own commands with the process's environment, which Guard fences.
 package testgit
 
 import (
@@ -17,7 +19,8 @@ import (
 )
 
 // Env gives a Git child an owned home, a fixed identity and the fences, and no inherited
-// repository, configuration or credentials.
+// repository, configuration or credentials: it drops every GIT_* variable of the process and
+// every other guarded one, and the fences it appends after are its own.
 func Env(home string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
@@ -114,7 +117,7 @@ func gitAt(t testing.TB, repo string, extraEnv []string, args ...string) string 
 	if repo, err = filepath.Abs(repo); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd := exec.Command("git", args...)
 	cmd.Dir = repo
 	cmd.Env = append(Env(t.TempDir()), extraEnv...)
 	var stdout, stderr bytes.Buffer

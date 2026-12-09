@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -59,10 +60,11 @@ type Settings struct {
 // told nothing about (zero)
 // and as its package reads the environment (load). parseAccount reads an account of this kind
 // wherever the broker's settings name one, and accountForm is how such an account is written;
-// parseServiceAccount and parsePodAccount are the pod provider's own readings, for the settings
-// outside its package that name the account a service runs as or a pod's own. Every other
-// question the broker asks a provider is a method of its configuration (identity.ProviderConfig
-// and the optional interfaces beside it), so no question here names a provider's type.
+// parseServiceAccount, parsePodAccount and parsePodPrincipal are the pod provider's own readings,
+// for settings outside its package that name a service's account, a pod's account or its principal.
+// Every other question the broker asks a provider is a method of its configuration
+// (identity.ProviderConfig and the optional interfaces beside it), so no question here names a
+// provider's type.
 type entry struct {
 	kind identity.Kind
 	rank int
@@ -76,6 +78,7 @@ type entry struct {
 	load                func(getenv func(string) string) (identity.ProviderConfig, error)
 	parseAccount        func(setting, text, account string) (identity.Account, bool, error)
 	parsePodAccount     func(setting, text, account string) (string, error)
+	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
 }
@@ -92,6 +95,14 @@ func register(e entry) {
 	}
 	entries = append(entries, e)
 	slices.SortStableFunc(entries, func(a, b entry) int { return a.rank - b.rank })
+}
+
+// entriesByListing copies the registered entries into the order their listings join the
+// exchange's policy, leaving the registered entries in settings rank order.
+func entriesByListing() []entry {
+	byListing := append([]entry(nil), entries...)
+	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
+	return byListing
 }
 
 // Kinds is the kinds this build holds, in rank order.
@@ -256,6 +267,28 @@ func (s Settings) Services() []string {
 	return slices.Compact(services)
 }
 
+// Reservations is the fixed-name list the configured providers' exchange listings compose,
+// without opening an issuer or reading a key set. Every configuration lists its exchange
+// identities (identity.ProviderConfig.ExchangeListings), and each provider's own constructor
+// stays the source of those listings, exactly as at Open. The settings loader asks only for a
+// declared handover, so an unset setting adds no work and changes no refusal of an otherwise
+// unchanged boot.
+func (s Settings) Reservations() ([]exchange.Reservation, error) {
+	var listings []exchange.Listing
+	for _, e := range entriesByListing() {
+		listed, err := s.configOf(e.kind).ExchangeListings()
+		if err != nil {
+			return nil, err
+		}
+		listings = append(listings, listed...)
+	}
+	policy, err := exchange.NewSet(listings)
+	if err != nil {
+		return nil, err
+	}
+	return policy.Reservations(), nil
+}
+
 // ErrAccountForm is the sentinel every refusal of an account written in no registered provider's
 // form wraps, which each setting matches to refuse in its own words (errors.Is).
 var ErrAccountForm = identity.ErrAccountForm
@@ -352,6 +385,17 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
 }
 
+// ParsePodPrincipal reads a principal as a pod's account, for settings that name the principal
+// the token exchange claims a session name for. The spelling and refusal are the provider's own.
+func ParsePodPrincipal(setting, text, principal string) (string, error) {
+	for _, e := range entries {
+		if e.parsePodPrincipal != nil {
+			return e.parsePodPrincipal(setting, text, principal)
+		}
+	}
+	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
+}
+
 // Open builds every provider of this build from its own settings, in listingRank order, reading
 // each issuer's keys once through keysFor, and the registry of them with the caller verifiers
 // each use is authenticated with. A provider refuses an entry it cannot serve as it is built, so
@@ -371,12 +415,10 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 		return k, nil
 	}
 	var b Boot
-	byListing := append([]entry(nil), entries...)
-	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
 	providers := make([]identity.Provider, 0, len(entries))
 	callers := map[identity.Use][]identity.CallerVerifier{}
 	settings := map[string]string{}
-	for _, e := range byListing {
+	for _, e := range entriesByListing() {
 		opened, err := s.configOf(e.kind).Open(keys)
 		if err != nil {
 			return Boot{}, err

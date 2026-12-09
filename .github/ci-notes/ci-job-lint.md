@@ -60,14 +60,16 @@ held the report behind the Bazel steps would cover only the readers named today,
 
 ## Why the boundary step ends before the quality report starts
 
-The boundary step and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>`.
+The boundary step, "Dispatch reaches Envoy through public packages", and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>` under `$RUNNER_TEMP/quality-cache`, so the report finds the binary the step left and builds none (`tools/quality/internal/run/env.go#DefaultCache` and `tools/quality/internal/tools/golangci.go#golangciInstall`).
+A version-only directory, or one for another Go version, would not be reused.
 The [boundary check's note](ci.md#dispatch-reaches-envoy-through-public-packages) describes the atomic install and Go settings.
 
-Atomic installation prevents a partial binary, but golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.
+Atomic installation prevents a partial binary: both installers rename a staging directory into place only after the build succeeds.
+If the two ran at once, either could still replace that directory before the other starts its binary, and golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.
 Each run takes `golangci-lint.lock` in the temporary directory.
 A second run fails after 5 seconds with "parallel golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`).
 Neither the boundary step nor the quality report passes `--allow-parallel-runners`, so concurrent runs could fail the required step.
-The boundary step stays synchronous after every pooled command is queued and before the report starts, running `prove` and then the lint.
+The boundary step is a plain step after every pooled command is queued and before the worktree and report steps, as the report's build is: it runs while the pool works and ends before the report starts, running `prove` and then the lint.
 The pool holds no entry behind another (`.github/scripts/harness-pool.sh`), so a pooled step cannot enforce this order.
 
 On a pull request, the report starts later by the boundary step's duration.
