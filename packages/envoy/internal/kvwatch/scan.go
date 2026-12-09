@@ -140,8 +140,13 @@ func ScanExistingKeysOn(ctx context.Context, kv bus.KeyValue, keys, what string,
 // holds. Its one caller answers no request, so this scan holds its watch to its idle bound and each
 // read of the stream to bus.RequestTimeout (bus.WithBucketReadTimeout's bound where the owning
 // client set one), as a scan under context.Background() does.
+// It owns its watcher's Stop through ScanStops, on success or failure. It returns only after Stop
+// returns and the watch context is cancelled, without waiting for discarded updates to finish draining.
 func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
-	return drainScan(context.Background(), kv, keys, true, what, idle, clock.Real(), log, visitLive, opts)
+	var stops ScanStops
+	scan, err := drainScan(stops.Context(context.Background()), kv, keys, true, what, idle, clock.Real(), log, visitLive, opts)
+	stops.Wait()
+	return scan, err
 }
 
 // ScanWritesSince hands visitLive each retained put matching keys at or after from (at least 1),
