@@ -45,7 +45,7 @@ A witness requires `violation` of its negation, with a trace of at least one sta
 A witness with simulator `ok`, or with a `violation` whose trace has the status `ok`, uses the same-invariant TLC fallback; a `violation` with no trace, where the module's init admits no state, fails with no TLC run.
 Errors are failures, not counterexamples.
 
-The CI's witness job `model-plan-workflow-witnesses` runs the 43 witnesses in eleven legs of three to five, grouped so that each leg's checker steps took at most 240 s in run 48364514902.
+The CI's witness job `model-plan-workflow-witnesses` runs the 43 witnesses in eleven legs of three or four, grouped so that each leg's checker steps, each at its slowest time over runs 48364514902 and 48396934736, sum to at most 240 s.
 All 43 have independent reachability calls, each with its own declaration.
 `model-plan-workflow-composition-tests` runs each v44 test module in a leg of its own at seed `0x6542`, one sample.
 The fixture matrix `model-plan-workflow-fixtures` runs fifteen disposition/composition setups separately.
@@ -81,6 +81,7 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh test faults_deep_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test v44_test.qnt --seed 0x6542 --samples 1
+../../../.github/scripts/quint-check.sh test v44_continuation_test.qnt --seed 0x6542 --samples 1
 ../../../.github/scripts/quint-check.sh test faults_v44_test.qnt --seed 0x6542 --samples 1
 
 ALL_PROPERTIES='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle defectNotice versionEditable versionOwned versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained externalInterruption attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck'
@@ -107,11 +108,11 @@ A failed conjunction preserves its counterexample, but certifies none of the oth
 The job/leg and declaration counts in the following inventory describe the CI after the v40/v36 mapping update.
 It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
-There are five fast job definitions and 91 fast check declarations.
+There are five fast job definitions and 92 fast check declarations.
 The main job has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
-The other jobs are `model-plan-workflow-tests`, three legs, `model-plan-workflow-composition-tests`, two legs, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
+The other jobs are `model-plan-workflow-tests`, three legs, `model-plan-workflow-composition-tests`, three legs, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
 The fixture job has nineteen matrix legs: one for each fixture, a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each, and a second for each of `composition-needs`, `composition-cycle` and `composition-missing`, which typecheck in one leg, the part `typecheck`, and hold in the other, the part `hold`.
-Each of those two holds is a check of its own, so the fixture holds only where both pass; the two legs took 229 s and 170 s of checker steps in run 48364514902, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
+Each of those two holds is a check of its own, so the fixture holds only where both pass; the two legs took 229 s and 170 s of checker steps in run 48364514902 and 219 s and 173 s in run 48396934736, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
 The three fixtures' typecheck and hold took 250 s, 261 s and 290 s in one leg in run 48364514902, and each hold alone at most 238 s.
 All share `BAZEL_UNIT: model-plan-workflow/model-plan-workflow`.
 Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
@@ -124,14 +125,15 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 | Main `approved` | `plan-workflow-approved-hold`. | 6 |
 | Main `gen` | `plan-workflow-gen-test`, `plan-workflow-gen-typecheck`. | 5 |
 | `model-plan-workflow-tests` `workflow`, `rules` and `faults` | `plan-workflow-checks-test-workflow`; `plan-workflow-checks-test-rules`; `plan-workflow-checks-test-faults`. | 10; 10; 7 |
-| `model-plan-workflow-composition-tests` `workflow` and `faults` | `plan-workflow-composition-test-workflow`; `plan-workflow-composition-test-faults`. | 10; 6 |
-| Eleven witness legs | Forty-three `plan-workflow-witnesses-<hyphenated-name>` checks, three to five to a leg. | 10 each |
+| `model-plan-workflow-composition-tests` `workflow`, `continuation` and `faults` | `plan-workflow-composition-test-workflow`; `plan-workflow-composition-test-continuation`; `plan-workflow-composition-test-faults`. | 10; 10; 6 |
+| Eleven witness legs | Forty-three `plan-workflow-witnesses-<hyphenated-name>` checks, three or four to a leg. | 10 each |
 | Nineteen fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`; the second `composition-interruption-scope` leg holds `plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543` alone, and the `typecheck` and `hold` legs of `composition-needs`, `composition-cycle` and `composition-missing` each the one check of their part. | 6 to 9, as `ci.md` gives each |
 
-Each leg's checker steps took at most 240 s in run 48364514902 at `792064e1`, the slowest measured run, 20% under the five-minute fast bound, so that a slower runner still fits.
-Each limit is the larger of the earlier one and twice the leg's checker steps, as that run measured them, plus its setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times).
-The seven typechecks are two legs since that run, where they took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
-A new leg whose checker steps have no measured time keeps the limit of the leg it came from: the `workflow` and `rules` legs of the test job, whose two modules were one module of 261 s in that run, have no time yet.
+For measured legs, summing each checker step's slowest time over run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f` gives at most 240 s, 20% under the five-minute fast bound, so that a slower runner still fits.
+Each limit is the larger of the earlier one and twice the leg's checker steps, each at its slowest measured time, plus its largest measured setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times in both runs).
+The seven typechecks are two legs since run 48364514902, where they took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
+The `workflow` and `rules` legs of the test job, whose two modules were one module of 261 s in run 48364514902, took 133 s and 90 s in run 48396934736.
+A new leg whose checker steps have no measured time keeps the limit of the leg it came from: the `workflow` and `continuation` legs of the composition test job, whose two modules were one module of 264 s in run 48396934736, have no time yet.
 The former 35-fast/24-deep/59-total declaration counts are configuration history only.
 
 ### The deep run's parts
@@ -207,7 +209,7 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 | --- | --- | --- |
 | Fast whole-model simulator, `plan_workflow.qnt` | `FIXTURES.concat(WITNESSES)` and INFRA-1232 normal. `WEIGHTS` changes sampling only. Its weights 36 for `disposition-check`, 29 for `disposition-transfer` and 20 for `composition-interruption-defect-route` draw the setups that reach `didCancellation` and `didTransfer` in 30 steps, and `didOwnDefectRecovery` in 50, often enough for the simulator to reach each at seed `0x6542`. | Named composition inputs exist. A witness/trace must identify which one the run reached. |
 | Fast named-fixture simulator | One original Setup per generated facade, with its own bounds and `REDUCE_ALL`. composition-subset's Setup runs every interleaving. | Each named case is isolated. A passing grouped run is sampled, not exhaustive. |
-| Fast fixed-action tests, `v44_test.qnt` and `faults_v44_test.qnt` | `v44_cases` binds the real workflow, with the selected Setup's `reduce` set false. | Deterministic paths, not runs through `step`'s reduced action selection. |
+| Fast fixed-action tests, `v44_test.qnt`, `v44_continuation_test.qnt` and `faults_v44_test.qnt` | `v44_cases` binds the real workflow, with the selected Setup's `reduce` set false. | Deterministic paths, not runs through `step`'s reduced action selection. |
 | Fast witness calls | One negated witness per command on `plan_workflow.qnt`, with TLC fallback, at 30 steps, or 50 for `didOwnDefectRecovery`. | Each observed witness gives its own reachable case, not a whole-module hold result. |
 | Deep setups TLC, `deep.qnt` | Every fixture/witness Setup and INFRA-1232 normal. Fixture budgets override facade defaults. | Exhaustive only after a completed TLC run. |
 | Deep simulator, `sim_deep.qnt` | Every example, all fourteen corpus plans, twenty `sim12` plans, and named setups. Plans run all interleavings with every budget 1. | Inline parts have canonical child identities. Dedicated handover/claims require the named inputs. |
@@ -222,7 +224,7 @@ The new `composition-interruption-defect-route` and `composition-interruption-ow
 | `workflow.qnt` | The shared state machine, guards, actions, independent transition audits, 33 exported properties and 43 witness predicates. |
 | `examples.qnt` | Existing plans, preserved historical finding fixtures, bounded proposals, dispositions and composition inputs. |
 | `v44_cases.qnt` | Fixed-action helpers that call the same workflow. It disables reduction for those tests, rather than defining a second scheduler. |
-| `v44_test.qnt` | Plan/refusal regressions, retained-work controls, interruption scope/recovery, labelled handover and noticed-owner repair scenarios. |
+| `v44_test.qnt`, `v44_continuation_test.qnt` | Plan/refusal regressions, retained-work controls, interruption scope/recovery, labelled handover and noticed-owner repair scenarios. `v44_continuation_test.qnt` holds the later tests of the one module `v44_test.qnt` was, in their order, from the requests for new work on, so that each module's `quint test` call fits in a leg of its own. |
 | `faults_v44_test.qnt` | Single-rule controls, including interruption and owner-repair faults. Earlier measured 67-case and 69-case results retain their own source identities under Results. |
 | `workflow_test.qnt`, `workflow_rules_test.qnt`, `faults_test.qnt`, `faults_deep_test.qnt` | Existing plan, behavior, witness, historical-v37, version and planted-fault tests. `workflow_rules_test.qnt` holds the later tests of the one module `workflow_test.qnt` was, in their order, so that each module's `quint test` call fits in a leg of its own. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | Fast sampler, exhaustive setups, and deep sampler facades. |
@@ -478,8 +480,9 @@ These are source cases, not observed verdicts.
 The earlier sixteen named domain setups and extended `session-loss` setup remain. The correction adds the source paths listed next.
 All remain in `FIXTURES`, so whole fast/deep modules include them at their own bounds.
 The fifteen generated fixture facades, run in nineteen fixture legs, do not isolate every setup in `FIXTURES`.
+Of the first table below, the rows `new-work-request`, `defect-returned`, `defect-withdrawn`, `composition-approval`, `composition-reparent`, `composition-legacy-replace`, `composition-park`, `composition-invalidate` and the existing `session-loss` name tests of `v44_continuation_test.qnt`, and the others tests of `v44_test.qnt`.
 
-| Setup | Positive test in `v44_test.qnt` | Monitor / fault |
+| Setup | Positive test in `v44_test.qnt` or `v44_continuation_test.qnt` | Monitor / fault |
 | --- | --- | --- |
 | `session-resubstitute` | `lostSessionReviewGetsIndependentAgentTest` | completion / resubstitute-current |
 | `ci-two-checks` | `twoChecksFixedByOneCommitTest`, `noCommitRerunKeepsChecksApartTest` | oneFixPerHead / fix-delivers |
@@ -500,8 +503,9 @@ The fifteen generated fixture facades, run in nineteen fixture legs, do not isol
 | Existing `session-loss` | `retroByLastImplementersCurrentAgentTest` | oneRetroPerMerge / retro-agent |
 
 The shared workflow exports 33 properties and 43 witness predicates; the tables name source cases, not passing outcomes.
+Every test of the second table is in `v44_continuation_test.qnt` but `laterCheckResultReopensProductionLookTest` and `unrelatedCheckCannotReopenProductionLookTest`, which are in `v44_test.qnt`.
 
-| Setup or variant | Positive regression in `v44_test.qnt` | Fault or audit |
+| Setup or variant | Positive regression in `v44_continuation_test.qnt` or `v44_test.qnt` | Fault or audit |
 | --- | --- | --- |
 | `session-zero-review` | `stepZeroReviewAfterLostAuthorTest` | resubstitute-disjoint |
 | `deferred-review` | `externalJoinedReviewDeferredToFixCountsTest` | deferred-review |
@@ -600,8 +604,8 @@ No new program checks the prose clause map.
 
 The table below retains every catalog rule and its single-fault explanation.
 The earlier source archive records 67 fault cases, and the later catalog-migration run records 69. Neither count is a result for this source.
-Their positive counterparts use `v44_test.qnt` and the real shared workflow through `v44_cases.qnt`.
-Neither file is a second composition state machine.
+Their positive counterparts use `v44_test.qnt` and `v44_continuation_test.qnt` and the real shared workflow through `v44_cases.qnt`.
+None of these files is a second composition state machine.
 Old deep fault tests use `enabledWork` under `REDUCE_CHAINS_UNCODED`.
 The new v44 paths disable reduction and do not establish reduced sampler/TLC reachability by themselves.
 Catalog `breaks` entries name the required monitor and test assertion, not a newly measured verdict.
@@ -1591,9 +1595,9 @@ Except for the targeted repair measurements under Results, these paths have no c
 | `V45.R32.EFFECT.ATTESTATION` | A CI pass creates no step attestation. `doPass` records run-bound `Pass` values. `attestedRun` and `certificateRun` require current independent step evidence. `finishChecks` also requires current CI. | `attestedDone`, `attestedMerge`, `noOwnPass` | `all-attesters`, `v-confirm-stale`, `v-adopt-head` | `faults_test.qnt::allAttestersTest` supplies CI pass yet detects missing attestation. `workflow_test.qnt::didStalePassTest`; `faults_deep_test.qnt::allAttestersDeepTest`, `vAdoptHeadDeepTest`. |
 | `V45.R32.EFFECT.FIX` | `ciReport` records failures and delivers later failures to an open fix. `startFix` checks eligibility, captures the head and reserves checks. `runFix`, `endFix`, `failFix` and `afterFix` retain the session, exclusive-write and return rules. | `oneFixPerHead`, `fixAlone`, `onlyAllowedStarts`, `returnAccounting` | `fix-once`, `fix-only-push`, `fix-delivers`, `fix-failure` | `v44_test.qnt::twoChecksFixedByOneCommitTest`, `noCommitRerunKeepsChecksApartTest`, `failedFixReturnsToNamedStepTest`; `faults_v44_test.qnt::failureLeftToNoFixFaultTest`, `failedFixVerdictIgnoredFaultTest`. |
 | `V45.R32.EFFECT.NOTICE` | `startFix` records the implementation notice. Without an eligible fix, `ciNotice` records the owner's notice and the existing no-implementer stop. `captureCertificates`/`tellAttested` retain the distinct attested-head notice path. | `oneFixPerHead`, `noSilentStuck`, `completion`. Exact CI payloads are not independently monitored. | `fix-delivers`, `v2-ci-stop`. `ci-notice-once` has no repeated-notice counting property. | `workflow_test.qnt::v2CiStopTest`; `workflow_rules_test.qnt::notifyWhileFixWaitsTest`; `v44_test.qnt::noCommitRerunKeepsChecksApartTest`. Actual prompt/message delivery remains [v-fix], [v-return]. |
-| `V45.R32.EFFECT.OWNER` | After a no-fix CI notice, `ownerMayAct`, `rerunCi` and `returnByOwner` retain current-head owner actions and the eligible implementation destination. A separate role-defect notice can enable `ownerRepairReady` and a fully validated original R16 repair. | `completionOnFixtures`, `completion`, `onlyAllowedStarts`, `returnAccounting` | `action-owner-ci`, `action-owner-defect` | `workflow_rules_test.qnt::ownerReturnBeforeImplementationTest`; `faults_deep_test.qnt::actionOwnerCiDeepTest`; `v44_test.qnt::requiredOwnerRepairWaitsForItsNoticedCauseTest`, `noticedOwnerAddsOriginalRepairWithoutResumingInterruptedTaskTest`. Targeted results do not establish a full fair-owner proof. |
+| `V45.R32.EFFECT.OWNER` | After a no-fix CI notice, `ownerMayAct`, `rerunCi` and `returnByOwner` retain current-head owner actions and the eligible implementation destination. A separate role-defect notice can enable `ownerRepairReady` and a fully validated original R16 repair. | `completionOnFixtures`, `completion`, `onlyAllowedStarts`, `returnAccounting` | `action-owner-ci`, `action-owner-defect` | `workflow_rules_test.qnt::ownerReturnBeforeImplementationTest`; `faults_deep_test.qnt::actionOwnerCiDeepTest`; `v44_continuation_test.qnt::requiredOwnerRepairWaitsForItsNoticedCauseTest`, `noticedOwnerAddsOriginalRepairWithoutResumingInterruptedTaskTest`. Targeted results do not establish a full fair-owner proof. |
 | `V45.R32.EFFECT.CLOSE` | `finishChecks` requires current CI. `closeEligible`/`canClose` require commissioned work, authoritative own/included passes, waiting causes and actual production looks. Actual automatic close supplies no interruption exemption. | `closeOnlyWhenDone`, `verificationLifecycle` | `close-agreed`, `close-included`, `evidence-invalidates` | `v44_test.qnt::cancellationWaitsForAgreedCheckTest`, `childVerificationHoldsCloseTest`, `invalidatedPassHoldsCloseTest`; `faults_v44_test.qnt::agreedCheckCloseFaultTest`, `readyChildOnlyCloseFaultTest`. |
-| `V45.R32.EFFECT.POSTMERGE` | `checkEvidence` records the same issue's waiting check cause and owner notice after actual merged work. `productionEvidence` and `nextChange` retain separate look/continuation roles. A noticed role defect can instead be taken by valid original R16 repair work. | `verificationLifecycle`, `returnAccounting`, `completion` | `check-failure-next`, `next-change-work`, `action-owner-defect` | `v44_test.qnt::failedCheckAfterMergeRunsNextChangeTest`, `nextChangeEndsWhenItsCauseIsGoneTest`, `noticedOwnerAddsOriginalRepairWithoutResumingInterruptedTaskTest`; `faults_v44_test.qnt::failedCheckQueuesNothingFaultTest`. |
+| `V45.R32.EFFECT.POSTMERGE` | `checkEvidence` records the same issue's waiting check cause and owner notice after actual merged work. `productionEvidence` and `nextChange` retain separate look/continuation roles. A noticed role defect can instead be taken by valid original R16 repair work. | `verificationLifecycle`, `returnAccounting`, `completion` | `check-failure-next`, `next-change-work`, `action-owner-defect` | `v44_test.qnt::failedCheckAfterMergeRunsNextChangeTest`, `nextChangeEndsWhenItsCauseIsGoneTest`; `v44_continuation_test.qnt::noticedOwnerAddsOriginalRepairWithoutResumingInterruptedTaskTest`; `faults_v44_test.qnt::failedCheckQueuesNothingFaultTest`. |
 | `V45.R32.EFFECT.POSTCLOSE` | A later authoritative failure invokes `afterClose` through `checkEvidence`, records the controller notice and does not reopen the issue. | `verificationLifecycle` | `post-close-notifies` | `v44_test.qnt::failedResultAfterCloseTellsControllerTest`; `faults_v44_test.qnt::failureAfterCloseReopensFaultTest`. |
 
 The new Design section, “A check that names its test” (root-v45 source lines 490–495), explains the same producer boundary.
@@ -2261,7 +2265,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 91 fast and 22 deep declarations, five fast jobs, nineteen fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
+| Current CI configuration | 92 fast and 22 deep declarations, five fast jobs, nineteen fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 

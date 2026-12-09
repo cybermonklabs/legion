@@ -532,7 +532,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [workflow, faults]
+        leg: [workflow, continuation, faults]
     timeout-minutes: ${{ matrix.leg == 'faults' && 6 || 10 }}
     env: *fast-unit
     defaults: *fast-directory
@@ -544,6 +544,10 @@ jobs:
         name: Test v44_test.qnt, the disposition and composition fixtures
         if: *leg-workflow
         run: ../../../.github/scripts/quint-check.sh test v44_test.qnt --seed 0x6542 --samples 1
+      - id: check-plan-workflow-composition-test-continuation
+        name: Test v44_continuation_test.qnt, the requests, defects, continuations and interruptions
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'continuation' }}
+        run: ../../../.github/scripts/quint-check.sh test v44_continuation_test.qnt --seed 0x6542 --samples 1
       - id: check-plan-workflow-composition-test-faults
         name: Test faults_v44_test.qnt, the planted faults of the version 44 rules
         if: *leg-faults
@@ -742,11 +746,6 @@ jobs:
         if: &group-9 ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.group == '9' }}
         env: {WITNESS: didDefect}
         run: *witness
-      - id: check-plan-workflow-witnesses-did-composition-refused
-        name: Reach didCompositionRefused
-        if: *group-9
-        env: {WITNESS: didCompositionRefused}
-        run: *witness
       - id: check-plan-workflow-witnesses-did-handover
         name: Reach didHandover
         if: *group-4
@@ -782,14 +781,19 @@ jobs:
         if: &group-11 ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.group == '11' }}
         env: {WITNESS: didSubsetClaim}
         run: *witness
+      - id: check-plan-workflow-witnesses-did-composition-refused
+        name: Reach didCompositionRefused
+        if: *group-11
+        env: {WITNESS: didCompositionRefused}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-legacy-scoped
         name: Reach didLegacyScoped
-        if: *group-11
+        if: *group-9
         env: {WITNESS: didLegacyScoped}
         run: *witness
       - id: check-plan-workflow-witnesses-did-manual-close
         name: Reach didManualClose
-        if: *group-7
+        if: *group-9
         env: {WITNESS: didManualClose}
         run: *witness
       - id: check-plan-workflow-witnesses-did-defect-notice
@@ -813,11 +817,11 @@ jobs:
             "4": "plan-workflow-witnesses-did-stale-pass plan-workflow-witnesses-did-cancellation plan-workflow-witnesses-did-qualified-need plan-workflow-witnesses-did-handover",
             "5": "plan-workflow-witnesses-did-stop-and-restart plan-workflow-witnesses-did-restarted-done plan-workflow-witnesses-did-child-boundary plan-workflow-witnesses-did-ready-before-verification",
             "6": "plan-workflow-witnesses-did-version plan-workflow-witnesses-did-next-change plan-workflow-witnesses-did-canonical-part plan-workflow-witnesses-did-canonicalize",
-            "7": "plan-workflow-witnesses-did-notice-failed plan-workflow-witnesses-did-merge-refused plan-workflow-witnesses-did-substitute plan-workflow-witnesses-did-session-replacement plan-workflow-witnesses-did-manual-close",
+            "7": "plan-workflow-witnesses-did-notice-failed plan-workflow-witnesses-did-merge-refused plan-workflow-witnesses-did-substitute plan-workflow-witnesses-did-session-replacement",
             "8": "plan-workflow-witnesses-did-take-head plan-workflow-witnesses-did-early-start plan-workflow-witnesses-did-owner-only plan-workflow-witnesses-did-interruption-recovery",
-            "9": "plan-workflow-witnesses-did-defect plan-workflow-witnesses-did-composition-refused plan-workflow-witnesses-did-canonical-admission",
+            "9": "plan-workflow-witnesses-did-defect plan-workflow-witnesses-did-canonical-admission plan-workflow-witnesses-did-legacy-scoped plan-workflow-witnesses-did-manual-close",
             "10": "plan-workflow-witnesses-did-late-defect plan-workflow-witnesses-did-disposition-refused plan-workflow-witnesses-did-transfer plan-workflow-witnesses-did-own-defect-recovery",
-            "11": "plan-workflow-witnesses-did-subset-claim plan-workflow-witnesses-did-legacy-scoped plan-workflow-witnesses-did-defect-notice"
+            "11": "plan-workflow-witnesses-did-subset-claim plan-workflow-witnesses-did-composition-refused plan-workflow-witnesses-did-defect-notice"
             }')[format('{0}', matrix.group)] }}
         run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-witnesses' --checks "$CHECKS"
       - *fast-results
@@ -846,10 +850,10 @@ jobs:
           - {fixture: composition-missing, part: hold}
     # Each leg's limit by the rule of the other legs: its fixture's, but 6 where it only typechecks and 7 at seed 0x6543.
     timeout-minutes: >-
-      ${{ matrix.part != 'typecheck' && (matrix.seed == '0x6543' && 7 || fromJSON('{"disposition-invalid":7,
-      "composition-needs":8,"composition-cycle":8,"composition-missing":9,"composition-handover":7,"composition-subset":7,
-      "composition-default-child":7,"composition-legacy":7,"composition-labelled-handover":8,
-      "composition-interruption-scope":9}')[matrix.fixture]) || 6 }}
+      ${{ matrix.part != 'typecheck' && (matrix.seed == '0x6543' && 7 || fromJSON('{"disposition-cancel":7,
+      "disposition-invalid":7,"composition-needs":8,"composition-cycle":8,"composition-missing":9,"composition-handover":8,
+      "composition-subset":7,"composition-default-child":7,"composition-legacy":7,"composition-interruption":9,
+      "composition-labelled-handover":9,"composition-interruption-scope":9}')[matrix.fixture]) || 6 }}
     env: *fast-unit
     defaults: *fast-directory
     steps:
@@ -1056,10 +1060,6 @@ jobs:
           PART: ${{ matrix.part }}
           TOOLS: ${{ steps.tools.outcome }}
           HOLDS: *holds
-          DEEP_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          CORPUS_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-          SIM_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
         run: .github/scripts/plan-workflow-deep-part.sh
       - if: env.KIND == 'shard'
         uses: ./.github/actions/setup-bun

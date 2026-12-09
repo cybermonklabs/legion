@@ -10,9 +10,11 @@
 #   PART     the leg's part, plan-workflow-<kind>-<rest>: setups-approved, shard-approved-<n>,
 #            corpus-INFRA-<n>-normal-approved or simulator-approved;
 #   TOOLS    the outcome of the part's install of the model tools;
-#   HOLDS    the hold properties, the fast run's HOLDS anchor;
-#   DEEP_KEEPS, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS
-#            each a JSON object of the formerly violate properties a text keeps, by text.
+#   HOLDS    the hold properties, the fast run's HOLDS anchor.
+#
+# The array keeps below holds the four keep lists, DEEP_KEEPS, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS,
+# each a JSON object of the formerly violate properties a text keeps, by text. They are here, not in
+# the step's env, so that ci-job-models.yaml stays within its 64,000 bytes.
 #
 # It appends to GITHUB_ENV:
 #   OUTCOMES_MODEL, OUTCOMES_LEG and OUTCOMES_SUFFIX, the model id, leg and suffix the part's
@@ -26,6 +28,13 @@
 # The options are those of the step's own bash, -e and pipefail, so the body runs as it ran inline.
 set -eo pipefail
 
+declare -A keeps=(
+  [DEEP_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+  [FAMILY_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+  [CORPUS_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+  [SIM_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
+)
+
 part=${PART#plan-workflow-} && kind=${part%%-*} && part=${part#*-}
 case $kind in
   shard) text=${part%-*} shard=${part##*-} && suffix=-$text-shard$shard ;;
@@ -36,7 +45,7 @@ printf 'OUTCOMES_MODEL=plan-workflow\nOUTCOMES_LEG=plan-workflow-%s\nOUTCOMES_SU
 [[ $TOOLS == success ]] || kind=
 printf 'KIND=%s\nTEXT=%s\nSHARD=%s\nPLAN=%s\nHOLDS=%s\n' "$kind" "$text" "${shard-}" "${plan-}" "$HOLDS" >> "$GITHUB_ENV"
 if [[ $PART != plan-workflow-shard-* ]]; then
-  for keeps in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
-    value=$(jq -er --arg text "$text" '.[$text]' <<< "${!keeps}"); printf '%s=%s\n' "$keeps" "$value" >> "$GITHUB_ENV"
+  for name in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
+    value=$(jq -er --arg text "$text" '.[$text]' <<< "${keeps[$name]}"); printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
   done
 fi

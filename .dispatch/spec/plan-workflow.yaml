@@ -239,6 +239,24 @@ failing_example:
   - A close rule that lets a parent close on its child's ready work while the child's agreed check has no pass.
 ---
 type: check
+id: plan-workflow-composition-test-continuation
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-composition-test-continuation
+  job: model-plan-workflow / model-plan-workflow-composition-tests
+claim: Every test of the version 44 continuation test module passes, with the fixed-action tests of root spec version 44's requests for new work, defects and retros, continuations of an issue, closes of roots and children, run-bound references and external interruptions.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the model's directory, run the shared Quint script with the kind test on the version 44 continuation test module.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The check passes only when every test of the module passes.
+failing_example:
+  - A request for new work on a closed, merged issue that runs the whole tree again rather than one next change of that issue.
+---
+type: check
 id: plan-workflow-composition-test-faults
 serves: plan-workflow-model-is-whole
 subject: code
