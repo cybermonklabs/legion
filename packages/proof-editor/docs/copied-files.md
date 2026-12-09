@@ -232,6 +232,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
+73. A table cell whose column aligns nowhere holds `"none"`.
+    `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
+    Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

@@ -5898,13 +5898,13 @@
     {
       "source": "browser-attributes.json",
       "name": "table-colwidth",
-      "input_sha256": "7a06885d71e0e34cdbcd75187ff217f8d1a37720f1b4ffb9dff9b0e8e65cabd9",
+      "input_sha256": "3fec78f44858a93987898ffd4faeff648549ad5ece44669623e861cf97e4ff35",
       "fields": {
-        "after_append_paragraph": "sha256:d62f21c7b75cd0bcf5183d48c214fec9b3e8d2e541b99e183a4ff9eb9417006b",
-        "after_append_table": "sha256:f13a7f1125a33f1548fe0c7d6cdfa1eef7958ed722e5741fa9b732087f8076c4",
-        "after_copy_marked_run": "sha256:d62f21c7b75cd0bcf5183d48c214fec9b3e8d2e541b99e183a4ff9eb9417006b",
+        "after_append_paragraph": "sha256:7a02b1a76a2772642a27488bfda4ae367136c6f352a579cbbe59dcbb2ec1d4db",
+        "after_append_table": "sha256:1d9cb80b8ea59e90e34dca1e902342b3c784fcbdbea90428efa20b547cd29317",
+        "after_copy_marked_run": "sha256:7a02b1a76a2772642a27488bfda4ae367136c6f352a579cbbe59dcbb2ec1d4db",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:38e446d4cb0f24ca7a591ca5649537339ba3bd319c4622d443410f1d35ece11b",
+        "full_json": "sha256:e47b0adb5eb7af28b24ae28054cfc6ac3d780171092d84d79131101ae20ce09a",
         "markdown": "| Header |\n| --- |\n| Cell |\n",
         "no_write": "true",
         "token": "sha256:b6076862f5613e0846f167536f53da45e352d5bca604481cd38a4c4aaabc0a49",

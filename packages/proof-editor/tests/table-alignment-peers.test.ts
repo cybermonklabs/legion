@@ -1,8 +1,7 @@
 /**
- * Two editors of one shared document read a table cell that stores no alignment alike, as no
- * alignment (`null`): the editor that loads the table from Markdown (`setMarkdown`) and the editor
- * that reads the same cells from the Yjs document, which holds no alignment for such a cell, since
- * y-prosemirror stores no `null` attribute.
+ * Two editors of one shared document read a table cell whose column aligns nowhere alike, as no
+ * alignment (`"none"`): the editor that loads the table from Markdown (`setMarkdown`), which stores
+ * `"none"` in each such cell, and the editor that reads the same cells from the Yjs document.
  *
  * Where the two readings differ, an edit writes an alignment nobody chose. y-prosemirror writes an
  * editor's reading of each cell that editor changed into the Yjs document, so a text edit stores
@@ -15,18 +14,20 @@
  * A cell that stores the document service's `"none"`, its value for a column with no alignment,
  * reads as `"none"` in both editors, and a text edit leaves it stored as it is.
  *
- * An editor built from an earlier release reads a cell that stores no alignment as `"left"`, so it
- * reads a table loaded from Markdown as left-aligned, and its next edit of such a cell's text
- * stores that reading. A table cell that a paste brings in with no alignment of its own stores
- * `"none"`, which such an editor reads, and keeps through its edits, as no alignment.
+ * An editor built from an earlier release reads a cell that stores no alignment as `"left"`, and
+ * its next edit of such a cell's text stores that reading. A table cell that a paste brings in
+ * with no alignment of its own stores `"none"`, which such an editor reads, and keeps through its
+ * edits, as no alignment.
  */
 
 import { expect, test } from "bun:test";
 import type { EditorState } from "@milkdown/kit/prose/state";
 import type { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
+import { createHeadlessProof } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { clipboardOfCells, pressKey, typeText } from "./marks-editor";
@@ -49,7 +50,7 @@ const header = (...texts: string[]) => texts.map((text) => `table_header:${text}
 const row = (...texts: string[]) => texts.map((text) => `table_cell:${text}`);
 
 /** A table whose columns align nowhere (`---`), and the alignment each cell of each of its rows
- *  holds once an editor has read it. */
+ *  holds once an editor has loaded it from Markdown or read it from Yjs. */
 interface TableFixture {
   name: string;
   markdown: string;
@@ -58,15 +59,15 @@ interface TableFixture {
 
 const REGULAR: TableFixture = {
   alignments: [
-    [null, null],
-    [null, null],
+    ["none", "none"],
+    ["none", "none"],
   ],
   markdown: "| a | b |\n| --- | --- |\n| c | d |\n",
   name: "a regular table",
 };
 
 const SHORT_ROWS: TableFixture = {
-  alignments: [[null, null], [null], [null]],
+  alignments: [["none", "none"], ["none"], ["none"]],
   markdown: "| h1 | h2 |\n| --- | --- |\n| x |\n| y |\n",
   name: "a table with short rows",
 };
@@ -183,16 +184,6 @@ interface AttributeDefaults {
   defaultAttrs: Record<string, unknown> | null;
 }
 
-/** `view`'s table cell type and header cell type, each as the alignment its `alignment` attribute
- *  defaults to and the alignment its `defaultAttrs` hold. */
-function defaultAlignments(view: EditorView): unknown[][] {
-  const { table_cell, table_header } = view.state.schema.nodes;
-  return [table_cell, table_header].map((type) => {
-    const { attrs, defaultAttrs } = type as unknown as AttributeDefaults;
-    return [attrs.alignment?.default, defaultAttrs?.alignment];
-  });
-}
-
 /** The default alignment an editor built from an earlier release gives a table cell and a header
  *  cell, `"left"`, which it reads in each cell that stores no alignment. */
 const DEPLOYED_DEFAULT = "left";
@@ -245,9 +236,7 @@ for (const { loader, reader } of ROLES) {
         (room) => {
           peer(room, loader).handle.setMarkdown(table.markdown);
           room.sync();
-          expect(storedAlignments(room.server)).toEqual([
-            table.alignments.map((cells) => cells.map(() => NOT_STORED)),
-          ]);
+          expect(storedAlignments(room.server)).toEqual([table.alignments]);
           expect(cellAlignments(peer(room, loader).view.state.doc)).toEqual([table.alignments]);
           expect(cellAlignments(peer(room, reader).view.state.doc)).toEqual([table.alignments]);
         },
@@ -361,22 +350,18 @@ const UNALIGNED_TABLE_HTML = "<table><tr><th>A</th></tr><tr><td>B</td></tr></tab
 
 test(`a table pasted with no alignment stores "none" in each cell, which an editor of an earlier release reads as "none" and keeps through its typing`, async () => {
   // The simulation: Bob's schema alone fills in a missing alignment with the earlier release's
-  // "left", so Bob reads a table Alice loads from Markdown, which stores no alignment, as
-  // left-aligned, and Alice reads it as before.
+  // "left". A table written to the shared document as the headless engine reads it stores no
+  // alignment in its cells, which Bob reads as left-aligned and Alice as "none".
+  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
   await withTwoEditors(
     "",
     (room) => {
       readAsDeployed(room.bob);
       expect(room.alice.state.schema).not.toBe(room.bob.state.schema);
-      expect(defaultAlignments(room.alice), "Alice's default alignments").toEqual([
-        [null, null],
-        [null, null],
-      ]);
-      expect(defaultAlignments(room.bob), "Bob's default alignments").toEqual([
-        [DEPLOYED_DEFAULT, DEPLOYED_DEFAULT],
-        [DEPLOYED_DEFAULT, DEPLOYED_DEFAULT],
-      ]);
-      room.aliceHandle.setMarkdown(REGULAR.markdown);
+      prosemirrorToYXmlFragment(
+        parseMarkdown(REGULAR.markdown),
+        room.server.getXmlFragment("prosemirror")
+      );
       room.sync();
       expect(storedAlignments(room.server)).toEqual([
         REGULAR.alignments.map((cells) => cells.map(() => NOT_STORED)),

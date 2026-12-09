@@ -185,31 +185,33 @@ export function inertCells(html: string): HTMLElement[][] | null {
   );
 }
 
+/** The alignments the table cell schema reads off a cell: "none" for a cell that aligns nowhere. */
+type CellAlignment = "left" | "center" | "right" | "none";
+
 /** A cell of clipboard HTML that is only a copy of cells: what the editor's parser reads in it,
  *  and the alignment the schema reads off it. */
 export interface CopiedCell {
-  alignment: unknown;
+  alignment: CellAlignment;
   content: Fragment;
 }
 
-/** The parse rules of the schema's header cell and cell types, in the order the editor's schema
- *  lists the two types, which a copied cell's alignment is read with, so that the table schema's
- *  own `getFromDOM` is the one reader. */
+/** The parse rules of the schema's header cell and cell types, which a copied cell's alignment is
+ *  read with, so that the table schema's own `getFromDOM` is the one reader. */
 function cellParseRules(schema: Schema): readonly TagParseRule[] {
   const { cell, header_cell } = tableNodeTypes(schema);
   return [header_cell, cell].flatMap((type) => type.spec.parseDOM ?? []);
 }
 
 /** The `alignment` that the first of `rules` to take `cell` reads off it, a rule whose tag `cell`
- *  matches and whose `getAttrs` does not refuse it; null where that rule reads none. */
-function cellAlignment(cell: HTMLElement, rules: readonly TagParseRule[]): unknown {
+ *  matches and whose `getAttrs` does not refuse it; "none" where no rule reads one. */
+function cellAlignment(cell: HTMLElement, rules: readonly TagParseRule[]): CellAlignment {
   for (const rule of rules) {
     if (rule.tag === undefined || !cell.matches(rule.tag)) continue;
     const attrs = rule.getAttrs ? rule.getAttrs(cell) : rule.attrs;
     if (attrs === false) continue;
-    return attrs?.alignment ?? null;
+    return attrs?.alignment ?? "none";
   }
-  return null;
+  return "none";
 }
 
 /** What the editor's parser reads in each cell of clipboard HTML that is only a copy of cells,

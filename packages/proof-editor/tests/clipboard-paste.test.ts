@@ -28,10 +28,11 @@ import {
  * and tab-separated text pasted onto selected cells is a grid. Those were two `legion:` regions of
  * a patch of `@milkdown/plugin-clipboard`, so the first row holds that no such region comes back
  * with a patch of that package. The rows after the TSV row hold the alignment a grid paste gives
- * each cell it writes: a copied cell's own, and "none" for a cell with none of its own, a cell of
- * a column the paste adds among them. The rows after those hold each rule by which
- * src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and the last row holds
- * the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays installed after it.
+ * each cell it writes: a copied cell's own, the alignment of the cell it replaces for a cell with
+ * none of its own, and "none" for a cell of a column the paste adds. The rows after those hold
+ * each rule by which src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and
+ * the last row holds the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays
+ * installed after it.
  *
  * Each paste goes through `view.someProp("handlePaste", ...)`, as a browser paste does
  * (tests/paste.ts).
@@ -187,8 +188,8 @@ const ALIGNED_TABLE =
 
 // A header cell copied as a cell selection carries its column's alignment in its clipboard HTML
 // (`data-proof-text-align`), and a paste of it onto itself keeps that alignment and the column's
-// delimiter. The header of a column aligned nowhere holds `null` and copies none, so its paste
-// writes the "none" of a pasted cell with no alignment, which the markdown spells `---` as well.
+// delimiter. The header of a column aligned nowhere holds "none", which it copies and pastes as it
+// is, and which the markdown spells `---`.
 for (const [index, [header, pasted]] of (
   [
     ["Left", "left"],
@@ -208,7 +209,7 @@ for (const [index, [header, pasted]] of (
 
       expect(tableRows(view.state.doc)).toEqual(rows);
       // Milkdown's keepTableAlignPlugin gives each body cell its header cell's alignment.
-      const aligned: unknown[] = ["left", "center", "right", null];
+      const aligned: unknown[] = ["left", "center", "right", "none"];
       aligned[index] = pasted;
       expect(cellAlignments(view.state.doc)[0]).toEqual([aligned, aligned]);
       expect(delimiterCells(handle.getMarkdown())).toEqual([":---", ":---:", "---:", "---"]);

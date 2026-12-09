@@ -11,7 +11,7 @@ import {
   type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import {
   type __Area,
   __clipCells,
@@ -20,7 +20,6 @@ import {
   CellSelection,
   cellAround,
   selectedRect,
-  TableMap,
   type TableRect,
   tableNodeTypes,
 } from "@milkdown/kit/prose/tables";
@@ -32,10 +31,10 @@ import { htmlTableCells } from "./clipboard-html";
 /**
  * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
  * the caret's typed block and table cell whole, a paste onto table cells is a grid, a pasted table
- * cell with no alignment is written with "none", and a pasted soft line break is a hard break.
- * `@milkdown/plugin-clipboard` stays installed, unpatched, for what it alone does (the cleanup of a
- * Google Docs paste's HTML, a copy from VS Code, HTML pasted without a slice, and the text a copy
- * writes), and this plugin runs before it.
+ * cell with no alignment of its own keeps the alignment of the cell it replaces, and a pasted soft
+ * line break is a hard break. `@milkdown/plugin-clipboard` stays installed, unpatched, for what it
+ * alone does (the cleanup of a Google Docs paste's HTML, a copy from VS Code, HTML pasted without a
+ * slice, and the text a copy writes), and this plugin runs before it.
  *
  * It answers a paste at two places, in this order:
  *
@@ -69,61 +68,6 @@ function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
     return false;
   }
 }
-
-//#region a pasted table cell with no alignment is written "none"
-// An editor built before this release fills a table cell that stores no alignment with "left", and
-// the shared document stores no `null` attribute (y-prosemirror leaves it out), so there a pasted
-// cell holding `null` reads as left-aligned, and that editor's next edit of the cell's text writes
-// "left" back. So each table cell a paste brings in with no alignment of its own is written with
-// "none", which every reader takes as no alignment: the document service writes the same value for
-// an unset alignment (`live("none")`, packages/envoy/internal/dispatch/pmdoc/attrs.go), and so do
-// the table commands for a new table and a new column (./table-commands.ts). Milkdown's
-// `keepTableAlignPlugin` then gives each body cell of the table its header cell's alignment, so
-// only a header cell keeps a pasted value of its own. A table `setMarkdown` loads keeps `null`.
-function storedAlignment(attrs: Attrs): Attrs {
-  return attrs.alignment === null ? { ...attrs, alignment: "none" } : attrs;
-}
-
-/** `fragment` with each table cell in it written as a pasted cell is (`storedAlignment`), with
- *  the cell's own content as it is. A node in which no cell changes is kept, `fragment` itself
- *  included; a leaf or a textblock holds no cell. */
-function withStoredAlignments(fragment: Fragment): Fragment {
-  let children: ProseMirrorNode[] | null = null;
-  for (let index = 0; index < fragment.childCount; index++) {
-    const node = fragment.child(index);
-    let stored = node;
-    const role = node.type.spec.tableRole;
-    if (role === "cell" || role === "header_cell") {
-      const attrs = storedAlignment(node.attrs);
-      if (attrs !== node.attrs) stored = node.type.create(attrs, node.content, node.marks);
-    } else if (!node.isLeaf && !node.isTextblock) {
-      stored = node.copy(withStoredAlignments(node.content));
-    }
-    if (children === null && stored !== node) children = fragment.content.slice(0, index);
-    children?.push(stored);
-  }
-  return children === null ? fragment : Fragment.from(children);
-}
-
-/** `tr` with each cell of the rows and columns it added to the table at `tableStart`, which
- *  `before` maps as it was, written as a pasted cell is (`storedAlignment`): prosemirror-tables'
- *  `insertCells` fills a row or a column it adds with cells of the schema's default. */
-function withAddedCellsStored(tr: Transaction, tableStart: number, before: TableMap): Transaction {
-  const table = tr.doc.nodeAt(tableStart - 1);
-  if (table === null) return tr;
-  const after = TableMap.get(table);
-  for (let row = 0; row < after.height; row++) {
-    for (let col = row < before.height ? before.width : 0; col < after.width; col++) {
-      const pos = tableStart + after.map[row * after.width + col];
-      const cell = tr.doc.nodeAt(pos);
-      if (cell === null) continue;
-      const attrs = storedAlignment(cell.attrs);
-      if (attrs !== cell.attrs) tr.setNodeMarkup(pos, undefined, attrs);
-    }
-  }
-  return tr;
-}
-//#endregion
 
 //#region a paste keeps typed blocks and table cells whole
 // A paste that would split the caret's isolating block (an ask's question, a callout) is flattened
@@ -215,13 +159,9 @@ function pasteFlattened(view: EditorView, slice: Slice, schema: Schema): boolean
 }
 
 function pasteKeepingIsolating(view: EditorView, slice: Slice, schema: Schema): boolean {
-  if (splitsIsolatingAncestor(view.state, slice)) return pasteFlattened(view, slice, schema);
-  const { content, openEnd, openStart } = slice;
-  const stored = withStoredAlignments(content);
-  return dispatchPasteSlice(
-    view,
-    stored === content ? slice : new Slice(stored, openStart, openEnd)
-  );
+  return splitsIsolatingAncestor(view.state, slice)
+    ? pasteFlattened(view, slice, schema)
+    : dispatchPasteSlice(view, slice);
 }
 
 /** The type a node of `type` is filled with first. Every table row and cell of the schema has one,
@@ -262,6 +202,25 @@ function fitCell(cellType: NodeType, slice: Slice, attrs?: Attrs): ProseMirrorNo
   return new Transform(cell).replace(0, cell.content.size, slice).doc;
 }
 
+// A pasted cell with no alignment of its own (plain text, tab-separated values, or a copied cell
+// that carries none) says nothing of how its column aligns, so it takes the alignment of the cell
+// it replaces: pasted over a header cell, which Milkdown's keepTableAlignPlugin reads for every
+// body cell of its column, it would otherwise take the whole column's alignment away. A cell that
+// carries its own keeps it, and a cell the paste adds to the table aligns nowhere ("none").
+function pastedAlignment(
+  cell: ProseMirrorNode,
+  rect: TableRect,
+  row: number,
+  column: number
+): string {
+  const own = cell.attrs.alignment;
+  if (own !== "none" && own !== null) return own;
+  const { map, table } = rect;
+  if (row >= map.height || column >= map.width) return "none";
+  const replaced = table.nodeAt(map.map[row * map.width + column])?.attrs.alignment;
+  return replaced === "left" || replaced === "center" || replaced === "right" ? replaced : "none";
+}
+
 function fitCells(cells: __Area, rect: TableRect): __Area {
   const schema = rect.table.type.schema;
   return {
@@ -271,10 +230,11 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
         rect.table.child(Math.min(rect.top + index, rect.table.childCount - 1)).type
       );
       const fitted: ProseMirrorNode[] = [];
-      row.forEach((cell) => {
+      row.forEach((cell, _offset, column) => {
+        const alignment = pastedAlignment(cell, rect, rect.top + index, rect.left + column);
         fitted.push(
           type.create(
-            storedAlignment(cell.attrs),
+            { ...cell.attrs, alignment },
             defaultTypeOf(type).create(null, inlineSlice(cell.content, schema).content),
             cell.marks
           )
@@ -283,18 +243,6 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
       return Fragment.from(fitted);
     }),
   };
-}
-
-/** Puts `cells` into the table at `rect` as prosemirror-tables does, with the cells of each row
- *  and column that adds to the table written as pasted cells are, in the same transaction. */
-function insertPastedCells(view: EditorView, rect: TableRect, cells: __Area): void {
-  __insertCells(
-    view.state,
-    (tr) => view.dispatch(withAddedCellsStored(tr, rect.tableStart, rect.map)),
-    rect.tableStart,
-    rect,
-    fitCells(cells, rect)
-  );
 }
 
 // The cells of clipboard HTML that is only a copy of cells, as ./clipboard-html.ts reads them, each
@@ -347,17 +295,20 @@ function pasteIntoTable(
         height: 1,
         rows: [Fragment.from(fitCell(tableNodeTypes(schema).cell, slice))],
       };
-    insertPastedCells(
-      view,
+    __insertCells(
+      state,
+      view.dispatch,
+      rect.tableStart,
       rect,
-      __clipCells(pasted, rect.right - rect.left, rect.bottom - rect.top)
+      fitCells(__clipCells(pasted, rect.right - rect.left, rect.bottom - rect.top), rect)
     );
     return true;
   }
   if (cellAround(selection.$from) === null) return false;
   const cells = copiedCells(html, schema);
   if (cells) {
-    insertPastedCells(view, selectedRect(state), cells);
+    const rect = selectedRect(state);
+    __insertCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
     return true;
   }
   const pasted = html.length === 0 ? parsePlainText(text) : slice;

@@ -191,6 +191,7 @@ import {
   sharedUndoBeforeInput,
   sharedUndoKeyDown,
 } from "./shared-undo";
+import { liveTableCellSchemas, withNullAlignmentsAsNone } from "./table-cell-alignment";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
@@ -839,6 +840,9 @@ async function theConstruction(
     )
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    // After the block-id plugins, whose `table_cell` and `table_header` these replace: a `---`
+    // column read from Markdown holds "none" (./table-cell-alignment.ts).
+    .use(liveTableCellSchemas)
     .use(history)
     .use(listener)
     .use(collab)
@@ -1058,8 +1062,11 @@ async function theConstruction(
       // No parser runs: the tree is a document already, and this only rebuilds it against this
       // editor's own schema (./document-json.ts). It is an import all the same, so the rule
       // every import seam applies holds here too: no inline leaf of the document carries a mark
-      // (./editor/schema/leaf-marks.ts).
-      const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
+      // (./editor/schema/leaf-marks.ts). A table cell whose alignment the tree leaves `null` holds
+      // the "none" a Markdown load stores for it (./table-cell-alignment.ts).
+      const document = withNullAlignmentsAsNone(
+        withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
+      );
       const { state } = view;
       // A load too, which repairs no table (./table-editing.ts).
       view.dispatch(
