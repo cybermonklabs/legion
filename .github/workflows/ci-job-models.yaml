@@ -7,7 +7,7 @@ name: CI job models
 # of the airlock (packages/envoy/internal/cipher/proxyrules/lean), `.github/workflows/ci.yaml#model-plan-workflow`
 # the fast check of the plan-workflow Quint model (tests/models/plan-workflow), and
 # `.github/workflows/ci.yaml#formal-models-deep` every model's deep parts, each a leg of its matrix.
-# The plan-workflow fast check uses five jobs for its caller: the job of the caller's id, in four legs,
+# The plan-workflow fast check uses five jobs for its caller: the job of the caller's id, in five legs,
 # `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, in two legs each, `model-plan-workflow-witnesses`,
 # in a leg for each group of witnesses, and `model-plan-workflow-fixtures`, in a leg for each fixture, with
 # the check run `model-plan-workflow / <job id>`, and a leg's with ` (<leg>)` after it.
@@ -339,10 +339,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [checks-typecheck, checks-test, approved, gen]
+        leg: [checks-typecheck, checks-typecheck-facades, checks-test, approved, gen]
     # Each leg's limit is the larger of its earlier one and twice its measured checker steps plus its setup, rounded
     # up; no leg installs Java.
-    timeout-minutes: ${{ fromJSON('{"checks-typecheck":8,"checks-test":6,"approved":6,"gen":5}')[matrix.leg] }}
+    timeout-minutes: ${{ fromJSON('{"checks-typecheck":8,"checks-typecheck-facades":8,"checks-test":6,"approved":6,"gen":5}')[matrix.leg] }}
     # The caller's one unit, which each of its five jobs writes the same way: Bazel selects the fast check whole.
     env: &fast-unit
       BAZEL_UNIT: model-plan-workflow/model-plan-workflow
@@ -383,22 +383,22 @@ jobs:
         name: Typecheck sim_deep.qnt
         if: *fast-checks
         run: ../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
-      # The family module and the three corpus modules of the deep run.
+      # The family module and the three corpus modules of the deep run, in a leg of their own.
       - id: check-plan-workflow-checks-typecheck-family-infra1232-normal-approved
         name: Typecheck family_1232_approved.qnt
-        if: *fast-checks
+        if: &fast-checks-facades ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks-typecheck-facades' }}
         run: ../../../.github/scripts/quint-check.sh typecheck family_1232_approved.qnt
       - id: check-plan-workflow-checks-typecheck-corpus-infra4681-normal-approved
         name: Typecheck corpus_INFRA_4681_normal_approved.qnt
-        if: *fast-checks
+        if: *fast-checks-facades
         run: ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_4681_normal_approved.qnt
       - id: check-plan-workflow-checks-typecheck-corpus-infra3193-normal-approved
         name: Typecheck corpus_INFRA_3193_normal_approved.qnt
-        if: *fast-checks
+        if: *fast-checks-facades
         run: ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_3193_normal_approved.qnt
       - id: check-plan-workflow-checks-typecheck-corpus-infra3585-normal-approved
         name: Typecheck corpus_INFRA_3585_normal_approved.qnt
-        if: *fast-checks
+        if: *fast-checks-facades
         run: ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_3585_normal_approved.qnt
       - id: check-plan-workflow-checks-test-faults-deep
         name: Test faults_deep_test.qnt, the planted faults under the deeper run's reduction
@@ -450,6 +450,8 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The two typecheck legs' ids share one prefix, so each lists its own checks for model-outcomes.sh --checks, as a
+      # witness group does; a step outside the list that ran fails the leg. The other legs pass --leg.
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
@@ -457,7 +459,12 @@ jobs:
         working-directory: .
         env:
           STEPS: ${{ toJSON(steps) }}
-        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow' --leg 'plan-workflow-${{ matrix.leg }}'
+          CHECKS: >-
+            ${{ fromJSON('{
+            "checks-typecheck": "plan-workflow-checks-typecheck-plan-workflow plan-workflow-checks-typecheck-deep plan-workflow-checks-typecheck-sim-deep",
+            "checks-typecheck-facades": "plan-workflow-checks-typecheck-family-infra1232-normal-approved plan-workflow-checks-typecheck-corpus-infra4681-normal-approved plan-workflow-checks-typecheck-corpus-infra3193-normal-approved plan-workflow-checks-typecheck-corpus-infra3585-normal-approved"
+            }')[format('{0}', matrix.leg)] }}
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow' ${{ (matrix.leg == 'checks-typecheck' || matrix.leg == 'checks-typecheck-facades') && '--checks "$CHECKS"' || format('--leg plan-workflow-{0}', matrix.leg) }}
       - &fast-results
         name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}

@@ -106,7 +106,7 @@ The job/leg and declaration counts in the following inventory describe the CI af
 It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
 There are five fast job definitions and 90 fast check declarations.
-The main job has four legs, `checks-typecheck`, `checks-test`, `approved` and `gen`.
+The main job has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
 The other jobs are `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, two legs each, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
 The fixture job has sixteen matrix legs: one for each fixture, and a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each.
 Each of those two holds is a check of its own, so the fixture holds only where both pass; neither leg has a measured time yet, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
@@ -115,7 +115,8 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 
 | Fast job or leg | Check declarations | Minutes |
 | --- | --- | --- |
-| Main `checks-typecheck` | Seven `plan-workflow-checks-typecheck-*` checks. | 8 |
+| Main `checks-typecheck` | `plan-workflow-checks-typecheck-plan-workflow`, `plan-workflow-checks-typecheck-deep`, `plan-workflow-checks-typecheck-sim-deep`. | 8 |
+| Main `checks-typecheck-facades` | `plan-workflow-checks-typecheck-family-infra1232-normal-approved` and the three `plan-workflow-checks-typecheck-corpus-infra<issue>-normal-approved` checks. | 8 |
 | Main `checks-test` | `plan-workflow-checks-test-faults-deep`, `plan-workflow-checks-test-corpus-infra1232-normal`. | 6 |
 | Main `approved` | `plan-workflow-approved-hold`. | 6 |
 | Main `gen` | `plan-workflow-gen-test`, `plan-workflow-gen-typecheck`. | 5 |
@@ -125,6 +126,7 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 | Sixteen fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`; the second `composition-interruption-scope` leg holds `plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543` alone. | 6 each |
 
 Each limit is the larger of the earlier one and twice the leg's checker steps, as run 48338379992 at `379df9f8` measured them, plus its setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times).
+The seven typechecks are two legs since run 48364514902 at `792064e1`, where they took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
 A leg whose checker steps have no measured time keeps its earlier limit, and no measurement yet establishes the required five-minute fast bound.
 The former 35-fast/24-deep/59-total declaration counts are configuration history only.
 

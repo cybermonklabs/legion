@@ -904,7 +904,7 @@ The results step gives success a pass, failure a fail, and any other outcome, sk
 The script fails the job, after it writes the lines, where a check step that ran has no check or a check of the job has no step.
 Each fixture or airlock leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is passed over.
 A plan-workflow part passes its leg and the suffix that its read step writes (OUTCOMES_LEG, OUTCOMES_SUFFIX), selecting its one or more checker steps, and takes none of the other legs' in the same way.
-The plan-workflow fast check is five jobs under its one caller (#what-model-plan-workflow-runs): each declaration's test.job names the job that holds its step, so each job's outcomes step lists that job's checks alone; the legs of the job of the caller's id pass `--leg plan-workflow-<leg>`, the legs of model-plan-workflow-tests and model-plan-workflow-composition-tests pass the prefix of their one test module's check, each leg of the fixture job passes `--leg plan-workflow-fixtures` and its fixture as `--suffix`, and each leg of the witness job passes its group's check ids as `--checks`.
+The plan-workflow fast check is five jobs under its one caller (#what-model-plan-workflow-runs): each declaration's test.job names the job that holds its step, so each job's outcomes step lists that job's checks alone; the checks-test, approved and gen legs of the job of the caller's id pass `--leg plan-workflow-<leg>`, the legs of model-plan-workflow-tests and model-plan-workflow-composition-tests pass the prefix of their one test module's check, each leg of the fixture job passes `--leg plan-workflow-fixtures` and its fixture as `--suffix`, and each leg of the witness job passes its group's check ids as `--checks`, as each of the two typecheck legs of the caller's job passes its own.
 The step hands the script the steps context in its env, as STEPS.
 envoy-go-race-forced-order has no results step: its targets are harnesses that run go test themselves and so are no Go test targets.
 Neither has step-models-chain, whose test runs with `-test.v` (its target's args), under which a test can print a line that reads as its own pass.
@@ -3559,12 +3559,13 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 
 model-plan-workflow runs the approved plan-workflow text, which states root spec version 44.
 Five jobs of .github/workflows/ci-job-models.yaml run for it in parallel, each carrying `if: inputs.job == 'model-plan-workflow'`, and each runs in legs.
-The job of the caller's own id has four legs, `checks-typecheck`, `checks-test`, `approved` and `gen`.
+The job of the caller's own id has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
 `model-plan-workflow-tests` and `model-plan-workflow-composition-tests` have two legs each, `workflow` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
 `model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of fourteen fixtures and two for composition-interruption-scope.
 GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
 A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
-The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt, sim_deep.qnt, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt, every main module but the fixtures' own, and the checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
+The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt and sim_deep.qnt, and the checks-typecheck-facades leg the family module and the three corpus modules of the deep run, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt: the two legs typecheck every main module but the fixtures' own.
+The checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
 model-plan-workflow-tests tests workflow_test.qnt in its workflow leg and faults_test.qnt in its faults leg, each at seed 0x6542 and one sample.
 model-plan-workflow-composition-tests tests v44_test.qnt in its workflow leg and faults_v44_test.qnt in its faults leg, the fixed-action tests and the planted faults of the rules of root spec version 44, each at seed 0x6542 and one sample.
 The approved leg holds all 33 properties, noLostWork, externalInterruption and defectNotice among them, in one simulator run of plan_workflow.qnt at seed 0x6542, 2,000 samples and 30 steps.
@@ -3596,21 +3597,27 @@ After the merge, the setups part of formal-models-deep checks each of these fixt
 The family, its shards and the corpus modules have no composition input and no later version, so no composition or disposition result rests on them.
 
 A leg's outcomes step takes the checks of its job whose ids begin with the leg's prefix (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks), so two legs of one job whose ids share a prefix would each take both legs' checks, and each would write the other's skipped steps as could_not_run over the results of the leg that ran them.
-So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the legs of the caller's job, of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does; or by the list of its check ids, `--checks`, as each witness leg does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-`.
+So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the seven typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
 With `--checks`, .github/scripts/model-outcomes.sh takes the listed steps and declarations alone and passes over each other check step of the job that the leg skipped, so that no leg writes another leg's result; it fails the job, after it writes the listed lines, where a check step outside the list ran, and it refuses a listed id that no step or no declaration of the job has.
 Each witness step names its group in its `if:`, and the outcomes step's CHECKS lists the ids of that group's steps, so a step that its group's list omits runs and fails its leg rather than losing its result.
 The two are not one list because each step's `if:` would then spell its own id, which takes .github/workflows/ci-job-models.yaml past its 64,000-byte limit.
+Each typecheck step names its leg in its `if:`, as a witness step names its group, and the caller's job's outcomes step's CHECKS lists the ids of each typecheck leg's steps; that step passes `--checks` in those two legs and `--leg plan-workflow-<leg>` in the other three.
 faults_test.qnt is a leg of model-plan-workflow-tests and not of the caller's job because its check id, plan-workflow-checks-test-faults, is a prefix of plan-workflow-checks-test-faults-deep, so no `--leg` of one job sets the two apart.
 Each declaration's test.job is its job's check-run name with no leg, as `packages/envoy/internal/dispatch/checkrunjob/checkrunjob.go#JobOf` maps the check run of a leg, so each job lists its own checks and its legs share them out.
 
 The legs follow the checker-step times of run 48338379992 at `379df9f8` on ubuntu-24.04-arm, where five check runs of the earlier nine jobs reached their limits.
 There the checks leg was cancelled 134 s into faults_test.qnt after its seven typechecks, model-plan-workflow-composition-tests 84 s into faults_v44_test.qnt after v44_test.qnt, the first two witness jobs after ten of their twelve calls each, and the fixture leg composition-interruption-scope during its hold.
 The typecheck steps took 27 s to 52 s, the typechecks of the fifteen fixtures' main modules 31 s to 52 s.
+The typecheck leg is two legs since run 48364514902 at `792064e1`, also on ubuntu-24.04-arm, where the one leg checks-typecheck ran all seven typechecks in 342 s of checker steps: plan_workflow.qnt 51 s, deep.qnt 52 s, sim_deep.qnt 66 s, family_1232_approved.qnt 45 s, corpus_INFRA_4681_normal_approved.qnt 41 s, corpus_INFRA_3193_normal_approved.qnt 45 s and corpus_INFRA_3585_normal_approved.qnt 42 s; every other leg's checker steps there took at most 290 s.
+342 s is past the 5 minutes within which each leg's checker steps must end, so checks-typecheck now keeps plan_workflow.qnt, deep.qnt and sim_deep.qnt, 169 s of that run's steps, and checks-typecheck-facades takes the family and corpus modules, 173 s.
+Each keeps the earlier leg's limit of 8 minutes, above twice its seconds plus the 15 s of setup the leg took at `379df9f8`, 6 and 7 minutes rounded up.
 Setup is each job's measured steps besides its checker steps, and the witness legs take the largest setup of the witness jobs that ended:
 
 | Check run | Checker steps | Measured seconds | Setup seconds | timeout-minutes |
 | --- | --- | --- | --- | --- |
-| `model-plan-workflow (checks-typecheck)` | the seven typechecks | 32 + 31 + 39 + 28 + 27 + 27 + 28 = 212 | 15 | 8 |
+| `model-plan-workflow (checks-typecheck)` at `379df9f8`, before the split | the seven typechecks | 32 + 31 + 39 + 28 + 27 + 27 + 28 = 212 | 15 | 8 |
+| `model-plan-workflow (checks-typecheck)` | plan_workflow.qnt, deep.qnt and sim_deep.qnt, at `792064e1` | 51 + 52 + 66 = 169 | 15 | 8 |
+| `model-plan-workflow (checks-typecheck-facades)` | family_1232_approved.qnt and the three corpus modules, at `792064e1` | 45 + 41 + 45 + 42 = 173 | 15 | 8 |
 | `model-plan-workflow (checks-test)` | faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt | not measured | 15 | 6 |
 | `model-plan-workflow (approved)` | the hold run | 160 | 29 | 6 |
 | `model-plan-workflow (gen)` | the generator tests and typecheck | 7 + 2 = 9 | 67 | 5 |
