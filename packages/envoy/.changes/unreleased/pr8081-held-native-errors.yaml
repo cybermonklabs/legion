@@ -1,0 +1,12 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  Keep unrelated native, provider-evidence and cleanup failures out of caught held-read
+  process controls, even alongside their exact expected measured failures. Defer native
+  assertion failure until terminal classification, require passing cleanup for acceptance,
+  and attempt to invalidate terminal evidence that cannot be written, synced or closed.
+  If invalidation is refused, abort with native exit 2 rather than the accepted control
+  exit 1. Cover the passing head, all three exact control failure sets, combined
+  native/filesystem failures, missing cleanup and terminal persistence/invalidation
+  failures with behavioral child-process regressions.

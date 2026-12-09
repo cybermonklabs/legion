@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -138,17 +140,24 @@ func sqlParameter(value any) (string, string) {
 	}
 }
 
-// hotPlans measures generic/custom/default settings without forcing an index or
-// disabling sequential scans. All three retain every measured join/predicate.
-func hotPlans(t *testing.T, m *Machine, name, query string, args []any) []namedPlan {
-	t.Helper()
-	types, literals := make([]string, len(args)), make([]string, len(args))
+// hotParameters is the parameter types and SQL literals a generic plan of the statement named name
+// is prepared and executed with: each argument's sqlParameter, the first a uuid in a reuse statement.
+func hotParameters(name string, args []any) (types, literals []string) {
+	types, literals = make([]string, len(args)), make([]string, len(args))
 	for i, arg := range args {
 		types[i], literals[i] = sqlParameter(arg)
 	}
 	if strings.Contains(name, "reuse") {
 		types[0] = "uuid"
 	}
+	return types, literals
+}
+
+// hotPlans measures generic/custom/default settings without forcing an index or
+// disabling sequential scans. All three retain every measured join/predicate.
+func hotPlans(t *testing.T, m *Machine, name, query string, args []any) []namedPlan {
+	t.Helper()
+	types, literals := hotParameters(name, args)
 	conn, err := m.Store.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +234,120 @@ func TestThePendingListReadsFewerThanFiftyBlocks(t *testing.T) {
 	}
 }
 
+// warmedModes are the plan modes measureWarmed measures a pair in: hotPlans' three, in its order.
+var warmedModes = []string{"custom", "generic", "default"}
+
+// warmedStatement is one statement of a pair measureWarmed measures: its role in the pair ("base"
+// or "head"), its SQL with the arguments a custom or a default plan binds, the parameter types and
+// literals its generic plan is prepared and executed with (hotParameters), and its SHA-256
+// fingerprint.
+type warmedStatement struct {
+	role, sql       string
+	args            []any
+	types, literals []string
+	fingerprint     [sha256.Size]byte
+}
+
+// newWarmedStatement is sql as role of the pair label, logged once with its fingerprint and
+// bindings. label picks the parameter types, as hotPlans' name does.
+func newWarmedStatement(t *testing.T, label, role, sql string, args []any) warmedStatement {
+	t.Helper()
+	types, literals := hotParameters(label, args)
+	s := warmedStatement{role: role, sql: sql, args: args, types: types, literals: literals, fingerprint: sha256.Sum256([]byte(sql))}
+	t.Logf("statement=%s/%s sha256=%x SQL=%s bindings=%v", label, role, s.fingerprint, sql, literals)
+	return s
+}
+
+// warmed is what measureWarmed measured of a pair in one mode: the blocks base and head read, each
+// the same in both of its measured runs, and head's last plan, which a control's failure prints.
+type warmed struct {
+	base, head float64
+	headPlan   json.RawMessage
+}
+
+// measureWarmed measures the pair base and head in plan mode mode on a connection of its own,
+// which no other measurement uses. A statement's first run on a backend can read catalog blocks
+// that no later run there reads again, such as those of the first sort of text on that backend,
+// so a single run measures the backend's history and not the statement. So base and head run
+// once each and are not judged, and then base (b1), head (h2), head (h3) and base (b4) are
+// measured. Each run is logged with its slot, whether it is judged, its blocks, the backend's
+// process ID and the statement's fingerprint and bindings. Where b1 and b4 or h2 and h3 differ it
+// fails t with the measurement's own failure, never a statement's or a control's, and answers
+// false.
+func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head warmedStatement) (warmed, bool) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("open %s's %s connection: %v", label, mode, err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := conn.Close(closeCtx); err != nil {
+			t.Errorf("close %s's %s connection: %v", label, mode, err)
+		}
+	}()
+	// The process ID is the one the server sent at startup (BackendKeyData), so no statement but
+	// the measured ones runs on the connection.
+	pid := conn.PgConn().PID()
+	if pid == 0 {
+		t.Fatalf("%s's %s connection names no backend process ID", label, mode)
+	}
+	runs := []struct {
+		slot      string
+		judged    bool
+		statement warmedStatement
+		blocks    float64
+		plan      json.RawMessage
+	}{
+		{slot: "first_base", statement: base},
+		{slot: "first_head", statement: head},
+		{slot: "b1", judged: true, statement: base},
+		{slot: "h2", judged: true, statement: head},
+		{slot: "h3", judged: true, statement: head},
+		{slot: "b4", judged: true, statement: base},
+	}
+	for i := range runs {
+		run, s := &runs[i], runs[i].statement
+		switch mode {
+		case "custom":
+			run.plan = explaintest.AnalyzedPlanUnder(t, ctx, conn, s.sql, []string{"set local plan_cache_mode=force_custom_plan"}, s.args...)
+		case "generic":
+			run.plan = explaintest.AnalyzedGenericPlan(t, ctx, conn, "hot_read_probe", s.sql, s.types, s.literals)
+		case "default":
+			run.plan = explaintest.AnalyzedPlanUnder(t, ctx, conn, s.sql, nil, s.args...)
+		default:
+			t.Fatalf("unknown plan mode %q", mode)
+		}
+		run.blocks = planBlocks(t, label+"/"+s.role+"/"+mode+"/"+run.slot, run.plan)
+		t.Logf("case=%s mode=%s slot=%s judged=%t blocks=%.0f pid=%d statement=%s sha256=%x bindings=%v",
+			label, mode, run.slot, run.judged, run.blocks, pid, s.role, s.fingerprint, s.literals)
+	}
+	b1, h2, h3, b4 := runs[2], runs[3], runs[4], runs[5]
+	if b1.blocks != b4.blocks || h2.blocks != h3.blocks {
+		t.Errorf("unstable measurement of %s in %s mode on backend %d: base read %.0f blocks as b1 and %.0f as b4, head %.0f as h2 and %.0f as h3",
+			label, mode, pid, b1.blocks, b4.blocks, h2.blocks, h3.blocks)
+		return warmed{}, false
+	}
+	return warmed{base: b1.blocks, head: h2.blocks, headPlan: h3.plan}, true
+}
+
+// requireNoMoreBlocksThanBase fails t where head, the blocks the changed statement label read, is
+// more than base, the blocks its actual merge-base counterpart read in the same measurement.
+func requireNoMoreBlocksThanBase(t testing.TB, label string, head, base float64) {
+	t.Helper()
+	if head > base {
+		t.Errorf("%s read %.0f blocks; actual merge-base counterpart read %.0f", label, head, base)
+	}
+}
+
+// TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase holds each changed read, with
+// the new page index dropped, to reading no more shared blocks than its actual merge-base
+// counterpart in each plan mode, the two measured on one warmed connection of their own
+// (measureWarmed). Two copies of the head reuse statement that read more must fail the same
+// comparison under the same measurement: one without its lateral barrier, and one whose names
+// join no index serves.
 func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testing.T) {
 	t.Parallel()
 	baseline := baselineReadQueries(t)
@@ -283,23 +406,51 @@ func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testin
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			basePlans, headPlans := hotPlans(t, m, c.name+"/base", c.base, c.baseArgs), hotPlans(t, m, c.name+"/head", c.head, c.headArgs)
-			for i, head := range headPlans {
-				old := planBlocks(t, basePlans[i].name, basePlans[i].plan)
-				now := planBlocks(t, head.name, head.plan)
-				if now > old {
-					t.Errorf("%s read %.0f blocks; actual merge-base counterpart read %.0f", head.name, now, old)
+			base := newWarmedStatement(t, c.name, "base", c.base, c.baseArgs)
+			head := newWarmedStatement(t, c.name, "head", c.head, c.headArgs)
+			for _, mode := range warmedModes {
+				if w, stable := measureWarmed(t, m, c.name, mode, base, head); stable {
+					requireNoMoreBlocksThanBase(t, c.name+"/head/"+mode, w.head, w.base)
 				}
 			}
 		})
 	}
-	controlSQL := replaceOnce(t, "removed reuse lateral barrier", reuseLookupQuery, "offset 0", "")
-	control := explaintest.AnalyzedPlanUnder(t, context.Background(), m.Store.Pool, controlSQL, nil, holder, 900)
-	base := explaintest.AnalyzedPlanUnder(t, context.Background(), m.Store.Pool, baseline["reuseLookupQuery"], nil, holder, 900)
-	bound := planBlocks(t, "baseline control counterpart", base)
-	explaintest.RequireControlFails(t, "no-index comparison", "removed lateral barrier", "bounded reuse from an unindexed history join", control, func(tb testing.TB) {
-		if got := planBlocks(tb, "removed barrier", control); got > bound {
-			tb.Errorf("control read %.0f blocks, baseline %.0f", got, bound)
-		}
-	})
+	// The unindexed copy compares request_secrets' uuid as text, which no index of it keys, so each
+	// matched request's names are read from every request's, the million historical ones included.
+	// It must answer what the head statement answers, so that what it changes is the cost alone.
+	unindexed := replaceOnce(t, "unindexed reuse names join", reuseLookupQuery, "s.request_id=r.id", "s.request_id::text=r.id::text")
+	headRows := runReuseLookup(t, t.Context(), m.Store.Pool, reuseLookupQuery, holder, new(900))
+	if len(headRows) == 0 {
+		t.Fatal("the head reuse statement answered no row for the holder and 900, so its unindexed copy's answer would prove nothing")
+	}
+	if controlRows := runReuseLookup(t, t.Context(), m.Store.Pool, unindexed, holder, new(900)); !slices.EqualFunc(headRows, controlRows, reuseCandidateRow.equal) {
+		t.Fatalf("the unindexed names join answered %v and the head reuse statement %v: the control must give the same answer at a higher cost", controlRows, headRows)
+	}
+	t.Logf("the unindexed names join answers the head reuse statement's %d rows: %v", len(headRows), headRows)
+	for _, control := range []struct{ name, sql, cannotTell string }{
+		{
+			"reuse without its lateral barrier",
+			replaceOnce(t, "removed reuse lateral barrier", reuseLookupQuery, "offset 0", ""),
+			"a read of each live grant's own request from a join the planner pulls up over the enrollment's request history",
+		},
+		{
+			"reuse with an unindexed names join",
+			unindexed,
+			"a keyed read of each matched request's names from a scan of every request's names, history included",
+		},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			base := newWarmedStatement(t, control.name, "base", baseline["reuseLookupQuery"], []any{holder, 900})
+			head := newWarmedStatement(t, control.name, "head", control.sql, []any{holder, 900})
+			for _, mode := range warmedModes {
+				w, stable := measureWarmed(t, m, control.name, mode, base, head)
+				if !stable {
+					continue
+				}
+				explaintest.RequireControlFails(t, "no-index comparison/"+mode, control.name, control.cannotTell, w.headPlan, func(tb testing.TB) {
+					requireNoMoreBlocksThanBase(tb, control.name+"/head/"+mode, w.head, w.base)
+				})
+			}
+		})
+	}
 }

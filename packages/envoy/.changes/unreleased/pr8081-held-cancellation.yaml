@@ -1,0 +1,5 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  Forward PostgreSQL cancellation packets through the held-read proof's database observer without retaining cancellation keys or counting another statement. Verify cancellation of an identified in-flight row-lock wait on an owned database, the original backend's query-canceled response, and successful reuse of that same connection.

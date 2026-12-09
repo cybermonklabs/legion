@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,11 +24,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,12 +41,14 @@ var heldSecretReadRelation = regexp.MustCompile(`(?i)\bfrom\s+"?request_secrets"
 const heldBarrierChannel = "broker_held_process_barrier"
 
 type heldPGRead struct {
-	ID     string    `json:"request_id"`
-	PID    uint32    `json:"backend_pid"`
-	At     time.Time `json:"sent_at"`
-	Done   time.Time `json:"completed_at"`
-	Secret bool      `json:"secret_read"`
-	Failed bool      `json:"failed"`
+	ID              string              `json:"request_id"`
+	PID             uint32              `json:"backend_pid"`
+	At              time.Time           `json:"sent_at"`
+	Done            time.Time           `json:"completed_at"`
+	Secret          bool                `json:"secret_read"`
+	Failed          bool                `json:"failed"`
+	Status          *heldStatusSnapshot `json:"status_snapshot,omitempty"`
+	SnapshotUnknown string              `json:"snapshot_unknown,omitempty"`
 }
 
 type heldPGCommit struct {
@@ -122,15 +127,19 @@ type heldPGProxy struct {
 // request ID, and a simple Query classifies its own text.
 type heldPGClass struct {
 	read, secret, mutation, commit bool
-	sweep, pendingExpiry           bool
+	sweep, pendingExpiry, status   bool
 }
 
 type heldPGStatement struct {
 	heldPGClass
-	id        string
-	readEvent *heldPGRead
-	gate      *heldPGGate
-	rows      int
+	id              string
+	readEvent       *heldPGRead
+	gate            *heldPGGate
+	rows            int
+	resultFormats   []int16
+	statusRows      int
+	statusSnapshot  *heldStatusSnapshot
+	snapshotUnknown string
 }
 
 type heldPGConn struct {
@@ -371,6 +380,101 @@ func TestHeldReplacementReadinessRejectsPredecessorObservations(t *testing.T) {
 	}
 }
 
+func TestHeldDatabaseObserverCancelsInFlightStatement(t *testing.T) {
+	t.Parallel()
+	server := os.Getenv("LEGION_TEST_PG_DSN")
+	if server == "" {
+		t.Fatal("LEGION_TEST_PG_DSN is required for the owned PostgreSQL cancellation proof")
+	}
+	databaseURL := testdb.DatabaseOn(t, server, "", "broker_held_cancel", "sslmode=disable")
+	ctx := testwait.Context(t)
+	proxy := heldDatabaseProxy(t, ctx, databaseURL)
+	connect := func(databaseURL string) *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			t.Fatal("cannot connect to the owned cancellation fixture")
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	holder := connect(databaseURL)
+	target := connect(proxy.url)
+	backend := target.PgConn()
+	pid := backend.PID()
+	var actualPID uint32
+	if err := target.QueryRow(ctx, "select pg_backend_pid()").Scan(&actualPID); err != nil || actualPID != pid {
+		t.Fatal("the observer did not preserve the target's authenticated backend identity")
+	}
+
+	heldSQL(t, ctx, holder, "create table requests (id uuid primary key)")
+	id := uuid.NewString()
+	heldSQL(t, ctx, holder, "insert into requests (id) values ($1)", id)
+	heldSQL(t, ctx, holder, "begin")
+	const statement = "select id from requests where id=$1 for update"
+	heldSQL(t, ctx, holder, statement, id)
+	gate := proxy.armCommit()
+	finished := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		_, err := target.Exec(ctx, statement, id)
+		finished <- err
+	}()
+	t.Cleanup(func() {
+		// A broken cancellation must still release the row lock and join the
+		// target before its connection and owned database are torn down.
+		_ = holder.Close(context.Background())
+		testwait.Receive(t, "the cancellation target to stop", finished)
+	})
+	testwait.Until(t, "the identified request statement to wait behind its owned row lock", func() (bool, bool) {
+		select {
+		case <-finished:
+			t.Fatal("the target statement ended before cancellation")
+		default:
+		}
+		var waiting bool
+		if err := holder.QueryRow(ctx, "select $1::integer = any(pg_blocking_pids($2::integer))",
+			holder.PgConn().PID(), pid).Scan(&waiting); err != nil {
+			t.Fatal("cannot identify the target backend's real lock wait")
+		}
+		reads := proxy.count(id)
+		return waiting, waiting && len(reads) == 1 && reads[0].PID == pid && reads[0].Done.IsZero()
+	})
+
+	// pgx dials the observer again and sends the backend's private cancellation
+	// key. Keep the row lock held until PostgreSQL itself reports query_canceled.
+	if err := backend.CancelRequest(ctx); err != nil {
+		t.Fatal("cannot send the real PostgreSQL cancellation through the observer")
+	}
+	err := testwait.Receive(t, "PostgreSQL to cancel the identified in-flight statement", finished)
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != "57014" {
+		t.Fatal("the identified statement did not return PostgreSQL query_canceled")
+	}
+	reads := proxy.count(id)
+	if len(reads) != 1 || reads[0].PID != pid || reads[0].Done.IsZero() || !reads[0].Failed {
+		t.Fatal("the observer did not attribute the cancelled execution to its original backend")
+	}
+	proxy.mu.Lock()
+	unchanged := len(proxy.reads) == 1 && len(proxy.zeroWrites) == 0 && !gate.claimed && !proxy.bad
+	proxy.mu.Unlock()
+	if !unchanged {
+		t.Fatal("cancellation was counted as another request read or a request transition")
+	}
+	if err := target.QueryRow(ctx, "select pg_backend_pid()").Scan(&actualPID); err != nil || actualPID != pid {
+		t.Fatal("cancellation disposed of the target backend instead of cancelling its statement")
+	}
+	heldSQL(t, ctx, holder, "rollback")
+	var returnedID string
+	if err := target.QueryRow(ctx, statement, id).Scan(&returnedID); err != nil || returnedID != id {
+		t.Fatal("the cancelled connection could not execute its request statement again")
+	}
+	reads = proxy.count(id)
+	if len(reads) != 2 || reads[1].PID != pid || reads[1].Done.IsZero() || reads[1].Failed {
+		t.Fatal("cancellation changed the accounting of the next real request execution")
+	}
+}
+
 func (p *heldPGProxy) armRead(id string, after bool) *heldPGGate {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -438,8 +542,8 @@ func (c *heldPGConn) run() {
 		delete(c.proxy.connections, c)
 		c.proxy.mu.Unlock()
 	}()
-	// A length-prefixed startup packet has no type byte. Refuse SSL/GSS requests
-	// rather than accidentally interpreting encrypted bytes as observable statements.
+	// A length-prefixed StartupMessage or CancelRequest has no type byte.
+	// Refuse SSL/GSS requests rather than downgrading an encrypted connection.
 	var length [4]byte
 	if _, err := io.ReadFull(c.client, length[:]); err != nil {
 		return
@@ -450,10 +554,28 @@ func (c *heldPGConn) run() {
 	}
 	startup := make([]byte, n)
 	copy(startup, length[:])
-	if _, err := io.ReadFull(c.client, startup[4:]); err != nil || binary.BigEndian.Uint32(startup[4:8]) != 196608 {
+	if _, err := io.ReadFull(c.client, startup[4:]); err != nil {
+		return
+	}
+	const cancelRequestCode = 80877102
+	code := binary.BigEndian.Uint32(startup[4:8])
+	switch code {
+	case 196608: // StartupMessage, protocol 3.0.
+	case cancelRequestCode:
+		if n != 16 {
+			return
+		}
+	default:
 		return
 	}
 	if _, err := c.server.Write(startup); err != nil {
+		return
+	}
+	if code == cancelRequestCode {
+		// PostgreSQL closes this one-packet connection after handling the
+		// cancellation. Relay that EOF, without parsing authentication or
+		// statement frames and without retaining the private key bytes.
+		_, _ = io.Copy(c.client, c.server)
 		return
 	}
 	done := make(chan struct{})
@@ -506,20 +628,26 @@ func (c *heldPGConn) clientFrames() {
 		case 'B':
 			var message pgproto3.Bind
 			if message.Decode(payload) == nil {
-				id := ""
-				if len(message.Parameters) != 0 {
-					value := message.Parameters[0]
-					if len(value) == 16 {
-						if parsed, err := uuid.FromBytes(value); err == nil {
-							id = parsed.String()
-						}
-					} else if parsed, err := uuid.Parse(string(value)); err == nil {
-						id = parsed.String()
+				value := heldPGStatement{heldPGClass: c.prepared[message.PreparedStatement],
+					resultFormats: message.ResultFormatCodes}
+				if value.status {
+					var valid bool
+					value.id, valid = heldStatusBoundID(&message)
+					if !valid {
+						value.snapshotUnknown = "Status Bind does not have exactly one valid request UUID"
 					}
 				}
-				value := heldPGStatement{heldPGClass: c.prepared[message.PreparedStatement], id: id}
-				c.portals[message.DestinationPortal] = value
+				if value.id == "" && len(message.Parameters) != 0 {
+					// Preserve lenient request attribution even when strict Status
+					// validation fails; that execution must not disappear from count.
+					format := int16(0)
+					if len(message.Parameters[0]) == 16 {
+						format = 1
+					}
+					value.id, _ = heldPGUUID(message.Parameters[0], format)
+				}
 				sweep = value.sweep
+				c.portals[message.DestinationPortal] = value
 			}
 		case 'E':
 			var message pgproto3.Execute
@@ -531,6 +659,8 @@ func (c *heldPGConn) clientFrames() {
 			var message pgproto3.Query
 			if message.Decode(payload) == nil {
 				value := heldPGStatement{heldPGClass: heldClassify(message.String)}
+				// Simple queries have no bound UUID or Bind result-format contract.
+				value.status = false
 				statement = &value
 				sweep = value.sweep
 			}
@@ -547,7 +677,8 @@ func (c *heldPGConn) clientFrames() {
 		}
 		if statement != nil {
 			if statement.read || statement.secret {
-				read := &heldPGRead{ID: statement.id, PID: pid, At: time.Now(), Secret: statement.secret}
+				read := &heldPGRead{ID: statement.id, PID: pid, At: time.Now(), Secret: statement.secret,
+					SnapshotUnknown: statement.snapshotUnknown}
 				c.mu.Lock()
 				statement.readEvent = read
 				c.mu.Unlock()
@@ -589,7 +720,8 @@ func heldClassify(sql string) heldPGClass {
 		sweep:         strings.Contains(lower, "lease_expires_at <= now() and not enrollment_lease_live(lease_expires_at)"),
 		mutation:      strings.Contains(lower, "update requests") || strings.Contains(lower, "insert into audit") || strings.Contains(lower, "update enrollments"),
 		commit:        lower == "commit",
-		pendingExpiry: strings.Contains(text, "where state='pending' and pending_expires_at < $1")}
+		pendingExpiry: strings.Contains(text, "where state='pending' and pending_expires_at < $1"),
+		status:        heldIsStatusQuery(sql)}
 }
 
 func (c *heldPGConn) serverFrames() {
@@ -619,6 +751,12 @@ func (c *heldPGConn) serverFrames() {
 			c.pid = binary.BigEndian.Uint32(payload[:4])
 		}
 		var statement *heldPGStatement
+		if kind == 'D' && len(c.pending) != 0 {
+			current := c.pending[0]
+			if current.status {
+				current.observeStatus(payload)
+			}
+		}
 		if (kind == 'C' || kind == 'E') && len(c.pending) != 0 {
 			statement = c.pending[0]
 			c.pending = c.pending[1:]
@@ -668,6 +806,18 @@ func (c *heldPGConn) serverFrames() {
 			if read := statement.readEvent; read != nil {
 				c.proxy.mu.Lock()
 				read.Done, read.Failed = time.Now(), kind == 'E'
+				if statement.status && kind == 'C' {
+					if statement.statusRows == 1 && statement.snapshotUnknown == "" && string(payload) == "SELECT 1\x00" {
+						// Assign once, with this execution's completion, before
+						// forwarding CommandComplete to the broker.
+						read.Status = statement.statusSnapshot
+					} else {
+						read.SnapshotUnknown = statement.snapshotUnknown
+						if read.SnapshotUnknown == "" {
+							read.SnapshotUnknown = "Status execution did not return exactly one complete row"
+						}
+					}
+				}
 				c.proxy.mu.Unlock()
 				if gate := c.proxy.claim(statement.id, false, true); gate != nil {
 					gate.block(c.proxy.ctx, pid)
@@ -751,6 +901,8 @@ func (c *heldNotificationCapture) drain(t *testing.T, ctx context.Context, db *p
 	}
 }
 
+// These waits retain the scenario's cancellation and shorter deadline. testwait's
+// Receive/Until take the binary deadline, not a caller context.
 func heldAwait(t *testing.T, ctx context.Context, what string, ready func() bool) {
 	t.Helper()
 	tick := time.NewTicker(10 * time.Millisecond)

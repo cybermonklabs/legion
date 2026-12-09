@@ -1476,7 +1476,31 @@ The driver's test cleanup stops only its owned process groups, waits for their e
 An unexpected early exit, SIGKILL escalation, missing database-drop marker or output write failure is `UNKNOWN`.
 A provider gate's completion is never evidence that PostgreSQL was disposed of.
 The terminal summary runs after process, database, provider-output and temporary-directory cleanup.
-If the terminal evidence cannot be persisted, it is invalidated rather than left as a consumable `PASS` or `CAUGHT`.
+
+On a terminal write, sync or close error, the driver renames `evidence.jsonl` to `evidence.jsonl.incomplete`.
+If the rename fails, it tries to remove the file.
+If both operations fail, the driver panics and exits `2`.
+The file may still hold a complete passing head or caught-control summary.
+Reject that file regardless of its summary.
+Head acceptance requires raw driver exit `0`.
+A caught control requires raw exit `1`.
+Record the raw driver's exit status, not a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+
+`TestRereadEvidenceRejectsUninvalidatableTerminal` drives the real evidence writer in child test processes.
+It covers the passing head and both exact control failure sets:
+
+- Normal runs retain complete 73-row records with raw exit `0` for head and `1` for caught controls.
+- A terminal write failure leaves no `evidence.jsonl` and a summary-free 72-row `evidence.jsonl.incomplete`.
+- A close error with refused rename and remove operations leaves a complete readable candidate, but raw exit `2` prevents acceptance.
+
+Run the test alone from the candidate's `packages/envoy`:
+
+```sh
+GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=rereadprocess ./cmd/cipherd -run '^TestRereadEvidenceRejectsUninvalidatableTerminal$' -count=1 -v -timeout=5m
+```
+
+This test does not prove a full process, ticker or control result.
 
 `PASS` means that row observed its fact; `FAIL` means its assertion failed; `UNKNOWN` means a prerequisite or completion could not be judged.
 Missing rows become `UNKNOWN`, and a package-only pass or a skipped root is no result.
@@ -1549,6 +1573,9 @@ The first broker's listening address is read through `lib/check-stack.sh::log_re
 The processes share that database and public audience; each HTTP client stays pinned to its intended process.
 Only the broker-move scenarios deliberately give a writer a different audience.
 Recorded writer and receiver PIDs identify the actual `cipherd` processes, not the canonical launcher shell.
+The driver checks each process's exact NUL-terminated command line separately from the digest of its live `/proc/<pid>/exe` image against the supplied executable.
+It opens that proc image directly, rather than reopening the resolved pathname, so replacing an executable on disk cannot stand in for the running image.
+`TestHeldProcessIdentityRejectsMismatchedLiveImage` exercises a live Bash process whose `argv[0]` names the trusted executable, checks the independent argv requirement, and repeats the image checks after replacing the running executable's pathname.
 
 The main matrix leaves `BROKER_PROJECT_ACCESS_URL` unset.
 It needs no Dispatch access API.
@@ -1581,6 +1608,10 @@ Use a private environment for a URL that contains a password, never a command ar
 Never use a sessions database.
 The test's transparent database-wire observer requires a literal loopback IP and explicit `sslmode=disable`; it refuses a remote connection rather than downgrading its TLS.
 It forwards authentication privately and retains no password, parameter body or backend cancellation key.
+It forwards a valid PostgreSQL CancelRequest unchanged on its separate one-packet connection and relays the backend's close without counting a request-row execution or transition.
+`TestHeldDatabaseObserverCancelsInFlightStatement` uses `testdb.DatabaseOn` on `LEGION_TEST_PG_DSN` to make an empty disposable database, then waits for the target backend's row-lock wait through `pg_blocking_pids`.
+The real pgx cancellation must traverse the observer, return PostgreSQL `query_canceled` on that exact backend and leave it usable for the next request-row execution.
+This regression is separate from `caller_cancelled`, which cancels the HTTP caller after its initial SQL read has completed.
 The normal five-second held fallback, one-second wake bound, five-minute policy refresh and production clock remain unchanged in the head.
 
 From the candidate's `packages/envoy`, with those inputs exported and `OUT` an absolute scratch output directory:
@@ -1659,7 +1690,8 @@ An independent database connection must still see the old request fields and old
 A separate real LISTEN connection drains a committed marker and must see no escaped request hint.
 After release, the observer records the COMMIT bracket and its backend PID.
 The independent LISTEN records every actual committed request-ID payload and sender backend PID.
-Every ending response must finish within one second of the pre-forward commit timestamp, a lower bound on the commit itself, and agree with an independent coherent stored snapshot.
+Every ending response must finish within one second of the pre-forward commit timestamp, a lower bound on the commit itself.
+Its stable fields must agree with the independent stored snapshot, and its state, record ID, judge bit and derived approval URL must agree with the final successful actual `Machine.Status` result that produced that GET.
 An old owner must instead receive the exact `403 NOT_YOURS`.
 No-change and rollback cases retain their original held deadline and request-row budget.
 Each original GET has a recorded client start and first row execution, which bracket its server arrival.
@@ -1668,6 +1700,23 @@ Active-judge hand-over remains a separate prompt-wake case.
 Zero-row and already-terminal atomicity compare coherent stored fields and audit/event counts before and after the actual operation and require no committed hint.
 Zero-row evidence includes the intended process's real zero-row update backend and completion time.
 Terminal wake observations require the original response within one second of its start and agreement with the stored terminal row; they are not constant passing rows.
+
+The observer recognizes the exact 27-column Status SQL projection at Parse and copies that classification into each Bind/Execute.
+It validates the row UUID against the bound request UUID and decodes only UUID, state, record ID, database-computed judge bit and stored `judge_until`.
+Bind result formats may be absent (all text), one code for all columns, or one per column; both text and binary encodings and nullable record/deadline fields are supported.
+Cached prepared executions need no new RowDescription: the exact Parse projection and that execution's Bind formats remain the decoding contract.
+A rejected Status Bind keeps any request UUID recoverable from its first parameter in the complete trace, but never supplies a snapshot.
+Only one complete successful Status row may be attached to an execution, and that immutable whitelist is recorded beside its existing execution count and completion.
+The driver binds each isolated, sequential GET's recorded complete-body endpoint to its final successful Status execution.
+Missing, malformed, overlapping, incomplete, multi-row or unrecognized Status observations are `UNKNOWN`, never an older guessed snapshot or the answer's own bit.
+Complete secret reads are excluded only from Status selection; they remain counted and fail the existing request-only/budget checks.
+Stored atomicity snapshots keep state, enrollment, grant, record, approver, decision actor/detail/time, lifetime, unchanged judge deadline and audit/event counts.
+They do not recompute `judge_deciding` at a later `now()`: that time-dependent value cannot establish what the earlier GET observed.
+All independent stored-field, ownership, event/audit, rollback, notification, deadline and statement-budget assertions remain in place.
+
+The observer binds its loopback listener through `internal/testport`.
+Its scenario waits retain their caller context and shorter cancellation/deadline: this module's `testwait.Receive` and `Until` use the binary deadline and take no caller context, so substituting them would change the scenario contract.
+No generic wait or relay framework is added.
 
 The 12 timer cases have `started`, `response`, `cadence` and `budget` rows:
 `lost`, `reconnected`, `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `before_initial_snapshot`, `after_initial_snapshot`, `judge_lapse`, `held_deadline`, `already_lapsed` and `caller_cancelled`.
@@ -1684,9 +1733,28 @@ Every hold retains `reads <= floor(W/5s)+2`.
 Periodic read `n` cannot precede client start plus `n*5s`; client start precedes the broker's arrival and snapshot timestamp, so this external lower bound needs no timing tolerance.
 Genuine ending snapshots, a DB-clock judge lapse, the final short deadline and the one coalesced duplicate burst are distinguished from periodic reads.
 The existing fake-clock tests still assert exact internal scheduling.
-The process judge rows stage and read `clock_timestamp()` on PostgreSQL and check the returned hold/approval fields against that clock; no local clock advance declares a database hold over.
-The six-second `judge_lapse` must expose the approval page within one second of its stored DB deadline, before the next ten-second fallback.
-Its DB-clock brackets also prove that the lapse was after the first five-second fallback; the unchanged exact-clock tests separately cover a boundary crossed during a paused status read.
+The judge-lapse and active-hold rows use a separate direct read-only connection to the same owned PostgreSQL database as the staging connection.
+The driver checks database, address, port and postmaster-start identity before measurement; it adds no request-row query to the sampler.
+While the GET runs, the observer records each sample's monotonic Go send `s_i`, PostgreSQL `clock_timestamp()` value `p_i`, and monotonic return `r_i`.
+Sampling starts before client start and continues through a completed sample sent after the client's recorded complete-body endpoint `H = answer.At`.
+Classification uses the original in-memory monotonic timestamps, before JSON serialization, not SQL completion, server-byte inference, inspection time or an after-the-fact clock query.
+For an event `x`, `lo(x)` is the latest `p_i` whose `r_i <= x`; `hi(x)` is the earliest `p_i` whose `s_i >= x`.
+Both sides are expanded by one microsecond for PostgreSQL representation uncertainty.
+The series must have ordered, nonoverlapping brackets, monotone finite microsecond database values and consistent adjacent and whole-prefix clock rates.
+The proof assumes a monotone PostgreSQL clock within 1000 ppm of Go's monotonic rate, rejects observed violations and records that assumption explicitly.
+Samples cannot prove clock discipline or exclude an unobserved step and reversal between samples.
+No clock offset is estimated, and the observer's ten-millisecond sampling pace changes no product clock or timer.
+
+For the unchanged staged judge deadline `J`, a final pending Status snapshot with a false database judge bit establishes the lower lapse boundary.
+A valid `hi(H) < J+1s` proves prompt completion; a valid `lo(H) > J+1s` proves lateness.
+An unresolved interval or missing precision is `UNKNOWN`, not a rounded pass or product failure.
+The active-hold row instead requires the final actual held bit and a valid `hi(H) < J`; a valid `lo(H) >= J` fails that timing condition.
+First/next fallback geometry uses the conservative directions `J > hi(began)+5s` and `J+1s < lo(began)+10s`, tightened further by the stated rate uncertainty.
+The initial and first-fallback actual Status snapshots must still show the hold, and the final snapshot must show it released with the same `J`.
+If that crossing is not established, the lapse scenario cannot pass.
+These checks retain the one-second lapse grace, five-second cadence, original wait deadline and `floor(W/5s)+2` request-row bound.
+The unchanged exact-clock tests separately cover a boundary crossed during a paused status read.
+An independently established response, stored-field or actual-snapshot mismatch remains `FAIL` even with ambiguous clock evidence.
 The other non-ending timer responses retain the same original-deadline bracket, so ignoring a short held deadline until the next five-second fallback fails the response row.
 
 Eight `secret/` rows prove the blocked-worker case.
@@ -1711,6 +1779,7 @@ for label in omitted-notify synchronous-listener polling-500ms; do
     HELD_HEAD_CAPTURE="$OUT/held-head" HELD_CAPTURE="$OUT/held-$label" \
     "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=90m || code=$?
   printf '%s\n' "$code" >"$OUT/held-$label/test-exit-code"
+  test "$code" -eq 1 || exit 1
 done
 ```
 
@@ -1726,8 +1795,16 @@ The run verifies the complete candidate digest, exact mutated effective digest, 
 | `polling-500ms` | Change only the five-second held fallback constant to 500 ms. | Both `cadence` and `budget` of `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `judge_lapse`, `held_deadline` and `already_lapsed`; `cadence` alone of `lost` and `reconnected`; and `budget` of `zero_rows`, `judge_unknown`, `judge_no_hold`, `judge_lapsed_hold`, `enrollment_dormant`, `adoption_same_owner`, `handover_same_owner`, `resolved_person_pod_owner_mapped` and all four rollback rows (28 rows). |
 
 `manifest.json` also lists these literal `must_fail` and `must_pass` IDs.
-The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
-A caught control still has summary verdict `FAIL` and a nonzero test exit; that exit alone proves nothing.
+Build and run share one definition of each label's mutation and ordered failure/pass declarations.
+Before accepting inputs, run requires both stored declarations to match the driver exactly and the retained mutation target to match the label.
+Missing, stale, reassigned, duplicated or reordered declarations are refused, not repaired.
+The passing head's embedded manifest must declare no required failures, all 262 required passes, label `head` and no overlay.
+The terminal summary uses the driver's canonical failure set, never a set supplied by the stored manifest.
+It says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
+A caught control still has summary verdict `FAIL` and raw driver exit `1`; that exit alone proves nothing.
+Measured `FAIL` rows fail the native test only when the terminal summary is written, after cleanup.
+Until then, a native test failure identifies an unrelated error, including provider-evidence output or teardown errors.
+Such an error adds a `driver` `UNKNOWN` without replacing any measured `FAIL`, and forces `control=NOT_CAUGHT` even when the exact expected failure set is present.
 Head requires exit zero, all 262 required rows passing, and a passing terminal summary.
 For example, the head row-set check is:
 
@@ -1739,9 +1816,45 @@ jq -e -s 'length == 263
   "$OUT/held-head/evidence.jsonl"
 ```
 
-For a control, require its nonzero recorded exit, all 263 rows, `summary.control == "CAUGHT"` and `summary.unknown == []`.
-Missing inputs, a failed build/start, skip, unfinished row, infrastructure kill, failed cleanup or unrelated error is `UNKNOWN`, never a caught control.
+For a control, require its recorded raw driver exit to be exactly `1`, all 263 rows, `summary.control == "CAUGHT"` and `summary.unknown == []`.
+Treat missing inputs, a failed build/start, skip, unfinished row, infrastructure kill, failed cleanup or unrelated error as `UNKNOWN`, never an accepted control.
 A build-only summary is not a process result.
+A terminal evidence write, sync or close error attempts to invalidate `evidence.jsonl` by renaming it to `evidence.jsonl.incomplete`, or removing it if the rename fails.
+If both operations fail, the driver panics and exits `2`; the file may remain readable with a complete terminal candidate.
+Reject that file regardless of its summary, and retain the raw driver's exit status rather than a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+`TestHeldEvidenceNativeErrorsCannotCatchControls` exercises all three exact failure sets and passing head evidence through the real evidence writer in child test processes.
+It checks native exit status and persisted rows with no added error, a native failure, a provider JSON write failure, an owned-file cleanup failure and missing cleanup.
+`TestHeldEvidenceInvalidatesUnpersistedTerminal` checks file invalidation after a terminal write failure.
+`TestHeldEvidenceRejectsUninvalidatableTerminal` checks native exit `2` after a real close error and refused rename/remove operations, even when a complete head or caught-control candidate remains readable.
+`TestHeldInputsRejectStaleControlDeclarations` exercises accepted inputs and refused stale, relabelled, reassigned, duplicated and reordered declarations, including a mutation target from another control.
+`TestHeldPassingHeadRejectsStaleControlDeclarations` refuses stale head manifests even when their surrounding evidence has every required passing row and a recorded zero exit status.
+Both regressions read retained JSON in child test processes and check native exit status and whether validation accepted the inputs.
+
+From the candidate's `packages/envoy`, run the snapshot and clock regressions separately from the full affected-process proof:
+
+```bash
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set the owned disposable PostgreSQL URL}" \
+  LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" \
+  GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=heldreadsprocess ./cmd/cipherd -run '^(TestHeldStatusSnapshotFormatsAndPrivacy|TestHeldStatusSnapshotRejectsAmbiguousEvidence|TestHeldStatusSnapshotBindsFinalExecution|TestHeldStatusSecretReadPreservesBudgetFailure|TestHeldStatusResponseUsesObservedJudgeBit|TestHeldStatusObserverCachedPreparedSnapshots)$' -count=1 -v -timeout=2m
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set the owned disposable PostgreSQL URL}" \
+  LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" \
+  GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=heldreadsprocess ./cmd/cipherd -run '^(TestHeldClockClassifiesRecordedLapseCompletion|TestHeldClockRejectsMissingAmbiguousAndInvalidEvidence|TestHeldClockRecordedBodySurvivesDelayedInspection)$' -count=1 -v -timeout=2m
+```
+
+`LEGION_TEST_PG_DSN` must be nonempty and name the owned disposable loopback PostgreSQL server with `CREATEDB`.
+Both commands pass that URL as `BROKER_TEST_DATABASE_URL` for `storetest.URL` and retain `LEGION_TEST_PG_DSN` for the direct clock regression.
+Require every named test to pass with no skips in the verbose output; a zero exit status with `--- SKIP` is not verification.
+The snapshot tests exercise the actual product Status query in both cached-prepared and text modes, immutable per-execution results, null/binary/text decoding, privacy, ambiguous final executions and public bits/URLs that disagree with the actual snapshot.
+The `ambiguous-final-bind` subtest sends an extra Status parameter through the real owned wire observer in text and binary UUID formats; its attributed final execution must prevent fallback to an earlier successful snapshot.
+`TestHeldStatusSecretReadPreservesBudgetFailure` keeps a complete secret read in the original trace/count/budget checks while selecting the valid final Status snapshot.
+They also hold the independent stable response comparisons to changed state, grant, record, approver, lifetime, decision actor/time/detail and judge deadline.
+The real-clock helper regression sends complete HTTP bodies through `heldSend` while the direct read-only PostgreSQL sampler runs.
+An on-time recorded body inspected only after the boundary must still classify on time; a body genuinely withheld beyond that boundary must classify late.
+That HTTP server tests the measurement helper, not a replacement broker, and its metadata-like JSON keys cannot overwrite the observer's completion timestamp.
+Pure-data classifier records cover straddling and exact interval edges, missing samples/precision/monotonic readings, invalid order/rates, clock discontinuities, server mismatch and invalid fallback geometry; they install no fake product clock.
+These regressions add no public control label or failure row and do not imply an executable-process pass.
+Run the affected actual broker cases and the unchanged exact 8/1/28 control sets through the external build/run proof.
 
 The safe capture consists of `evidence.jsonl`, the source/binary identities, retained private mutation inputs and per-scenario `*-provider.json` files from `ReadStand.Events`.
 It contains only synthetic IDs/status fields, timing brackets, statement-count deltas, digests and value-free provider events.
