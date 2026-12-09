@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -122,15 +121,20 @@ const queuedRunEndsWithin = 2 * time.Minute
 
 // A run that a build with its agent left queued - one no agent took yet, or one whose agent the
 // build stopped at its shutdown (AgentExited, which queueGoingRuns makes ready again) - must not
-// stay queued once the next server's agent is unavailable. That server starts no agent and no
-// hand-off reaches the run, so it fails with the capability's reason and its terminal frame, as
-// a run handed off there fails (TestEveryAgentWorkerHandoffEndsUnavailableWorkAtomically).
+// stay queued once the next server's agent is unavailable for its chat quota. That server starts
+// no agent and no hand-off reaches the run, so it fails with the capability's reason and its
+// terminal frame, as a run handed off there fails (TestEveryAgentWorkerHandoffEndsUnavailableWorkAtomically).
+// A server with no chat model at all is not a row: it starts an agent, which fails the run itself.
 func TestARunQueuedBeforeARestartWithAnUnavailableAgentEnds(t *testing.T) {
 	t.Parallel()
 	for name, chat := range map[string]map[string]string{
-		"no model": {},
 		"quota missing": endpointChatEnvironment(map[string]string{
 			"DISPATCH_CHAT_TOKENS_PER_MINUTE": "",
+			"DISPATCH_CHAT_ENDPOINT":          "http://127.0.0.1:1/v1",
+			"DISPATCH_CHAT_TOKEN_FILE":        filepath.Join(t.TempDir(), "absent-token"),
+		}),
+		"server quarter too small": endpointChatEnvironment(map[string]string{
+			"DISPATCH_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(2 * answererLeastCharge),
 			"DISPATCH_CHAT_ENDPOINT":          "http://127.0.0.1:1/v1",
 			"DISPATCH_CHAT_TOKEN_FILE":        filepath.Join(t.TempDir(), "absent-token"),
 		}),
@@ -152,11 +156,8 @@ func TestARunQueuedBeforeARestartWithAnUnavailableAgentEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			reason := capability.AgentUnavailable
-			if !capability.ModelConfigured {
-				reason = contracts.GoingErrorNoModelConfigured
-			}
-			if reason == "" {
-				t.Fatalf("capability = %+v, want an unavailable agent", capability)
+			if !capability.ModelConfigured || reason == "" {
+				t.Fatalf("capability = %+v, want a configured model whose agent is unavailable", capability)
 			}
 			var stored struct {
 				State      string     `json:"state"`
@@ -176,7 +177,11 @@ func TestARunQueuedBeforeARestartWithAnUnavailableAgentEnds(t *testing.T) {
 				}
 			}
 			if stored.State != agentwire.StateFailed || stored.StopReason == nil || *stored.StopReason != reason || stored.FinishedAt == nil {
-				t.Fatalf("run %s ended %+v, want failed with %q and a finish time", run, stored, reason)
+				got := "none"
+				if stored.StopReason != nil {
+					got = *stored.StopReason
+				}
+				t.Fatalf("run %s ended %s with reason %q (finished at %v), want failed with %q and a finish time", run, stored.State, got, stored.FinishedAt, reason)
 			}
 			stream := string(process.call(t, http.MethodGet, "/api/v1/going/runs/"+run+"/events", "", http.StatusOK))
 			want, err := json.Marshal(agentwire.EndFrame{State: agentwire.StateFailed, Reason: reason, Offers: []string{}})
