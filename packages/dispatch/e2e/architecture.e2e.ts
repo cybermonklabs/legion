@@ -322,10 +322,12 @@ test("the Architecture page keeps its titles inside their links and its Unassign
 // the focus falls to the body, where the write settling leaves it, scrolling nothing. A list that
 // took any focus on the body as the write settled for the write's own loss would move it to the
 // link of the row left at the saved row's index. The body is read again two frames later, so
-// a late move fails the row too.
+// a late move fails the row too. `@phone` for the phone's layout: there the page stands at its
+// lowest scroll as the write settles, and the saved row leaving the list can move the window,
+// which no wider layout does.
 // SLOW(>=2s): the Architecture model imported and three issues left unassigned, then a write whose
 // answer is held across a second write that the page reads through its live feed.
-test("a components write that settles after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("a components write that settles after a live update took away the control the reader moved to leaves the focus on the body @phone", async ({
   browser,
 }) => {
   const issues = await seedArchitecture();
