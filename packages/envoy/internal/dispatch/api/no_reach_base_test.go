@@ -546,8 +546,8 @@ type servedDocument struct {
 }
 
 // servedOperation is one method of one path: its parameters by "<in> <name>", its request body's
-// shape, and its answers' shapes by status; whether it is marked x-test-hook; and the schemas it
-// refers to.
+// shape, and its answers' shapes by status; whether it is a test hook, marked x-test-hook or read
+// from the fork point's own test hooks' document; and the schemas it refers to.
 type servedOperation struct {
 	parameters map[string]string
 	body       string
