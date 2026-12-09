@@ -83,6 +83,8 @@ profile "GITHUB_ADMIN_PAT": source GITHUB_ADMIN_PAT
 profile "GITHUB_ADMIN_PAT": tier the source's
 profile "GITHUB_ADMIN_PAT": requesters the source's
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
+profile "GITHUB_ADMIN_PAT": guidance absent
+profile "GITHUB_ADMIN_PAT": target none
 profile "GITHUB_ADMIN_PAT": proxy none
 profile "GITHUB_ADMIN_PAT": allow none
 profile "GITHUB_ADMIN_PAT": github none
@@ -93,6 +95,8 @@ profile "OPENAI": source OPENAI
 profile "OPENAI": tier agent
 profile "OPENAI": requesters the source's
 profile "OPENAI": maxGrant the source's
+profile "OPENAI": guidance absent
+profile "OPENAI": target none
 profile "OPENAI": proxy openai
 profile "OPENAI": allow none
 profile "OPENAI": github none
@@ -251,6 +255,7 @@ const everyField = `{"kinds": [
    "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
 ], "profiles": [
   {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
+   "guidance": "grant the reads the issue's plan names", "target": "github-repository",
    "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
    "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
@@ -259,13 +264,16 @@ const everyField = `{"kinds": [
 
 // everyFieldLines is, for each field of a profile by its JSON path (a block's fields under the
 // block's name), the lines the report of everyField as an added file must hold for it: the field
-// and the value the file gives it.
+// and the value the file gives it. Guidance is written as present or absent, never its text,
+// since no fingerprint holds it (policy.Profile.Guidance).
 var everyFieldLines = map[string][]string{
 	"name":                {`profile "GITHUB_READ": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
 	"source":              {`profile "GITHUB_READ": source LEGION_IMPLEMENT_APP`, `profile "GOOGLE_READ": source GCS_READER`},
 	"tier":                {`profile "GITHUB_READ": tier agent`},
 	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
 	"maxGrant":            {`profile "GITHUB_READ": maxGrant 1h30m0s`},
+	"guidance":            {`profile "GITHUB_READ": guidance present`},
+	"target":              {`profile "GITHUB_READ": target github-repository`},
 	"proxy":               {`profile "GITHUB_READ": proxy github`},
 	"allow":               {`profile "GITHUB_READ": allow GET /repos/example-org/ on api.github.com`},
 	"github.accounts":     {`profile "GITHUB_READ": github.accounts example-org`},
@@ -298,14 +306,14 @@ var reportBlockNames = map[string]string{"github": "github", "google": "google",
 
 // profileFieldPaths is every JSON field of policy.Profile, a block's fields (GitHubBlock,
 // GoogleBlock, ProxyBlock) under the block's own field name, read from the types themselves, so a
-// field added to a profile is a field this report's test asks about. The two exported fields a
+// field added to a profile is a field this report's test asks about. The three exported fields a
 // Profile does not marshal (json "-") are named as the file writes them: ProxyKind is the proxy
-// key's string form and Allow the profile's allow; another such field fails the test until it is
-// named. An unexported field is no field the file can set (encoding/json reads none), so it is
-// none of the report's.
+// key's string form, Allow the profile's allow and Guidance the profile's guidance, which no
+// fingerprint holds; another such field fails the test until it is named. An unexported field is
+// no field the file can set (encoding/json reads none), so it is none of the report's.
 func profileFieldPaths(t *testing.T) []string {
 	t.Helper()
-	unmarshalled := map[string]string{"ProxyKind": "proxy", "Allow": "allow"}
+	unmarshalled := map[string]string{"ProxyKind": "proxy", "Allow": "allow", "Guidance": "guidance"}
 	blocks := []reflect.Type{reflect.TypeFor[policy.GitHubBlock](), reflect.TypeFor[policy.GoogleBlock](), reflect.TypeFor[policy.ProxyBlock]()}
 	var walk func(typ reflect.Type, prefix string) []string
 	walk = func(typ reflect.Type, prefix string) []string {
@@ -462,7 +470,7 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 		{
 			"a judge in a proxy block of a file of no kinds",
 			`{"profiles": [{"name": "GITHUB_ADMIN_READ", "source": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 900}}]}`,
-			[]string{`profiles[0] "GITHUB_ADMIN_READ"`, "proxy.judge", "its own judge tag", "the source, GITHUB_ADMIN_PAT"},
+			[]string{`profiles[0] "GITHUB_ADMIN_READ"`, "proxy.judge", "set tier=judge, max-grant and guidance tags", "the source, GITHUB_ADMIN_PAT"},
 		},
 		{
 			"a judge in a dpop block",
@@ -1034,6 +1042,8 @@ profile "LEGACY": source LEGACY
 profile "LEGACY": tier the source's
 profile "LEGACY": requesters the source's
 profile "LEGACY": maxGrant the source's
+profile "LEGACY": guidance absent
+profile "LEGACY": target none
 profile "LEGACY": proxy none
 profile "LEGACY": allow none
 profile "LEGACY": github none

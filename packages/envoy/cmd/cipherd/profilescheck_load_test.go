@@ -167,10 +167,12 @@ func (r loadRow) holds(t *testing.T) {
 // the row first holds the load to that refusal, then the check, given the same file and the
 // store's tags, to exit 1 naming the subject, the load's reason and the load's detail, and no
 // other reason for the subject. The Slack profile's block fails both the source type and the
-// kind's ways, so the check reports a second fault of the same reason. The rows of a profile
-// whose source the load does not serve are one for each state of that source the store's tags
-// show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth, a source
-// waiting for its value, is
+// kind's ways, so the check reports a second fault of the same reason; the Google login profile's
+// google block gives its effective policy scopes on a type no minter reads them for, so the check
+// reports the tag rules' fault of that policy (scopes-type) after the load's block mismatch. The
+// rows of a profile whose source the load does not serve are one for each state of that source
+// the store's tags show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth,
+// a source waiting for its value, is
 // TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Three rows are of a dotted name, whose
 // id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
 // and a profile of it owned by the person their namespace names, and a profile of Legion's own
@@ -233,7 +235,7 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			[]string{`{"name": "GOOGLE_LOGIN", ` + googleBlock + `}`},
 			[]memory.Secret{policytest.Proxied(policytest.TypeSecret("GOOGLE_LOGIN", "alice@example.com", policy.TierAgent,
 				policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "gcp")},
-			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch, nil,
+			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch, []string{policy.ReasonScopesType},
 		},
 		{
 			"no max-grant under a kind that caps a grant",

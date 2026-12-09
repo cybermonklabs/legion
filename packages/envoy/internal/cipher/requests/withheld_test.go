@@ -810,10 +810,12 @@ func TestRevokeByApproverWaitsForARequestDecidingOnItsSession(t *testing.T) {
 
 // sourceProfiles is a profiles file of two profiles of the github-app source APP_KEY: APP_KEY,
 // which holds the source's own name, and APP_KEY_ADA, a profile of another name. Withholding
-// APP_KEY, which revoking an automatic grant of that profile does, withholds the source.
+// APP_KEY, which revoking an automatic grant of that profile does, withholds the source. Each
+// declares the GitHub repository as its target kind, which a judge tier on APP_KEY demands of
+// both (policy.ReasonJudgeScopeNoTarget).
 var sourceProfiles = policytest.ProfilesFile(
-	policytest.AppProfile("APP_KEY"),
-	`{"name": "APP_KEY_ADA", "source": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}`,
+	`{"name": "APP_KEY", "target": "github-repository", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`,
+	`{"name": "APP_KEY_ADA", "source": "APP_KEY", "target": "github-repository", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}`,
 )
 
 // sourceFixture is targetFixture serving sourceProfiles over an agent-tier APP_KEY, whose every
@@ -932,11 +934,11 @@ func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
 // TestTheJudgeSettlesNoProfileOfAWithheldSource pins the judge's own guard on the same rule: the
 // decision transaction refuses the judge's approval of a profile whose source the session's
 // operator withheld, as it refuses a name withheld directly (TestTheJudgeSettlesNoWithheldName).
-// The judge tag is the source's, which its profile APP_KEY_ADA is decided by.
+// The session got APP_KEY at once while it was agent tier; its operator revokes that grant, and
+// the source is then judge tier, which its profile APP_KEY_ADA is decided by.
 func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	t.Parallel()
 	m, enr, key := sourceFixture(t)
-	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
 	m.JudgeRemote = true
 	source, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
 	if err != nil || source.GrantID == nil {
@@ -945,6 +947,7 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	if err := m.RevokeByApprover(t.Context(), *source.GrantID, fixtureOperator, record.HumanActor(fixtureOperator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
 	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {

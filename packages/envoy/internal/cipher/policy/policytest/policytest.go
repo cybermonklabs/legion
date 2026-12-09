@@ -38,15 +38,20 @@ func Secret(name, owner, tier, value string) memory.Secret {
 	}
 }
 
+// JudgedGuidance is the guidance tag Judged writes when its caller names none: the fixture's
+// ordinary instruction, since a judge-tier key carries nonblank guidance
+// (policy.ReasonGuidanceRequired).
+const JudgedGuidance = "grant the work described in the reason"
+
 // Judged gives s judge-tier metadata with an explicit cap. Empty guidance uses the fixture's
-// ordinary instruction; tests of absent guidance remove the tag explicitly.
+// ordinary instruction (JudgedGuidance); tests of absent guidance remove the tag explicitly.
 func Judged(s memory.Secret, seconds int, guidance string) memory.Secret {
 	if s.Tags[policy.TagAdmin] != policy.AdminTrue && policy.TypeFromTags(s.Tags) != policy.TypeAnthropicFederation {
 		s.Tags[policy.TagTier] = policy.TierJudge
 		s.Tags[policy.TagMaxGrant] = (time.Duration(seconds) * time.Second).String()
 	}
 	if guidance == "" {
-		guidance = "grant the work described in the reason"
+		guidance = JudgedGuidance
 	}
 	if _, tagged := s.Tags[policy.TagTarget]; !tagged {
 		s.Tags[policy.TagTarget] = record.TargetGitHubRepository

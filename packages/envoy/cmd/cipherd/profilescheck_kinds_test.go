@@ -16,11 +16,17 @@
 //     its one row on iamcredentials.googleapis.com; the four profiles made from a source the broker
 //     also serves by its own name take the proxy string "github". It is at generation 1, a change
 //     of the file in force, which writes none and so is generation 0, as a changed file must be.
+//     LEGION_IMPLEMENT_APP and LEGION_IMPLEMENT_APP_READ are human tier of their own, since their
+//     source is agent tier (below), so no profile is looser than its source (profile-looser) and
+//     each name keeps the tier it had.
 //   - secrets-tagged.json is the store after the move's tags, as `gcloud secrets list
 //     --format='json(name,annotations)'` prints it: each own-name source tagged with its kind, the
 //     five narrowed ones tagged proxy-narrowed=true, and each source of a name behind a kind given
-//     a max-grant within that kind's max_grant, which the policy load requires. Its ids write
-//     123456789012 for the store's project number and example for the company's name.
+//     a max-grant within that kind's max_grant, which the policy load requires. Each
+//     anthropic-federation and google-service-account source names owner@example.com as its owner
+//     and its one requester, as the tag rules demand of those types (requesters-not-owner), and
+//     LEGION_IMPLEMENT_APP is agent tier, under the three agent-tier profiles made from it. Its ids
+//     write 123456789012 for the store's project number and example for the company's name.
 //
 // The helpers are this file's, and runCheck and profilesFile, which a build of the subcommand from
 // before kinds also has, so this file runs against that build and shows what it cannot do.

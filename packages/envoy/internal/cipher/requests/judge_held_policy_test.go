@@ -35,7 +35,8 @@ func (r *refreshingMemberKind) States(ctx context.Context, projects []string) (m
 // TestTheHeldAnswerUsesOneCapturedPolicySet holds the posted judge's input to the same snapshot
 // rule as its decision: a policy refresh during the first Dispatch read must not mix a later
 // requesters list, administrator tag or project tag into facts certified by the earlier scope
-// digest and revision. The next read sees the new set, so this is no frozen-policy fixture.
+// digest and revision. The later key is human tier, which the administrator tag demands
+// (policy.ReasonAdminTier). The next read sees the new set, so this is no frozen-policy fixture.
 func TestTheHeldAnswerUsesOneCapturedPolicySet(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -48,6 +49,7 @@ func TestTheHeldAnswerUsesOneCapturedPolicySet(t *testing.T) {
 	m.Projects = &refreshingMemberKind{base: m.Projects, change: func() {
 		changed = true
 		s := retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagRequesters, otherPerson)
+		s.Tags[policy.TagTier] = policy.TierHuman
 		s.Tags[policy.TagAdmin] = policy.AdminTrue
 		s.Tags[policy.TagMaxGrant] = "15m"
 		s.Tags[policy.TagProject] = privProject

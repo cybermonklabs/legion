@@ -434,7 +434,7 @@ func TestTheHeldAnswerNamesEachHeldRequestAndItsFacts(t *testing.T) {
 		guidance, reasonFor string
 	}{
 		{owned, "DEEL_API_KEY", testApprover, []string{"ACME"}, 600, 900, deelGuidance, judgedReason},
-		{shared, "SHARED_KEY", record.AnyoneApprover, []string{}, 300, 300, "", judgedIssue + ": read the shared key"},
+		{shared, "SHARED_KEY", record.AnyoneApprover, []string{}, 300, 300, policytest.JudgedGuidance, judgedIssue + ": read the shared key"},
 	} {
 		got := byRecord[want.held.recordID]
 		_, digest, err := r.machine.RecordScope(t.Context(), want.held.recordID)
@@ -773,7 +773,7 @@ func TestAGrantRecordsTheIssueOfItsVerdictReason(t *testing.T) {
 			t.Parallel()
 			file := policytest.KindsFile()
 			if row.profile {
-				file = policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"github"}`)
+				file = policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"github","target":"github-repository"}`)
 			}
 			r := newProfiledJudgeRig(t, file, nil)
 			names := []string{"DEEL_API_KEY"}

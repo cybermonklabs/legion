@@ -218,11 +218,11 @@ const teamJudgeReason = "TEAM-7: rotate the deploy key"
 // that session's pending request for TEAM_HUMAN, a human-tier secret tagged TEAM that the judge
 // may decide, for teamJudgeReason: a request each of the judge's methods asks Dispatch about. A
 // broker that runs a judge holds a judge key's request for it (judge_until), and only a request
-// the judge holds takes its approval.
+// the judge holds takes its approval. TEAM_HUMAN is behind the example kind by a profile of its
+// own name, which declares its target kind, as a judge-tier profile does (judgedProxied).
 func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Request) {
 	t.Helper()
-	rules := bound(rule("TEAM_HUMAN", "example"))
-	m, enrollmentID, key, _ := newProjectFixture(t, rules, publicTeam)
+	m, enrollmentID, key, _ := newProfiledProjectFixture(t, judgedProxied("example", "TEAM_HUMAN"), publicTeam)
 	retag(t, m, policytest.Judged(taggedSecret("TEAM_HUMAN", fixtureOperator, policy.TierHuman, teamProject, "team-human-v1"), 900, ""))
 	m.JudgeRemote = true
 	return m, enrollmentID, pendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")

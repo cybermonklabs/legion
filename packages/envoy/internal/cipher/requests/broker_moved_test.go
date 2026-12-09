@@ -460,16 +460,18 @@ var askDecidedAtOnce = []struct {
 // decides the new ask at once. The stale request is ended all the same, and the new request is
 // written as today, granted or denied, and held for no judge. A Create that ends stale requests
 // only for an ask that waits for a person leaves it pending, which the parent's check A7 fails.
+// DEEL_API_KEY is judge tier before each row's own change, with a judge beside the broker, and
+// the ask names 900 seconds, within the judge tier's max-grant, which caps every route.
 func TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range askDecidedAtOnce {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
-			c.prepare(t, m)
 			holdForJudgeOf(t, m, "DEEL_API_KEY")
+			c.prepare(t, m)
 
-			got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", c.names...), "")
+			got, err := m.Create(context.Background(), enr, signRequestFor(t, m, key, 900, c.names...), "")
 			if err != nil || got.ID == stale.ID || got.Coalesced || got.State != c.state {
 				t.Fatalf("Create(%v) again = %+v, %v; want a new request %s at once", c.names, got, err, c.state)
 			}

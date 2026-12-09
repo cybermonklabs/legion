@@ -56,7 +56,9 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			secret := policytest.Judged(policytest.TypeSecret("GOOGLE_TOKEN", testApprover, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), 900, "original guidance")
 			secret.Tags[policy.TagScopes] = "cloud-platform.read-only"
 			local := memory.New(secret)
-			profile := `{"name":"GOOGLE_READ","source":"GOOGLE_TOKEN","google":{"scopes":["cloud-platform.read-only"]}}`
+			// The profile is judge tier by its source's tags, so it declares its own target kind
+			// (policy.ReasonJudgeScopeNoTarget): the kind of the target hold signs (policytest.JudgedTarget).
+			profile := `{"name":"GOOGLE_READ","source":"GOOGLE_TOKEN","target":"github-repository","google":{"scopes":["cloud-platform.read-only"]}}`
 			cur := policytest.BoundCurrent(t, local, st)
 			keyName := "GOOGLE_TOKEN"
 			if name == "deny_after_profile_change" {

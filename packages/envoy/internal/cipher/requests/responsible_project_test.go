@@ -473,13 +473,15 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 // request whose reason names a private project's issue is refused, and so is one whose reason
 // names a public project's issue while Dispatch does not answer. Control: the judge's grant of the
 // private project's request is refused, record.ErrNotApprover, since a grant asks Dispatch again.
+// SHARED_KEY is behind the example kind by a profile of its own name, which declares its target
+// kind, as a judge-tier profile does (judgedProxied).
 func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Parallel()
-	rules := bound(rule("SHARED_KEY", "example"))
+	file := judgedProxied("example", "SHARED_KEY")
 	const why = "the model judge refused this request: the reason names no rotation the key's owner approved. This request will not be granted. Tell whoever gave you this work."
 	held := func(t *testing.T, reason string) (*Machine, Request) {
 		t.Helper()
-		m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
+		m, enr, key, _ := newProfiledProjectFixture(t, file, publicTeam)
 		policytest.JudgeTags(t, fixtureStore(m), m.Policy, "SHARED_KEY", 900, "")
 		m.JudgeRemote = true
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "SHARED_KEY")

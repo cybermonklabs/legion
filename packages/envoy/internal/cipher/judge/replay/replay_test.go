@@ -704,8 +704,9 @@ func TestACasesFileFailsAKeyWhoseWordDiffers(t *testing.T) {
 // source a profile of another name uses is served only through it; GET /v1/judge/scopes then
 // answers the profile at tier judge, with its source as the broker resolves it and its guidance's
 // digest, which the replay holds to judge.Digest of the guidance. The source declares its target
-// kind from the first (policy.TagTarget), which the profile takes, and each decision signed a
-// target of it, so the replay's target check puts each to the model.
+// kind from the first (policy.TagTarget), and the profile declares the same kind as its own, as
+// every judge-tier profile does, and each decision signed a target of it, so the replay's target
+// check puts each to the model.
 func TestAProfileReplaysItsSourcesDecisions(t *testing.T) {
 	t.Parallel()
 	const source, profile, profileGuidance = "SOURCE_KEY", "PROFILE_KEY", "Grant the profile's reads of the widgets repository's issues."
@@ -719,7 +720,7 @@ func TestAProfileReplaysItsSourcesDecisions(t *testing.T) {
 	decisions := b.seedMonth(t, source, 600, dayReason, policytest.JudgedTarget)
 	b.local.Put(policytest.Judged(kinded, 900, profileGuidance))
 	b.machine.Policy = policytest.Roll(t, b.machine.Policy, b.local, b.st,
-		policytest.KindsFile(`{"name": "`+profile+`", "source": "`+source+`", "proxy": "example"}`))
+		policytest.KindsFile(`{"name": "`+profile+`", "source": "`+source+`", "proxy": "example", "target": "github-repository"}`))
 	if _, judged := b.machine.Policy.Get().JudgeSeconds(profile); !judged {
 		t.Fatalf("the fixture's profile %s is not judged: %+v", profile, b.machine.Policy.Get().Refused)
 	}
