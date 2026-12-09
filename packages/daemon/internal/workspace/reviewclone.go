@@ -254,8 +254,10 @@ const oldReviewStagingPrefix = ".review-"
 // peaked at 1112 MiB and jj's import of them at 1947 MiB. A new clone that would hold more than
 // reviewCommitBound commits is refused, naming its count, rather than cut. The clone holds the
 // trees of the commits jj's reads of the review read (reviewTreeCommits), and only the blobs the
-// review reads; git and jj fetch any other tree or blob from the shared clone, its promisor remote,
-// when it is first read. A head the shared clone does not hold is fetched
+// review reads; git fetches any other tree or blob from the shared clone, its promisor remote,
+// when it is first read. Provisioning's jj fetches none: the runner gives it, and the git it starts
+// to fetch, transportEnvironment's https alone (execRunner.Run), which reviewJJEnv does not replace,
+// and the shared clone is a local path (sharedCloneURL). A head the shared clone does not hold is fetched
 // from request.Origin straight into the new clone, whose configuration only this provision has
 // written so far, its git reading no configuration of the shared clone's, and of the shared
 // clone's objects only the delta bases origin's pack names (fetchFromOrigin), and so is each
@@ -283,9 +285,10 @@ const oldReviewStagingPrefix = ".review-"
 // with no network, and the clone's history is bounded as a new clone's is (boundReviewHistory);
 // GitHub's remote is set again as a new clone has it (restoreGitHubRemote);
 // the trees jj's reads of the review need (fetchReviewTrees)
-// and the blobs of the head's tree that the clone lacks are fetched, each in one transfer; jj's
-// index is built again (`jj debug reindex`), since jj reads no history that a fetch added below a root it imported;
-// a working copy jj finds stale is updated (`jj workspace update-stale`), since a provision cut off after its jj
+// and the blobs of the head's tree that the clone lacks are fetched, each in one transfer, since
+// provisioning's jj fetches no object the clone lacks; jj's index is built again (`jj debug
+// reindex`), since jj reads no history that a fetch added below a root it imported; a working copy
+// jj finds stale is updated (`jj workspace update-stale`), since a provision cut off after its jj
 // recorded an operation and before it updated the working copy leaves one, which `jj new` refuses;
 // and `jj new <head>` puts the working copy on the head, leaving what the reviewer wrote there
 // before in a change of its own. Five such clones are made again instead, each with a line to
@@ -299,7 +302,8 @@ const oldReviewStagingPrefix = ".review-"
 // (reviewCommitBound), as a clone of an earlier release's does (errOverReviewBound), is made again
 // beside it and replaces it once whole, its history bounded from its first fetch, and where the new
 // clone is over the bound too the provision is refused, leaving the clone there as it was.
-// One whose stale working copy jj cannot update (errStaleWorkingCopy) is made again beside it
+// One whose stale working copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a
+// commit whose files the clone lacks, which provisioning's jj cannot fetch, is made again beside it
 // and replaces it once whole. One whose .git/info/exclude the refresh cannot write `.codegraph/`
 // into, whatever the error (errExcludeUnwritable), such as a symlink or a fifo the reviewer left
 // there, is made again beside it the same way rather than refused at every start of the reviewer
@@ -502,6 +506,9 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 		return "", err
 	}
 	err = inCheckoutPlace(ctx, request, func(bound time.Duration) error {
+		// Provisioning's jj fetches no object the clone lacks (transportEnvironment allows its git
+		// https alone, and the shared clone is a local path), so the trees its reads of the review
+		// need are fetched before its colocation below; the head's are the checkout's too.
 		if err := fetchReviewTrees(ctx, run, temporary, trees, bound); err != nil {
 			return err
 		}
@@ -543,6 +550,9 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	return head, nil
 }
 
+// errStaleWorkingCopy is a refresh's answer where `jj workspace update-stale` could not update the
+// review clone's stale jj working copy, as where @ was moved to a commit whose files the clone
+// lacks, which provisioning's jj cannot fetch: the clone is made again (ProvisionReviewClone).
 var errStaleWorkingCopy = errors.New("jj could not update the review clone's stale working copy")
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
@@ -610,11 +620,11 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 		// as every command that reads the working copy, so every later launch would fail: `jj
 		// workspace update-stale` updates it to the operation's @, and exits 0 where it is not
 		// stale. jj reindexes a stale clone all the same, so it runs after the reindex. Where
-		// update-stale fails, the refresh answers errStaleWorkingCopy, and the clone is made again.
-		// The runner guards each
-		// jj as every jj it starts with -R (execRunner.Run): the clone's .jj held to a real
-		// directory, and each legacy configuration file jj would migrate, the repository's and the
-		// workspace's, removed first.
+		// update-stale fails, as where @ was moved to a commit whose files the clone lacks, which
+		// provisioning's jj cannot fetch, the refresh answers errStaleWorkingCopy, and the clone is
+		// made again. The runner guards each jj as every jj it starts with -R (execRunner.Run): the
+		// clone's .jj held to a real directory, and each legacy configuration file jj would migrate,
+		// the repository's and the workspace's, removed first.
 		jj := func(argv ...string) error {
 			result, err := runCommandTimeout(ctx, run, argv, request.jjEnv, request.Dir, bound)
 			_, err = checkedResult(argv, result, err)
@@ -849,7 +859,10 @@ const reviewTreeCommitLimit = 1000
 const reviewMergeDepth = 8
 
 // reviewTreeCommits is each commit of the review clone at dir whose tree jj's reads of the review
-// read. The commits are the trunk, the commit the clone records
+// read. The clone holds commits alone (--filter=tree:0), of a bounded history (boundReviewHistory),
+// and provisioning's jj fetches no tree the clone lacks (transportEnvironment allows its git https
+// alone, and the shared clone is a local path), so these trees are fetched before it reads them
+// (fetchReviewTrees). The commits are the trunk, the commit the clone records
 // for defaultBranch at origin (originBranch), if any; head's merge bases with it, from which the
 // review reads the change; the commits head reaches and the trunk does not, only the limit nearest
 // head where there are more, with a line to log naming the head and the limit (not the clone,
@@ -896,7 +909,7 @@ func reviewTreeCommits(ctx context.Context, run Runner, dir, head, defaultBranch
 	}
 	if len(listed) > limit {
 		listed = listed[:limit]
-		log(fmt.Sprintf("the head under review %s reaches more than the limit of %d commits that the default branch does not, so the trees of only the %d nearest it are prefetched; jj fetches other required trees from the shared clone on demand", head, limit, limit))
+		log(fmt.Sprintf("the head under review %s reaches more than the limit of %d commits that the default branch does not, so the trees of only the %d nearest it are fetched, and the trees of the commits past them are not", head, limit, limit))
 	}
 	add(listed...)
 	branches, err := inspectLines(ctx, run, dir, "", run.Timeout(), "git", gitDir, "for-each-ref", "--format=%(objectname)", "refs/heads")
@@ -1002,9 +1015,11 @@ func inspectLines(ctx context.Context, run Runner, dir, stdin string, bound time
 }
 
 // fetchHeadBlobs fetches from origin, the shared clone, in one transfer, each blob of head's tree
-// that the review clone at dir lacks, within bound. git lists the lacking blobs of the head's tree
-// alone (`rev-list --objects --no-walk --missing=print`, which
-// walks no parent), whose trees fetchReviewTrees has fetched, and fetches them by id
+// that the review clone at dir lacks, within bound. Provisioning's jj fetches no object the clone
+// lacks (transportEnvironment allows its git https alone, and the shared clone is a local path), so
+// `jj new <head>` would fail on the first file the head changed. git lists the lacking blobs of the
+// head's tree alone (`rev-list --objects --no-walk --missing=print`, which walks no parent), whose
+// trees fetchReviewTrees has fetched, and fetches them by id
 // (fetchLacking).
 func fetchHeadBlobs(ctx context.Context, run Runner, dir, head string, bound time.Duration) error {
 	return fetchLacking(ctx, run, dir, "", bound, head)

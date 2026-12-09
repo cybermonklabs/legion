@@ -2035,7 +2035,14 @@ func TestAReviewCloneWhoseExcludeFileCannotBeWrittenIsMadeAgain(t *testing.T) {
 // then on a second, so it holds the files of both, and a jj that ignores the working copy moves @
 // to a new change on another commit, which records an operation and leaves the working copy
 // stale, as `jj status` then says. The next provision, at a third head, stands the clone on that
-// head with a working copy jj no longer finds stale.
+// head with a working copy jj no longer finds stale. In the first row @ moves onto the first head,
+// whose files the clone holds, and the refresh updates the working copy. In the second it moves
+// onto the default branch's commit, whose file the clone lacks, as git's `rev-list
+// --missing=print` of that commit shows before the next provision (a row whose commit holds no
+// blob the clone lacks would test nothing). Provisioning's jj cannot fetch that file: its runner
+// allows jj's git https alone (transportEnvironment), and the shared clone is a local path. So jj
+// cannot update the working copy, and the clone is made again, with a log line naming the stale
+// working copy.
 func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

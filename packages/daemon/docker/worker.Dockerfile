@@ -147,10 +147,12 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
 # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
 # disk.
-# jj fetches a tree, blob or symlink a partial clone lacks through the configured git
-# and the repository's promisor remotes, batching a checkout's or merge's known missing inputs.
-# A reviewer's own clone is a partial clone of the issue's shared clone, so its jj reads reach
-# objects the clone lacks.
+# jj fetches a tree, blob or symlink a partial clone lacks through the configured git and the
+# repository's promisor remotes, where that git may use the remote's transport, batching a
+# checkout's or merge's known missing inputs. The daemon provisions a reviewer's clone with a jj
+# whose git may use https alone, and that clone's promisor remote, the issue's shared clone, is a
+# local path, so provisioning still fetches the trees and blobs its jj reads first (the workspace
+# package's fetchReviewTrees and fetchHeadBlobs).
 # A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
 # a role's merge silently reverts work, a fresh workspace's import
 # takes about an hour, a large tree's checkout takes two to five times as long again, or a checkout
