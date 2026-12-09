@@ -24,15 +24,19 @@ The native command's anchored `--skip` leaves the following rows to the existing
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
   ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
   envoy-go-build runs both as a `go_test_part`, the first with `--check`;
+
 - the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips runs as
   targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
+
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
 ## How the native package assignments are validated
 
 Both native callers request only the `packages/envoy` entry of `.github/go-legs.yaml`.
 `.github/scripts/go_legs.py` reads that entry and validates its package placement against `go list ./...` before printing a leg's arguments.
+The package and test listings use `go_build_tags.go_environment()`, which drops the caller's Go toolchain, platform and flag settings and disables the user's `go env -w` file with `GOENV=off`.
+The helper resolves the module's toolchain once with `go env GOROOT` before the offline package listing, then runs the listings with that binary and `GOTOOLCHAIN=local`.
 Every package has one place: one whole-package leg, all test groups of one job, or `elsewhere` with the job that runs it.
 The Envoy race and API entries remain part of that placement validation even though their jobs execute through Bazel.
 
@@ -65,7 +69,8 @@ fake, the in-process AWS store and a memory secrets file (`onEachStore`), and th
 a broker whose settings name each store, each row that runs the command reading the injection line
 that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 `GET /v1/settings` answering each store's own fields beside the Google exchange audience, in
-`./internal/cipher/api/`. The two targets run only those tests, and the step counts the
+`./internal/cipher/api/`.
+The two targets run only those tests, and the step counts the
 passes of each on every store the registry's files name, so a test whose half on one store was
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.

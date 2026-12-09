@@ -53,6 +53,7 @@ harness_test(
         "coverage-list.py",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:test-lib.sh",
     ] + glob([

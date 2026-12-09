@@ -221,10 +221,19 @@ printf '//go:build odatrace\n\npackage lib\n\nconst Hooked = true\n' > "$root/mo
 sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' python3 .github/scripts/go_build_tags.py mod darwin arm64)
 check "prints every application tag, then the set without probe" \
   "$(is "$sets" $'-tags=hidden,legacy,probe,probe_\xce\xb2\n-tags=hidden,legacy,probe_\xce\xb2')"
+# A caller's bad GOFLAGS is now ignored; make Go itself refuse to keep testing listing failures.
+mkdir -p "$work/refusing-go"
+cat > "$work/refusing-go/go" <<'GO'
+#!/usr/bin/env bash
+echo 'stand-in go: refusing the listing' >&2
+exit 2
+GO
+chmod +x "$work/refusing-go/go"
 status=0
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOFLAGS=-no-such-flag python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
+sets=$(cd "$root" && PATH="$work/refusing-go:$PATH" GOFLAGS=-no-such-flag python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
 check "a failed Go listing fails the helper" "$(is "$status" 1)"
-check "the failure names the Go command" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... failed')"
+check "the failure names the Go command and exit code" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... exited 2; its standard error is above')"
+check "the failure keeps Go's standard error" "$(contains "$sets" 'stand-in go: refusing the listing')"
 
 echo "case: tag sets read constraint headers as Go does"
 printf '/* A block comment. */\n//go:build blocked\n\npackage lib\n\nfunc Blocked() {}\n' > "$root/mod/lib/blocked.go"
