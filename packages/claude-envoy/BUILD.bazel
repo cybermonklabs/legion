@@ -196,6 +196,16 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
+# module loads: the browser legs run that spec (//packages/dispatch:e2e_data), and the harness
+# lane's e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads
+# it (//packages/dispatch:bun_test_harness).
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
 # but its tests and build outputs, and the workspace packages they import. Its reader is

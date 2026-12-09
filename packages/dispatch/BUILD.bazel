@@ -127,6 +127,9 @@ bun_test(
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
+        # it.
+        "//packages/claude-envoy:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
@@ -239,6 +242,7 @@ filegroup(
         ":build_inputs",
         "//:bun_install_inputs",
         "//:go_work",
+        "//packages/claude-envoy:reads_dispatch",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy:dispatch_e2e_binaries",
