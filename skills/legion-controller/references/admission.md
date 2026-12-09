@@ -14,14 +14,15 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   A person, prerequisite or open-child wait gives the row back and reserves no capacity.
   When the wait ends, the same run takes its row back in that pass, even above `admission.cap`.
   The ceiling and admission signals stop only new runs, never a continuation.
-  No priority level bypasses them; priority still places new work in Dispatch's delivery order.
+  No priority level bypasses them.
+  Dispatch orders new work under the project's delivery-rank setting.
   A post-review `blocked_by` link in accepting, retro or merging is not a wait and releases no row.
   A Force start run counts like an ordinary run, even when the count exceeds `admission.cap`.
   For the scoped operation, read `skill://dispatch`, "Force start".
 
-- The live trees: a root is a record whose `tree` is its own key (`read_state` with `issues`).
-  Its tree is live while the root stands in `admission.active` or `admission.waiting`, waits on a person, stands past `admitted` and not `done`, or waits under live work above it, and never while its record carries `lingerUntil`.
-  Use this, not `admission.active`, for which trees run.
+- `admission.trees`: the roots of live trees.
+  Use this list, not `admission.active`, to decide which trees Legion runs.
+  A root waiting on a person or design approval remains here without reserving a slot.
 
 - `admission.waiting`: the line, in order.
   Dispatch decides the order of the line.

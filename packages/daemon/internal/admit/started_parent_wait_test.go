@@ -434,8 +434,8 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 // start and its reason and, since the parent has a Dispatch child, asks for the round on the head
 // merged with its base's tip once (pnBaseMerge). No task asks for a forward merge. The start
 // raises a new phase entry, marked a move back's, clears the starting role's handoff, counts no
-// pass and no round, and reads no design gate (none is registered here). The parent holds no
-// slot, so with the cap full its start waits in the line among the issues whose work came back.
+// pass and no round, and reads no design gate (none is registered here). The permitted parent
+// takes its row back above the full ceiling, so its start is claimable in the return's commit.
 // The seeded wait records no children (record.ChildrenWait.Children), so no task names one.
 func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	t.Parallel()
@@ -470,8 +470,8 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 					got.Phase, got.ChildrenWait, got.ChildrenWaitedAt, got.Status, tc.to, workflow.PhaseStatus(tc.to))
 			}
 			starts := startsOf(t, pool, spParent)
-			if len(starts) != 1 || starts[0].role != role || !starts[0].needsSlot || starts[0].claimable {
-				t.Fatalf("starts of %s = %+v, want one %s start waiting for a slot", spParent, starts, role)
+			if len(starts) != 1 || starts[0].role != role || !starts[0].needsSlot || !starts[0].claimable {
+				t.Fatalf("starts of %s = %+v, want one %s start claimable on the continuation's restored row", spParent, starts, role)
 			}
 			work := starts[0].task
 			pnAsksNoForwardMerge(t, "the "+string(role)+"'s task", work)
@@ -491,10 +491,10 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 				row.HandoffCommit != "" || row.Summary != "" || row.Pass != 3 || row.Rounds != 1 {
 				t.Fatalf("the %s's phases row = %+v, want entry 3 raised on this task and marked a move back out of awaiting_children, the handoff cleared, pass 3 and round 1 as they were", role, row)
 			}
-			entry := spEntry(spLine(t, pool), spParent)
-			if entry == nil || entry.Kind != record.LineReturning || entry.Part != record.PartReturned {
-				t.Fatalf("the parent's place in the line = %+v, want a returning entry among the issues whose work came back", entry)
+			if entry := spEntry(spLine(t, pool), spParent); entry != nil {
+				t.Fatalf("the permitted parent's place in the line = %+v, want none after its immediate return", entry)
 			}
+			assertRowHolders(t, pool, spParent, spFiller)
 			if told := spNotices(t, pool, spParent); len(told) != 0 {
 				t.Fatalf("awaiting-children notices = %+v, want none: the return tells no move into the wait", told)
 			}
@@ -670,7 +670,7 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 // A permitted parent returns before work that has never started, without waiting for capacity.
 // Its row and next start return above a full ceiling, without changing the original holder.
 // Accepting still counts that holder; only its actual end releases its row.
-func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
+func TestAReturnedParentResumesAboveTheCeilingBeforeWorkThatNeverStarted(t *testing.T) {
 	t.Parallel()
 	const unstarted = "LEGION-395"
 	pool := migratedPool(t)

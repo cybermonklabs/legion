@@ -32,7 +32,6 @@
   - TestABootedDaemonPublishesItsBootEventFirst  # 3.0 s
   - TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark  # 0.3 s
   - TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing  # 0.1 s
-  - TestABusyRecordedTurnEndReleasesTheIssuesHeldTask  # 0.2 s
   - TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark  # 0.5 s
   - TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox  # 0.5 s
   - TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords  # 1.0 s
@@ -286,7 +285,6 @@
   - TestAStepsAgentNamesNoSessionItsClaimDoesNotHold  # 0.1 s
   - TestAStopHoldsThePodWhileItsPauseStandsAndAfterTheResumeOnlyWithNoRoleLive  # 0.4 s
   - TestAStopOfAnOperatorsSpawnAfterItsPauseEndedResumesItByRule  # 0.2 s
-  - TestAStoredReadNewerThanTheFactsReadIsTheOneUsed  # 12.5 s
   - TestAStuckResumeIsWarnedAboutOnceAtTenMinutes  # 0.1 s
   - TestASweepInsideALaunchsReplacementLeavesItsRecordStanding  # 0.2 s
   - TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration  # 3.2 s
@@ -1299,7 +1297,6 @@
   - TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh  # 0.1 s
   - TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus  # 0.2 s
   - TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass  # 1.6 s
-  - TestAChildsAcceptanceRecordNamesItsOwningArchitect  # 25.9 s
   - TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens  # 0.8 s
   - TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot  # 1.6 s
   - TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired  # 0.4 s
@@ -1401,7 +1398,6 @@
   - TestANoticeThePauseHeldWakesItsArchitectWithThatPause  # 2.4 s
   - TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule  # 0.2 s
   - TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy  # 0.6 s
-  - TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive  # 4.5 s
   - TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts  # 0.3 s
   - TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt  # 0.2 s
   - TestAPairWhoseReadsDoNotAnswerIsLeft  # 0.4 s
@@ -1502,7 +1498,7 @@
   - TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule  # 4.8 s
   - TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk  # 1.7 s
   - TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree  # 0.2 s
-  - TestARootWaitingOnItsGateAtDeployKeepsItsRow  # 0.5 s
+  - TestARootWaitingOnItsGateAtDeployReleasesItsRowOnlyOnThePersonsTurn  # 0.5 s
   - TestARoundOpenAtBootOverDrainingDriftEnds  # 0.3 s
   - TestARoundOverTheAccountFollowsTheKeepOfARoundOpenWhenTheAccountDrifted  # 0.4 s
   - TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused  # 0.1 s

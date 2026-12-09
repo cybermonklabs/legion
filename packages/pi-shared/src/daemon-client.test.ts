@@ -1,19 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type AnswerRow, daemonApiRecords } from "@legion/contracts/daemon-api-records";
 import * as legionApi from "@legion/contracts/legion-api";
 import { LegionReadyRequest } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import * as ts from "typescript";
 import { z } from "zod";
 import {
@@ -28,6 +20,8 @@ import {
 } from "./daemon-client";
 import { type ClaimCapability, executePhaseOp } from "./legion-phase-ops";
 import { toolFailure } from "./tool-result";
+
+const clientFixtureDirectory = temporaryDirectories("daemon-client");
 
 /** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): Record<string, unknown> {
@@ -1950,22 +1944,40 @@ const UNPARSED_ANSWERS: Record<string, string> = {
     "`legion issue force-start` runs `dispatch force-start`, which calls Dispatch, not the daemon's Force start route.",
 };
 
-/** What the table census finds wrong between the client and the table of the build whose daemon
- * API fixtures are `fixtureDir`: each answer the client parses that no row holds, each row no
- * parse site parses without a stated reason, and each stale or unexplained exclusion. */
-function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+/** Compares current client calls with the current routes of the historical answer rows: each
+ * answer the client parses that no row holds, each row no parse site parses without a stated
+ * reason, and each stale or unexplained exclusion.
+ * A request route recorded at an earlier contract but absent at this build's contract is
+ * proven retired. GETs have no request-body record, and route-less refusal rows have no route
+ * to retire: absence alone must not drop either. */
+function tableMismatches(
+  fixtureDir: string,
+  sites: readonly ParseSite[] = clientParseSites().sites
+): string[] {
+  const { answers, requests, contract } = daemonApiRecords(fixtureDir);
+  const normalize = (route: string): string => route.replace(/\{[^}]*\}/g, "{}");
+  const known = new Set(requests.map((request) => normalize(request.route)));
+  const current = new Set(
+    requests
+      .filter((request) => request.contract === contract)
+      .map((request) => normalize(request.route))
+  );
   const wrong: string[] = [];
   const unparsed = new Set(Object.keys(UNPARSED_ANSWERS));
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
-    if (unparsed.has(row.id)) {
-      if (!UNPARSED_ANSWERS[row.id]?.trim()) {
-        wrong.push(`${row.id} has no reason for not being parsed`);
+  for (const answer of answers) {
+    if (unparsed.has(answer.id)) {
+      if (!UNPARSED_ANSWERS[answer.id]?.trim()) {
+        wrong.push(`${answer.id} has no reason for not being parsed`);
       }
-      unparsed.delete(row.id);
+      unparsed.delete(answer.id);
       continue;
     }
+    const routes = answer.routes.filter(
+      (route) => !known.has(normalize(route)) || current.has(normalize(route))
+    );
+    if (answer.routes.length > 0 && routes.length === 0) continue;
+    const row = { ...answer, routes };
     const key = answerKey(row.noBody, row.routes);
     unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
   }
@@ -1973,7 +1985,7 @@ function tableMismatches(fixtureDir: string): string[] {
   for (const id of unparsed) {
     wrong.push(`${id} is declared unparsed but answers.json has no row for it`);
   }
-  for (const answer of clientAnswers(clientParseSites().sites)) {
+  for (const answer of clientAnswers(sites)) {
     const key = answerKey(answer.noBody, answer.routes);
     const rowsHere = unmatched.get(key);
     if (rowsHere !== undefined && rowsHere.length > 0) {
@@ -2001,6 +2013,81 @@ test("every answer the client parses is a row of the daemon's table, and every u
   // A pass that read no call at all would leave every comparison below holding vacuously.
   expect(sites.length).toBeGreaterThan(0);
   expect(tableMismatches(DAEMON_API_FIXTURES)).toEqual([]);
+});
+
+test("the current answer census preserves partial, GET and unproven routes and rejects retired calls", () => {
+  const fixtureDir = path.join(clientFixtureDirectory("retirement"), "daemon-api");
+  cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
+  const live = "POST /legion/v1/census/live";
+  const retired = "POST /legion/v1/census/retired";
+  const whollyRetired = "POST /legion/v1/census/wholly-retired";
+  const get = "GET /legion/v1/census/read";
+  const unproven = "POST /legion/v1/census/unproven";
+  writeFileSync(
+    path.join(fixtureDir, "contracts", "99991231235958_census-routes.json"),
+    JSON.stringify({
+      answers: [],
+      routes: [live, retired, whollyRetired].map((route) => ({ route, change: "add" })),
+      answerRows: [
+        { id: "census-partial", routes: [live, retired, get], noBody: false },
+        { id: "census-retired", routes: [whollyRetired], noBody: false },
+        { id: "census-unproven", routes: [unproven], noBody: false },
+      ],
+      enumeratedRows: [],
+    })
+  );
+  writeFileSync(
+    path.join(fixtureDir, "contracts", "99991231235959_census-retirement.json"),
+    JSON.stringify({
+      answers: [],
+      routes: [retired, whollyRetired].map((route) => ({ route, change: "remove" })),
+      answerRows: [],
+      enumeratedRows: [],
+    })
+  );
+  const sites = [
+    ...clientParseSites().sites,
+    ...[live, get].map((route) => ({ route, schema: "PartialAnswer", where: "partial reader" })),
+    { route: unproven, schema: "UnprovenAnswer", where: "unproven reader" },
+  ];
+  expect(tableMismatches(fixtureDir, sites)).toEqual([]);
+  // A current caller cannot use a historical parser to make a retired route live again.
+  expect(
+    tableMismatches(fixtureDir, [
+      ...sites,
+      { route: whollyRetired, schema: "RetiredAnswer", where: "stale current reader" },
+    ])
+  ).toEqual([
+    `stale current reader parses RetiredAnswer on ${whollyRetired} and answers.json has no row for it`,
+  ]);
+  expect(
+    tableMismatches(
+      fixtureDir,
+      sites.filter((site) => site.route !== unproven)
+    )
+  ).toEqual([
+    `answers.json names census-unproven on ${unproven} and no parse site of the client parses it`,
+  ]);
+  // A GET has no request-body record to prove it retired, so the partial row keeps it live:
+  // a client that stops reading it leaves both its narrowed answer and that row unmatched.
+  expect(
+    tableMismatches(
+      fixtureDir,
+      sites.filter((site) => site.route !== get)
+    )
+  ).toEqual([
+    `partial reader parses PartialAnswer on ${live} and answers.json has no row for it`,
+    `answers.json names census-partial on ${live}, ${get} and no parse site of the client parses it`,
+  ]);
+  // The refusal row names no route, so no retirement can drop it: its parser stays required.
+  const refusal = sites.find((site) => site.route === undefined);
+  expect(refusal).toBeDefined();
+  expect(
+    tableMismatches(
+      fixtureDir,
+      sites.filter((site) => site !== refusal)
+    )
+  ).toEqual(["answers.json names refusal on no route and no parse site of the client parses it"]);
 });
 
 /** The state schema's own `settings`, unwrapped as the read-set census walks a schema. */
@@ -2058,38 +2145,39 @@ test("a row and a settings key an entry fixture adds are in the daemon's table f
       "answers.json holds no row without typed settings, or no state's row typing a key to the daemon's own contract"
     );
   }
-  const root = mkdtempSync(path.join(tmpdir(), "daemon-client-entry-"));
-  try {
-    const fixtureDir = path.join(root, "packages", "contracts", "fixtures", "daemon-api");
-    cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
-    const frozen = rows
-      .filter((row) => row !== moved)
-      .map((row) =>
-        row === state
-          ? { ...row, typedSettings: row.typedSettings?.filter((setting) => setting.key !== key) }
-          : row
-      );
-    writeFileSync(path.join(fixtureDir, "answers.json"), JSON.stringify(frozen));
-    mkdirSync(path.join(fixtureDir, "contracts"), { recursive: true });
-    const entry = {
-      answers: [],
-      routes: [],
-      answerRows: [
-        { id: moved.id, routes: moved.routes, noBody: moved.noBody },
-        { id: state.id, routes: [], noBody: state.noBody, typedSettings: [{ key }] },
-      ],
-      enumeratedRows: [],
-    };
-    writeFileSync(
-      path.join(fixtureDir, "contracts", "99991231235959_entry-rows.json"),
-      JSON.stringify(entry)
+  const fixtureDir = path.join(
+    clientFixtureDirectory("entry"),
+    "packages",
+    "contracts",
+    "fixtures",
+    "daemon-api"
+  );
+  cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
+  const frozen = rows
+    .filter((row) => row !== moved)
+    .map((row) =>
+      row === state
+        ? { ...row, typedSettings: row.typedSettings?.filter((setting) => setting.key !== key) }
+        : row
     );
+  writeFileSync(path.join(fixtureDir, "answers.json"), JSON.stringify(frozen));
+  mkdirSync(path.join(fixtureDir, "contracts"), { recursive: true });
+  const entry = {
+    answers: [],
+    routes: [],
+    answerRows: [
+      { id: moved.id, routes: moved.routes, noBody: moved.noBody },
+      { id: state.id, routes: [], noBody: state.noBody, typedSettings: [{ key }] },
+    ],
+    enumeratedRows: [],
+  };
+  writeFileSync(
+    path.join(fixtureDir, "contracts", "99991231235959_entry-rows.json"),
+    JSON.stringify(entry)
+  );
 
-    expect(tableMismatches(fixtureDir)).toEqual([]);
-    expect(declaredSettings(fixtureDir)).toEqual(Object.keys(stateSettings().def.shape).sort());
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  expect(tableMismatches(fixtureDir)).toEqual([]);
+  expect(declaredSettings(fixtureDir)).toEqual(Object.keys(stateSettings().def.shape).sort());
 });
 
 // The premise both the census above and the daemon's settings records rest on, as

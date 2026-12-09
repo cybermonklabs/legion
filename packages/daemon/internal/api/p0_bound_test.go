@@ -5,8 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -56,7 +55,7 @@ func insertLegacyP0BoundChange(t *testing.T, h *harness, mode string, bound *int
 	}
 }
 
-// TestRetiredP0BoundOperationsAreNotFound: the P0 bound is retired (dispatch://INFRA-8575), so
+// TestRetiredP0BoundOperationsAreNotFound: the P0 bound is retired, so
 // none of its four routes is a route of this daemon, and none of them writes anything. A call to
 // each, from the caller and with the body an older build sent, is answered as every unknown route
 // is, 404 with the route refusal's body, and leaves the stored changes of the bound, the outbox and
@@ -107,21 +106,8 @@ func TestRetiredP0BoundOperationsAreNotFound(t *testing.T) {
 		t.Errorf("the four calls left %+v written, want %+v: a route that is gone writes no change, fact or row", after, before)
 	}
 
-	dir := t.TempDir()
-	load := func(name, body string) config.Config {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-		cfg, err := config.Load(path, func(string) string { return "" })
-		if err != nil {
-			t.Fatalf("config.Load of %s = %v, want it loaded: admission_p0_bound is a key the loader warns of and ignores", name, err)
-		}
-		return cfg
-	}
-	without := load("without.yaml", settingsFixtureFile)
-	with := load("with.yaml", settingsFixtureFile+"admission_p0_bound: 2\n")
+	without := settingsFixtureConfig(t)
+	with := apifixture.LoadSettings(t, settingsFixtureFile+"admission_p0_bound: 2\n")
 	if len(with.Warnings) != len(without.Warnings)+1 ||
 		!slices.ContainsFunc(with.Warnings, func(line string) bool { return strings.Contains(line, "admission_p0_bound") }) {
 		t.Errorf("config.Load of a file that sets admission_p0_bound warned %+v, want the file's own warnings %+v and one more naming the key",

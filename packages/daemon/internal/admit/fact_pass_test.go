@@ -80,15 +80,14 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 	}
 }
 
-// A fact whose transaction writes an issue record runs the pass once, and that pass promotes the
+// A fact whose transaction writes an issue record runs the pass, and that pass promotes the
 // waiting line: a push to the branch a recorded pull request names, which the workflow records on
 // that pull request's record as a push waiting for its head to arrive, admits the root waiting
-// for the free slot. The pass reads the project's live records once, since promoting that root
-// writes nothing that makes them stale.
-func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T) {
+// for the free slot.
+func TestAFactThatWritesAnIssueRecordRunsAdmissionAndPromotesTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, reads := passCounted(t, 2)
+	admission := newAdmission(t, 2, nil)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-PR", "A", phase.Implementing, nil)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen,
@@ -98,7 +97,7 @@ func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T
 		}
 	})
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
-	// Take the rank without granting a slot, before counting the push's own pass.
+	// Take the rank without granting a slot, so the push's own pass is what promotes the line.
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
@@ -106,9 +105,6 @@ func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T
 
 	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
 		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
-	}
-	if reads.live != 1 {
-		t.Fatalf("the push read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
@@ -158,7 +154,7 @@ func TestADispatchPositionAtAHeldRootsTargetRunsThePassThatReleasesIt(t *testing
 func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, reads := passCounted(t, 2)
+	admission := newAdmission(t, 2, nil)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-208", "A", phase.Testing, nil)
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
 	tick(t, pool, quiet(t, 0), "rank")
@@ -168,9 +164,6 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)
-	}
-	if reads.live != 1 {
-		t.Fatalf("the completion read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow},

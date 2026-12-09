@@ -150,10 +150,10 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 //     branch row stands, then list it and claim it.
 //   - A root ranked above the parent's tree joins the line and holds no slot while the cap is full.
 //   - The child's done returns the parent to testing (record.ReturnStep of a held acceptance) on a
-//     new tester entry raised as a move back out of awaiting_children. The parent takes the freed
-//     slot as a new grant ahead of the root ranked above its tree, its tester's start is marked,
-//     listed and claimed, and the line holds the two roots that never started, in rank order.
-func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *testing.T) {
+//     new tester entry raised as a move back out of awaiting_children. The parent's permit restores
+//     its row before either unstarted root. Its tester's start is marked, listed and claimed,
+//     and the line holds the two roots that never started, in rank order.
+func TestAMirroredChildUsesReleasedCapacityAndItsParentResumesBeforeNewRuns(t *testing.T) {
 	t.Parallel()
 	const (
 		parent = "LEGION-600"

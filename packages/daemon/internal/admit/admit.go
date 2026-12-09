@@ -42,6 +42,8 @@ type Admission struct {
 	// forceStart is enabled only with the own-project broker publication path.
 	forceStart bool
 	rank       rankReads
+	// permitCutover is cached only after the database transaction confirms the project's cutover.
+	permitCutover atomic.Bool
 	// experiments are the project's declared experiments (UseExperiments,
 	// config.Project.ExperimentsDeclared), drawn for each unit this admission records: every
 	// tree-unit experiment when it opens a tree for the first time, and every issue-unit
@@ -450,7 +452,11 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 // a re-admission's new generation, a promotion's starts — so the runs those writes end are settled
 // whichever of the two a fact applies through, once. Every admission holds an engine (New).
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
-	return a.engine.OpenFact(ctx)
+	ctx = a.engine.OpenFact(ctx)
+	if _, ok := ctx.Value(holdReleaseKey{a}).(*holdRelease); !ok {
+		ctx = context.WithValue(ctx, holdReleaseKey{a}, &holdRelease{})
+	}
+	return ctx
 }
 
 // SettleFact settles the fact's runs, then restores rows for permitted continuations that settle
@@ -468,13 +474,23 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
 		return err
 	}
+	before := a.last
 	judged, err := a.finalJudgement(ctx, tx)
 	if err != nil {
 		return err
 	}
 	var moves passMoves
-	if _, err := a.restoreContinuations(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, &moves); err != nil {
+	release, _ := ctx.Value(holdReleaseKey{a}).(*holdRelease)
+	heldKeys := a.heldForPass(release == nil || !release.caughtUp)
+	if _, err := a.restoreContinuations(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, heldKeys, &moves); err != nil {
 		return err
+	}
+	// The cached final judgement stays identical only when settlement changed no input.
+	// Otherwise replace the ordinary pass's ask, even when no row needed restoration.
+	if judged != before || len(moves.given) != 0 {
+		if err := a.needFinalRank(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if len(moves.given) == 0 {
 		return nil
@@ -2432,9 +2448,9 @@ func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string
 // (record.NeedsSlot, the one statement of the release of an issue that needs no slot at all,
 // whose phase half the grant reads too — record.KeepsSlot — asked of the pass's own rule through
 // its facts: record.LineFacts.NeedsSlot) and reports those issues in slot order. Each release is
-// logged once the fact commits. A tree leaving the workflow, a root finishing, an issue moving
-// into accepting, retro or merging, an issue reaching its done, and a linger all read the same
-// predicate, so one rule says when an issue stops needing a slot where it stands.
+// logged once the fact commits. A tree leaving the workflow, a root finishing, an issue reaching
+// done and a linger all read the same predicate. MainRule keeps runnable accepting, retro and
+// merging rows.
 // A row also stands only for a permitted run (record.Continues): a child's re-entry, a hand-over
 // or another new generation ends the run its row was granted to, and the new run takes a row only
 // at its own first admission, under the ceiling and the signals. The pass's cutover has granted
@@ -2521,9 +2537,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 // waits on another issue (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf),
 // and reports the issues it took one from. It is the release for a wait, beside releaseSlots,
 // which frees the row of an issue that needs none at all (record.NeedsSlot): an issue this one
-// frees goes on working and keeps its place in the line, so it takes a row again by itself in
-// that place once the promotion sees its wait end and a row is free (promoteHolds), which is why
-// the two are written apart and why this one marks the issue.
+// frees goes on working and keeps its permit. It takes a row back in the same pass its wait ends,
+// without a free-capacity check (promoteHolds). The two releases remain separate because only a
+// wait release marks the issue for its return.
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
 // finish is not one of them, so its row goes to the line and it stands there for a row of its
 // own again. Nothing else of it moves —
@@ -2895,9 +2911,16 @@ const RunPermitCutoverLine = "admission: the runs in flight at the release took 
 // pass on. It runs before anything of the pass reads a permit, and after the project's first pass
 // it writes nothing, so a run's phase alone never grants permission afterwards.
 func (a *Admission) cutOverRunPermits(ctx context.Context, tx pgx.Tx) error {
+	if a.permitCutover.Load() {
+		return nil
+	}
 	granted, cutOver, err := a.store.CutOverRunPermits(ctx, tx, a.project, a.now())
-	if err != nil || !cutOver {
+	if err != nil {
 		return err
+	}
+	store.OnCommit(ctx, func() { a.permitCutover.Store(true) })
+	if !cutOver {
+		return nil
 	}
 	a.logOnCommit(ctx, RunPermitCutoverLine, "project", a.project, "granted", granted)
 	return nil
@@ -3030,10 +3053,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
-	heldKeys := a.catchingUpFor
-	if respectHolds {
-		heldKeys = func(key string) bool { return a.held(key) || a.catchingUpFor(key) }
-	}
+	heldKeys := a.heldForPass(respectHolds)
 	_, changed, err := a.engine.ReconcileAwaiting(ctx, tx, a.project, issues, heldKeys)
 	if err != nil {
 		return 0, nil, fmt.Errorf("reconcile the roots waiting on a person: %w", err)
@@ -3102,7 +3122,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	read.slots = slots
-	judgement := a.judged(read, rows, facts, line, dropped)
+	a.judged(read, rows, facts, line, dropped)
 	// The issues this judgement finds waiting give their rows back before the line is promoted,
 	// so this pass's own line and its own slots (record.OwnSlots) read the state after the
 	// release: an issue that waits holds none of the cap's slots, and the slot it gives back is
@@ -3126,7 +3146,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	// A re-admitted tree that runs before its root's promotion from the waiting line — its architect
 	// registered a design a person had already approved, so the gate opened and the root stopped
@@ -3146,12 +3166,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
 	beforeRestore := len(slots)
-	if slots, err = a.restoreContinuations(ctx, tx, issues, slots, facts, &moves); err != nil {
+	if slots, err = a.restoreContinuations(ctx, tx, issues, slots, facts, heldKeys, &moves); err != nil {
 		return 0, released, err
 	}
 	if len(slots) != beforeRestore {
@@ -3162,7 +3182,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
@@ -3196,17 +3216,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
-	// A line no current delivery rank decision orders starts no new run, whatever order it held
-	// before that decision: the pass asks for one, and the runs that continue go on without it
-	// (promotable). So does a ceiling that admits nothing, which still lets every run continue.
-	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, judgement); err != nil {
-			return 0, released, err
-		}
-	}
+	// A line no current delivery rank decision orders starts no new run. Continuations
+	// still go on; ask only after their promotions leave the final transaction's line.
 	line, heldNew := promotable(line, facts.RankCurrent && a.cap > 0)
 	if len(line) == 0 && a.cap <= 0 {
-		return 0, released, nil
+		return 0, released, a.needFinalRank(ctx, tx)
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
 	// once until its issues change and its end once (logWaits, waitsLogged).
@@ -3277,9 +3291,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// know what this candidate is; the ceiling is an answer for this candidate alone,
 				// because it says only that there is no slot for it. The count only grows inside
 				// this loop, so no new run behind this one that takes a slot takes one either and
-				// the rank order of the new runs is kept whole, while the candidates the ceiling
-				// cannot bind — the ones slotFor is false for — are promoted as they are reached.
-				// No priority level is read here.
+				// the rank order of the new runs is kept whole. Permitted continuations were
+				// restored before this ceiling check. No priority level is read here.
 				moves.pass(candidate, place, reason)
 				continue
 			}
@@ -3417,12 +3430,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return admitted, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
-		if !facts.RankCurrent {
-			if err := a.needRank(ctx, tx, judgement); err != nil {
-				return admitted, released, err
-			}
-		}
+		a.judged(read, rows, facts, line, dropped)
 		line, heldNew = promotable(line, facts.RankCurrent && a.cap > 0)
 		waits.stop(heldNew)
 	}
@@ -3436,7 +3444,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	return admitted, released, nil
+	return admitted, released, a.needFinalRank(ctx, tx)
 }
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
@@ -3899,6 +3907,9 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		return returned, nil
 	}
 	store.OnCommit(ctx, func() { a.clearReleased(releasing) })
+	if release, ok := ctx.Value(holdReleaseKey{a}).(*holdRelease); ok {
+		release.caughtUp = true
+	}
 	return returned, nil
 }
 
@@ -4360,6 +4371,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if err != nil {
 				return err
 			}
+			// The accepting member may still need its new tree run's first admission. Keep
+			// this real stored-role resume taskless: the shared first-admission predicate
+			// gates it on its current permit without weakening NeedsSlot's task contract.
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
 				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
 				return err

@@ -240,7 +240,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // child's hand-over to a root of its own without its run. So no issue is exempt unless the run it
 // is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
 // not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
-// and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
+// and its permitted run takes its row back on resume whatever they say now (waitsOf). Everything else is checked like
 // any other issue: a child that has been released but never started, a waiting root that only left
 // the line and came back, and a child handed over from a finished tree as a root of its own without
 // its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
@@ -441,6 +441,7 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // Waiting's order and records why in the facts, but for one unread state: where Dispatch answered
 // that it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the
 // daemon gave it before the reader release (record.LineBeforeRank, record.LineFacts.RankFallback).
+// This fallback is display-only: admission starts no new run without a current decision.
 // A decision orders it only while it was read for the line's keys in their parts, the returned
 // keys in the line's own order, its holders and the issues that wait for a slot now (SlotWaiters).
 //

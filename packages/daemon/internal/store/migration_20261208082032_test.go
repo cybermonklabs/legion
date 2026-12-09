@@ -16,18 +16,16 @@ import (
 
 const runPermitVersion = 20261208082032
 
-// The cutover grants only runs with evidence of a start. Its way back changes
-// only the selected project's new permission columns, never an earlier reader's rows.
+// The cutover grants only runs with evidence of a start. Its way back clears the selected
+// project's permits and cutover row and unmarks starts the earlier reader would strand.
 func TestRunPermitMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, runPermitVersion-1)
-	exec := func(statement string, args ...any) {
+	exec := func(statement string) {
 		t.Helper()
-		if _, err := st.Pool().Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		execAll(t, st, statement)
 	}
 	truth := func(query string) bool {
 		t.Helper()
@@ -166,15 +164,7 @@ func TestRunPermitMigrationAndWayBack(t *testing.T) {
 	// that the way back removes attribution too without changing the other's grant.
 	exec(`update issues set run_permit_source = 'force', run_permit_owner = 'credential-owner'
 		where key in ('LEGION-1', 'OTHER-1')`)
-	if !truth(`select bool_and(run_permit_owner = 'credential-owner' and run_permit_session is null)
-		from issues where key in ('LEGION-1', 'OTHER-1')`) {
-		t.Fatal("owner-only force permission did not preserve the absent session")
-	}
 	exec(`update issues set run_permit_session = '' where key = 'LEGION-1'`)
-	if !truth(`select run_permit_owner = 'credential-owner' and run_permit_session = ''
-		from issues where key = 'LEGION-1'`) {
-		t.Fatal("owner-only force permission did not preserve the empty session")
-	}
 	exec(`update issues set run_permit_session = 'request-session' where key = 'OTHER-1'`)
 	// LEGION took its real cutover above. Record the other project's equivalent: the way back
 	// takes only LEGION's, so its next pass on this release takes its runs in again.

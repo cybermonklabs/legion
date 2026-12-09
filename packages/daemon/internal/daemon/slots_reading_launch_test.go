@@ -34,7 +34,7 @@ import (
 // runtime, and the slots line prints that oldest time.
 func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *testing.T) {
 	t.Parallel()
-	r := &liveStateProof{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
+	r := &liveStateProof{liveProof: newLiveProofOn(t, workflowNATS(t))}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -101,7 +101,7 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 // or before the moment its start row was queued, and that no holder reads idle.
 func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t *testing.T) {
 	t.Parallel()
-	r := &liveStateProof{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
+	r := &liveStateProof{liveProof: newLiveProofOn(t, workflowNATS(t))}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true

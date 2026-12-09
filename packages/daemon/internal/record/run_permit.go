@@ -111,10 +111,11 @@ func (s *Postgres) clearRunPermits(ctx context.Context, tx pgx.Tx, by clearIssue
 // first start, which is every phase but admitted and held, and held from such a phase. An earlier
 // release kept no row in some of those phases (awaiting_children, verifying, and past the review
 // without a live binding) and none for work that came back and waits for one, so the phase is the
-// only sign of the start such a run left. A root a hand-over made, which has still to open its
-// tree (Issue.HandedOverFrom), is no run in flight. Nor is a carried member of a re-admitted tree
-// that still owes its members and has not been promoted: its phase belongs to the run the
-// re-admission ended. The root's slot, wait-release mark or standing past admitted distinguishes
+// only sign of the start such a run left. A hand-over root's carried phase alone proves no run
+// in flight in its unopened tree (Issue.HandedOverFrom); a slot or wait-release mark still qualifies.
+// Nor does phase alone qualify a carried member of a re-admitted tree that still owes its
+// members and has not been promoted: its phase belongs to the run the re-admission ended.
+// The root's slot, wait-release mark or standing past admitted distinguishes
 // an earlier release's completed promotion, as admit's promotedByEarlierRelease reads it.
 // The grant time is the slot's grant, else the release for the wait, else at. It answers the
 // issues it granted, in key order, and true; with the project's row already written it changes

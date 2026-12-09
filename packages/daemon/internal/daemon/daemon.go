@@ -213,9 +213,6 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
-	// admissionSignals supplies the existing admission signal reader in whole-daemon tests.
-	// Nil leaves production sampling unchanged. Install it before the first fact.
-	admissionSignals func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error)
 	// idleTick is how often the daemon decides every pod of its project and fires the backstops
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
@@ -395,6 +392,9 @@ type overrides struct {
 	// at an operator's spawn keeps its own: it draws only the tree-unit experiments, and an
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
+	// admissionSignals supplies a whole-daemon proof's readings to Admission.UseSignals.
+	// nil, in production, leaves signal admission unwired.
+	admissionSignals func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error)
 	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
 	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
 	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a

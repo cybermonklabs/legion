@@ -12,6 +12,12 @@
 // <cwd>/standin-<pid>.json once registered, renamed into place whole, for the test to read. A
 // prompt whose message is "ignore SIGTERM" makes it ignore SIGTERM from then on: a process that
 // will not end itself, so a stop has to fall back to killing its pane.
+//
+// Where LEGION_STANDIN_GATE_ARTIFACTS names a JSON object from issue key to its primary document's
+// id, a root architect whose issue it names registers that document at version 1 in its first
+// turn, as the Legion plugin's register_gate does: with a grant minted by its own registration's
+// session and secret. Every other launch, and every launch with the variable unset, registers
+// nothing.
 package main
 
 import (
@@ -33,6 +39,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+// gateArtifactsEnv names the optional issue-to-document file a root architect registers from.
+const gateArtifactsEnv = "LEGION_STANDIN_GATE_ARTIFACTS"
+
+// grantRequest, grantResponse and gateRegisterRequest are the daemon API's wire shapes
+// (api.GrantRequest, api.GrantResponse and api.GateRegisterRequest), written out so this small
+// stand-in does not link the whole API package.
+type grantRequest struct {
+	SessionID string `json:"sessionId"`
+	Secret    string `json:"secret"`
+	Tree      string `json:"tree"`
+	Issue     string `json:"issue"`
+}
+
+type grantResponse struct {
+	GrantID string `json:"grantId"`
+}
+
+type gateRegisterRequest struct {
+	GrantID    string `json:"grantId"`
+	Issue      string `json:"issue"`
+	ArtifactID string `json:"artifactId"`
+	Version    int    `json:"version"`
+}
 
 // Report is what the stand-in writes once registered. SystemPromptArgs are the
 // --append-system-prompt values as its argv holds them, SystemPrompt the text it took from each,
@@ -137,7 +167,37 @@ func run() error {
 	}, nil); err != nil {
 		return err
 	}
-	return serve(os.Stdin, os.Stdout)
+	var firstTurn func() error
+	if path := os.Getenv(gateArtifactsEnv); path != "" && registered.Role == claim.RoleArchitect && registered.Issue == registered.Tree {
+		firstTurn = func() error { return registerGate(daemon, path, report.SessionID, registered) }
+	}
+	return serve(os.Stdin, os.Stdout, firstTurn)
+}
+
+// registerGate registers registered's issue's document, when path names one, through the same
+// grant and gate routes the plugin calls. The file is read at the turn, after the caller wrote it.
+func registerGate(daemon, path, session string, registered claim.RegisterResponse) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", gateArtifactsEnv, err)
+	}
+	var documents map[string]string
+	if err := json.Unmarshal(raw, &documents); err != nil {
+		return fmt.Errorf("decode %s: %w", gateArtifactsEnv, err)
+	}
+	artifact := documents[registered.Issue]
+	if artifact == "" {
+		return nil
+	}
+	var grant grantResponse
+	if err := post(daemon+"/legion/v1/grants", grantRequest{
+		SessionID: session, Secret: registered.Secret, Tree: registered.Tree, Issue: registered.Issue,
+	}, &grant); err != nil {
+		return err
+	}
+	return post(daemon+"/legion/v1/gates/register", gateRegisterRequest{
+		GrantID: grant.GrantID, Issue: registered.Issue, ArtifactID: artifact, Version: 1,
+	}, nil)
 }
 
 // writeWhole writes data to a 0600 temporary file in path's directory and renames it over path, so
@@ -197,8 +257,9 @@ func post(url string, body, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// serve answers OMP's RPC frames until stdin ends.
-func serve(in io.Reader, out io.Writer) error {
+// serve answers OMP's RPC frames until stdin ends. firstTurn, when set, runs inside the first
+// prompt's turn, between its agent_start and agent_end.
+func serve(in io.Reader, out io.Writer, firstTurn func() error) error {
 	reader, writer := shimwire.NewReader(in), shimwire.NewWriter(out)
 	for {
 		line, err := reader.ReadLine()
@@ -223,7 +284,10 @@ func serve(in io.Reader, out io.Writer) error {
 			}
 			// OMP acknowledges before the turn starts, which is why the ack is not a delivery.
 			if err = writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}); err == nil {
-				if err = writer.WriteFrame(shimwire.AgentStart{}); err == nil {
+				if err = writer.WriteFrame(shimwire.AgentStart{}); err == nil && firstTurn != nil {
+					err, firstTurn = firstTurn(), nil
+				}
+				if err == nil {
 					err = writer.WriteFrame(shimwire.AgentEnd{})
 				}
 			}

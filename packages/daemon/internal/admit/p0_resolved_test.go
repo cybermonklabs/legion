@@ -389,9 +389,9 @@ func TestAnInheritedP0AndAnOwnP1UnderAP0RootWaitInTheirOwnBands(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, "LEGION-980", "B", record.P2, true)
+	p0Tree(t, pool, "LEGION-980", "B", record.P2)
 	p0Member(t, pool, "LEGION-980", "LEGION-981", "B1", phase.Admitted, "todo", record.NoPriority)
-	p0Tree(t, pool, "LEGION-982", "C", record.P0, true)
+	p0Tree(t, pool, "LEGION-982", "C", record.P0)
 	p0Member(t, pool, "LEGION-982", "LEGION-983", "C1", phase.Admitted, "todo", record.P1)
 	inTx(t, pool, func(tx pgx.Tx) {
 		for key, resolved := range map[string]record.Resolved{

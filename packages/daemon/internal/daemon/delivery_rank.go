@@ -141,9 +141,9 @@ func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Ti
 }
 
 // fetchDeliveryRank reads the ask's decision from Dispatch. The client's own request timeout
-// bounds the call. A Dispatch with no delivery-rank route is the one unread answer whose line
-// still moves, in the order before the reader release (record.RankReasonNoRoute,
-// record.LineBeforeRank), and each such read logs that once.
+// bounds the call. When Dispatch has no delivery-rank route, the legacy line order is display-only
+// (record.RankReasonNoRoute, record.LineBeforeRank). New runs wait for a current decision;
+// permitted continuations go on. Each missing-route read logs that state once.
 func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.RankAsk) intake.RankDecisionRead {
 	requestedAt := time.Now()
 	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
@@ -151,7 +151,7 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 	switch {
 	case errors.Is(err, dispatch.ErrNoDeliveryRankRoute):
 		fact.Unread = record.RankReasonNoRoute
-		w.log.Warn("delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release",
+		w.log.Warn("delivery rank fallback: Dispatch serves no delivery-rank route; legacy order is display-only and new runs wait",
 			"project", ask.Project)
 		return fact
 	case err != nil:

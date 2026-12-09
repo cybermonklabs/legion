@@ -16,13 +16,11 @@ import (
 var liveOwnP2 = liveDispatchPriority{own: new(2), resolved: new(2)}
 
 // liveStateProof is one run of a booted-daemon proof that reads GET /legion/v1/state: the booted
-// daemon, the daemon's own log, and the roots handed to Legion in the order the proof hands them.
+// daemon and the roots handed to Legion in the order the proof hands them.
 // It boots the whole daemon through this package's own whole-daemon harness (startDaemonLogging) on
 // a real Postgres and JetStream, over liveProof's Dispatch stand-in (liveDispatch).
 type liveStateProof struct {
 	liveProof
-	// logs is the daemon's own log as JSON lines.
-	logs *syncBuffer
 	// roots is every root handed to Legion so far, in that order.
 	roots []string
 }

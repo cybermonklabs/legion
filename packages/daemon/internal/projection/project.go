@@ -609,16 +609,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	//
 	// It reads the held list above for the sentence of most issues it answers, and it is not
 	// that list: the list says where every issue the daemon holds in the workflow stands and why
-	// nothing of it runs, and this answers why an issue is not working now. The held list names
-	// an issue working in accepting, retro or merging without a live binding, but `why` gives it
-	// no answer (atWorkInSlotlessPhase). An issue in those phases with a slot is in `active`.
+	// nothing of it runs, and this answers why an issue is not working now. Under a rule that
+	// keeps no slot in a working phase, the held list names an issue working there, but `why`
+	// gives it no answer while its tree runs (atWorkInSlotlessPhase). The daemon's own rule keeps
+	// a slot in every working phase, accepting, retro and merging included; such work belongs in
+	// active, and a missing required row is not evidence that its worker runs.
 	//
-	// SlotRule.KeepsSlotAt requires a live binding to keep a slot in accepting, retro or merging.
-	// For an issue there without a slot, `why` uses the running roots to distinguish work in
-	// progress from a tree that does not run (whyStates, atWorkInSlotlessPhase). The running roots
-	// use the facts this pass already holds, so the reading costs no query. Those facts also
-	// give the live trees of the block (record.LiveRoots). Live is wider than running, and a
-	// parked root's tree is neither.
+	// The running roots distinguish work in progress from a tree that does not run under a rule
+	// that permits slotless work (whyStates, atWorkInSlotlessPhase). They use the facts this pass
+	// already holds, so the reading costs no query. Those facts also give the live trees of the
+	// block (record.LiveRoots). Live is wider than running, and a parked root's tree is neither.
 	running := record.RunningRoots(own, facts)
 	whyStates(&projected, own, running, in.Stranded, rows, facts)
 	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read
@@ -640,10 +640,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// Every issue of a live tree carries that tree's quiet time (contract 111): `treeMovedAt`,
 	// the newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long
 	// it has been still at the instant the rest of this state is measured at. The pair is the
-	// tree's, so every issue of one tree carries the same two values — a child in accepting,
-	// retro or merging with no slot bound by the effective review approval of its head, and a
-	// done child recorded under the tree among them. What has stopped is the tree, not the issue
-	// a reader happens to hold.
+	// tree's, so every issue of one tree carries the same two values, including post-review
+	// work and done children recorded under the tree. What has stopped is the tree, not whichever
+	// issue a reader happens to hold.
 	// A tree that is no longer live is measured for nobody: its root is in no `admission.trees`
 	// entry, there is nothing of the deployment's left to wait on, and each of its issues carries
 	// neither key.

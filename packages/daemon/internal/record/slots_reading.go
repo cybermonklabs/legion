@@ -52,10 +52,9 @@ type SlotsReading struct {
 	// and stand in no row of admission.blocked, a member released for a wait whose wait has ended
 	// among them although its kind stays waiting_on_issue until its promotion.
 	WaitOnlyForSlot StateCount `json:"waitOnlyForSlot"`
-	// StartedWithoutSlot is reading (b): every started issue before its review that holds no slot,
-	// its waits on other issues included: each member of the line's returned part that holds no
-	// slot, and each started parent that waits in awaiting_children holding none, which stands in
-	// no line.
+	// StartedWithoutSlot is reading (b): returned work that holds no slot, including post-review
+	// first admissions and waits on other issues, plus started parents in awaiting_children
+	// holding none. Those parents stand in no waiting line.
 	StartedWithoutSlot StateCount `json:"startedWithoutSlot"`
 	// BelowFirstWaiting is nil, and absent on the wire, exactly where no current delivery rank
 	// decision orders the line: the count waits for Dispatch's decision.

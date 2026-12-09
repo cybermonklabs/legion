@@ -360,10 +360,10 @@ none of the three admission lists; `why.reason` is the sentence. An issue holdin
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
 stranded claim names it, or its next change's start waits for the head its last pull request
 merged: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
-whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
-does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run.
+An unanswered person or design wait remains in `admission.trees` and `admission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+An issue at work whose worker runs, one `held`, or one outside the workflow (`done`, `backlog`, `icebox`, `triage`) carries no `why`.
+The daemon serves
 `why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
@@ -516,12 +516,11 @@ A root whose architect registered its spec while the approval request waits on t
 `admitted` waiting on its design gate stays there for one of the reasons above, or because
 Dispatch shows the request on the architect's turn (a reply or a newer version since the request),
 when the architect has nothing handed to the person.
-It keeps its slot there,
-unless its gate has opened once and it waits on another issue
+A root on a person's turn releases its slot and keeps its run permission.
+A root waiting on its gate at deploy is recorded as waiting at boot and releases its row once the person's turn is known
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A root waiting on its gate at a daemon's deploy
-is recorded as waiting at that daemon's first boot, keeping its slot. The gate stays closed until a person approves the
-spec at its current version; `designGate.approvedVersion` is `null`, or lower than `currentVersion`,
+The gate stays closed until a person approves the spec at its current version.
+`designGate.approvedVersion` is `null`, or lower than `currentVersion`,
 until someone approves the latest version from the document's header or the Inbox. An approval of an
 earlier version does not count: the spec changed since. The gate holds the tree's start and its
 merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
@@ -1614,10 +1613,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   an issue pod at the defaults) and lands wherever the pool has room, so a pool at its limits leaves
   the next pod unscheduled until the daemon reads it dead past `worker_boot_timeout_seconds` and,
   once its launch failures run out, fails the claim. `kubectl -n legion describe pod <pod>` names the
-  reason. `admission_cap` counts the issues the daemon has started rather than the pods, and an
-  issue can keep its pod where it holds no slot — in `accepting`, `retro` or `merging` before the
-  reviewer approved its current head, in `verifying` from its merge to its close, or while it waits
-  on another issue — so keep the pods a
+  reason. `admission_cap` counts permitted runs with runnable work, rather than pods.
+  An issue can keep its pod without a slot in `verifying` or while it waits on another issue, an open child or a person.
+  Keep the pods a
   deployment's open trees run within what the pool's limits
   can place ([The cluster](/legion/legion/running-legion/#the-cluster)). A pod replaced on another
   node waits for no volume to detach: an issue's disk is its own pod's, created with it and

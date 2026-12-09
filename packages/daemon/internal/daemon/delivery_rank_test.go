@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// rankBaseBuildIdentity checks the Go build metadata of an explicitly pinned prebuilt.
+// A matching revision with dirty or missing modification metadata is not an exact base.
+func rankBaseBuildIdentity(settings []debug.BuildSetting, want string) error {
+	var revision, modified string
+	for _, setting := range settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			modified = setting.Value
+		}
+	}
+	if revision != want {
+		return fmt.Errorf("revision %q, want --base-commit %s", revision, want)
+	}
+	if modified != "false" {
+		return fmt.Errorf("vcs.modified %q, want false for --base-commit %s", modified, want)
+	}
+	return nil
+}
+
+func TestExplicitRankBaseRequiresCleanExactBuildMetadata(t *testing.T) {
+	t.Parallel()
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name     string
+		metadata string
+		valid    bool
+	}{
+		{"exact clean build", "build\tvcs.revision=" + revision + "\nbuild\tvcs.modified=false\n", true},
+		{"dirty build of the same commit", "build\tvcs.revision=" + revision + "\nbuild\tvcs.modified=true\n", false},
+		{"different clean revision", "build\tvcs.revision=other\nbuild\tvcs.modified=false\n", false},
+		{"missing modification metadata", "build\tvcs.revision=" + revision + "\n", false},
+		{"missing revision metadata", "build\tvcs.modified=false\n", false},
+		{"missing all VCS metadata", "", false},
+		{"unknown modification metadata", "build\tvcs.revision=" + revision + "\nbuild\tvcs.modified=unknown\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := debug.ParseBuildInfo("go\tgo1.27.3\npath\texample.test/base\n" + tc.metadata)
+			if err != nil {
+				t.Fatalf("parse Go build metadata: %v", err)
+			}
+			if err := rankBaseBuildIdentity(info.Settings, revision); (err == nil) != tc.valid {
+				t.Fatalf("base build identity = %v, want accepted %t for metadata %q", err, tc.valid, tc.metadata)
+			}
+		})
+	}
+}
 
 // TestDeliveryRankReaderRetriesTheBootAsk starts the loop with no wake, as if the
 // boot's wake had already passed. The next attempt waits out the real reader's backoff. The first

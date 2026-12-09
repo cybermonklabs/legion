@@ -202,7 +202,7 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 // That release changes the line, so no new run starts until the daemon has a current decision.
 // With that decision, a tick still starts no new run, the P0 issue as the P1 issue. The signal
 // deadline's pass then starts both.
-func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
+func TestASignalTickReleasesWaitersAndADeadlineAdmitsNewRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const waiter, blocker, ranked, urgent = "ACME-280", "ACME-281", "ACME-282", "ACME-283"

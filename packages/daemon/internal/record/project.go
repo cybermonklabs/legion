@@ -703,6 +703,9 @@ type LineFacts struct {
 	// that has outlived its fences walks (admit's finishFencedStarts).
 	Owed     map[string]OwedStart
 	OwedRows []OwedStart
+	// AcceptingAdmissions is the durable step-start time of accepting work reopened by the
+	// current tree run, with no stored role start to supply its first-admission entry.
+	AcceptingAdmissions map[string]time.Time
 	// Parents is the record of each issue on a parent chain above the pass's own records that
 	// those records leave out — an ancestor already done — by key, so that the one chain walk
 	// (Ancestors) crosses a done parent rather than stopping at it. A pass whose records hold
@@ -728,10 +731,9 @@ type LineFacts struct {
 	RankCurrent bool
 	// RankReason is why this line has no current decision.
 	RankReason string
-	// RankFallback says that the line has no current decision because Dispatch serves no
-	// delivery-rank route (RankReasonNoRoute), so JudgeLine ordered it as the daemon did before the
-	// reader release (LineBeforeRank): admission promotes from it while it goes on asking for a
-	// decision, as it does from a line a current decision orders.
+	// RankFallback says Dispatch serves no delivery-rank route (RankReasonNoRoute).
+	// JudgeLine retains the legacy order (LineBeforeRank) for display only. New runs require a
+	// current decision; permitted continuations need no rank admission.
 	RankFallback bool
 	// Held is the unfinished blockers of each issue a Dispatch blocker holds where it stands, by
 	// key: the issues whose first phase the line must not offer a slot to, however long they
@@ -1044,6 +1046,11 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
+	pass := &passChain{issues: issues, above: facts.Parents}
+	facts.pass = pass
+	if facts.AcceptingAdmissions, err = readAcceptingAdmissions(ctx, tx, store, issues, facts); err != nil {
+		return LineFacts{}, err
+	}
 	// The children are read after the rest, since the gates say which issues are children-first
 	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
 	// crosses the records above the pass's own. The parents held before their retro
@@ -1052,8 +1059,6 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	// holds of each are put together from the two reads once (retroHoldsOf). Their walks of the
 	// parent chain read the pass's one chain (passChain), which the facts carry (LineFacts.pass).
 	held := RetroHeldParents(issues)
-	pass := &passChain{issues: issues, above: facts.Parents}
-	facts.pass = pass
 	var children map[string]ChildWait
 	if facts.childrenFirst, facts.StartedParentWaits, children, err = readChildWaits(ctx, tx, store, project, held, facts, pass); err != nil {
 		return LineFacts{}, err
@@ -1064,6 +1069,65 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	}
 	facts.RetroHolds = retroHoldsOf(pass, held, children, resting)
 	return facts, nil
+}
+
+// readAcceptingAdmissions reads only unpermitted accepting members without an owed role start.
+// The tree must have finished returning its members under its current re-admission and opened
+// workflow lifecycle. The durable queue time is the start of a current-generation open run at
+// the place a task of the member stands in accepting (Issue.Running, Phase accepting): exactly
+// the step workflow.StartStepRecord opens for that standing step, or keeps where its run is
+// already open at the issue's generation. StepRuns answers every place of the issue, and several
+// may be open until a settle ends them (OpenStep), so an open retro, merge, off-walk or other
+// step run never supplies this time. The tree's earlier acceptance runs ended at its leave
+// (workflow.settleRuns/runOver), even where a member's generation did not change; this read never
+// turns an old closed step into pending admission.
+func readAcceptingAdmissions(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, facts LineFacts) (map[string]time.Time, error) {
+	var candidates []string
+	for _, issue := range issues {
+		if _, owed := facts.Owed[issue.Key]; issue.Phase == phase.Accepting && !Continues(issue) && !owed {
+			candidates = append(candidates, issue.Key)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	byKey := facts.pass.own()
+	keys := candidates[:0]
+	for _, key := range candidates {
+		member := byKey[key]
+		root, known := byKey[member.Tree]
+		lifecycle := facts.Lifecycles[root.Key]
+		if !known || member.Key == root.Key || root.Tree != root.Key || !InWorkflow(member) ||
+			!InWorkflow(root) || root.Readmitted() == nil || root.TreeRun() != root.Generation ||
+			root.MembersOwed || !TreeRuns(root, lifecycle, facts.Gates[root.Key]) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := store.StepRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	var pending map[string]time.Time
+	for _, run := range runs {
+		member := byKey[run.Issue]
+		if run.Generation != member.Generation || run.Run != RunOpen || run.StartedAt.IsZero() ||
+			!slices.ContainsFunc(member.Running, func(step RunningStep) bool {
+				return step.Phase == phase.Accepting && step.Place.StepPlace(step.Task) == run.Place
+			}) {
+			continue
+		}
+		if pending == nil {
+			pending = make(map[string]time.Time)
+		}
+		if before, known := pending[run.Issue]; !known || run.StartedAt.Before(before) {
+			pending[run.Issue] = run.StartedAt
+		}
+	}
+	return pending, nil
 }
 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the
@@ -1490,18 +1554,6 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	return CanWaitOnPerson(issue, gate, slotted)
 }
 
-// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
-// under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (OrderLine). It states a
-// placement, never a position: which place it gives an issue depends on what else waits. The
-// texts that state the line's order carry this fragment word for word — the
-// daemon's own comments, the architect's skills and the operator's guides — and workflow's
-// TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
-// it. That test reads whether a file carries the words, never whether the sentence around them
-// is true, which is why it also bans, in every one of those files, the wording that claims a
-// position instead.
-const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
-
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in
 // the rule's order, then new starts in key order for determinism. OrderLine applies Dispatch's
@@ -1683,7 +1735,11 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// that does.
 		root, recorded := byKey[issue.Tree]
 		_, running := live[issue.Tree]
-		if !recorded || !facts.NeedsSlot(issue, root, running) {
+		owed, owes := facts.Owed[issue.Key]
+		acceptingAt, acceptingAdmission := facts.AcceptingAdmissions[issue.Key]
+		firstAdmission := owed.FirstAdmission || acceptingAdmission
+		if !recorded || !running || root.Lingers() || !InWorkflow(issue) ||
+			(!facts.NeedsSlot(issue, root, running) && !firstAdmission) {
 			hold(issue)
 			continue
 		}
@@ -1698,7 +1754,6 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// return's entry does. An issue that never started has
 		// neither — a child at admitted waiting for its first phase had no row to give back and
 		// owes nothing — so none is a candidate here.
-		owed, owes := facts.Owed[issue.Key]
 		marked := issue.ReleasedForWaitAt != nil
 		if _, waits := facts.Waits[issue.Key]; marked || (owes && waits) {
 			at, id := owed.CreatedAt, owed.ID
@@ -1710,8 +1765,12 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 				Waits: facts.Waits[issue.Key]}, at: at, id: id})
 			continue
 		}
-		if !owes {
+		if !owes && !acceptingAdmission {
 			hold(issue)
+			continue
+		}
+		if !owes {
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning}, at: acceptingAt})
 			continue
 		}
 		// This issue holds no row and waits on nothing: the skip above took every holder out of

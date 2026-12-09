@@ -62,9 +62,6 @@ func LegacyP0BoundLiveTx(ctx context.Context, tx pgx.Tx, project string) (*P0Bou
 		return nil, nil
 	}
 	live := &P0BoundLiveView{SetBy: pauseActorViewOf(store.PauseActor{Kind: store.PauseActorKind(kind), Session: session}),
-		SetAt: at.UTC(), Reason: reason}
-	if mode == "bound" {
-		live.Bound = bound
-	}
+		Bound: bound, SetAt: at.UTC(), Reason: reason}
 	return live, nil
 }

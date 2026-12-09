@@ -25,9 +25,8 @@ import (
 // keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes every holder that waits on a link
 // a holder of this kind.
 //
-// A holder standing in accepting, retro or merging (record.PastReviewSlotPhase) waits on nothing
-// at all: its work goes on whatever a blocked_by link says, so its row is runnable work and no wait
-// is marked on it (dispatch://INFRA-8575/comment/37344a67-4014-491c-b357-a3ae867ddfaa).
+// A blocked_by link holds no work in accepting, retro or merging (record.PastReviewSlotPhase).
+// The linked issue therefore supplies no kept wait or wait mark for that runnable work.
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	if record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		return nil

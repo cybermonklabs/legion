@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The two holds an owner's plan makes silence no tree (silencedTree). A parent held before its
@@ -27,6 +28,9 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	bound := deploymentBound(t, "")
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
+	rule := keepingNoSlotIn(phase.Merging)
+	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject,
+		Repositories: testRepositories, Steps: admission.engine.GatedSteps(), SlotRule: rule, Clock: func() time.Time { return fixedNow }}, silent())
 	admission.UseStalledTreeNotice(bound)
 	registerController(t, pool)
 	records := claimStore(t, pool)
@@ -39,7 +43,7 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 		}
 		putIssue(t, pool, issue)
 		seedLifecycle(t, pool, root)
-		if record.KeepsSlot(issue) {
+		if rule.KeepsSlot(issue) {
 			takeSlot(t, pool, root)
 		}
 		seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1,
@@ -76,7 +80,7 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	// The premise, read from the one walk the measure reads (record.Waiting's second answer): each
 	// held root reads the word of its hold, the held parent's child the Dispatch blocker that
 	// holds it, and the control's child its root's wait on a person, each a wait by design.
-	facts, slots := passFacts(t, pool)
+	facts, slots := passFacts(t, pool, rule)
 	words := passWords(t, pool, facts, slots)
 	for key, want := range map[string]record.HeldReason{
 		heldParent: record.HeldChildrenBeforeRetro, stopped: record.HeldTaskStopped,

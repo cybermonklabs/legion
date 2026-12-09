@@ -172,7 +172,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "admission_cap", Default: "`4`, or `LEGION_ADMISSION_CAP` in the daemon's environment", RequiredBy: "no",
-			Description: "The ceiling on new runs: a new issue, root or child, starts only while fewer issues than this hold a slot and the admission signals let it, in Dispatch's delivery rank order. An issue holds a slot while its run has runnable work, in every phase from its start through its merge, and gives it back while it waits on a person, an open child or, before its acceptance, an unfinished prerequisite. A run the daemon started keeps its permission until it is done, leaves the workflow or starts a new generation, so its next start takes its slot back at once, even above this number; no priority level starts a run outside it.",
+			Description: "The ceiling on new runs: a new issue, root or child, starts only while fewer issues than this hold a slot and the admission signals let it, in Dispatch's delivery rank order. An issue holds a slot while its run has runnable work, in every phase from its start through its merge, and gives it back while it waits on a person, an open child or an unfinished prerequisite. A blocked_by link holds no work in accepting, retro or merging. A run the daemon started keeps its permission until it is done, leaves the workflow or starts a new generation, so its next start takes its slot back at once, even above this number; no priority level starts a run outside it.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionCap = v }),
 		},
 		{

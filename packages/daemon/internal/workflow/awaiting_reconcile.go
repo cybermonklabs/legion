@@ -141,7 +141,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 // required step being open answers it, as the one gate's opening did. The gate's opening starts
 // no phase of the tree while the root waits, since the line offers a slot to nothing of a
 // waiting root's tree, and the person has nothing left to decide that holds the tree, so the
-// root resumes on the next pass, keeping the slot it holds, told how its spec stands, and its
+// root resumes in that pass, taking its row back by its permit, told how its spec stands, and its
 // tree advances then. A wait
 // on a gate under a deployment that gates no step (the operator emptied the list while the root
 // waited on it) whose gate is not open is decided in the same pass, since no approval request

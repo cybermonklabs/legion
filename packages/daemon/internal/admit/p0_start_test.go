@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// No priority level starts a run outside the admission ceiling (dispatch://INFRA-8575): a new
+// No priority level starts a run outside the admission ceiling: a new
 // run of any priority starts only while the holders, counted alike whatever their priority, are
 // fewer than the cap. The helpers below seed the holders and the candidates of the cases of each
 // priority, and every priority a case reads is taken from p0Priorities, never a sample of it.
@@ -38,19 +38,11 @@ func p0Queued(t *testing.T, pool *pgxpool.Pool, key, rank string, priority recor
 	putIssue(t, pool, queued)
 }
 
-// p0Tree records root as the running root of its own tree at priority: its lifecycle open, its
-// design gate approved when approved is true, and the root in accepting. That root keeps a slot
-// once a pass grants it one, and a case that must count no slot of its own reads only the holders
-// it names. A tree whose gate is not approved has its root at admitted, holding the row it took at
-// its admission.
-func p0Tree(t *testing.T, pool *pgxpool.Pool, root, rank string, priority record.Priority, approved bool) {
+// p0Tree records a running root in accepting, with an open lifecycle and approved design gate.
+// It starts without a row, as the old release left unbound post-review work.
+func p0Tree(t *testing.T, pool *pgxpool.Pool, root, rank string, priority record.Priority) {
 	t.Helper()
 	gate := record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1}
-	if !approved {
-		seedSlottedInPhase(t, pool, testProject, root, rank, phase.Admitted, func(issue *record.Issue) { issue.Priority = priority })
-		seedGate(t, pool, gate)
-		return
-	}
 	gate.ApprovedVersion, gate.ApprovedMark = new(1), record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: root, Tree: root, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: rank,

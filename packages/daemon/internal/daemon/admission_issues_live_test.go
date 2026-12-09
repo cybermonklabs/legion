@@ -52,9 +52,8 @@ import (
 )
 
 const (
-	// admissionIssuesCap is the cap this proof runs under, in issues: the two children of one tree
-	// fill it between them, which is the count that used to be one tree's single slot.
-	admissionIssuesCap = 2
+	// Both children and the accepting issue fill the ceiling; their waiting parent reserves none.
+	admissionIssuesCap = 3
 	// admissionIssuesCheck is the one required check of the second tree's pull request, which goes
 	// red under it.
 	admissionIssuesCheck = "ci"
@@ -72,14 +71,21 @@ type admissionIssuesLive struct {
 	// root is the parent whose phases wait for its children; childOne and childTwo are the two
 	// children Dispatch shows beneath it, filed and not yet released.
 	root, childOne, childTwo string
-	// accepting is the second tree's root, in accepting on an open pull request: an issue in the
-	// workflow that holds no slot, and the one the red head returns to implementing.
+	// accepting is the second tree's already permitted root, which keeps its row from acceptance
+	// through the backward move to implementing.
 	accepting   string
 	acceptingPR int
 	// architect is the root's architect session, registered once over the daemon's own routes.
 	architect *admissionIssuesArchitect
 	// seq numbers the check settlements this run publishes, so each carries a snapshot of its own.
-	seq int
+	seq     int
+	workers *stepRecordsRig
+	slots   map[string]api.SlotView
+	// deliveries is each taken prompt's logical delivery, and attempts the exact request id an
+	// open claimant turn records for that same delivered prompt.
+	deliveries   map[string]string
+	attempts     map[string]string
+	returnedTask string
 }
 
 // admissionIssuesArchitect is the root's architect session as its agent holds it: the session its
@@ -89,20 +95,16 @@ type admissionIssuesArchitect struct {
 	secret  string
 }
 
-// TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive drives the four steps of the proof
-// against one booted daemon, in the order each step's state follows from the last: two live trees
-// holding no admission row at all, the two released children holding both rows of a cap that
-// counts issues while their parent waits, a red head that returns the second tree's root to
-// implementing and leaves its start waiting for a row the full cap has none of, and the owning
-// architect's backlog of the two children, which frees the rows that return and that parent's
-// first phase then take.
+// The cap counts both children's runs and the second tree's acceptance, not just trees.
+// A backward move continues on the same row at the full ceiling. Only after both children
+// leave can their parent's first phase start.
 func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	t.Parallel()
 	r := newAdmissionIssuesLive(t)
-	r.step("step1-two-live-trees-hold-no-slot", r.liveTreesHoldNoSlot)
-	r.step("step2-the-released-children-hold-both-slots-and-their-parent-waits", r.childrenHoldTheSlots)
-	r.step("step3-a-backward-move-returns-a-waiting-issue-and-its-start-waits-for-a-slot", r.backwardMoveReturnsAWaitingIssue)
-	r.step("step4-the-children-in-backlog-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
+	r.step("step1-acceptance-counts-and-the-parent-waits", r.acceptanceCountsWhileParentWaits)
+	r.step("step2-both-children-and-acceptance-fill-the-ceiling", r.childrenFillTheCeiling)
+	r.step("step3-the-backward-move-keeps-its-row-and-runs", r.backwardMoveContinues)
+	r.step("step4-the-parent-starts-only-after-both-children-leave", r.childrenLeaveBeforeParentStarts)
 }
 
 // newAdmissionIssuesLive boots the daemon over the package's broker with the two trees already
@@ -126,10 +128,15 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1,
 	}
 	r.seedTrees()
+	r.slots, r.deliveries, r.attempts = map[string]api.SlotView{}, map[string]string{}, map[string]string{}
+	r.workers = &stepRecordsRig{liveProof: r.liveProof, rt: r.rt, built: r.built,
+		walkIssue: walkIssue{key: r.root}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
+	o.taskConfirmedApplied = r.workers.confirmations.add
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
+	r.workers.d = r.d
 	r.architect = r.registerArchitect()
 	return r
 }
@@ -409,144 +416,172 @@ func blockedBy(state api.State, key string) []string {
 	return nil
 }
 
-// Step 1. Two trees are live and neither holds a slot: the root's design gate has opened, so its
-// architect's own turns take none, and the second tree's root is in accepting, where no worker
-// runs. Before this change a slot was one row per root and both of these would hold one; now
-// `admission.trees` is the only member of the state that names them, which is why a reader such as
-// the controller reads the running trees there. The root's own first phase does not start, because
-// Dispatch shows two children filed beneath it, and `admission.blocked` names them.
-func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
+// The parent's open children hold its first phase, but the second tree's runnable acceptance
+// counts as one row, including when this boot restores a legacy run's missing row.
+func (r *admissionIssuesLive) acceptanceCountsWhileParentWaits() {
 	t := r.t
-	state := r.waitForState("the two live trees with no slot between them", func(state api.State) bool {
-		return len(state.Admission.Trees) == 2 && len(state.Admission.Active) == 0 && blockedBy(state, r.root) != nil
+	state := r.waitForState("acceptance counted while the parent waits", func(state api.State) bool {
+		return len(state.Admission.Trees) == 2 && slices.Equal(holders(state), []string{r.accepting}) &&
+			blockedBy(state, r.root) != nil
 	})
 	if trees := state.Admission.Trees; !slices.Equal(trees, []string{r.root, r.accepting}) {
-		t.Fatalf("admission.trees = %v, want the two live trees %s and %s", trees, r.root, r.accepting)
-	}
-	if holders := holders(state); len(holders) != 0 {
-		t.Fatalf("admission.active = %v, want no issue holding a row: this fixture wrote none for %s or %s, and neither takes one where it stands", holders, r.root, r.accepting)
+		t.Fatalf("admission.trees = %v, want %s and %s", trees, r.root, r.accepting)
 	}
 	if want := []string{r.childOne, r.childTwo}; !slices.Equal(blockedBy(state, r.root), want) {
-		t.Fatalf("admission.blocked names %s waiting on %v, want its two filed children %v", r.root, blockedBy(state, r.root), want)
+		t.Fatalf("parent blocked by %v, want %v", blockedBy(state, r.root), want)
 	}
-	if got := state.Issues[r.root]; got.Phase != phase.Admitted || got.Tree != r.root {
-		t.Fatalf("%s is phase %s of tree %s, want admitted in its own tree while its children go first", r.root, got.Phase, got.Tree)
+	if got := state.Issues[r.root]; got.Phase != phase.Admitted || got.Tree != r.root || got.Slot != nil {
+		t.Fatalf("the waiting parent = %+v, want admitted in its own tree without a row", got)
 	}
+	acceptance := state.Issues[r.accepting]
+	if acceptance.Phase != phase.Accepting || acceptance.Slot == nil {
+		t.Fatalf("the accepting run = %+v, want its one counted row", acceptance)
+	}
+	r.slots[r.accepting] = *acceptance.Slot
 	told := r.waitArchitectNotices(r.root, "children-first", 1)
 	r.note("read back: one children-first notice on %s's architect topic — %s", r.root, told[0].Payload)
 }
 
-// Step 2. The architect releases the two children. Each takes a slot of its own and starts
-// planning, which fills a cap of 2 from one tree — the count that was one slot before this change
-// — and their parent still holds none and stays at admitted, because its children are now in the
-// workflow it waits for.
-func (r *admissionIssuesLive) childrenHoldTheSlots() {
+// Each released child takes its own row. Together with acceptance the three fill the ceiling.
+func (r *admissionIssuesLive) childrenFillTheCeiling() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
 		api.WaveReleaseRequest{GrantID: r.grant(), Issues: []string{r.childOne, r.childTwo}}, false)
 	if status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
+		t.Fatalf("release both children: %d %s", status, body)
 	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
 	}
-
-	state := r.waitForState("both children holding a slot", func(state api.State) bool {
-		return slices.Equal(holders(state), []string{r.childOne, r.childTwo})
+	state := r.waitForState("acceptance and both children fill the ceiling", func(state api.State) bool {
+		return slices.Equal(holders(state), []string{r.childOne, r.childTwo, r.accepting})
 	})
+	if state.Admission.Cap != 3 || len(state.Admission.Active) != state.Admission.Cap {
+		t.Fatalf("active %v at cap %d, want all three rows filling the ceiling", state.Admission.Active, state.Admission.Cap)
+	}
+	indices := map[int]string{r.slots[r.accepting].Index: r.accepting}
 	for _, child := range []string{r.childOne, r.childTwo} {
 		got := state.Issues[child]
 		if got.Phase != phase.Planning || got.Slot == nil || got.Tree != r.root {
-			t.Fatalf("%s is phase %s of tree %s holding slot %s, want planning in %s's tree with a slot of its own",
-				child, got.Phase, got.Tree, slotOf(got), r.root)
+			t.Fatalf("%s = %+v, want planning in its parent's tree on its own row", child, got)
 		}
+		if other, duplicate := indices[got.Slot.Index]; duplicate {
+			t.Fatalf("%s and %s share slot index %d", child, other, got.Slot.Index)
+		}
+		indices[got.Slot.Index] = child
+		r.slots[child] = *got.Slot
+		// Consume each actual queued start over the existing claimant protocol before
+		// measuring the backward move, so an unchanged field alone cannot prove delivery.
+		prompt := r.workers.workerOf(child, claim.RolePlanner).take()
+		if !strings.Contains(prompt.Message, "Issue: "+child+".") || !strings.Contains(prompt.Message, "Phase: planning.") {
+			t.Fatalf("%s's delivered task = %q, want its planning task", child, prompt.Message)
+		}
+		r.deliveries[child], r.attempts[child] = prompt.DeliveryID, prompt.ID
 	}
 	if got := state.Issues[r.root]; got.Slot != nil || got.Phase != phase.Admitted {
-		t.Fatalf("%s is phase %s holding slot %s, want it still admitted and holding none while its children work", r.root, got.Phase, slotOf(got))
+		t.Fatalf("parent = %+v, want admitted without a reserved row", got)
 	}
 	if want := []string{r.childOne, r.childTwo}; !slices.Equal(blockedBy(state, r.root), want) {
-		t.Fatalf("admission.blocked names %s waiting on %v, want its two children %v, now in the workflow", r.root, blockedBy(state, r.root), want)
+		t.Fatalf("parent blocked by %v, want both children %v", blockedBy(state, r.root), want)
 	}
-	if !slices.Equal(state.Admission.Trees, []string{r.root, r.accepting}) {
-		t.Fatalf("admission.trees = %v, want the same two live trees: a child's slot is no tree of its own", state.Admission.Trees)
-	}
-	r.note("read back: %d slots of a cap of %d, both of %s's tree, and %s itself holds none",
-		len(state.Admission.Active), state.Admission.Cap, r.root, r.root)
+	r.keepsCountedRows(state)
 }
 
-// Step 3. The second tree's architect sends its issue back from accepting while the cap is full.
-// The transition applies at once — the issue is back in implementing and Dispatch is told
-// in_progress — and the start its implementer is owed waits: the two children hold both slots, so
-// the issue takes none and stands in the admission line instead. Nothing reports its claim as one
-// nothing will wake.
-//
-// The return is the architect's own, not a red settlement: a CI settlement moves no issue on this
-// release (dispatch://INFRA-714/spec R1), and what the step is about is a return that finds the
-// cap full, whichever move made it.
-func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
+// The backward move retains capacity and delivers its actual implementing task at the full
+// ceiling. It neither queues for readmission nor changes either child's row or delivered start.
+func (r *admissionIssuesLive) backwardMoveContinues() {
 	t := r.t
 	r.sendBackFromAccepting()
-	state := r.waitForState("the returned issue waiting for a slot", func(state api.State) bool {
-		return state.Issues[r.accepting].Phase == phase.Implementing && slices.Contains(state.Admission.Waiting, r.accepting)
+	state := r.waitForState("the backward move continues at the full ceiling", func(state api.State) bool {
+		return state.Issues[r.accepting].Phase == phase.Implementing &&
+			slices.Equal(holders(state), []string{r.childOne, r.childTwo, r.accepting}) &&
+			!slices.Contains(state.Admission.Waiting, r.accepting)
 	})
-	got := state.Issues[r.accepting]
-	if got.Slot != nil {
-		t.Fatalf("%s holds slot %s, want none: the cap of %d is full of %s's children", r.accepting, slotOf(got), state.Admission.Cap, r.root)
+	r.keepsCountedRows(state)
+	r.workers.walkIssue = walkIssue{key: r.accepting}
+	prompt := r.workers.workerOf(r.accepting, claim.RoleImplementer).take()
+	for _, want := range []string{"Issue: " + r.accepting + ".", "Phase: implementing.", "the acceptance round asks for one more change"} {
+		if !strings.Contains(prompt.Message, want) {
+			t.Fatalf("the backward move delivered %q, want %q", prompt.Message, want)
+		}
 	}
-	if !slices.Equal(holders(state), []string{r.childOne, r.childTwo}) {
-		t.Fatalf("admission.active = %v, want the two children still holding the cap", holders(state))
-	}
-	// The transition writes the status through the daemon's outbox, which delivers it to Dispatch
-	// after the record the state above is read from. So the write is waited for, under the shared
-	// hang guard, rather than read once: reading it once fails whenever the delivery has not
-	// landed in the moment between the two, which is what made this row red in CI.
-	testwait.Eventually(t, fmt.Sprintf("the Dispatch stand-in's in_progress write for %s, which the transition must apply whatever the cap says", r.accepting),
-		func() bool { return r.board.wrote(r.accepting, "in_progress") })
+	r.deliveries[r.accepting], r.attempts[r.accepting], r.returnedTask = prompt.DeliveryID, prompt.ID, prompt.Message
+	testwait.Eventually(t, "Dispatch receives the backward move's in_progress write", func() bool {
+		return r.board.wrote(r.accepting, "in_progress")
+	})
 	for _, stranded := range state.StrandedClaims {
 		if stranded.Issue == r.accepting {
-			t.Fatalf("%s's %s is reported as a claim nothing will wake: a worker whose start waits for a slot is not stranded", r.accepting, stranded.Role)
+			t.Fatalf("the continuing issue's %s is stranded despite its delivered implementing task", stranded.Role)
 		}
 	}
-	r.note("read back: %s is in %s, in admission.waiting %v, holding no slot, and the Dispatch stand-in took its in_progress write",
-		r.accepting, got.Phase, state.Admission.Waiting)
+	r.keepsDeliveredStart(r.childOne, claim.RolePlanner)
+	r.keepsDeliveredStart(r.childTwo, claim.RolePlanner)
 }
 
-// Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
-// workflow and frees the two slots they held: the daemon takes the write of the architect that
-// owns a child as it takes a person's move. The line hands the slots to the returning issue first,
-// whose work came back, and to the parent, whose children have now left: the parent's first phase
-// starts, which is the order children-first keeps, and both issues hold slots of the same cap that
-// held the children.
-func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
-	t := r.t
-	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "backlog", r.root, r.architect.session)
-	}
-
-	state := r.waitForState("the freed slots taken by the return and by the parent", func(state api.State) bool {
-		return slices.Equal(holders(state), []string{r.accepting, r.root}) || slices.Equal(holders(state), []string{r.root, r.accepting})
-	})
-	returned, parent := state.Issues[r.accepting], state.Issues[r.root]
-	if returned.Slot == nil || returned.Phase != phase.Implementing {
-		t.Fatalf("%s is phase %s holding slot %s, want implementing with the slot its return waited for", r.accepting, returned.Phase, slotOf(returned))
-	}
-	if parent.Slot == nil || parent.Phase != phase.Planning {
-		t.Fatalf("%s is phase %s holding slot %s, want its first phase started once its children left", r.root, parent.Phase, slotOf(parent))
-	}
-	if blocked := blockedBy(state, r.root); blocked != nil {
-		t.Fatalf("admission.blocked still names %s waiting on %v, want the wait over once both children left", r.root, blocked)
-	}
-	if waiting := state.Admission.Waiting; slices.Contains(waiting, r.accepting) {
-		t.Fatalf("admission.waiting still names %s, want it out of the line with its slot", r.accepting)
-	}
-	for _, child := range []string{r.childOne, r.childTwo} {
-		if got := state.Issues[child]; got.Slot != nil {
-			t.Fatalf("%s in backlog still holds slot %s, want the slot freed when it left the workflow", child, slotOf(got))
+// Slot state can change from accepting to working; the admission identity and time cannot.
+func (r *admissionIssuesLive) keepsCountedRows(state api.State) {
+	r.t.Helper()
+	for key, before := range r.slots {
+		got := state.Issues[key].Slot
+		if got == nil || got.Index != before.Index || !got.AdmittedAt.Equal(before.AdmittedAt) {
+			r.t.Fatalf("%s's row = %+v, want original index %d and admission time %s", key, got, before.Index, before.AdmittedAt)
 		}
 	}
-	r.note("read back: %d slots of a cap of %d, held by the returned %s and by %s, which is planning; the two children in backlog hold none",
-		len(state.Admission.Active), state.Admission.Cap, r.accepting, r.root)
+}
+
+// The existing claimant records the request id of each delivered prompt whose turn remains open.
+// Comparing that exact attempt catches replacing, resending or adding work, not merely a nonempty
+// task field. The prompt's logical delivery is kept beside it and named in failures.
+func (r *admissionIssuesLive) keepsDeliveredStart(issue string, role claim.Role) {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, issue, role)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	worker := r.workers.claims[token]
+	if worker == nil {
+		r.t.Fatalf("%s has no attached %s claimant", issue, role)
+	}
+	worker.mu.Lock()
+	open := slices.Clone(worker.open)
+	worker.mu.Unlock()
+	if want := []string{r.attempts[issue]}; !slices.Equal(open, want) || want[0] == "" || r.deliveries[issue] == "" {
+		r.t.Fatalf("%s's open task attempts = %v, want the original %v of delivery %q", issue, open, want, r.deliveries[issue])
+	}
+}
+
+// The first child leaving cannot start its parent. Once both have left, the parent may use
+// their released capacity, while the unrelated continuation keeps the row and task it had.
+func (r *admissionIssuesLive) childrenLeaveBeforeParentStarts() {
+	t := r.t
+	r.publishStatus(r.childOne, "backlog", r.root, r.architect.session)
+	r.waitForState("the first child's leave does not start its parent", func(state api.State) bool {
+		return state.Issues[r.childOne].Slot == nil && state.Issues[r.childOne].Status == "backlog" &&
+			state.Issues[r.root].Slot == nil && state.Issues[r.root].Phase == phase.Admitted &&
+			slices.Equal(blockedBy(state, r.root), []string{r.childTwo})
+	})
+	r.publishStatus(r.childTwo, "backlog", r.root, r.architect.session)
+	state := r.waitForState("the parent starts after both children leave", func(state api.State) bool {
+		return slices.Equal(holders(state), []string{r.root, r.accepting}) &&
+			state.Issues[r.root].Phase == phase.Planning
+	})
+	if blocked := blockedBy(state, r.root); blocked != nil {
+		t.Fatalf("parent still blocked by %v after both children left", blocked)
+	}
+	for _, child := range []string{r.childOne, r.childTwo} {
+		if got := state.Issues[child]; got.Slot != nil || got.Status != "backlog" {
+			t.Fatalf("child %s = %+v, want backlog without a row", child, got)
+		}
+	}
+	before := r.slots[r.accepting]
+	got := state.Issues[r.accepting]
+	if got.Slot == nil || got.Slot.Index != before.Index || !got.Slot.AdmittedAt.Equal(before.AdmittedAt) ||
+		got.Phase != phase.Implementing || slices.Contains(state.Admission.Waiting, r.accepting) {
+		t.Fatalf("the continuing issue = %+v, want its original row, implementing without readmission", got)
+	}
+	r.keepsDeliveredStart(r.accepting, claim.RoleImplementer)
+	r.note("the parent's planning starts after both children leave; %s keeps delivery %s and task %q",
+		r.accepting, r.deliveries[r.accepting], r.returnedTask)
 }
 
 // publishStatus publishes Dispatch's own event of key's move to status under parent, written by

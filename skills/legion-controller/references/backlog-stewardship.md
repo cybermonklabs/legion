@@ -43,6 +43,7 @@ Run the pass at most once a turn, after the wake's work, as the last step before
    Use the plan alone for order.
    An issue with no own priority takes the nearest priority above it.
    Make an issue P0 only on the project owner's own words cited on the issue, not from a plan line alone.
+   A new P0 run waits for the admission ceiling and signals like every other new run.
    A numeric P0 classification grants no Force start permission, capacity bypass or merge preference.
    For an explicit start outside capacity, read `skill://dispatch`, "Force start".
    Use your own broker credential for every write that makes work P0:

@@ -166,6 +166,20 @@ func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) e
 	return nil
 }
 
+// needFinalRank asks for the transaction's final line after rank-independent continuations
+// have changed its members, holders or waiters. Settlement calls it again after its own
+// writes; askRank's commit hooks publish only the newest serial, never an earlier snapshot.
+func (a *Admission) needFinalRank(ctx context.Context, tx pgx.Tx) error {
+	judged, err := a.finalJudgement(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if judged.judgedFacts.RankCurrent {
+		return nil
+	}
+	return a.needRank(ctx, tx, judged)
+}
+
 // rankInput is the part of a Dispatch observation that can invalidate a read.
 type rankInput struct {
 	issue, project, status string

@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,16 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The rows of the priority Dispatch resolves (C1 of dispatch://INFRA-5636): an issue is P0 for
+// The rows of the priority Dispatch resolves: an issue is P0 for
 // the waiting line's band when Dispatch resolves it to P0, by its own priority (explicit) or from
 // an issue above it (inherited), and every store, order and reason treats the two alike, through
 // Issue.AdmissionPriority alone. No level starts a run outside the ceiling or counts a holder
-// apart (dispatch://INFRA-8575). Every resolved value a row reads is taken from p0Priorities and
+// apart. Every resolved value a row reads is taken from p0Priorities and
 // every kind of P0 issue from p0Kinds, never a sample of them.
 
 // p0Kind is one way an issue is P0 for admission.
 type p0Kind struct {
-	name string
 	// own is the issue's own priority and resolved the one Dispatch resolves it to: an explicit
 	// P0 is its own, which Dispatch resolves to itself, and an inherited one has none of its own
 	// and comes from outside.
@@ -44,8 +42,8 @@ type p0Kind struct {
 
 // p0Kinds is every kind of P0 issue.
 var p0Kinds = []p0Kind{
-	{name: "explicit", own: record.P0, resolved: record.Resolved{Priority: record.P0, Known: true}},
-	{name: "inherited", own: record.NoPriority, resolved: resolvedFrom(record.P0)},
+	{own: record.P0, resolved: record.Resolved{Priority: record.P0, Known: true}},
+	{own: record.NoPriority, resolved: resolvedFrom(record.P0)},
 }
 
 // shape writes the kind's priorities on issue.
@@ -121,54 +119,6 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 func engineAt(at time.Time) *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil)
-}
-
-// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it,
-// and false where the line holds none.
-func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
-	t.Helper()
-	var found record.LineEntry
-	var stands bool
-	inTx(t, pool, func(tx pgx.Tx) {
-		records, ctx := record.NewStore(), context.Background()
-		issues, err := records.Issues(ctx, tx)
-		if err != nil {
-			t.Fatalf("list issues: %v", err)
-		}
-		slots, err := records.Slots(ctx, tx)
-		if err != nil {
-			t.Fatalf("list slots: %v", err)
-		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
-		if err != nil {
-			t.Fatalf("read the line facts: %v", err)
-		}
-		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, time.Now())
-		if err != nil {
-			t.Fatalf("judge the waiting line: %v", err)
-		}
-		for _, entry := range line {
-			if entry.Issue.Key == key {
-				found, stands = entry, true
-			}
-		}
-	})
-	return found, stands
-}
-
-// assertStandsAs reads that key stands in the waiting line as kind, in part, holding a slot or
-// not as holds says: the place a row of the line's kinds is about, read before the pass that
-// promotes it.
-func assertStandsAs(t *testing.T, pool *pgxpool.Pool, key string, kind record.LineKind, part record.LinePart, holds bool) {
-	t.Helper()
-	entry, stands := lineEntryOf(t, pool, key)
-	if !stands {
-		t.Fatalf("%s stands nowhere in the waiting line %v, want it there as %s", key, waitingLine(t, pool, testProject, nil), kind)
-	}
-	if entry.Kind != kind || entry.Part != part || entry.Holds != holds {
-		t.Fatalf("%s stands in the line as %s in part %s holding a slot %t, want %s in part %s holding a slot %t",
-			key, entry.Kind, entry.Part, entry.Holds, kind, part, holds)
-	}
 }
 
 // levelOf is priority as the state's JSON carries it: its number, or nil for none.
@@ -326,7 +276,7 @@ func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsS
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
-			p0Tree(t, pool, root, "A", record.P1, true)
+			p0Tree(t, pool, root, "A", record.P1)
 			matrixMember(t, pool, root, member, "A1", phase.Implementing, "in_progress", func(issue *record.Issue) {
 				issue.Priority, issue.LastDispatchSeq = tc.before, 5
 			})
@@ -525,7 +475,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				pool := migratedPool(t)
 				admission := quiet(t, 1)
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)
-				p0Tree(t, pool, "LEGION-500", "B", record.P1, true)
+				p0Tree(t, pool, "LEGION-500", "B", record.P1)
 				parent := "LEGION-500"
 				child := intake.ObservedIssue(dispatch.Issue{Key: "LEGION-501", Title: "LEGION-501", Status: "todo", Parent: &parent, Rank: "B1",
 					LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served})
@@ -576,6 +526,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			firstAdmissionProject(t, pool, testProject)
 			// Two roots whose work came back, ranked against their age: each owes its worker a start
 			// and holds no row, and the older start is written first.
 			for _, key := range []string{returnedOld, returnedNew} {
@@ -588,7 +539,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 			}
 			p0Queued(t, pool, queuedFirst, "B", record.NoPriority, tc.kinds[queuedFirst].shape)
 			p0Queued(t, pool, queuedLast, "D", record.NoPriority, tc.kinds[queuedLast].shape)
-			p0Tree(t, pool, tree, "C", record.P1, true)
+			p0Tree(t, pool, tree, "C", record.P1)
 			matrixMember(t, pool, tree, childLate, "ZZ", phase.Admitted, "todo", tc.kinds[childLate].shape)
 			matrixMember(t, pool, tree, childEarly, "C1", phase.Admitted, "todo", tc.kinds[childEarly].shape)
 			p0Queued(t, pool, p1First, "0", record.P1, nil)
@@ -608,9 +559,10 @@ func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
 	pool := migratedPool(t)
+	firstAdmissionProject(t, pool, testProject)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, root, "B", record.P1, true)
+	p0Tree(t, pool, root, "B", record.P1)
 	resolveAsOwn(t, pool, root)
 	matrixMember(t, pool, root, starting, "B1", phase.Admitted, "todo", resolvedTo(record.P2))
 	matrixMember(t, pool, root, returning, "B2", phase.Implementing, "in_progress", resolvedTo(record.P2))

@@ -132,11 +132,12 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		},
 		{name: "a pass that takes one back", cap: 1,
 			seed: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "a", phase.Accepting, func(issue *record.Issue) {
-					issue.Status, issue.DispatchStatus = "needs_review", "needs_review"
+				seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "a", phase.AwaitingPerson, func(issue *record.Issue) {
+					issue.Status, issue.DispatchStatus = "in_progress", "in_progress"
+					issue.Awaiting = &record.Awaiting{Ask: "ask-2"}
 				})
 			},
-			want: []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: "ACME-2", Reason: record.TakenPastReview}}}},
+			want: []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: "ACME-2", Reason: record.TakenPersonWait}}}},
 		},
 		{name: "a pass that passes over candidates for the cap, for a wait and for a held key", cap: 1,
 			seed: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -186,12 +187,13 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		pool := migratedPool(t)
 		var logged bytes.Buffer
 		admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
-		seedSlottedInPhase(t, pool, acmeProject, "ACME-3", "a", phase.Accepting, func(issue *record.Issue) {
-			issue.Status, issue.DispatchStatus = "needs_review", "needs_review"
+		seedSlottedInPhase(t, pool, acmeProject, "ACME-3", "a", phase.AwaitingPerson, func(issue *record.Issue) {
+			issue.Status, issue.DispatchStatus = "in_progress", "in_progress"
+			issue.Awaiting = &record.Awaiting{Ask: "ask-3"}
 		})
 		acmeQueuedRoot(t, pool, "ACME-4", "b")
 		tickThrough(t, pool, admission, "the release pass")
-		want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: "ACME-3", Reason: record.TakenPastReview}}}}
+		want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: "ACME-3", Reason: record.TakenPersonWait}}}}
 		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
 			t.Fatalf("record lines before a new decision = %+v, want %+v", got, want)
 		}
