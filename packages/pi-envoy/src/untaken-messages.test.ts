@@ -1,29 +1,17 @@
 import { expect, test } from "bun:test";
-import type { DeliveryClaim } from "@legion/envoy-client/delivery";
-import { SESSION_ANSWERS_WINDOW_MS } from "@legion/envoy-client/session-answers";
-import { awaitingTake, messageWritten, untakenMessages } from "./untaken-messages";
+import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { messageKey } from "./context-message";
+import {
+  MESSAGE_TAKEN_ENTRY,
+  messageTaken,
+  NO_TAKES,
+  newInputMessages,
+  sessionTakes,
+} from "./untaken-messages";
 
-/** A Dispatch session id of the case's own: the record is process-wide. */
-function sessionOf(name: string): string {
-  return `ses_untaken_${name}_${crypto.randomUUID()}`;
-}
-
-/** A claim that notes what became of it, in order. */
-function notingClaim() {
-  const became: ("settled" | "released")[] = [];
-  const claim: DeliveryClaim = {
-    settle: () => {
-      became.push("settled");
-    },
-    release: () => {
-      became.push("released");
-    },
-  };
-  return { claim, became };
-}
-
-// Messages as Oh My Pi hands them to a `context` handler: the session's task, its reply, the
-// person's turn that took a Send, and the card that took a direct message.
+// Messages as Oh My Pi writes them and hands them to a `context` handler: the session's task, its
+// reply, a typed turn whose tag names the Dispatch message it delivered, a card whose details name
+// one, a `pi.sendUserMessage` turn, which names none, and a later reply.
 const ask = { role: "user", content: [{ type: "text", text: "Fix the bug." }], timestamp: 1 };
 const reply = {
   role: "assistant",
@@ -31,9 +19,10 @@ const reply = {
   stopReason: "stop",
   timestamp: 2,
 };
-const turn = {
+const typed = {
   role: "user",
   content: [{ type: "text", text: "Also check the docs." }],
+  tag: "m-typed",
   timestamp: 3,
 };
 const card = {
@@ -41,86 +30,123 @@ const card = {
   customType: "envoy-message",
   content: "envoy:\n  message: Keep the old name.",
   display: true,
+  details: { dispatchMessageId: "m-card", event_id: "event-1" },
   timestamp: 4,
 };
+const text = { role: "user", content: [{ type: "text", text: "Run the tests." }], timestamp: 5 };
 const later = {
   role: "assistant",
   content: [{ type: "text", text: "Checked the docs." }],
   stopReason: "stop",
-  timestamp: 5,
+  timestamp: 6,
 };
 
-test("a message waits from its claim until the claim settles", () => {
-  const session = sessionOf("settle");
-  const { claim, became } = notingClaim();
-  const held = awaitingTake(session, "m-1", claim);
+/** The entry `pi.appendEntry(MESSAGE_TAKEN_ENTRY, data)` writes. */
+function takeEntry(data: unknown, id: string): unknown {
+  return { type: "custom", customType: MESSAGE_TAKEN_ENTRY, id, data };
+}
 
-  expect([...untakenMessages(session, [ask])]).toEqual(["m-1"]);
-  // Another session's list is its own.
-  expect([...untakenMessages(sessionOf("other"), [ask])]).toEqual([]);
+test("a typed turn's tag, a card's details, a skill prompt's tag and a recorded take each prove a take; a handled attempt, an untagged turn, another session's record and a malformed one prove none", () => {
+  const entries: unknown[] = [
+    null,
+    {},
+    { type: "message", id: "e1", message: typed },
+    // A card the host wrote as a custom message entry, its details kept.
+    {
+      type: "custom_message",
+      id: "e2",
+      customType: card.customType,
+      content: card.content,
+      display: true,
+      details: card.details,
+      timestamp: "2026-10-27T10:00:00.000Z",
+    },
+    // The custom message a typed `/skill:` submitted, which keeps the input's tag.
+    {
+      type: "custom_message",
+      id: "e3",
+      customType: "skill-prompt",
+      content: "Review the diff.",
+      display: true,
+      tag: "m-skill",
+      timestamp: "2026-10-27T10:00:01.000Z",
+    },
+    { type: "message", id: "e4", message: text },
+    // An assistant message is no person's turn, whatever it carries.
+    { type: "message", id: "e5", message: { ...reply, tag: "m-reply" } },
+    // Written before Dispatch is asked to accept the attempt: no take.
+    {
+      type: "custom",
+      customType: HANDLED_ATTEMPT_ENTRY,
+      id: "e6",
+      data: { attempt: 1, message_id: "m-handled" },
+    },
+    takeEntry(messageTaken("ses_a", "m-text", text), "e7"),
+    takeEntry(messageTaken("ses_a", "m-btw"), "e8"),
+    // A fork copies its parent's entries: its parent's takes are no take of the fork's.
+    takeEntry(messageTaken("ses_parent", "m-parent"), "e9"),
+    takeEntry({ session_id: "ses_a" }, "e10"),
+    takeEntry({ session_id: "ses_a", message_id: "m-bad-key", message_key: 7 }, "e11"),
+    {
+      type: "custom_message",
+      id: "e-report",
+      details: { localNotice: true, dispatchMessageId: "m-command-not-posted" },
+    },
+    {
+      type: "message",
+      id: "e-report-message",
+      message: {
+        ...card,
+        details: { localNotice: true, dispatchMessageId: "m-command-not-posted" },
+      },
+    },
+  ];
 
-  held.settle();
-  expect(became).toEqual(["settled"]);
-  expect([...untakenMessages(session, [ask])]).toEqual([]);
+  const takes = sessionTakes(entries, "ses_a");
+  expect(takes.taken).toEqual(new Set(["m-typed", "m-card", "m-skill", "m-text", "m-btw"]));
+  expect([...takes.byMessage]).toEqual([[messageKey(text), new Set(["m-text"])]]);
+  expect([...sessionTakes(entries, "ses_parent").taken]).toContain("m-parent");
 });
 
-test("a released claim leaves the message waiting until a redelivery's claim settles", () => {
-  const session = sessionOf("release");
-  const first = notingClaim();
-  awaitingTake(session, "m-1", first.claim).release();
+test("the request's new input is what follows its last reply: each message a typed turn's tag or a card's details name, and each recorded `pi.sendUserMessage` turn", () => {
+  const takes = sessionTakes([takeEntry(messageTaken("ses_a", "m-text", text), "e1")], "ses_a");
 
-  expect(first.became).toEqual(["released"]);
-  expect([...untakenMessages(session, [ask])]).toEqual(["m-1"]);
-
-  const again = notingClaim();
-  awaitingTake(session, "m-1", again.claim).settle();
-  expect(again.became).toEqual(["settled"]);
-  expect([...untakenMessages(session, [ask])]).toEqual([]);
-});
-
-test("a stale delivery's late settle leaves its redelivery waiting", () => {
-  const session = sessionOf("stale");
-  const stale = notingClaim();
-  const staleHeld = awaitingTake(session, "m-1", stale.claim);
-  const redelivered = notingClaim();
-  const held = awaitingTake(session, "m-1", redelivered.claim);
-
-  staleHeld.settle();
-  expect(stale.became).toEqual(["settled"]);
-  expect([...untakenMessages(session, [ask])]).toEqual(["m-1"]);
-
-  held.settle();
-  expect([...untakenMessages(session, [ask])]).toEqual([]);
-});
-
-test("a written message is left out while it is among the request's new input, and listed once a reply follows it", () => {
-  const session = sessionOf("written");
-  const sent = awaitingTake(session, "m-send", notingClaim().claim);
-  const direct = awaitingTake(session, "m-direct", notingClaim().claim);
-  messageWritten(session, "m-send", turn);
-  messageWritten(session, "m-direct", card);
-  sent.settle();
-  direct.settle();
-
-  // The new input is what follows the last reply, or the whole request when it has none.
-  expect([...untakenMessages(session, [ask, reply, turn, card])]).toEqual(["m-send", "m-direct"]);
-  expect([...untakenMessages(session, [turn])]).toEqual(["m-send"]);
-  expect([...untakenMessages(session, [ask, reply, turn, card, later])]).toEqual([]);
-  // A `task` subagent's request holds none of its parent's conversation.
-  expect([...untakenMessages(session, [ask])]).toEqual([]);
-});
-
-test("a delivery claimed before the list's window is dropped", () => {
-  const session = sessionOf("window");
-  const claimedAt = Date.now();
-  awaitingTake(session, "m-1", notingClaim().claim, claimedAt);
-
-  expect([...untakenMessages(session, [ask], claimedAt + SESSION_ANSWERS_WINDOW_MS)]).toEqual([
-    "m-1",
+  expect([...newInputMessages([ask, reply, typed, card, text], takes)]).toEqual([
+    "m-typed",
+    "m-card",
+    "m-text",
   ]);
-  expect([...untakenMessages(session, [ask], claimedAt + SESSION_ANSWERS_WINDOW_MS + 1)]).toEqual(
-    []
+  // With no reply, every message is new input.
+  expect([...newInputMessages([typed, text], takes)]).toEqual(["m-typed", "m-text"]);
+  // A reply after them: none is new input any more.
+  expect([...newInputMessages([ask, reply, typed, card, text, later], takes)]).toEqual([]);
+  // The same words in another user message are someone else's: only the recorded turn's key
+  // names the message, and a record a process did not read names nothing.
+  const again = { ...text, timestamp: 9 };
+  expect([...newInputMessages([ask, reply, again], takes)]).toEqual([]);
+  expect([...newInputMessages([ask, reply, text], NO_TAKES)]).toEqual([]);
+  // A `task` subagent's request holds none of its parent's conversation.
+  expect([...newInputMessages([ask], takes)]).toEqual([]);
+  // A command's report remains a new-input identity, though it is no proof of a posted reply.
+  const report = {
+    ...card,
+    details: { localNotice: true, dispatchMessageId: "m-command" },
+  };
+  expect(newInputMessages([reply, report], NO_TAKES)).toEqual(new Set(["m-command"]));
+});
+
+test("new input keeps every recorded take beyond 32 messages, including ones sharing a host timestamp", () => {
+  const messages = Array.from({ length: 40 }, (_, index) => ({
+    ...text,
+    timestamp: 10 + index,
+  }));
+  const entries = messages.map((message, index) =>
+    takeEntry(messageTaken("ses_a", `m-${index}`, message), `e${index}`)
   );
-  // Dropped, not only passed over.
-  expect([...untakenMessages(session, [ask], claimedAt)]).toEqual([]);
+  entries.push(takeEntry(messageTaken("ses_a", "m-same-time", messages[0]), "e-same-time"));
+  const takes = sessionTakes(entries, "ses_a");
+  expect(newInputMessages([reply, ...messages], takes)).toEqual(
+    new Set([...messages.map((_, index) => `m-${index}`), "m-same-time"])
+  );
+  expect(newInputMessages([reply, ...messages, later], takes)).toEqual(new Set());
 });

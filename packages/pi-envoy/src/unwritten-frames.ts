@@ -122,10 +122,6 @@ export interface UnwrittenFramesHost {
   /** The Dispatch message id of the person's turn `message` is, among the turns noted for this
    *  session (`matchInjectedUserTurn`), if any. */
   matchTurn(message: unknown): string | undefined;
-  /** The host wrote `message`, which takes the person's Dispatch message `messageID` into the
-   *  conversation of `sessionID`, the session it was handed to: a card that delivers it, or the
-   *  person's turn. Told before the frame's claim settles. */
-  taken(sessionID: string, messageID: string, message: unknown): void;
   /** The interrupt withdrew the person's turn `messageID` handed to `sessionID`: no message will
    *  carry it, so whatever was noted to find it, or to go with it, goes. */
   turnWithdrawn(sessionID: string, messageID: string): void;
@@ -392,9 +388,7 @@ export class UnwrittenFrames {
    * The host wrote `message` to the transcript as it ended it (`message_end`): a card or a
    * person's turn handed to it, idle or taken by a turn after it streamed, is shown from here on.
    * A card is found by the frame its `details` or text name (`writtenCardIdentity`), a turn by
-   * the host's `matchTurn`. A card that delivers a person's Dispatch message, and a person's
-   * turn, are told to the host as the message that took it (`UnwrittenFramesHost.taken`) before
-   * the claim settles.
+   * the host's `matchTurn`.
    */
   async written(message: unknown): Promise<void> {
     const card = writtenCardIdentity(message);
@@ -403,17 +397,11 @@ export class UnwrittenFrames {
       .find((found) => found !== undefined);
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
-      if (waiting.dispatchMessageId !== undefined) {
-        this.#host.taken(waiting.sessionID, waiting.dispatchMessageId, message);
-      }
       await this.#recordWritten(waiting);
     }
     if (this.#turns.size === 0) return;
     const turn = this.#host.matchTurn(message);
-    if (turn === undefined) return;
-    const handed = this.#turns.get(turn);
-    if (handed !== undefined) this.#host.taken(handed.sessionID, turn, message);
-    await this.turnHandled(turn);
+    if (turn !== undefined) await this.turnHandled(turn);
   }
 
   /** A run ended aborted: it may have taken back the cards it held, and those handed before its

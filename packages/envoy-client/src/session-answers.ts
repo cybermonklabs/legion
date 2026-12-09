@@ -299,6 +299,39 @@ export interface RenderedSessionAnswers {
   readonly shown: readonly SessionAnswerIdentity[];
 }
 
+/** How many items a list rendered from `items` counts, `inWindow` being those of them inside its
+ *  window: those, and the items the server cut off with `max_chars` (`total`), unless an item it
+ *  sent has left the window. A list the server cut short left out only items older than every one
+ *  it sent, so once any item it sent has left the window, every one it left out has too. */
+function listedCount(
+  items: readonly SessionAnswer[],
+  inWindow: readonly SessionAnswer[],
+  total: number | undefined
+): number {
+  const unsent =
+    inWindow.length === items.length ? Math.max(0, (total ?? items.length) - items.length) : 0;
+  return inWindow.length + unsent;
+}
+
+/** A list's first line, and for a cached list the line naming the read it stands in for. */
+function listHeader(options: RenderSessionAnswersOptions): string {
+  return options.cached === undefined
+    ? SESSION_ANSWERS_MARKER
+    : `${SESSION_ANSWERS_MARKER}\nAs read at ${options.cached.readAt}; this read failed: ${failureSentence(options.cached.reason)}`;
+}
+
+/** A list's text: its header, each block, and the left-out line when `leftOut` counts any item. */
+function listText(
+  header: string,
+  blocks: readonly string[],
+  leftOut: number,
+  namesCommand: boolean
+): string {
+  return [header, ...blocks, ...(leftOut === 0 ? [] : [leftOutLine(leftOut, namesCommand)])].join(
+    "\n\n"
+  );
+}
+
 /**
  * The per-request message: `SESSION_ANSWERS_MARKER` (and, for a cached list, `As read at <time>;
  * this read failed: <reason>.` on the next line), then each item newest first, blank-line
@@ -317,18 +350,9 @@ export function renderSessionAnswers(
 ): RenderedSessionAnswers {
   const shown: SessionAnswerIdentity[] = [];
   const inWindow = sessionAnswersWithinWindow(items, Number(options.now));
-  // A list the server cut short with max_chars left out only items older than every one it sent,
-  // so once any item it sent has left the window, every one it left out has too.
-  const unsent =
-    inWindow.length === items.length
-      ? Math.max(0, (options.total ?? items.length) - items.length)
-      : 0;
-  const count = inWindow.length + unsent;
+  const count = listedCount(items, inWindow, options.total);
   if (count === 0) return { text: undefined, shown };
-  const header =
-    options.cached === undefined
-      ? SESSION_ANSWERS_MARKER
-      : `${SESSION_ANSWERS_MARKER}\nAs read at ${options.cached.readAt}; this read failed: ${failureSentence(options.cached.reason)}`;
+  const header = listHeader(options);
   const namesCommand = options.withoutCommand !== true;
   const blocks: string[] = [];
   let length = header.length;
@@ -342,13 +366,7 @@ export function renderSessionAnswers(
     shown.push({ kind: item.kind, id: item.id });
     length += 2 + block.length;
   }
-  const leftOut = count - blocks.length;
-  const text = [
-    header,
-    ...blocks,
-    ...(leftOut === 0 ? [] : [leftOutLine(leftOut, namesCommand)]),
-  ].join("\n\n");
-  return { text, shown };
+  return { text: listText(header, blocks, count - blocks.length, namesCommand), shown };
 }
 
 /** What `dispatch answers` prints: every item of the 72 hours before `time`, newest first, in the
@@ -533,8 +551,8 @@ export interface ReadSessionAnswersOptions {
 }
 
 /** A list's structured source and render settings. Hosts remove a message by identity and render
- *  the remaining items (`sessionAnswersWithoutMessages`) without editing people's text or changing
- *  the cache. */
+ *  the remaining items without editing people's text or changing the cache: a message Stop
+ *  withdrew, and a targeted message the session has not taken (`sessionAnswersAfterTakes`). */
 export interface SessionAnswersSnapshot {
   readonly items: readonly SessionAnswer[];
   readonly options: RenderSessionAnswersOptions & { readonly now: number };
@@ -579,8 +597,8 @@ export interface SessionAnswersRead {
   readonly snapshot?: SessionAnswersSnapshot;
 }
 
-/** A read as `sessionAnswersWithoutMessages` takes it: any host's shape of a read, of which it
- *  reads the text, the words and window start, why the read failed, and the structured source. */
+/** A read as `sessionAnswersAfterTakes` takes it: any host's shape of a read, of which it reads
+ *  the text, the words and window start, why the read failed, and the structured source. */
 export interface SessionAnswersFilterable {
   readonly text: string | undefined;
   readonly words?: readonly string[] | undefined;
@@ -589,55 +607,148 @@ export interface SessionAnswersFilterable {
   readonly snapshot?: SessionAnswersSnapshot | undefined;
 }
 
+/** The local cache in which to look for an older extension copy's rendered list. */
+export interface RecoverSessionAnswersOptions {
+  readonly session: string;
+  readonly url: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The reason printed on the cached list's read line, absent on a fresh list. */
+  readonly reason?: string | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+/** Recover the structured source of an older copy's entire list from the same session/URL's
+ *  shared memory or answers.json. A candidate counts only when its complete re-render equals
+ *  `text`, including its header and cap line. No paragraph or item-text matching, network
+ *  request, cache write, or wait occurs. Undefined means no local source proves what was printed. */
+export function recoverSessionAnswersSnapshot(
+  text: string,
+  options: RecoverSessionAnswersOptions
+): SessionAnswersSnapshot | undefined {
+  const { session, url, reason } = options;
+  const recover = (cache: SessionAnswersCache | undefined): SessionAnswersSnapshot | undefined => {
+    if (cache === undefined) return undefined;
+    try {
+      const renderOptions = {
+        now: windowEnd(cache.as_of, options.now ?? Date.now),
+        total: cache.total,
+        asOf: cache.as_of,
+        cached: reason === undefined ? undefined : { readAt: cache.read_at, reason },
+        withoutCommand:
+          reason === NO_ANSWERS_ROUTE_REASON || reason === `${NO_ANSWERS_ROUTE_REASON}.`,
+      };
+      const rendered = renderSessionAnswers(cache.items, renderOptions);
+      if (rendered.text === text) {
+        return { items: cache.items, options: renderOptions, shown: rendered.shown };
+      }
+    } catch {
+      // A corrupt local cache is not a structured source for a list.
+    }
+    return undefined;
+  };
+  const memory = recover(state.sessions.get(session)?.get(url)?.cache);
+  if (memory !== undefined) return memory;
+  try {
+    return recover(readCacheFile(sessionDirectory(options.env, session), url));
+  } catch {
+    // A session without a plain path segment has only the process cache.
+    return undefined;
+  }
+}
+
+/** Whether Dispatch records each command outcome only from the session's own final reply to a
+ *  person's command (`SessionAnswer.command_outcome`). `not_known` names no outcome, and a command
+ *  the session has not answered yet reads `not_known` too, so it proves nothing. */
+const FINAL_COMMAND_OUTCOMES: Record<NonNullable<SessionAnswer["command_outcome"]>, boolean> = {
+  ran: true,
+  refused: true,
+  not_sent: true,
+  not_known: false,
+};
+
+const NO_MESSAGES: ReadonlySet<string> = new Set();
+
+/** Whether the session took the person's targeted message `item`: `taken`, the Dispatch messages
+ *  the host's durable record proves it took, names it, or its command outcome is `ran`, `refused`
+ *  or `not_sent`, which Dispatch records only from the session's final reply. A `not_known`
+ *  outcome needs the id: a command the session has not answered yet reads `not_known` too. */
+export function sessionAnswerTaken(item: SessionAnswer, taken: ReadonlySet<string>): boolean {
+  return (
+    taken.has(item.id) ||
+    (item.command_outcome !== undefined && FINAL_COMMAND_OUTCOMES[item.command_outcome] === true)
+  );
+}
+
 /**
- * `read` without the message items whose Dispatch ids `messageIds` names, rendered again from its
- * snapshot with the snapshot's own options: a message Stop withdrew, or one the session has not
- * taken into its conversation yet. Only `message` items are matched, by id and never by words, so
- * an answer, a comment, or another message with the same words keeps its place. The left-out line
- * counts one item fewer for each item removed, unless an item of the snapshot has left the window
- * already: then every item the server left out has too, and none is counted. `words` and `since`
- * are the remaining items' (`sessionAnswersWindow`). When no item is left to render, a read that
+ * `read` without each message item its list prints that Dispatch marks `targeted` (a direct, a
+ * session-targeted or a broadcast message) and the session has not taken into its conversation
+ * (`sessionAnswerTaken`), or that the request carries as its new input: the model reads a
+ * person's targeted message in the list only once the session took it, and never beside the turn
+ * or card that takes it. `newInput` names the Dispatch messages the request carries after its
+ * last reply: such a message is left out however it was taken. An item with no `targeted: true`
+ * (every item an older Dispatch sends, an untargeted issue message, a comment, an answer) is
+ * never left out, and the read goes on as it is.
+ *
+ * The list keeps its cut: each item it printed and left in prints with the same bytes, under the
+ * same header and window, and the left-out line counts the same items, so no item the character
+ * cap left out takes the place of one left out here. An item the cap left out is never left out
+ * here either, since the list shows none of its words. `words` and `since` are the remaining
+ * items' (`sessionAnswersWindow`), so the request after the take, whose read is otherwise the
+ * same, shows the change. When no item is left to print and the cap left none out, a read that
  * failed (`reason`) gives the failure line, except against a Dispatch with no answers route
  * (`withoutCommand`), whose line would send the agent to a command that cannot read it; any other
- * read gives no text. `read` itself when it has no snapshot or its snapshot holds no such item.
- * Every host that carries the list filters through this, so the rule is one rule.
+ * read gives no text. `read` itself, the same object, when it has no snapshot or prints no item
+ * to leave out. Each host filters the list it carries through this, so the rule is one rule.
  */
-export function sessionAnswersWithoutMessages<Read extends SessionAnswersFilterable>(
+export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
-  messageIds: ReadonlySet<string>
+  taken: ReadonlySet<string>,
+  newInput: ReadonlySet<string> = NO_MESSAGES
 ): Read {
   const snapshot = read.snapshot;
-  if (snapshot === undefined || messageIds.size === 0) return read;
-  let items: SessionAnswer[] | undefined;
-  for (const [index, item] of snapshot.items.entries()) {
-    if (item.kind === "message" && messageIds.has(item.id)) {
-      items ??= snapshot.items.slice(0, index);
-    } else {
-      items?.push(item);
-    }
+  if (snapshot === undefined) return read;
+  const printed = new Set(
+    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
+  );
+  const held = new Set<string>();
+  for (const item of snapshot.items) {
+    if (item.kind !== "message" || item.targeted !== true || !printed.has(item.id)) continue;
+    if (newInput.has(item.id) || !sessionAnswerTaken(item, taken)) held.add(item.id);
   }
-  if (items === undefined) return read;
-  const removed = snapshot.items.length - items.length;
-  const inWindow = sessionAnswersWithinWindow(snapshot.items, snapshot.options.now);
-  // The renderer already knows the server-omitted tail expired if any original item did.
-  // Removing that item must not make the older tail count again.
-  const tailExpired = inWindow.length !== snapshot.items.length;
-  const options = {
-    ...snapshot.options,
-    total: tailExpired
-      ? items.length
-      : Math.max(0, (snapshot.options.total ?? snapshot.items.length) - removed),
+  if (held.size === 0) return read;
+  const isHeld = (identity: SessionAnswerIdentity): boolean =>
+    identity.kind === "message" && held.has(identity.id);
+  const { options } = snapshot;
+  const inWindow = sessionAnswersWithinWindow(snapshot.items, options.now);
+  const leftOut = listedCount(snapshot.items, inWindow, options.total) - snapshot.shown.length;
+  const shownKeys = new Set(snapshot.shown.map(({ kind, id }) => JSON.stringify([kind, id])));
+  const blocks = inWindow
+    .filter((item) => shownKeys.has(JSON.stringify([item.kind, item.id])) && !isHeld(item))
+    .map((item) => renderSessionAnswerItemAt(item, options.asOf));
+  const items = snapshot.items.filter((item) => !isHeld(item));
+  // The items left out here are among those the server sent, so the count of the ones it did not
+  // send stays what it was.
+  const kept = {
+    ...options,
+    ...(options.total === undefined ? {} : { total: Math.max(0, options.total - held.size) }),
   };
-  const rendered = renderSessionAnswers(items, options);
+  const text =
+    blocks.length === 0 && leftOut === 0
+      ? undefined
+      : listText(listHeader(options), blocks, leftOut, options.withoutCommand !== true);
   return {
     ...read,
     text:
-      rendered.text ??
+      text ??
       (read.reason === undefined || options.withoutCommand === true
         ? undefined
         : sessionAnswersFailureLine(read.reason)),
     ...sessionAnswersWindow(items, options.now),
-    snapshot: { items, options, shown: rendered.shown },
+    snapshot: {
+      items,
+      options: kept,
+      shown: snapshot.shown.filter((identity) => !isHeld(identity)),
+    },
   };
 }
 

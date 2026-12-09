@@ -1,149 +1,174 @@
-import type { DeliveryClaim } from "@legion/envoy-client/delivery";
-import { SESSION_ANSWERS_WINDOW_MS } from "@legion/envoy-client/session-answers";
+import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { messageKey } from "./context-message";
 
 /**
- * Which of the people's Dispatch messages delivered to a session (a Send, an Aside, a direct
- * message) the session has taken into its conversation, for the list of what people wrote that
- * every model request carries (`withSessionAnswers`): a message the host still holds unwritten
- * would read there as something the session already has, and one the request carries as its new
- * input would read twice. The rule goes by the message's Dispatch id and by this record of the
- * take, never by the message's words.
+ * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct, a
+ * session-targeted or a broadcast message, a person's command) a session took, as its own durable
+ * record proves it, for the list of what people wrote that every model request carries
+ * (`withSessionAnswers`, through `sessionAnswersAfterTakes`): the list holds such a message only
+ * once the session took it, and never in a request that carries it as new input. The rule goes by
+ * the message's Dispatch id, never by its words.
  *
- * A message is recorded waiting from the claim of its frame (`awaitingTake`) until the host is
- * done with the frame, as the claim settles. The message that took it (`messageWritten`) keeps
- * it out of a request while that message is among the request's new input (`untakenMessages`).
+ * The record is the session's entries (`sessionManager.getEntries`), on every branch of its tree:
+ *
+ * - a user or custom message the host wrote with a tag, which names the Dispatch message a typed
+ *   turn (`pi.sendUserInput`) delivered;
+ * - a custom message whose `details.dispatchMessageId` names an inbound Dispatch delivery;
+ *   local command-report copies can be written before the final reply posts, so they prove no take;
+ * - a take entry (`MESSAGE_TAKEN_ENTRY`) for a take whose conversation message names no Dispatch
+ *   message: a `pi.sendUserMessage` turn, found by its text as the host wrote it, with that
+ *   message's key; a BTW the session answered; a command whose final reply names no outcome.
+ *
+ * Only a message the host wrote, or a reply Dispatch took, counts: a handled attempt
+ * (`HANDLED_ATTEMPT_ENTRY`), a claim, or a frame received is no take, since the host can drop what
+ * it was handed. So a message an older build delivered is listed when its card or its typed turn
+ * is in the session file, and left out when only its handled attempt is.
  */
 
-/** One delivery of a person's message: `since`, when the frame was claimed (epoch ms);
- *  `settled`, whether the host is done with the frame; `written`, the `messageKey` of the
- *  conversation message that took it, when the host wrote one. */
-interface Take {
-  readonly since: number;
-  settled: boolean;
-  written?: string;
+/** The custom type of the session entry (`pi.appendEntry`) that records a take whose conversation
+ *  message names no Dispatch message (`MessageTaken`). An incompatible shape takes a new custom
+ *  type. */
+export const MESSAGE_TAKEN_ENTRY = "envoy-dispatch-message-taken";
+
+/** One take, as the session records it: `session_id`, the Dispatch session the message was
+ *  delivered to, whose list holds it (a fork copies its parent's entries, and those are no take of
+ *  the fork's); `message_id`, the Dispatch message; and `message_key`, the `messageKey` of the
+ *  `pi.sendUserMessage` turn that took it, so a request that carries that turn as new input is
+ *  known as one, in this process or in one that resumed the session. */
+export interface MessageTaken {
+  readonly session_id: string;
+  readonly message_id: string;
+  readonly message_key?: string;
 }
 
-/**
- * The deliveries recorded, by Dispatch session id and then Dispatch message id, in the order they
- * were claimed. It lives on `globalThis` under a registered symbol, as the stores of
- * `session-answers-context.ts` do, because Oh My Pi loads each copy of this extension as a module
- * of its own, and a `task` subagent's copy reads its parent's list. A change to its shape takes a
- * new key (`.v2`).
- */
-const TAKES_KEY: unique symbol = Symbol.for("legion.pi-envoy.untaken-messages.v1");
-const takesGlobal = globalThis as typeof globalThis & {
-  [TAKES_KEY]?: Map<string, Map<string, Take>>;
-};
-const takes = takesGlobal[TAKES_KEY] ?? new Map<string, Map<string, Take>>();
-takesGlobal[TAKES_KEY] = takes;
-
-/**
- * The most settled deliveries with a written message one session keeps. Such a delivery counts
- * only while the message that took it is among a request's new input, the messages after the
- * session's last reply, which hold far fewer of the people's messages than this. Past the bound
- * the oldest goes first, and its message is listed as taken.
- */
-const WRITTEN_LIMIT = 32;
-
-const NONE: ReadonlySet<string> = new Set();
-
-/** Drops every delivery claimed before the list's window (`SESSION_ANSWERS_WINDOW_MS`), which
- *  the list never shows, and every session left with none. */
-function pruneWindow(now: number): void {
-  const start = now - SESSION_ANSWERS_WINDOW_MS;
-  for (const [session, messages] of takes) {
-    for (const [messageId, take] of messages) {
-      if (take.since < start) messages.delete(messageId);
-    }
-    if (messages.size === 0) takes.delete(session);
-  }
+/** What a session's entries prove it took (`sessionTakes`). */
+export interface SessionTakes {
+  /** The Dispatch messages the session took. */
+  readonly taken: ReadonlySet<string>;
+  /** The Dispatch messages recorded under each `pi.sendUserMessage` turn's `messageKey`.
+   *  Multiple takes can share a host timestamp; none may be forgotten as new input. */
+  readonly byMessage: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
-/** Drops the oldest of `messages`' settled deliveries with a written message past
- *  `WRITTEN_LIMIT`. */
-function boundWritten(messages: Map<string, Take>): void {
-  let written = 0;
-  for (const take of messages.values()) {
-    if (take.settled && take.written !== undefined) written += 1;
-  }
-  for (const [messageId, take] of messages) {
-    if (written <= WRITTEN_LIMIT) return;
-    if (take.settled && take.written !== undefined) {
-      messages.delete(messageId);
-      written -= 1;
-    }
-  }
-}
+/** No take: what a session whose entries cannot be read proves. */
+export const NO_TAKES: SessionTakes = { taken: new Set(), byMessage: new Map() };
 
-/**
- * Records the person's message `messageId`, delivered to `session`, as waiting to be taken from
- * `now`, in place of any earlier delivery of it, and gives the claim the delivery goes on under:
- * `claim`, whose `settle` first marks this delivery taken, and whose `release` leaves the message
- * waiting, since the host dropped the frame unwritten and only a redelivery, claimed again, can
- * bring it. Each call reaches `claim` as made, so its own rules hold; the record follows the
- * first of the two, and only the delivery this call recorded, so a late settle of an earlier
- * delivery marks no redelivery taken. A delivery settled with no message written for it is
- * dropped at once: nothing of the conversation holds it back.
- */
-export function awaitingTake(
-  session: string,
-  messageId: string,
-  claim: DeliveryClaim,
-  now = Date.now()
-): DeliveryClaim {
-  pruneWindow(now);
-  const messages = takes.get(session) ?? new Map<string, Take>();
-  takes.set(session, messages);
-  const take: Take = { since: now, settled: false };
-  messages.delete(messageId);
-  messages.set(messageId, take);
-  let decided = false;
+/** The record of a take (`MESSAGE_TAKEN_ENTRY`'s data) of Dispatch message `messageId` by
+ *  `session`, with the key of `message` when a conversation message that names no Dispatch message
+ *  took it. */
+export function messageTaken(session: string, messageId: string, message?: unknown): MessageTaken {
   return {
-    settle: () => {
-      if (!decided) {
-        decided = true;
-        const current = takes.get(session);
-        if (current?.get(messageId) === take) {
-          take.settled = true;
-          if (take.written === undefined) current.delete(messageId);
-          else boundWritten(current);
-          if (current.size === 0) takes.delete(session);
-        }
-      }
-      claim.settle();
-    },
-    release: () => {
-      decided = true;
-      claim.release();
-    },
+    session_id: session,
+    message_id: messageId,
+    ...(message === undefined ? {} : { message_key: messageKey(message) }),
   };
 }
 
-/** Records that the host wrote `message` for the person's message `messageId` delivered to
- *  `session`: the card that shows it, or the person's own turn. The host tells it before the
- *  frame's claim settles. */
-export function messageWritten(session: string, messageId: string, message: unknown): void {
-  const take = takes.get(session)?.get(messageId);
-  if (take !== undefined) take.written = messageKey(message);
+function isMessageTaken(data: unknown): data is MessageTaken {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "session_id" in data &&
+    typeof data.session_id === "string" &&
+    "message_id" in data &&
+    typeof data.message_id === "string" &&
+    (!("message_key" in data) ||
+      data.message_key === undefined ||
+      typeof data.message_key === "string")
+  );
 }
 
-/**
- * The Dispatch ids of the people's messages delivered to `session` that a request carrying
- * `messages` leaves out of its list: each one the host is not done with, and each one whose
- * written message is among the request's new input, the messages after its last reply (`role:
- * "assistant"`), or all of them when it has none. A `task` subagent's request holds none of its
- * parent's conversation, so a message its parent took is listed there once settled. Drops every
- * delivery older than the list's window first.
- */
-export function untakenMessages(
-  session: string,
+/** The Dispatch message a card's `details` name (`DispatchMessageCardDetails`). */
+function cardMessage(details: unknown): string | undefined {
+  return typeof details === "object" &&
+    details !== null &&
+    "dispatchMessageId" in details &&
+    typeof details.dispatchMessageId === "string"
+    ? details.dispatchMessageId
+    : undefined;
+}
+
+/** The Dispatch message a conversation message names: a user or custom message's tag, else a
+ *  custom message's card details. */
+function namedMessage(message: unknown): string | undefined {
+  if (typeof message !== "object" || message === null || !("role" in message)) return undefined;
+  if (message.role !== "user" && message.role !== "custom") return undefined;
+  return (
+    messageTag(message) ??
+    (message.role === "custom" && "details" in message ? cardMessage(message.details) : undefined)
+  );
+}
+
+/** Read only written conversation messages. A local command-report card names its command for
+ *  display, but can precede its final reply POST; it supplies only a new-input identity, not a
+ *  take. The server's explicit final outcome or a post-reply take entry supplies that proof. */
+function writtenMessage(entry: unknown): string | undefined {
+  if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
+  const message =
+    entry.type === "message" && "message" in entry
+      ? entry.message
+      : entry.type === "custom_message"
+        ? entry
+        : undefined;
+  if (typeof message !== "object" || message === null) return undefined;
+  const custom =
+    entry.type === "custom_message" || ("role" in message && message.role === "custom");
+  if (!custom && (!("role" in message) || message.role !== "user")) return undefined;
+  const tag = messageTag(message);
+  if (tag !== undefined) return tag;
+  if (!custom || !("details" in message)) return undefined;
+  const details = message.details;
+  if (
+    typeof details === "object" &&
+    details !== null &&
+    "localNotice" in details &&
+    details.localNotice === true
+  ) {
+    return undefined;
+  }
+  return cardMessage(details);
+}
+
+/** What `entries`, a session's every entry, prove `session` took: each Dispatch message a message
+ *  the host wrote names, and each take entry (`MESSAGE_TAKEN_ENTRY`) recorded for `session`. */
+export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {
+  const taken = new Set<string>();
+  const byMessage = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const id = writtenMessage(entry);
+    if (id !== undefined) taken.add(id);
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("type" in entry) ||
+      entry.type !== "custom" ||
+      !("customType" in entry) ||
+      entry.customType !== MESSAGE_TAKEN_ENTRY ||
+      !("data" in entry)
+    ) {
+      continue;
+    }
+    const data = entry.data;
+    if (!isMessageTaken(data) || data.session_id !== session) continue;
+    taken.add(data.message_id);
+    if (data.message_key !== undefined) {
+      const ids = byMessage.get(data.message_key) ?? new Set<string>();
+      ids.add(data.message_id);
+      byMessage.set(data.message_key, ids);
+    }
+  }
+  return { taken, byMessage };
+}
+
+/** The Dispatch messages a request carrying `messages` holds as its new input, the messages after
+ *  its last reply (`role: "assistant"`), or all of them when it has none: each one such a message
+ *  names (a typed turn's tag, a card's details), and each one `takes` records a
+ *  `pi.sendUserMessage` turn among them took. A `task` subagent's request holds none of its
+ *  parent's conversation, so a message its parent took is no new input there. */
+export function newInputMessages(
   messages: readonly unknown[],
-  now = Date.now()
+  takes: SessionTakes
 ): ReadonlySet<string> {
-  pruneWindow(now);
-  const recorded = takes.get(session);
-  if (recorded === undefined) return NONE;
   const reply = messages.findLastIndex(
     (message) =>
       typeof message === "object" &&
@@ -151,12 +176,11 @@ export function untakenMessages(
       "role" in message &&
       message.role === "assistant"
   );
-  const input = new Set(messages.slice(reply + 1).map(messageKey));
-  const untaken = new Set<string>();
-  for (const [messageId, take] of recorded) {
-    if (!take.settled || (take.written !== undefined && input.has(take.written))) {
-      untaken.add(messageId);
-    }
+  const ids = new Set<string>();
+  for (const message of messages.slice(reply + 1)) {
+    const id = namedMessage(message);
+    if (id !== undefined) ids.add(id);
+    for (const recorded of takes.byMessage.get(messageKey(message)) ?? []) ids.add(recorded);
   }
-  return untaken;
+  return ids;
 }

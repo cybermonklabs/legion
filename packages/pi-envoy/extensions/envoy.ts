@@ -146,12 +146,14 @@ import {
 } from "@legion/envoy-client/relay-registration";
 import {
   readSessionAnswers,
+  recoverSessionAnswersSnapshot,
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers";
 import {
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
+  sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
@@ -333,7 +335,13 @@ import {
   shellCommandShutdownReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
-import { awaitingTake, messageWritten, untakenMessages } from "../src/untaken-messages";
+import {
+  MESSAGE_TAKEN_ENTRY,
+  messageTaken,
+  NO_TAKES,
+  type SessionTakes,
+  sessionTakes,
+} from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
@@ -1896,6 +1904,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
 
+  // Records in the session's file that it took the person's targeted Dispatch message
+  // `messageId` (`MESSAGE_TAKEN_ENTRY`) where no message of its conversation names that message:
+  // a `pi.sendUserMessage` turn (`message`, whose key the record keeps, so a request that carries
+  // the turn as new input is known as one after a resume too), a BTW whose answer Dispatch took,
+  // or a command whose final reply Dispatch took naming no outcome. A card's `details` and a typed
+  // turn's tag name their message themselves, and are the record of their take. The list of what
+  // people wrote holds a targeted message only once the session's file proves its take
+  // (`withSessionAnswers`). The entry goes only to the transcript of `session`, the session the
+  // message was delivered to, while the host and this instance are both on it
+  // (`transcriptSessionID`): a take that lands while the host is on another session is not
+  // recorded, and the log says so; that session's list then leaves the message out.
+  const recordTake = (session: string, messageId: string, message?: unknown): void => {
+    if (transcriptSessionID() !== session) {
+      logger.warn(
+        "envoy: a person's Dispatch message this session took was not recorded: the host is on another session",
+        { addressed: session, messageID: messageId, open: hostSessionID() }
+      );
+      return;
+    }
+    try {
+      pi.appendEntry(MESSAGE_TAKEN_ENTRY, messageTaken(session, messageId, message));
+    } catch (error) {
+      logger.warn(
+        "envoy: a person's Dispatch message this session took could not be recorded in the session file",
+        { error: messageFor(error), messageID: messageId }
+      );
+    }
+  };
+
   const unwritten = new UnwrittenFrames({
     sessionID: () => sessionID,
     // Whether the host is on `card`, the conversation a card handed now reaches: a card for any
@@ -1922,9 +1959,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     },
     matchTurn: (message) => matchInjectedUserTurn(sessionID, message),
-    // The card or the person's turn the host wrote takes their Dispatch message into the
-    // conversation; the list of what people wrote holds it out while that message is new input.
-    taken: messageWritten,
     turnWithdrawn: (turnSessionID, messageID) => {
       dropInjectedUserTurn(turnSessionID, messageID);
       typedPictures.withdraw(messageID);
@@ -2447,6 +2481,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           refreshAgentStreamSettings(hostSessionID());
           if (reply === undefined) return;
           await postTypedInputReply(delivery, replySessionID, reply);
+          // A command's final reply that names no outcome reads `not known` in the list, as a
+          // command not answered yet does, so the session records the take once Dispatch has the
+          // reply. One that names an outcome is the list's own proof.
+          if (slashCommandFrom(turn.body) !== undefined && reply.command_outcome === undefined) {
+            recordTake(replySessionID, turn.messageId);
+          }
         })
         .catch((error: unknown) => {
           logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
@@ -2835,14 +2875,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
       }
     }
-    // A person's Dispatch message waits to be taken into the conversation from the claim of its
-    // frame until the host is done with the frame (`awaitingTake`), and the list of what people
-    // wrote leaves it out meanwhile. Every later use of the claim goes through that record.
-    const claimed = rendered.skip ? undefined : delivered.claim(identity);
-    const held =
-      claimed === undefined || rendered.delivery?.resource !== "message"
-        ? claimed
-        : awaitingTake(owner.sessionID, rendered.delivery.id, claimed);
+    const held = rendered.skip ? undefined : delivered.claim(identity);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
     // An in-memory claim cannot see a frame written before this process restored the transcript.
     const repeat =
@@ -3224,7 +3257,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           finishCommand(
             answerCommand(
               command,
-              () => postDispatchReply(direct, result, session),
+              async () => {
+                await postDispatchReply(direct, result, session);
+                // A final reply that names no outcome, as for a shell whose result is unknown,
+                // reads `not known` in the list, as a command not answered yet does, so the
+                // session records the take once Dispatch has the reply.
+                if (result.command_outcome === undefined) recordTake(session, direct.id);
+              },
               command.state === "refuse" || command.state === "shell-too-late"
             )
           );
@@ -3327,6 +3366,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             try {
               const reply = await answer({ prompt: delivery.body });
               await postDispatchReply(delivery, { body: reply.replyText }, session);
+              // The side turn's answer enters no conversation, so once Dispatch has it the
+              // session records the take of the person's message.
+              if (delivery.resource === "message") recordTake(session, delivery.id);
               await taken();
             } catch (error) {
               await refuse(delivery, messageFor(error));
@@ -4946,6 +4988,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
     recordAgentStreamMessage(message, false, host);
+    // Unlike a typed turn or card, a sendUserMessage turn names no Dispatch message. Match it
+    // at the actual write, independently of the delivery claim, which may already have settled
+    // or have no identity. Earlier stream events only memoize this match; they prove no take.
+    const dispatchMessage = matchInjectedUserTurn(host, message);
+    if (dispatchMessage !== undefined && messageTag(message) === undefined) {
+      recordTake(host, dispatchMessage, message);
+    }
     // Every message of a turn moves the context window's filling, and this is where the host has
     // finished one.
     refreshAgentStreamContext(host);
@@ -7031,6 +7080,52 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  // What the durable record of `session`, the session whose list a request reads, proves it took
+  // of the people's targeted Dispatch messages (`sessionTakes`): every entry of that session's
+  // file, read off its live session manager, which is `own`'s, the request's, for the session the
+  // request was built from (`ownID`), and the host roster's for a `task` subagent's parent. No
+  // other session's file stands in: an unreadable record proves no local take. Explicit final
+  // command outcomes still count, and every untargeted item stays. The failure is logged once
+  // until the record can be read again. It awaits nothing and asks the network nothing.
+  const takesUnread = new Set<string>();
+  const answersTakes = (
+    session: string,
+    own: SessionContext["sessionManager"],
+    ownID: string
+  ): SessionTakes => {
+    if (session === "") return NO_TAKES;
+    let entries: unknown;
+    let unread = "no live session in this process holds its file";
+    try {
+      if (session !== ownID) {
+        // The host's declared roster surface leaves `getEntries` out, as it does the compaction
+        // getters below.
+        const parent = liveAgentSession(session)?.sessionManager;
+        if (parent !== undefined && "getEntries" in parent) {
+          entries = typeof parent.getEntries === "function" ? parent.getEntries() : undefined;
+        }
+      } else if (own.getSessionId() === session) {
+        entries = own.getEntries();
+      } else {
+        unread = "the host moved to another session while the request waited on the read";
+      }
+      if (Array.isArray(entries)) {
+        const takes = sessionTakes(entries, session);
+        takesUnread.delete(session);
+        return takes;
+      }
+    } catch (error) {
+      unread = messageFor(error);
+    }
+    if (!takesUnread.has(session)) {
+      takesUnread.add(session);
+      logger.warn(
+        `envoy: the people's Dispatch messages session ${session} took could not be read (${unread}); targeted messages need a posted final command outcome, and every other item stays`
+      );
+    }
+    return NO_TAKES;
+  };
+
   if (atStart.dispatch.enabled || inbound) {
     // Every card in a request says when this session got it, beside when it was sent
     // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
@@ -7073,7 +7168,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
       let answersBranch = branchForAnswers(knownAnswersSession);
       // The session whose list the request reads, once its read resolved it: the one whose
-      // people's messages not yet taken into its conversation the list leaves out.
+      // record of the people's messages it took decides which targeted messages the list holds.
       let answersSession = knownAnswersSession;
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
@@ -7108,10 +7203,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return sessionAnswersText(session);
         },
         withdrawals: () => answersBranch?.(),
-        untaken: (requestMessages) => untakenMessages(answersSession, requestMessages),
-        legacyOmitted: () =>
+        takes: () => answersTakes(answersSession, context.sessionManager, id),
+        legacySnapshot: async (text, reason) => {
+          const session = await replyAddress(context, id);
+          answersSession = session;
+          if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
+          const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
+          if (url === undefined || answersSession === "") return undefined;
+          return recoverSessionAnswersSnapshot(text, {
+            session: answersSession,
+            url,
+            env: process.env,
+            reason,
+          });
+        },
+        legacyFallback: (source) =>
           logger.warn(
-            "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line.",
+            source === "cache"
+              ? "envoy: rebuilding an older extension copy's answers list from its exact matching local cache"
+              : "envoy: no local cache matches the older extension copy's answers list; using the ordinary bounded ordered read",
+            { sessionID: id }
+          ),
+        legacyOmitted: (cause) =>
+          logger.warn(
+            cause === "stop"
+              ? "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line."
+              : "envoy: an older answers list could not be rebuilt without a person's targeted Dispatch message this session has not taken. This request omits only that list and keeps the current list, the omission notice or the failure line.",
             { sessionID: id }
           ),
         // The answers message this request appends goes into the session file as it is sent, so
