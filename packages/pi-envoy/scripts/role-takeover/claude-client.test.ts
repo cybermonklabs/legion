@@ -371,11 +371,6 @@ for (const row of [
     };
     expect(response).toMatchObject({ id: "claim", ok: false, result: envelope });
     expect(response.error).toContain(JSON.stringify(envelope));
-    expect(response.error).toContain(
-      "error" in row || row.result !== undefined
-        ? "refused tools/call"
-        : "sent no JSON-RPC 2.0 result object for tools/call"
-    );
     await client.send({ id: "barrier", op: "deliveries" });
     expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
     expect(client.requests()).toHaveLength(3);

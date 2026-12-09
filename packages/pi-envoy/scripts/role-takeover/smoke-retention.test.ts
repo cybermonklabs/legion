@@ -6,7 +6,6 @@ import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 
-/** The major version the bash at `path` reports, NaN where it reports none. */
 function bashMajor(path: string): number {
   const run = Bun.spawnSync([path, "-c", `printf %s "\${BASH_VERSINFO[0]}"`]);
   return Number.parseInt(run.stdout.toString(), 10);
