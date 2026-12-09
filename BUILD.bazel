@@ -12,6 +12,10 @@ load("@gazelle//:def.bzl", "gazelle")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
+# go_deps gives the v2 Go module to the gazelle Bazel module, but the repository config omits
+# its nested go.mod, so resolve this package through that module rather than a go_repository.
+# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
+#
 # Every build tag of the repository's own Go files but the platforms', so each tagged file is in
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;

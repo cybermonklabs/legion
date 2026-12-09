@@ -8,10 +8,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
+
+// TestMain runs in the checkout's package directory so TestMatchRegistryUnchanged reads the
+// real HEAD tree and registry under Bazel too.
+func TestMain(m *testing.M) {
+	testcheckout.Main(m, "pathspec_test.go")
+}
 
 // The same universe includes a file and its descendants: a union of paths from two trees, or
 // splitter output, need not be a tree git can put in one index without dropping an ancestor.

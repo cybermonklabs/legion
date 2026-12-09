@@ -32,8 +32,11 @@ go_binary(
 go_test(
     name = "legion-carry_test",
     srcs = [
+        "bazelformat_test.go",
         "jj_immutable_test.go",
         "main_test.go",
+        "modulemerge_test.go",
+        "patch_test.go",
         "specifiers_test.go",
     ],
     # TestASignalEndsTheCommandThroughItsDeferredCalls builds this command with the host go in the
@@ -64,8 +67,12 @@ go_test(
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
+        "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/vcs",
+        "@org_golang_x_mod//modfile",
+        "@org_golang_x_mod//module",
+        "@org_golang_x_mod//zip",
     ],
 )
 

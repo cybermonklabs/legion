@@ -2,20 +2,32 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "manifest",
-    srcs = ["manifest.go"],
+    srcs = [
+        "bazel.go",
+        "manifest.go",
+        "patch.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/moves/internal/manifest",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",
+        "@org_golang_x_mod//module",
     ],
 )
 
 go_test(
     name = "manifest_test",
-    srcs = ["manifest_test.go"],
+    srcs = [
+        "bazel_test.go",
+        "manifest_test.go",
+        "pathspec_test.go",
+    ],
+    # TestMatchRegistryUnchanged reads the checkout's full HEAD tree and registry through TestMain.
+    tags = ["no-sandbox"],  # keep
     deps = [
         ":manifest",
+        "//tools/internal/testcheckout",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
