@@ -22,6 +22,11 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import {
+  minutesAttributeText,
+  parseMinutesAttribute,
+  validateMinutesAttribute,
+} from "./minutes-attribute.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -179,6 +184,9 @@ export function validateBlockSchema(schema: BlockSchema): void {
           `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
         );
       }
+      if (attribute.kind === "minutes" && attribute.default !== undefined) {
+        validateMinutesAttribute(type.name, name, attribute.default);
+      }
       if (attribute.targets !== undefined && attribute.kind !== "block[]") {
         throw new Error(
           `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} has targets, which only a block[] attribute may carry`
@@ -233,7 +241,7 @@ function parseAttribute(
   name: string,
   attribute: BlockAttributeSchema,
   value: string
-): string | boolean | string[] {
+): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
     case "actor":
@@ -253,6 +261,8 @@ function parseAttribute(
           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be true or false`
         );
       return value === "true";
+    case "minutes":
+      return parseMinutesAttribute(typeName, name, value);
     case "enum":
       if (!attribute.choices?.includes(value)) {
         throw new Error(
@@ -281,7 +291,7 @@ function parseAttribute(
   }
 }
 
-type TypedAttributeValue = string | boolean | readonly string[] | null | undefined;
+type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 
 /**
  * The value a block that names none holds for `attribute`, in an editor of schema version
@@ -348,7 +358,13 @@ function directiveAttrs(
   return parsed;
 }
 
-function attributeText(attribute: BlockAttributeSchema, value: unknown): string {
+function attributeText(
+  typeName: string,
+  name: string,
+  attribute: BlockAttributeSchema,
+  value: unknown
+): string {
+  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
   if (attribute.kind === "string[]") return JSON.stringify(value);
   if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);
@@ -363,7 +379,7 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
     if (value === undefined || value === null || definition.markdown === false) continue;
-    attributes[name] = attributeText(definition, value);
+    attributes[name] = attributeText(type.name, name, definition, value);
   }
   return attributes;
 }
@@ -387,7 +403,7 @@ function domAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, 
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
     if (definition.server || value === undefined || value === null) continue;
-    attributes[domAttributeName(name)] = attributeText(definition, value);
+    attributes[domAttributeName(name)] = attributeText(type.name, name, definition, value);
   }
   return attributes;
 }
