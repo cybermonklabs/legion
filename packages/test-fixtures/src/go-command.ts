@@ -21,17 +21,22 @@ export interface GoCommand {
 /**
  * Runs `go <args>` and returns its standard output, with go's standard error going to this
  * process's as go writes it. It throws when go exits non-zero, naming the command and carrying
- * what go wrote on both streams. An abort of `command.signal` sends go SIGINT, not SIGTERM: cmd/go
+ * what go wrote on both streams. `command.env`, when set, is go's whole environment; left out, go
+ * inherits this process's. An abort of `command.signal` sends go SIGINT, not SIGTERM: cmd/go
  * handles it, waiting for its compile and link and removing $WORK, and goOutput waits for go to
  * exit before it throws, as for any exit but 0.
  */
 export async function goOutput(
   args: readonly string[],
-  command: GoCommand & { readonly signal?: AbortSignal }
+  command: GoCommand & {
+    readonly env?: Readonly<Record<string, string>>;
+    readonly signal?: AbortSignal;
+  }
 ): Promise<string> {
   const child = spawn("go", args, {
     cwd: command.cwd,
     stdio: ["ignore", "pipe", "pipe"],
+    ...(command.env === undefined ? {} : { env: { ...command.env } }),
     ...(command.signal === undefined ? {} : { signal: command.signal, killSignal: "SIGINT" }),
   });
   const stdout: Buffer[] = [];

@@ -116,28 +116,34 @@ export const STOP_GRACE_MS = 10_000;
 export interface GoBuild {
   /** The directory the binaries go in, one named after each package's own directory. */
   readonly bin: string;
-  /** The main packages of {@link ENVOY_MODULE} to build. */
+  /** The main packages of the selected Go module to build. */
   readonly packages: readonly string[];
   /** The rig, as "the <stack> stack" in the error a missing `go` raises. */
   readonly stack: string;
   /** What that same error says the rig would have built ("natsd and the listener"). */
   readonly binaries: string;
+  /** The Go module to build from. Left out, this checkout's {@link ENVOY_MODULE}. */
+  readonly module?: string;
+  /** An explicit build environment. Left out, the existing caller environment is preserved. */
+  readonly env?: Readonly<Record<string, string>>;
   /** Aborted to stop the build: `go` is sent SIGINT, and the build throws. */
   readonly signal?: AbortSignal;
 }
 
-/** Builds `build.packages` from this checkout into `build.bin`, a binary each. */
+/** Builds `build.packages` from `build.module` into `build.bin`, a binary each. */
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (Bun.which("go") === null) {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
+  const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
   // after the package's directory.
   let failure: unknown;
   try {
     await goOutput(["build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
-      cwd: ENVOY_MODULE,
-      // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+      cwd: module,
+      // Each left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+      ...(build.env === undefined ? {} : { env: build.env }),
       ...(build.signal === undefined ? {} : { signal: build.signal }),
     });
   } catch (error) {
@@ -274,6 +280,23 @@ export async function readInRow<T>(
   }
   throwIfRowEnded(ended, doing);
   return value;
+}
+
+/** Stops waiting when `stopped` aborts. The operation still owns its eventual cleanup. */
+export async function untilStopped<T>(
+  stopped: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (stopped === undefined) return operation();
+  if (stopped.aborted) throw new Error("stopped");
+  const cancelled = Promise.withResolvers<never>();
+  const stop = (): void => cancelled.reject(new Error("stopped"));
+  stopped.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([operation(), cancelled.promise]);
+  } finally {
+    stopped.removeEventListener("abort", stop);
+  }
 }
 
 /**
