@@ -310,3 +310,40 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     client.clear();
   }
 });
+
+/** Whether the hook's thread side has answered, which a Filter count waits on. */
+function Answered(): ReactNode {
+  const listRef = useRef<HTMLUListElement>(null);
+  const threads = useInboxThreadRows({ asksOnly: false, listRef, show: "inbox" });
+  return <output data-answered={String(threads.answered)} />;
+}
+
+// A sign-in that is no person never makes the thread read, which needs the person scope, so the
+// list holds no thread row whatever it would answer: that none is its answer, once the sign-in read
+// says so, and the Filter's counts are drawn over the asks alone. Before the sign-in read answers,
+// nothing is known.
+test("a sign-in that is no person answers the thread side with none, once the sign-in read says so", async () => {
+  const whoAmI = Promise.withResolvers<{ event_head: string; kind: string; login: string }>();
+  restores.push(spyOn(api, "whoAmI").mockReturnValue(whoAmI.promise as never));
+  const listMyReplies = spyOn(api, "listMyReplies");
+  restores.push(listMyReplies);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Answered />
+    </QueryClientProvider>
+  );
+  const answered = () => document.querySelector("[data-answered]")?.getAttribute("data-answered");
+  try {
+    expect(answered()).toBe("false");
+    await act(async () => {
+      whoAmI.resolve({ event_head: "0", kind: "session", login: "planner" });
+      await whoAmI.promise;
+    });
+    await waitFor(() => expect(answered()).toBe("true"));
+    expect(listMyReplies).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
