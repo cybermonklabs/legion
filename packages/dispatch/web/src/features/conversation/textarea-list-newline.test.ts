@@ -21,7 +21,7 @@ function applyNewline(text: string, caret = text.length): string | undefined {
 // The newline key at the end of a list item's line starts the next item of the same list, with
 // the same indent and kind of marker: a number counts on, and a task, checked or not, is followed
 // by an empty box. An item's later lines stay after the new item, where they were unless the
-// number grows wider (below).
+// number grows wider or they are lazy (below).
 for (const [before, caret, after] of [
   ["- One", 5, "- One\n- "],
   ["* One", 5, "* One\n* "],
@@ -110,6 +110,93 @@ for (const [before, after, caret, items] of [
   ],
 ] as const) {
   test(`the newline key keeps a wider number's later lines in its item: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+  });
+}
+
+// The lines an item reads lazily right after its marker line, left of its content column or short
+// of its quotes, would fall out of the list after the new item's marker line, which holds no
+// words. So the newline key moves them to the item's content column, a wider number's shift
+// included, inside the item's quotes. Once a line at the content column opens the new item's
+// paragraph, the lazy lines after it continue that paragraph and stay. GFM reads the items the
+// editor's Enter makes at the same place, though the editor writes the paragraph's line breaks
+// as spaces. The caret ends after the new item's marker.
+for (const [before, after, caret, items] of [
+  [
+    "- One\nlazy",
+    "- One\n- \n  lazy",
+    8,
+    [
+      ["One", null, 1, null],
+      ["lazy", null, 1, null],
+    ],
+  ],
+  [
+    "9. Nine\nlazy",
+    "9. Nine\n10. \n    lazy",
+    12,
+    [
+      ["Nine", null, 1, null],
+      ["lazy", null, 1, null],
+    ],
+  ],
+  [
+    "- One\nlazy\nmore",
+    "- One\n- \n  lazy\n  more",
+    8,
+    [
+      ["One", null, 1, null],
+      ["lazy\nmore", null, 1, null],
+    ],
+  ],
+  [
+    "- One\nlazy\n  more\nlast",
+    "- One\n- \n  lazy\n  more\nlast",
+    8,
+    [
+      ["One", null, 1, null],
+      ["lazy\nmore\nlast", null, 1, null],
+    ],
+  ],
+  [
+    "> - One\n> lazy",
+    "> - One\n> - \n>   lazy",
+    12,
+    [
+      ["One", null, 1, null],
+      ["lazy", null, 1, null],
+    ],
+  ],
+  [
+    "> - One\nlazy",
+    "> - One\n> - \n>   lazy",
+    12,
+    [
+      ["One", null, 1, null],
+      ["lazy", null, 1, null],
+    ],
+  ],
+  [
+    ">- One\nlazy",
+    ">- One\n>- \n>   lazy",
+    10,
+    [
+      ["One", null, 1, null],
+      ["lazy", null, 1, null],
+    ],
+  ],
+  [
+    "> > - One\n> lazy",
+    "> > - One\n> > - \n> >   lazy",
+    16,
+    [
+      ["One", null, 1, null],
+      ["lazy", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key's new item takes the item's lazy lines: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
   });

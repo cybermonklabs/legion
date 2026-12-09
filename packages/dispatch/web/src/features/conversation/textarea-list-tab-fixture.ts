@@ -12,7 +12,7 @@ export function applyEdit(
   return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
-/** How many list items CommonMark puts around the item whose own first line reads `text`, the item
+/** How many list items GFM puts around the item whose own first line reads `text`, the item
  *  itself counted; 0 when no list item reads it, as when its line is another item's paragraph. */
 export function itemDepth(markdown: string, text: string): number {
   return gfmItems(markdown).find(([words]) => words === text)?.[2] ?? 0;

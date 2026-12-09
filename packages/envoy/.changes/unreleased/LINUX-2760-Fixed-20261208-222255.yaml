@@ -4,9 +4,10 @@ body: |-
   indent and marker, a numbered item counts on up to 999999999, and a task item gets an empty
   box. On an item with nothing in it, the newline key removes the marker and adds no line. On a
   blank marker line whose item still holds words or items below it, the key starts a new item
-  there that takes them, as the document editor's Enter does. When the next number is wider,
-  the item's later lines move with it and stay in the new item. One undo restores the text
-  before the key, including words just typed. The newline key is Shift+Enter in the
+  there that takes them, as the document editor's Enter does. The new item takes the item's
+  later lines, including lines that continue its words without its indent, and keeps them when
+  the next number is wider. One undo restores the text before the key, including words just
+  typed. The newline key is Shift+Enter in the
   agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key
   is Enter, and Shift+Enter stays a plain new line. The writing boxes no longer display default

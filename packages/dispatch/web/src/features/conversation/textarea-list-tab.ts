@@ -504,26 +504,24 @@ function afterTaskBox(text: string, words: number): number {
 
 /** Maps a selection end before an item's words on its marker line to their start: the editor has
  *  no selectable place in the indent, quote prefix, marker, padding or task box before them.
- *  An empty item has one place, after its marker and box. */
-function toItemWords(text: string, offset: number): number {
+ *  An empty item has one place, after its marker and box. `items` holds the lines an item starts
+ *  on (`itemLines`), so an end on a line that only looks like a marker, such as more of a
+ *  paragraph, stays where it is. */
+function toItemWords(text: string, offset: number, items: ReadonlyMap<number, boolean>): number {
   const start = offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
   let head = markerLine(text, start);
-  if (head === undefined) return offset;
+  if (head === undefined || !items.has(text.slice(0, start).split("\n").length)) return offset;
   let words = head.at + head.token.length + head.padding.length;
-  // Markers that share a line have the innermost item's words.
-  while (!head.empty) {
+  // An end past an item's place, inside the marker of an item on the same line, stands at that
+  // inner item's words.
+  while (!head.empty && offset > words) {
     const inner = markerLine(text, words, 0);
     if (inner?.at !== words) break;
     head = inner;
     words = head.at + head.token.length + head.padding.length;
   }
   if (head.empty) return Math.max(offset, head.end);
-  const boxEnd = afterTaskBox(text, words);
-  if (boxEnd !== words) {
-    words = boxEnd;
-    while (text[words] === " " || text[words] === "\t") words++;
-  }
-  return Math.max(offset, words);
+  return Math.max(offset, afterTaskBox(text, words));
 }
 
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
@@ -692,10 +690,13 @@ export function listSelectionTabEdit(
   outdent: boolean
 ): ListTabEdit | undefined {
   if (from === to) return listTabEdit(text, from, outdent);
-  from = toItemWords(text, from);
-  to = toItemWords(text, to);
-  if (from === to) return listTabEdit(text, from, outdent);
+  // A mapped end stays on its line, so the tree of the ends as given is the tree of the mapped
+  // ones.
   const { bare, original, tree } = selectionTree(text, from, to);
+  const items = itemLines(tree);
+  from = toItemWords(text, from, items);
+  to = toItemWords(text, to, items);
+  if (from === to) return listTabEdit(text, from, outdent);
   const edits: SourceEdit[] = [];
   let touched = false;
   /** Visits only unmoved original branches; their source spans remain disjoint. */
@@ -776,9 +777,14 @@ interface NewlineEdit extends SourceEdit {
   readonly caret: number;
 }
 
-/** Moves right by `shift` columns each later line, up to `end`, of the item whose marker `head`
- *  reads that stands at or past the item's content column inside `quotes` quotes, by adding the
- *  moves to `edits`. A line the item reads lazily, less indented, and a blank line stay. */
+/** Moves each later line, up to `end`, of the item whose marker `head` reads inside `quotes`
+ *  quotes so that it stays in the item the newline key starts after `head`'s line, by adding the
+ *  moves to `edits`. After the new item's marker line, which holds no words, the lines the item
+ *  reads lazily right after its marker line, those left of its content column or short of some
+ *  of its quotes, can fall out of the list: each moves to that column plus `shift`, the width a
+ *  wider number adds, after the marker line's quotes where it lacks them. A later line at or past
+ *  the content column moves right by `shift`. A blank line stays, and so does a lazy line after
+ *  a line at the content column: it continues the paragraph that line opens. */
 function shiftLaterLines(
   text: string,
   head: ListMarker,
@@ -788,16 +794,36 @@ function shiftLaterLines(
   edits: SourceEdit[]
 ): void {
   // CommonMark puts the content of an item whose marker ends its line one column past the marker.
-  const bare = head.at + head.token.length + head.padding.length === head.end;
-  const content = head.indent + (bare ? head.token.length + 1 : head.width);
+  const blankStart = head.at + head.token.length + head.padding.length === head.end;
+  const content = head.indent + (blankStart ? head.token.length + 1 : head.width);
+  const markerLineStart = head.at - head.indentEnd;
+  let lazy = true;
   let at = text.indexOf("\n", head.end) + 1;
   while (at > 0 && at < end) {
     const newline = text.indexOf("\n", at);
     const line = text.slice(at, newline === -1 ? text.length : newline);
     const indent = indentation(line, quotes);
-    if (line.slice(indent.indentEnd).trim() !== "" && indent.indent >= content) {
-      const place = at + indent.indentEnd;
-      edits.push({ end: place, start: place, text: " ".repeat(shift) });
+    // A line holds every quote when reading them all goes further than reading one fewer.
+    const quoted = quotes === 0 || indent.prefixEnd > quotePrefixLength(line, quotes - 1);
+    if (line.slice(indent.indentEnd).trim() === "") lazy = false;
+    else if (lazy && (!quoted || indent.indent < content)) {
+      const needsQuoteSpace = quoted ? indent.needsQuoteSpace : head.needsQuoteSpace;
+      const spaces = " ".repeat(content + shift + (needsQuoteSpace ? 1 : 0));
+      edits.push(
+        quoted
+          ? { end: at + indent.indentEnd, start: at + indent.prefixEnd, text: spaces }
+          : {
+              end: at + indent.indentEnd,
+              start: at,
+              text: text.slice(markerLineStart, markerLineStart + head.prefixEnd) + spaces,
+            }
+      );
+    } else {
+      lazy = false;
+      if (shift > 0 && indent.indent >= content) {
+        const place = at + indent.indentEnd;
+        edits.push({ end: place, start: place, text: " ".repeat(shift) });
+      }
     }
     at = newline + 1;
   }
@@ -805,15 +831,18 @@ function shiftLaterLines(
 
 /** What the newline key does with the caret at the end of a list item's own line, as the Proof
  *  editor's Enter splits the item there: it starts the next item of that list, with the item's
- *  indent and kind of marker, and the new item takes every later line the item held. A numbered
- *  item counts on, and a task item, checked or not, is followed by an empty box. An item is
- *  empty only when it holds nothing beyond its marker line: there the key ends the list, the
- *  item's marker goes and no line is added. On a blank marker line, nothing after the marker but
- *  maybe a task's box, of an item that holds more, the line keeps an empty item and the new item
- *  takes the box as it is. Where the next number is wider, the item's later lines at or past its
- *  content column move right by as much, so they stay in the new item. The caret ends at the end
- *  of the new item's marker line. Undefined everywhere else, and after item 999999999, the
- *  largest number CommonMark reads: there the newline is the browser's own. */
+ *  indent and kind of marker, and the new item takes every later line the item held, lazy ones
+ *  included (`shiftLaterLines`). A numbered item counts on, and a task item, checked or not, is
+ *  followed by an empty box. An item is empty only when it holds nothing beyond its marker line:
+ *  there the key ends the list, the item's marker goes and no line is added. On a blank marker
+ *  line, nothing after the marker but maybe a task's box, of an item that holds more, the line
+ *  keeps an empty item and the new item takes the box as it is. The lines the item reads lazily
+ *  right after its marker line, which can fall out of the list after the new item's marker line,
+ *  move to the item's content column inside its quotes. Where the next number is wider, they and
+ *  the item's later lines at or past its content column move right by as much, so all of them
+ *  stay in the new item. The caret ends at the end of the new item's marker line. Undefined
+ *  everywhere else, and after item 999999999, the largest number CommonMark reads: there the
+ *  newline is the browser's own. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
@@ -849,8 +878,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const line = `\n${text.slice(start, head.at)}${item}`;
   const edits: SourceEdit[] = [{ end: split, start: split, text: line }];
   const column = head.baseColumn + head.indent;
-  const shift = markerWidth(token, padding, column) - markerWidth(head.token, padding, column);
-  if (shift > 0) shiftLaterLines(text, head, end, shift, found.quotes, edits);
+  const shift = markerWidth(token, padding, column) - head.width;
+  shiftLaterLines(text, head, end, shift, found.quotes, edits);
   const joined = joinEdits(text, split, edits[edits.length - 1].end, edits);
   return { caret: head.end + line.length, end: joined.end, start: split, text: joined.replacement };
 }

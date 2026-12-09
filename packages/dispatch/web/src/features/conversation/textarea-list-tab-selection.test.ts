@@ -733,6 +733,95 @@ for (const [before, outdent, after, items] of [
   });
 }
 
+// The outer of two markers that share a line opens its item with no words, and the editor gives
+// that item one place, before the inner item. An end at the line's start, or right after the
+// first marker, stands at that place; only an end past it, inside the inner marker, stands at the
+// inner item's words. So a selection from the line's start to the end of Alpha moves the outer
+// item, Alpha in it, as the editor moves it.
+for (const [before, from, to, outdent, after, items] of [
+  [
+    "- A\n- - Alpha\n- Tail",
+    4,
+    13,
+    false,
+    "- A\n  - - Alpha\n- Tail",
+    [
+      ["A", null],
+      ["", "A"],
+      ["Alpha", ""],
+      ["Tail", null],
+    ],
+  ],
+  [
+    "- P\n  - A\n  - - Alpha\n  - Tail",
+    10,
+    21,
+    true,
+    "- P\n  - A\n- - Alpha\n  - Tail",
+    [
+      ["P", null],
+      ["A", "P"],
+      ["", null],
+      ["Alpha", ""],
+      ["Tail", ""],
+    ],
+  ],
+] satisfies readonly (readonly [string, number, number, boolean, string, MarkdownItems])[]) {
+  test(`a selection from the start of a line of markers moves its outer item: ${JSON.stringify(before)}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    expect(markdownItems(moved)).toEqual(items);
+    expect(edit.map(to)).toBe(moved.indexOf("Alpha") + "Alpha".length);
+  });
+}
+
+// CommonMark reads `- - ` under A as an item whose words are `-`. An end at its line's start
+// stands at the start of those words and holds none of them, so the selection touches A alone,
+// which is in no other item: Shift+Tab is taken and moves nothing.
+test("a selection ending at the start of a line of markers leaves that line's item", () => {
+  const text = "- A\n  - - \n  - Tail";
+  const edit = listSelectionTabEdit(text, 0, 4, true);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect([edit.start, edit.end, edit.replacement]).toEqual([2, 2, ""]);
+});
+
+// GFM's words start one space or tab after a task's box, so of the two spaces after Three's box
+// the second is the first of Three's words. A selection from the start of Two's words to Three's
+// line start, into its box or to the space after it, ends before them: Tab moves Two alone.
+for (const stop of ["- [ ]  Three", "]  Three", "  Three"]) {
+  test(`a selection ending where ${JSON.stringify(stop)} starts leaves a task whose words start with a space`, () => {
+    const text = "- [ ] One\n- [ ] Two\n- [ ]  Three\n- [ ] Four";
+    const from = text.indexOf("Two");
+    const to = text.indexOf(stop, from);
+    const edit = listSelectionTabEdit(text, from, to, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(text, edit);
+    expect(moved).toBe("- [ ] One\n  - [ ] Two\n- [ ]  Three\n- [ ] Four");
+    expect(edit.map(from)).toBe(moved.indexOf("Two"));
+    expect(moved.indexOf("Three") - edit.map(to)).toBe(text.indexOf("Three") - to);
+  });
+}
+
+// A line that only looks like a marker is no item: a list that starts at 2 cannot interrupt a
+// paragraph, so CommonMark reads `2.` under A as more of A's words. An end at that line's start
+// stays inside those words, so Tab moves A and B under Z.
+test("a selection starting on a line that only looks like a marker keeps its start", () => {
+  const text = "- Z\n- A\n  2.\n- B";
+  const from = text.indexOf("2.") - 2;
+  const edit = listSelectionTabEdit(text, from, text.length, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const moved = applyEdit(text, edit);
+  expect(moved).toBe("- Z\n  - A\n    2.\n  - B");
+  expect(markdownItems(moved)).toEqual([
+    ["Z", null],
+    ["A\n2.", "Z"],
+    ["B", "Z"],
+  ]);
+  expect(edit.map(from)).toBe(moved.indexOf("\n    2.") + 1);
+});
+
 /** A box's text whose lines are `rows`, each after `prefix`, the quotes its list stands in. */
 function quotedLines(prefix: string, ...rows: string[]): string {
   return rows.map((row) => prefix + row).join("\n");
@@ -894,17 +983,17 @@ for (const prefix of ["", "> "]) {
       ["Tail", "Parent"],
     ]);
     expect(atLineStart.to).toBe(atLineStart.after.indexOf(`\n${prefix}    - \n`) + 1);
-    const takes = tab(before.indexOf(`\n${prefix}  - Tail`));
-    expect(takes.after).toBe(
+    const afterMarker = tab(before.indexOf(`\n${prefix}  - Tail`));
+    expect(afterMarker.after).toBe(
       quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")
     );
-    expect(markdownItems(takes.after)).toEqual([
+    expect(markdownItems(afterMarker.after)).toEqual([
       ["Parent", null],
       ["Zero", "Parent"],
       ["First", "Zero"],
       ["", "Zero"],
       ["Tail", "Parent"],
     ]);
-    expect(takes.to).toBe(takes.after.indexOf(`\n${prefix}  - Tail`));
+    expect(afterMarker.to).toBe(afterMarker.after.indexOf(`\n${prefix}  - Tail`));
   });
 }
