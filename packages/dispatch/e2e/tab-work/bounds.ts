@@ -124,6 +124,8 @@ export interface Breach {
   readonly hookWindow: boolean;
   /** The crash of the page's renderer this breach names (`judgeCrash`); absent on every other. */
   readonly crash?: RendererCrash;
+  /** The settle this breach names, with the stalled pages and the bound's readings. */
+  readonly busy?: BusySettle;
 }
 
 /** One thing a group could not count. */
@@ -136,6 +138,8 @@ export interface GroupUnknown {
    *  every uncounted answer of a list read unread (`judgeLists`); absent where the cause is any
    *  other, a zero count with no crash among them. */
   readonly crashOf?: RendererCrash;
+  /** The busy settle that is this UNKNOWN's one cause. */
+  readonly busyOf?: BusySettleCause;
 }
 
 /** A group's judgment: its breaches, its UNKNOWNs, and what it lists apart and judges not. */
@@ -1081,8 +1085,8 @@ export interface TabSilence {
 
 /** How long a probe of one page may go unanswered before the page has stopped answering, once a
  *  call of the browser spec's that waits on the pages passed the load's bound. The probe,
- *  `page.evaluate(() => true)`, needs nothing of the page but one turn of its main thread, and the
- *  longest the measure has seen a main thread held is one render pass of the issue page at
+ *  `page.evaluate(() => true)` (or `Date.now()` for a settle), needs only one turn of its main
+ *  thread. The longest the measure has seen a main thread held is one render pass of the issue page at
  *  `production-10x`, about 80 s (`LOAD_TIMEOUT_MS`, e2e/tab-work.e2e.ts): 120 s waits out such a
  *  pass with room. A probe is sent only after a call has waited the load's whole bound, so it
  *  costs time only where a page already holds the run. */
@@ -1094,6 +1098,140 @@ export const HANG_PROBE_MS = 120_000;
 export interface TabHang {
   readonly page: TabWorkPage;
   readonly where: CrashWhere;
+  /** A settle's bound readings, where its page-clock probe caused this hang loss. */
+  readonly boundDetail?: string;
+}
+
+/** A tab's cumulative main-thread task time, in milliseconds, with the Node wall time of its
+ *  answer. A failed or missing read is never a zero task time. */
+export type TaskTimeRead =
+  | { readonly state: "read"; readonly ms: number; readonly answeredAtMs: number }
+  | {
+      readonly state: "missing" | "rejected" | "no-task-duration" | "unanswered";
+      readonly detail?: string;
+    };
+
+/** One open tab's probe at a settle's bound. A rejected page-clock read is an answer for the
+ *  hang rule, but cannot establish whether the tab is stalled. */
+export interface SettleProbe {
+  readonly page: TabWorkPage;
+  readonly answered: boolean;
+  readonly clockMs: number | null;
+  readonly clockRead: "read" | "rejected" | "unanswered";
+  readonly clockDetail?: string;
+  readonly taskTime: TaskTimeRead;
+}
+
+/** The identity shared by a busy settle's breach and the UNKNOWNs it causes. */
+export interface BusySettleCause {
+  readonly what: string;
+  readonly where: CrashWhere;
+  readonly pages: readonly TabWorkPage[];
+}
+
+/** A stalled tab whose task-time change met the busy-settle threshold. */
+export interface BusySettleTab {
+  readonly page: TabWorkPage;
+  readonly clockMs: number;
+  readonly taskMs: number;
+  readonly readWallMs: number;
+}
+
+/** One busy settle, even where several tabs are stalled and busy. */
+export interface BusySettle extends BusySettleCause {
+  readonly boundMs: number;
+  readonly waitedMs: number;
+  readonly targetMs: number;
+  readonly stalled: readonly BusySettleTab[];
+  readonly probes: readonly SettleProbe[];
+}
+
+/** The plain readings of a settle that reached its wall-time bound. Closed or crashed tabs are
+ *  absent from `probes`: only the tabs the context still holds open are probed. */
+export interface SettleAtBound {
+  readonly what: string;
+  readonly where: CrashWhere;
+  readonly boundMs: number;
+  readonly waitedMs: number;
+  readonly targetMs: number;
+  readonly starts: ReadonlyMap<TabWorkPage, TaskTimeRead>;
+  readonly probes: readonly SettleProbe[];
+}
+
+/** The bound's judgment and all the details its breach or UNKNOWN prints. */
+export type SettleJudgment =
+  | { readonly busy: true; readonly settle: BusySettle; readonly why: string }
+  | { readonly busy: false; readonly why: string };
+
+function taskReadText(read: TaskTimeRead): string {
+  if (read.state === "read") return `${read.ms} ms`;
+  return `${read.state}${read.detail === undefined ? "" : ` (${read.detail})`}`;
+}
+
+/** Judges only the readings: at least one stalled tab, every open tab answered, and every
+ *  stalled tab's task-time change at least half the wall time waited. Exactly half counts. */
+export function judgeSettle(input: SettleAtBound): SettleJudgment {
+  const { what, where, boundMs, waitedMs, targetMs, starts, probes } = input;
+  const stalled: BusySettleTab[] = [];
+  const details = [
+    `${what} at ${where}: wall-time bound ${boundMs} ms, waited ${waitedMs} ms, target page-clock ${targetMs} ms`,
+    ...probes.map((probe) => {
+      const clock =
+        probe.clockRead === "read"
+          ? `page-clock ${probe.clockMs} ms`
+          : `page-clock ${probe.clockRead}${probe.clockDetail === undefined ? "" : ` (${probe.clockDetail})`}`;
+      return `${probe.page}: probe ${probe.answered ? "answered" : "unanswered"}, ${clock}, probe TaskDuration ${taskReadText(probe.taskTime)}`;
+    }),
+  ];
+  let stalledCount = 0;
+  let missingTaskTime = false;
+  let belowHalf = false;
+  for (const probe of probes) {
+    if (probe.clockRead !== "read" || probe.clockMs === null || probe.clockMs >= targetMs) continue;
+    stalledCount += 1;
+    const start: TaskTimeRead = starts.get(probe.page) ?? { state: "missing" };
+    const clock = `${probe.page}: stalled, page-clock ${probe.clockMs} ms < target ${targetMs} ms`;
+    if (start.state !== "read" || probe.taskTime.state !== "read") {
+      missingTaskTime = true;
+      details.push(
+        `${clock}, task time unavailable: start TaskDuration ${taskReadText(start)}, probe TaskDuration ${taskReadText(probe.taskTime)}`
+      );
+      continue;
+    }
+    const taskMs = probe.taskTime.ms - start.ms;
+    const readWallMs = probe.taskTime.answeredAtMs - start.answeredAtMs;
+    details.push(`${clock}, task time ${taskMs} ms, read-to-read wall time ${readWallMs} ms`);
+    if (!(taskMs >= waitedMs / 2)) belowHalf = true;
+    stalled.push({ clockMs: probe.clockMs, page: probe.page, readWallMs, taskMs });
+  }
+  let reason: string | null = null;
+  if (probes.some((probe) => !probe.answered)) {
+    reason = "a tab did not answer the probe";
+  } else if (probes.some((probe) => probe.clockRead !== "read" || probe.clockMs === null)) {
+    reason = "a page-clock probe gave no time";
+  } else if (stalledCount === 0) {
+    reason = "no tab is stalled";
+  } else if (missingTaskTime) {
+    reason = "a stalled tab has no task-time change";
+  } else if (belowHalf) {
+    reason = "a stalled tab's task time is below half the wall time waited";
+  }
+  const readings = details.join("; ");
+  if (reason !== null) return { busy: false, why: `not a busy settle: ${reason}; ${readings}` };
+  return {
+    busy: true,
+    settle: {
+      boundMs,
+      pages: stalled.map((tab) => tab.page),
+      probes,
+      stalled,
+      targetMs,
+      waitedMs,
+      what,
+      where,
+    },
+    why: `busy settle: ${readings}`,
+  };
 }
 
 /** What a call raced against a bound came to: its value where it settled first, and nothing
@@ -1206,7 +1344,10 @@ export function cutByCrash(
  *  what it received no frame of, or where its renderer stopped answering. */
 function lostWhy(lost: LostTab): string {
   if (lost.cause === "crash") return `the renderer crashed at ${lost.where}`;
-  if (lost.cause === "hung") return `the renderer stopped answering at ${lost.where}`;
+  if (lost.cause === "hung") {
+    const detail = lost.boundDetail === undefined ? "" : `; ${lost.boundDetail}`;
+    return `the renderer stopped answering at ${lost.where}${detail}`;
+  }
   const wait = SILENCE_WAITS[lost.missed];
   return `the tab went silent at ${lost.where}: it received no ${wait.what} in ${wait.ms / 1000} s`;
 }
@@ -1286,12 +1427,11 @@ export interface RunStop {
   readonly what: string;
   readonly page: TabWorkPage | null;
   readonly error: string;
+  readonly busy?: BusySettle;
 }
 
 /** What the stop prevented the still-read pages and the run from measuring. */
-export interface StopJudgment extends LostJudgment {
-  readonly breach: null;
-}
+export type StopJudgment = LostJudgment;
 
 /** One source of truth for a phase's completion or refusal cause. Entering a phase alone records
  *  neither: a phase absent from the map is still incomplete when a later operation stops the
@@ -1302,9 +1442,9 @@ export type StepCompletion =
 
 /** The UNKNOWNs of a run's stop. Completed steps stay measured, and skipped steps keep their own
  *  cause (`judgeSkipped`). Each still-read page's other planned window or step, and its whole-run
- *  groups, name the stop with no crash as their cause. Lost pages are judged separately by
- *  `judgeLost`, against the full plan rather than just the steps entered before the stop, so their
- *  never-run windows keep their own loss as their cause. */
+ *  groups, name the stop, with a busy settle as their one cause only where it stopped the run.
+ *  Lost pages are judged separately by `judgeLost`, against the full plan rather than just the
+ *  steps entered before the stop, so their never-run windows keep their own loss as their cause. */
 export function judgeStop(
   stop: RunStop,
   pages: readonly TabWorkPage[],
@@ -1317,13 +1457,35 @@ export function judgeStop(
     stop.page === null ? "no page is attributed" : `the operation was on the ${stop.page} page`;
   const why = `the run stopped at ${stop.where}: ${stop.what}; ${onPage}: ${stop.error}`;
   const unmeasured = planned.filter((where) => !completion.has(where));
+  const busyOf: BusySettleCause | undefined =
+    stop.busy === undefined
+      ? undefined
+      : { pages: stop.busy.pages, what: stop.busy.what, where: stop.busy.where };
   const unknown = (
     group: GroupUnknown["group"],
     page: TabWorkPage | null,
     classType: EventType | null = null
-  ): GroupUnknown => ({ classType, group, page, why });
+  ): GroupUnknown => ({
+    ...(busyOf === undefined ? {} : { busyOf }),
+    classType,
+    group,
+    page,
+    why,
+  });
   return {
-    breach: null,
+    breach:
+      stop.busy === undefined
+        ? null
+        : {
+            ...breach(
+              "requests",
+              stop.busy.pages.length === 1 ? (stop.busy.pages[0] ?? null) : null,
+              stop.error,
+              1,
+              { classType: isEventType(stop.busy.where) ? stop.busy.where : null }
+            ),
+            busy: stop.busy,
+          },
     unknowns: [
       unknown("run", null),
       ...pages

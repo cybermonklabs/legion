@@ -163,7 +163,9 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 The runner builds the contracts and the web app, seeds a Postgres of its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN` names its binaries) with `dispatch-seed --counts`, starts one stack on it and runs `e2e/tab-work.e2e.ts` in Chromium.
 `bun run shapes:counts -- --shape <name> [--out <file>]` prints the resolved counts of a shape of `e2e/shapes.ts` as JSON, or writes them to `<file>`, the file `dispatch-seed --counts` reads.
-The runner exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), and on a usage error, which includes a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`; an UNKNOWN whose one cause is a renderer crash of its own page that the run names as a breach exits 1, not 2.
+The runner exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), or on a usage error.
+Usage errors include a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`.
+An UNKNOWN exits 1, not 2, only when its one cause is a renderer crash of its own page or a busy settle that the same run names as a breach.
 Uncounted list answers are UNKNOWN even beside counted answers for the same read, with a crash as their cause only when that crash prevented counting.
 The run captures original list response bodies through a dedicated page CDP Network session, with buffers bounded at 64 MiB per response and 128 MiB total per page; these limits do not allocate the buffers up front.
 It never repeats a request to count its answer.
@@ -180,11 +182,21 @@ Helpers can do work outside that deadline, such as `handAskOn`'s recipient sign-
 A tab whose renderer stops answering, with no crash, holds every call of the run's that waits on it, and each call of the page clock waits on every tab, so each such call after the load is bounded by the load's 600 s.
 Where the bound passes, each tab that answers no probe of its own in 120 s stopped answering: the run names it, where it stopped and the call, closes it and goes on.
 A tab that went silent or stopped answering breaks no bound: its unmeasured classes and groups are UNKNOWN with that loss, not a crash, as their cause.
-Where every tab answers but the call does not, the run records one stop with the operation, step or class and error, with no page attributed unless the call ran on one page.
+Where every open tab answers but the call does not, the run records one stop with the operation, step or class and error.
+For a settle (`context.clock.runFor`), the run first reads each open tab's main-thread `TaskDuration` through its enabled CDP Performance session.
+At the 600 s bound, each tab's probe reads its page clock and `TaskDuration` within the same 120 s window.
+A tab whose page clock is short of the settle's target time is stalled.
+The settle is busy only when at least one tab is stalled, every open tab answers its page-clock probe, and each stalled tab's task time is at least half the wall time waited.
+Exactly half counts, and task time is the probe's `TaskDuration` minus the start's, never the probe value alone.
+A missing, rejected or unanswered task-time read, or an answer with no `TaskDuration`, cannot establish a busy stalled tab.
+The busy-settle breach names each stalled page, the class or step, the operation, the wall-time bound, the wall time waited, each stalled tab's task time beside its read-to-read wall time, and every probe answer.
+The run stops and each class and group it could not measure, including its own run UNKNOWN, has that busy settle as its one cause.
+A settle that is not busy stays UNKNOWN and prints the bound, every probe answer, and each stalled tab's page clock against the target and task time or why it has none.
 A failure from the pages' load through the hidden step and final capture settles also stops the run, naming the page where established.
 A failure or an expired bound while closing the captures, tabs' context or observer also records a stop.
 The run prints the full error, measures nothing more, waits at most 600 s for the sizes of the requests that ended before the stop, attempts each close once on a bounded wait and writes its captured observations and UNKNOWNs for all unmeasured work, including never-run windows and sign-in where checked.
-A stop attributes no page where none is established, keeps earlier tab losses separate and exits 2.
+A stop attributes no page where none is established and keeps earlier tab losses separate.
+Every UNKNOWN without a named crash or busy settle as its one cause exits 2.
 A class window refused before it opens, and each class window after it, is UNKNOWN for `requests` on each page with that refusal as its cause, whether or not a later step stops the run.
 A request's bytes are the response body size Playwright reports for it (`request.sizes()`), a failed request's included, kept where that size answers after a stop; a request whose size could not be read, or whose end the log never holds, counts in its read's `unknownSizes` rather than as 0 bytes.
 Each such read of a span its page measured to its end is also the run's own UNKNOWN, naming the page, the class or step and the read, so the run exits 2 while its request counts, the bytes that were read and its breaches stand.

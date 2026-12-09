@@ -30,10 +30,11 @@
  * each open tab that answers no probe of its own in `HANG_PROBE_MS` stopped answering. The row
  * notes the step or class window and the call, closes the tab, steps, reads and waits on it no
  * more, and goes on with the call and with every other tab. Where every tab answers, the bound's
- * passing stops the run, naming the call and attributing no page unless the call ran on one page.
+ * passing stops the run. For a settle (`runFor`), its start and probe TaskDuration readings and
+ * the probes' page clocks decide whether it is a busy-settle breach. Other stops remain UNKNOWN.
  * Any other failure in the measured part or its cleanup also stops it. The row measures nothing
  * more, attempts each close once on a bounded wait, and writes its observations, each loss and
- * UNKNOWNs for all unmeasured work. A stop exits 2. `judgeLost` and `judgeStop`
+ * UNKNOWNs for all unmeasured work. `judgeLost` and `judgeStop`
  * (`e2e/tab-work/bounds.ts`) judge the losses and the stop separately. A report file that cannot be
  * written still fails the row.
  * Final owner-lookup and sign-in failures leave the affected windows or sign-in group UNKNOWN,
@@ -94,14 +95,18 @@ import {
   type GroupUnknown,
   HANG_PROBE_MS,
   type HiddenTab,
+  judgeSettle,
   type LostTab,
   listFamilyOf,
   type RunStop,
+  type SettleAtBound,
+  type SettleProbe,
   SIGNED_OUT_CLOCK_MS,
   SILENCE_WAITS,
   type SignedOutStop,
   type SignInSteps,
   type StepCompletion,
+  type TaskTimeRead,
   UNMATCHED_CRASH_REASON,
   unansweredPages,
   withinDeadline,
@@ -119,14 +124,18 @@ import { summaryBlock, unknownSizesPart } from "./tab-work/line";
 import { captureListResponses, type ListResponseCapture } from "./tab-work/list-responses";
 import { eventsBefore, openObserver } from "./tab-work/observer";
 import {
+  BusySettleError,
   boundedStep,
   boundedTabCall,
   cleanupCalls,
   completeMeasuredRun,
+  failureLine,
   inOwnResource,
   type LifecycleBounds,
   type OwnedResource,
   readEventHead,
+  type SettleCall,
+  type TabProbeResult,
 } from "./tab-work/orchestration";
 import {
   lastProseLine,
@@ -148,6 +157,7 @@ import {
 } from "./tab-work/reads";
 import { requestRecorder } from "./tab-work/recorder";
 import type { TabWorkRun } from "./tab-work/report";
+import { openTaskTime, readTaskTime, type TaskTimeSession } from "./tab-work/task-time";
 import {
   accountSpan,
   afterStep,
@@ -851,6 +861,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   /** Original list responses, owned by each page's dedicated CDP session rather than the
    *  Playwright request IDs used by the request/byte/frame log. */
   const listCaptures = new Map<TabWorkPage, ListResponseCapture>();
+  const taskTimes = new Map<TabWorkPage, TaskTimeSession>();
   const lastFrame = new Map<TabWorkPage, number>();
   const frameCount = new Map<TabWorkPage, number>();
   const openLive = new Map<TabWorkPage, Set<number>>();
@@ -925,25 +936,83 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
    *  them: a tab that answers no probe in `HANG_PROBE_MS` stopped answering at the step or class
    *  window the tabs are in. It is lost as hung and closed, which ends the call's wait on it. A tab
    *  that went silent is still open and still holds the clock, so it is probed too, and a hang is
-   *  its second loss. Answers how many tabs it closed. */
-  const loseHung = async (what: string): Promise<number> => {
-    // The probe asks the page's main thread for one turn and nothing more, and its bound is
-    // `HANG_PROBE_MS`, which `e2e/tab-work/bounds.ts` justifies.
-    const hung = await unansweredPages(
-      [...opened],
-      ([, page]) => page.evaluate(() => true),
+   *  its second loss. A settle reads the page clock and task time in the same probe window;
+   *  only the page-clock read decides whether the tab answered. */
+  const loseHung = async (
+    what: string,
+    settle?: Omit<SettleAtBound, "probes">
+  ): Promise<TabProbeResult> => {
+    const probing = [...opened].filter(([, page]) => !page.isClosed());
+    const clocks = new Map<
+      TabWorkPage,
+      Pick<SettleProbe, "clockMs" | "clockRead" | "clockDetail">
+    >();
+    const tasks = new Map<TabWorkPage, Promise<TaskTimeRead>>();
+    const unanswered = await unansweredPages(
+      probing,
+      ([name, page]) => {
+        if (settle === undefined) return page.evaluate(() => true);
+        tasks.set(name, readTaskTime(taskTimes.get(name), HANG_PROBE_MS));
+        return page
+          .evaluate(() => Date.now())
+          .then(
+            (clockMs) => {
+              clocks.set(name, { clockMs, clockRead: "read" });
+            },
+            (error: unknown) => {
+              clocks.set(name, {
+                clockDetail: failureLine(error),
+                clockMs: null,
+                clockRead: "rejected",
+              });
+            }
+          );
+      },
       HANG_PROBE_MS
     );
+    const probes: SettleProbe[] =
+      settle === undefined
+        ? []
+        : await Promise.all(
+            probing.map(async ([name]): Promise<SettleProbe> => {
+              const answered = !unanswered.some(([page]) => page === name);
+              const clock = answered ? clocks.get(name) : undefined;
+              const taskTime = await tasks.get(name);
+              return {
+                answered,
+                ...(clock ?? { clockMs: null, clockRead: "unanswered" as const }),
+                page: name,
+                taskTime: answered ? (taskTime ?? { state: "missing" }) : { state: "unanswered" },
+              };
+            })
+          );
+    // A crash during the probe closes its tab. It is neither an unanswered tab nor part of
+    // the settle's judgment, just as a tab closed before the probe is absent.
+    const openProbes = probes.filter((probe) => {
+      const page = opened.get(probe.page);
+      return page !== undefined && !page.isClosed();
+    });
+    const hung = unanswered.filter(([name, page]) => opened.has(name) && !page.isClosed());
+    const boundDetail =
+      settle === undefined || hung.length === 0
+        ? undefined
+        : judgeSettle({ ...settle, probes: openProbes }).why;
     for (const [name, page] of hung) {
       const silentAt = lossOf(name)?.where;
       const since = silentAt === undefined ? "" : `, silent since ${silentAt},`;
-      lost.push({ cause: "hung", page: name, seq: log.length, where: stepNow });
+      lost.push({
+        ...(boundDetail === undefined ? {} : { boundDetail }),
+        cause: "hung",
+        page: name,
+        seq: log.length,
+        where: stepNow,
+      });
       diagnose(
         `tab ${name}${since} stopped answering at ${stepNow}: ${what} had no answer in ${LOAD_TIMEOUT_MS / 1000} s, and the tab answered no probe in ${HANG_PROBE_MS / 1000} s; it is closed`
       );
       closeTab(name, page);
     }
-    return hung.length;
+    return { closed: hung.length, probes: openProbes };
   };
   /** Waits for `call`, the measure's `what`, a call after the load that waits on every tab the
    *  context holds open or on one, at most the load's bound (`LOAD_TIMEOUT_MS`) at a time. The
@@ -954,10 +1023,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const bounded = async <T>(
     what: string,
     call: Promise<T>,
-    page: TabWorkPage | null = null
+    page: TabWorkPage | null = null,
+    settle?: SettleCall
   ): Promise<T> => {
     doing(what, page);
-    return boundedTabCall(what, call, LOAD_TIMEOUT_MS, loseHung);
+    return boundedTabCall(what, call, LOAD_TIMEOUT_MS, loseHung, settle);
   };
   const record = async (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
@@ -1024,6 +1094,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         });
       });
     });
+    taskTimes.set(name, await openTaskTime(page));
     listCaptures.set(
       name,
       await captureListResponses(page, name, (key) => listFamilyOf(key) !== undefined)
@@ -1129,18 +1200,39 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
    *  each page's clock, which drops a closed page's failure (`safeNonStallingEvaluateInAllFrames`),
    *  so every other tab's clock moved once and the call is not run again: a `runFor` run twice
    *  would move them twice. Any other failure is the run's. */
-  const onClock = async (what: string, call: () => Promise<void>) => {
+  const onClock = async (what: string, call: () => Promise<void>, targetMs?: number) => {
     const closes = `the close of each tab the measure closed and of each forgotten tab's list capture, before ${what}`;
     await bounded(closes, Promise.all([...closing, ...captureClosing]));
     const lostFrom = lost.length;
+    const runClock = async () => {
+      let settle: SettleCall | undefined;
+      if (targetMs !== undefined) {
+        doing(`reading TaskDuration before ${what}`);
+        const starts = new Map(
+          await Promise.all(
+            [...opened]
+              .filter(([, page]) => !page.isClosed())
+              .map(
+                async ([name]): Promise<[TabWorkPage, TaskTimeRead]> => [
+                  name,
+                  await readTaskTime(taskTimes.get(name), HANG_PROBE_MS),
+                ]
+              )
+          )
+        );
+        settle = { starts, targetMs, where: stepNow };
+      }
+      await bounded(what, call(), null, settle);
+    };
     try {
-      await bounded(what, call());
+      await runClock();
     } catch (error) {
+      if (error instanceof BusySettleError) throw error;
       const crashed = closing.length > 0 && message(error).includes("Target crashed");
       const hung = lost.slice(lostFrom).some((item) => item.cause === "hung");
       if (!crashed && !hung) throw error;
       await bounded(closes, Promise.all([...closing, ...captureClosing]));
-      await bounded(what, call());
+      await runClock();
     }
   };
   /** `setHidden` of every tab the measure still reads, each bounded as `bounded` bounds it; a tab
@@ -1462,7 +1554,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       return "the clock found no point for a window in 60 moves";
     };
     const stepOn = async (what: string) => {
-      await onClock(`context.clock.runFor for ${what}`, () => context.clock.runFor(SETTLE_MS));
+      await onClock(
+        `context.clock.runFor for ${what}`,
+        () => context.clock.runFor(SETTLE_MS),
+        gridTime(grid, clockIndex + 1)
+      );
       clockIndex += 1;
       await settle(what);
     };

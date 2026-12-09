@@ -1,4 +1,16 @@
-import { field, HANG_PROBE_MS, type RunStop, withinBound, withinDeadline } from "./bounds";
+import { performance } from "node:perf_hooks";
+
+import {
+  type BusySettle,
+  field,
+  HANG_PROBE_MS,
+  judgeSettle,
+  type RunStop,
+  type SettleAtBound,
+  type SettleProbe,
+  withinBound,
+  withinDeadline,
+} from "./bounds";
 import type { TabAnswer } from "./reads";
 
 /** The first line of a failure, for the judgment that names it. */
@@ -94,7 +106,11 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
   let stopped = false;
   const recordStop = (error: unknown, at: Omit<RunStop, "error">) => {
     stopped = true;
-    const stop: RunStop = { ...at, error: failureLine(error) };
+    const stop: RunStop = {
+      ...at,
+      ...(error instanceof BusySettleError ? { busy: error.busy } : {}),
+      error: failureLine(error),
+    };
     run.stopped(stop);
     run.diagnose(`the run stopped at ${stop.where} during ${stop.what}:\n${failureText(error)}`);
   };
@@ -126,24 +142,64 @@ export async function completeMeasuredRun(run: MeasuredRun): Promise<void> {
   await run.finalize();
 }
 
+/** A settle's start readings and target, captured before its clock call. */
+export type SettleCall = Pick<SettleAtBound, "where" | "targetMs" | "starts">;
+
+/** The pages lost as hung and, for a settle, the open tabs' probe readings. */
+export interface TabProbeResult {
+  readonly closed: number;
+  readonly probes: readonly SettleProbe[];
+}
+
+/** A busy settle is a measured breach, not an unattributed call failure. */
+export class BusySettleError extends Error {
+  readonly busy: BusySettle;
+
+  constructor(busy: BusySettle, why: string) {
+    super(why);
+    this.name = "BusySettleError";
+    this.busy = busy;
+  }
+}
+
 /** Waits on the original call, never repeating it. Once the bound passes, only an unanswered
- *  page probe loses a tab. Responsive probes with no call answer stop the run, with no page
- *  attributed unless the call ran on one page. The row supplies the unchanged load bound. */
+ *  page probe loses a tab. Responsive probes with no call answer stop the run. At a settle's
+ *  bound, its probe readings alone decide that stop, whatever the call does during the probe: a
+ *  busy settle is a breach and any other settle an UNKNOWN. Every other call that answers during
+ *  the probe goes on. */
 export async function boundedTabCall<T>(
   what: string,
   call: Promise<T>,
   ms: number,
-  loseHung: (what: string) => Promise<number>
+  loseHung: (
+    what: string,
+    settle?: Omit<SettleAtBound, "probes">
+  ) => Promise<number | TabProbeResult>,
+  settle?: SettleCall
 ): Promise<T> {
+  const startedAtMs = performance.now();
   for (;;) {
     const waited = await withinBound(call, ms);
     if (waited.settled) return waited.value;
-    if ((await loseHung(what)) === 0) {
+    const atBound =
+      settle === undefined
+        ? undefined
+        : { ...settle, boundMs: ms, waitedMs: performance.now() - startedAtMs, what };
+    const probed = await loseHung(what, atBound);
+    const closed = typeof probed === "number" ? probed : probed.closed;
+    if (closed === 0) {
+      const never = `${what}: no answer in ${ms / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`;
+      if (atBound !== undefined) {
+        const judged = judgeSettle({
+          ...atBound,
+          probes: typeof probed === "number" ? [] : probed.probes,
+        });
+        if (judged.busy) throw new BusySettleError(judged.settle, judged.why);
+        throw new Error(`${never}; ${judged.why}`);
+      }
       const late = await withinBound(call, 0);
       if (late.settled) return late.value;
-      throw new Error(
-        `${what}: no answer in ${ms / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`
-      );
+      throw new Error(never);
     }
   }
 }

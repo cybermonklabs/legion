@@ -6,11 +6,10 @@
  * with their reasons, the summary block, every breach and every UNKNOWN. The runner reads it
  * (`readVerdict`), prints the report (`reportLines`), and exits as `exitOf` says: 2 when any checked
  * page, class or group is UNKNOWN, or the run itself is, for any cause but a renderer crash of its
- * own page that a breach of the run names; else 1 when any checked bound breaks, or when an
- * UNKNOWN of a checked group stands whose one cause is such a crash; else 0. So a zero count with
- * no crash exits 2, as does an UNKNOWN of one page that names another page's crash, or a crash no
- * breach names. A run that wrote no verdict file is UNKNOWN as well, which the runner
- * says itself.
+ * own page or a busy settle that a breach of the run names; else 1 when any checked bound breaks,
+ * or when such an UNKNOWN stands; else 0. A zero count with neither cause exits 2, as does an
+ * UNKNOWN naming a breach the run does not name. A run that wrote no verdict file is UNKNOWN as
+ * well, which the runner says itself.
  */
 
 import { spawnSync } from "node:child_process";
@@ -19,11 +18,17 @@ import { isEventType } from "@legion/contracts";
 import { withoutGitVariables } from "../../web/scripts/census/git";
 import {
   type Breach,
+  type BusySettle,
+  type BusySettleCause,
+  type CrashWhere,
+  field,
   type GroupUnknown,
   isCrashWhere,
   isTabWorkGroup,
   type RendererCrash,
+  type SettleProbe,
   type TabWorkGroup,
+  type TaskTimeRead,
 } from "./bounds";
 import { breachLines, unknownLines } from "./line";
 import { isTabWorkPage } from "./pages";
@@ -56,13 +61,37 @@ export interface TabWorkVerdict {
  *  names. A run-level UNKNOWN is never one. */
 function isNamedCrash(verdict: TabWorkVerdict, item: GroupUnknown): boolean {
   const cause = item.crashOf;
-  if (cause === undefined || item.group === "run" || cause.page !== item.page) return false;
+  if (
+    cause === undefined ||
+    item.busyOf !== undefined ||
+    item.group === "run" ||
+    cause.page !== item.page
+  ) {
+    return false;
+  }
   return verdict.breaches.some(
     (named) =>
       named.page === cause.page &&
       named.crash?.page === cause.page &&
       named.crash.where === cause.where
   );
+}
+
+/** A busy settle can stop any still-read page and the run itself, not only a stalled page.
+ *  An UNKNOWN with both causes is not explained by one breach. */
+function isNamedBusy(verdict: TabWorkVerdict, item: GroupUnknown): boolean {
+  const cause = item.busyOf;
+  if (cause === undefined || item.crashOf !== undefined) return false;
+  return verdict.breaches.some((named) => {
+    const busy = named.busy;
+    return (
+      busy !== undefined &&
+      busy.what === cause.what &&
+      busy.where === cause.where &&
+      busy.pages.length === cause.pages.length &&
+      busy.pages.every((page) => cause.pages.includes(page))
+    );
+  });
 }
 
 /** The UNKNOWNs that decide `verdict`'s exit: the run's own, and each of a checked group. */
@@ -73,11 +102,12 @@ function standingUnknowns(verdict: TabWorkVerdict): GroupUnknown[] {
 }
 
 /** The runner's exit: 2 where an UNKNOWN of the run, or of a checked group, stands for any cause
- *  but a renderer crash of its own page that a breach of the run names; else 1 where a checked
- *  group breaks or such a crash's UNKNOWN of a checked group stands; else 0. */
+ *  but a named crash of its own page or a named busy settle; else 1 where a checked group breaks
+ *  or an UNKNOWN with one of those causes stands; else 0. */
 export function exitOf(verdict: TabWorkVerdict): 0 | 1 | 2 {
   const standing = standingUnknowns(verdict);
-  if (standing.some((item) => !isNamedCrash(verdict, item))) return 2;
+  if (standing.some((item) => !isNamedCrash(verdict, item) && !isNamedBusy(verdict, item)))
+    return 2;
   if (standing.length > 0) return 1;
   if (verdict.breaches.some((item) => verdict.checked.includes(item.group))) return 1;
   return 0;
@@ -89,7 +119,7 @@ function exitLine(verdict: TabWorkVerdict): string {
   if (exit === 2) return "tab-work: UNKNOWN (exit 2)";
   if (exit === 0) return "tab-work: every checked bound holds (exit 0)";
   return standingUnknowns(verdict).length > 0
-    ? "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash the run names (exit 1)"
+    ? "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash or busy settle the run names (exit 1)"
     : "tab-work: a checked bound breaks (exit 1)";
 }
 
@@ -142,20 +172,118 @@ function classOf(value: unknown, what: string): Breach["classType"] {
   throw new Error(`verdict.json's ${what} names no event type: ${type}`);
 }
 
+function numberOf(value: unknown, what: string): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  throw new Error(`verdict.json's ${what} is no finite number`);
+}
+
+function requiredPageOf(value: unknown, what: string): NonNullable<Breach["page"]> {
+  const page = pageOf(value, what);
+  if (page !== null) return page;
+  throw new Error(`verdict.json's ${what} names no page: null`);
+}
+
+function whereOf(value: unknown, what: string): CrashWhere {
+  if (typeof value === "string" && isCrashWhere(value)) return value;
+  throw new Error(`verdict.json's ${what} names no step or class: ${JSON.stringify(value)}`);
+}
+
 /** The renderer crash `value` names, or undefined where it is absent, as on a verdict written
  *  before a crash had a field. */
 function crashOf(value: unknown, what: string): RendererCrash | undefined {
   if (value === undefined) return undefined;
   const item = plainObject(value);
   if (item === undefined) throw new Error(`verdict.json's ${what} is no crash`);
-  const page = pageOf(item.page, `${what}.page`);
-  if (page === null) throw new Error(`verdict.json's ${what}.page names no page: null`);
-  if (typeof item.where !== "string" || !isCrashWhere(item.where)) {
-    throw new Error(
-      `verdict.json's ${what}.where names no step or class: ${JSON.stringify(item.where)}`
-    );
+  return {
+    page: requiredPageOf(item.page, `${what}.page`),
+    where: whereOf(item.where, `${what}.where`),
+  };
+}
+
+function taskTimeOf(value: unknown, what: string): TaskTimeRead {
+  const item = plainObject(value);
+  if (item?.state === "read") {
+    return {
+      answeredAtMs: numberOf(item.answeredAtMs, `${what}.answeredAtMs`),
+      ms: numberOf(item.ms, `${what}.ms`),
+      state: "read",
+    };
   }
-  return { page, where: item.where };
+  if (
+    item === undefined ||
+    (item.state !== "missing" &&
+      item.state !== "rejected" &&
+      item.state !== "no-task-duration" &&
+      item.state !== "unanswered")
+  ) {
+    throw new Error(`verdict.json's ${what} is no task-time read`);
+  }
+  if (item.detail !== undefined && typeof item.detail !== "string") {
+    throw new Error(`verdict.json's ${what}.detail is no string`);
+  }
+  return {
+    ...(item.detail === undefined ? {} : { detail: item.detail }),
+    state: item.state,
+  };
+}
+
+function probeOf(value: unknown, what: string): SettleProbe {
+  const item = plainObject(value);
+  if (
+    item === undefined ||
+    typeof item.answered !== "boolean" ||
+    (item.clockRead !== "read" && item.clockRead !== "rejected" && item.clockRead !== "unanswered")
+  ) {
+    throw new Error(`verdict.json's ${what} is no settle probe`);
+  }
+  if (item.clockDetail !== undefined && typeof item.clockDetail !== "string") {
+    throw new Error(`verdict.json's ${what}.clockDetail is no string`);
+  }
+  return {
+    answered: item.answered,
+    ...(item.clockDetail === undefined ? {} : { clockDetail: item.clockDetail }),
+    clockMs: item.clockMs === null ? null : numberOf(item.clockMs, `${what}.clockMs`),
+    clockRead: item.clockRead,
+    page: requiredPageOf(item.page, `${what}.page`),
+    taskTime: taskTimeOf(item.taskTime, `${what}.taskTime`),
+  };
+}
+
+/** Optional on verdicts written before busy settles had fields. */
+function busyCauseOf(value: unknown, what: string): BusySettleCause | undefined {
+  if (value === undefined) return undefined;
+  const item = plainObject(value);
+  if (item === undefined || typeof item.what !== "string") {
+    throw new Error(`verdict.json's ${what} is no busy settle`);
+  }
+  const pages = listOf(item.pages, `${what}.pages`).map((page, at) =>
+    requiredPageOf(page, `${what}.pages[${at}]`)
+  );
+  if (pages.length === 0) throw new Error(`verdict.json's ${what}.pages names no stalled page`);
+  return { pages, what: item.what, where: whereOf(item.where, `${what}.where`) };
+}
+
+function busySettleOf(value: unknown, what: string): BusySettle | undefined {
+  const cause = busyCauseOf(value, what);
+  if (cause === undefined) return undefined;
+  return {
+    ...cause,
+    boundMs: numberOf(field(value, "boundMs"), `${what}.boundMs`),
+    probes: listOf(field(value, "probes"), `${what}.probes`).map((probe, at) =>
+      probeOf(probe, `${what}.probes[${at}]`)
+    ),
+    stalled: listOf(field(value, "stalled"), `${what}.stalled`).map((tab, at) => {
+      const name = `${what}.stalled[${at}]`;
+      return {
+        clockMs: numberOf(field(tab, "clockMs"), `${name}.clockMs`),
+        page: requiredPageOf(field(tab, "page"), `${name}.page`),
+        readWallMs: numberOf(field(tab, "readWallMs"), `${name}.readWallMs`),
+        taskMs: numberOf(field(tab, "taskMs"), `${name}.taskMs`),
+      };
+    }),
+    targetMs: numberOf(field(value, "targetMs"), `${what}.targetMs`),
+    waitedMs: numberOf(field(value, "waitedMs"), `${what}.waitedMs`),
+  };
 }
 
 function readRun(value: unknown, what: string): TabWorkRun {
@@ -222,8 +350,10 @@ export function readVerdict(text: string): TabWorkVerdict {
       throw new Error(`verdict.json's ${what} is no breach`);
     }
     const crash = crashOf(item.crash, `${what}.crash`);
+    const busy = busySettleOf(item.busy, `${what}.busy`);
     return {
       classType: classOf(item.classType, `${what}.classType`),
+      ...(busy === undefined ? {} : { busy }),
       count: item.count,
       ...(crash === undefined ? {} : { crash }),
       group: groupOf(item.group, `${what}.group`),
@@ -240,8 +370,10 @@ export function readVerdict(text: string): TabWorkVerdict {
       throw new Error(`verdict.json's ${what} is no UNKNOWN`);
     }
     const cause = crashOf(item.crashOf, `${what}.crashOf`);
+    const busyOf = busyCauseOf(item.busyOf, `${what}.busyOf`);
     return {
       classType: classOf(item.classType, `${what}.classType`),
+      ...(busyOf === undefined ? {} : { busyOf }),
       ...(cause === undefined ? {} : { crashOf: cause }),
       group: item.group === "run" ? "run" : groupOf(item.group, `${what}.group`),
       page: pageOf(item.page, `${what}.page`),
