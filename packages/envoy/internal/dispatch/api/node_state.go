@@ -58,7 +58,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Codes of the two routes' own refusals, and of a write on a gone node.
@@ -134,11 +136,12 @@ type stateTarget struct {
 }
 
 // askBlockQuery answers the document and the block id of the `:::ask` block whose block node the
-// store keys by kind $1 and address $2: its row of type ask in the document's block index, which
-// document_blocks_node_address (migration 20261111043000) finds. Any other node has no such row.
+// store keys by kind $1 and address $2: its row in the document's block index of a type that waits
+// on a person ($3, pmdoc.WaitingTypes), which document_blocks_node_address (migration
+// 20261111043000) finds. Any other node has no such row.
 const askBlockQuery = `
 	select artifact_id::text, block_id from document_blocks
-	where node_kind = $1 and node_address = $2 and type = 'ask'`
+	where node_kind = $1 and node_address = $2 and type = any($3)`
 
 // askHoldsState refuses a write on the block node of an `:::ask` block with 409 ASK_HOLDS_STATE
 // and returns nil for other nodes. It reads in the write's transaction (q), and only for nodes the
@@ -155,12 +158,12 @@ const askBlockQuery = `
 // yet. In either case the write stores nothing. The map is read as the question-map route reads it
 // (references.go): refs.QuestionMap through the server's cache, then, where the map holds a copy
 // no ask of its own answers, refs.QuestionMapCopies over the same q.
-func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
+func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.kind, target.end.id) != refs.BlockNodeKind {
 		return nil
 	}
 	var document, blockID string
-	err := q.QueryRow(ctx, askBlockQuery, target.end.kind, target.end.id).Scan(&document, &blockID)
+	err := q.QueryRow(ctx, askBlockQuery, target.end.kind, target.end.id, pmdoc.WaitingTypes()).Scan(&document, &blockID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -213,7 +216,7 @@ var goneNodeUnderIssueQuery = `
 // not see, gone or not. A far end of a tuple a write appends - the lens a lens is triggered by, a
 // pointer's target - is found through findEndUnderIssue or pointerEnd instead, so a gone one keeps
 // that 404.
-func findWrittenNode(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
+func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, storedEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apiError
 	if err == nil || !errors.As(err, &refusal) || refusal.code.V1Status() != http.StatusNotFound {

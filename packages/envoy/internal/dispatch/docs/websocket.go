@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
@@ -128,7 +129,7 @@ func commentMarkAnchor(ctx context.Context) bool {
 // and the browser's margin writes the mark again and sends the comment anew (margin-context.tsx,
 // reanchor), by quote once the refused append has closed the room for its issue and its browsers
 // have reconnected read-only (ProofDocument.tsx, the quote-comment action).
-func (s *Service) closedIssueCommentAnchor(ctx context.Context, q Queryer, artifactID string) (bool, error) {
+func (s *Service) closedIssueCommentAnchor(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
 	if !commentMarkAnchor(ctx) {
 		return false, nil
 	}
@@ -729,10 +730,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
-		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", renderErr)
+		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(renderErr))
 	case errors.Is(renderErr, ErrDocNewerContent):
 		// The room loads, so a write meets the document's own refusal rather than a failed room.
-		s.log().Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", renderErr)
+		s.log().Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", LoggedError(renderErr))
 	case renderErr != nil:
 		return renderErr
 	default:
@@ -808,10 +809,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
-	// The log is opened before the observer is registered and before ygo hands the room to anyone
-	// (above), so it holds every transaction the room commits from here on, in commit order. The
-	// replica's verdict starts as this load's rendering said, and the observer's renders move it
-	// on from the first update (renderedReplica.verdict).
+	// Before ygo hands out the room, open its commit log and install the note that advances
+	// the fragment generation (keepReplica). The load's rendering belongs to generation
+	// zero. The replica starts with its schema verdict and moves it on as it renders updates.
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
 	instance := s.keepInstance(room, doc, counted, retired)

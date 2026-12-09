@@ -415,6 +415,8 @@ var DispatchEventTypes = []string{
 	"ask.handed_back",
 	"ask.opened",
 	"ask.resolved",
+	"ask.rewrite_failed",
+	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
 	"child.added",
@@ -793,10 +795,10 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
-// SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
-// the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.
-// Generated from SESSION_CLAIM_STALE_MS in packages/contracts so session.ClaimStaleAfter and the
-// Legion daemon's copy of it, which times its last re-hold of a notice, are one number.
+// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
+// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
+// freshness uses the session registry's live/gone windows instead. Generated from
+// SESSION_CLAIM_STALE_MS in packages/contracts.
 const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
@@ -1008,13 +1010,21 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
 
+const (
+	AgentStreamProtocol           = 1
+	AgentStreamHistoryCursorBytes = 256
+	AgentStreamHistoryMessages    = 200
+	AgentStreamHistoryBytes       = 524288
+)
+
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
 const (
-	AgentStreamInterruptAnswerMS = 5000
-	AgentStreamTurnIDChars       = 200
-	AgentStreamStopReasonChars   = 200
-	AgentStreamWithdrawnMessages = 100
+	AgentStreamInterruptAnswerMS     = 5000
+	AgentStreamInterruptLateAnswerMS = 60000
+	AgentStreamTurnIDChars           = 200
+	AgentStreamStopReasonChars       = 200
+	AgentStreamWithdrawnMessages     = 100
 )
 
 func AgentStreamFramesSubject(sessionID string) string {
