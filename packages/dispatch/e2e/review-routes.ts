@@ -119,21 +119,29 @@ export function inboxApprovalDrawn(page: Page): Locator {
     .filter({ hasText: /\S/ });
 }
 
-/** A document drawn: its connection dot once its socket is up, and its editor. The dot's
- *  accessible name is its `title` (`web/src/features/doc/ConnectionDot.tsx`), which reads
- *  "connected" only in that state, so it matches nothing while the page still draws "Connecting
- *  to the document…"; it is drawn in the document's header, so it proves the header is on the
- *  screen as well as connected. The editor has its role and name from
- *  `web/src/features/doc/editor.ts` only once it is built and bound, after the dot reads
- *  "connected", so it proves the document body is drawn. Both are spelled here rather than
- *  imported from `./editor`, which locates the same two: `./editor` reaches no `./psql`, so the
- *  container rule would allow it, but it pulls `@hocuspocus/provider`, `lib0` and
- *  `web/src/api/live-socket` - and so React and @tanstack/react-query - into a module of data and
- *  locators that a bun unit test imports. */
+/** A document drawn: its connection dot once its socket is up, its editor, and the mark of its
+ *  finished build. The dot's accessible name is its `title`
+ *  (`web/src/features/doc/ConnectionDot.tsx`), which reads "connected" only in that state, so it
+ *  matches nothing while the page still draws "Connecting to the document…"; it is drawn in the
+ *  document's header, so it proves the header is on the screen as well as connected. The editor
+ *  carries its role and name from `web/src/features/doc/editor.ts` before its build, but its root
+ *  stays hidden until the build's first batch shows it, so the named textbox proves only that the
+ *  document's first blocks are on the screen: later batches may still be building. The
+ *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE`,
+ *  `web/src/features/doc/ProofDocument.tsx`) only once `createEditor` has answered its handle,
+ *  after the build's last batch, so the article with that mark proves every block is built;
+ *  `openDocument` (`./document-pages`) waits for the same mark. The dot and the editor are
+ *  spelled here rather than imported from `./editor`, which locates the same two: `./editor`
+ *  reaches no `./psql`, so the container rule would allow it, but it pulls
+ *  `@hocuspocus/provider`, `lib0` and `web/src/api/live-socket` - and so React and
+ *  @tanstack/react-query - into a module of data and locators that a bun unit test imports. */
 function documentDrawn(page: Page): readonly Locator[] {
   return [
     page.getByRole("status", { name: "connected" }),
     page.getByRole("textbox", { name: "Document editor" }),
+    page
+      .getByRole("article", { exact: true, name: "Document" })
+      .and(page.locator('[data-document-drawn="true"]')),
   ];
 }
 
