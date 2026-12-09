@@ -202,6 +202,22 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
+# The test files whose titles the attempt table's cells name as witnesses
+# (packages/pi-shared/src/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+filegroup(
+    name = "witnesses_pi_shared",
+    srcs = [
+        "tests/attempt-orders-claude.test.ts",
+        "tests/claude-stop.test.ts",
+        "tests/codex-session.test.ts",
+        "tests/envoy-channel-server.test.ts",
+        "tests/restored-native-writes.test.ts",
+        "tests/user-turn-router.test.ts",
+        "tests/user-turn-state.test.ts",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
 # src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts), for
 # //scripts/e2e/lib:typecheck.

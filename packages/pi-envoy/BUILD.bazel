@@ -188,6 +188,18 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The test files whose titles the attempt table's cells name as witnesses
+# (packages/pi-shared/src/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+filegroup(
+    name = "witnesses_pi_shared",
+    srcs = [
+        "extensions/attempt-orders-pi.test.ts",
+        "extensions/envoy.test.ts",
+        "src/native-write-receipts.test.ts",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

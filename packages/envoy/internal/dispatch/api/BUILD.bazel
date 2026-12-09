@@ -2111,6 +2111,18 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
+# The Go test files whose test functions the attempt table's cells name as witnesses
+# (packages/pi-shared/src/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+# keep
+filegroup(
+    name = "witnesses_pi_shared",
+    srcs = [
+        "message_accept_test.go",
+        "message_reply_stop_order_test.go",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
 # cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
 # a binary Bazel built, so a run of api_test or of a part of it compiles none of them.

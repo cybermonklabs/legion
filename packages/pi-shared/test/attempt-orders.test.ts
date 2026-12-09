@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import * as ts from "typescript";
 import {
+  ATTEMPT_CELLS,
   ATTEMPT_HOSTS,
   ATTEMPT_KINDS,
   type AttemptHandoffMode,
@@ -334,6 +338,141 @@ for (const host of ATTEMPT_HOSTS) {
     }
   }
 }
+
+const repositoryRoot = join(import.meta.dir, "..", "..", "..");
+/** The modifiers of `test` and `it` that take arguments of their own before the test's. */
+const testModifiersWithArguments: Readonly<Record<string, true>> = {
+  each: true,
+  if: true,
+  skipIf: true,
+  todoIf: true,
+  failingIf: true,
+  concurrentIf: true,
+  serialIf: true,
+};
+/** Whether `call` declares a test: `test(…)` or `it(…)` through any modifier, `test.each(rows)(…)`
+ *  and `test.skipIf(…)(…)` among them, and not the modifier's own call. */
+function isTestCall(call: ts.CallExpression): boolean {
+  let callee = call.expression;
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    Object.hasOwn(testModifiersWithArguments, callee.name.text)
+  )
+    return false;
+  while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee))
+    callee = callee.expression;
+  return ts.isIdentifier(callee) && (callee.text === "test" || callee.text === "it");
+}
+/** `node` without the `as`, `satisfies` and parentheses around it. */
+function bare(node: ts.Expression): ts.Expression {
+  let inner = node;
+  while (
+    ts.isAsExpression(inner) ||
+    ts.isSatisfiesExpression(inner) ||
+    ts.isParenthesizedExpression(inner)
+  )
+    inner = inner.expression;
+  return inner;
+}
+/**
+ * The titles a test's title argument stands for, as its file writes them: a string, a template
+ * with each `${…}` as written (a `test.each` title keeps its `%s`), or a name a `for…of` binds,
+ * which stands for each string the loop's literal list hands it.
+ */
+function writtenTitles(title: ts.Expression): string[] {
+  const node = bare(title);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+  if (ts.isTemplateExpression(node))
+    return [
+      node.head.text +
+        node.templateSpans
+          .map((span) => `\${${span.expression.getText()}}${span.literal.text}`)
+          .join(""),
+    ];
+  if (!ts.isIdentifier(node)) return [];
+  // The nearest loop that binds the name: as the whole element of its list, or as one position.
+  for (let loop: ts.Node | undefined = node.parent; loop !== undefined; loop = loop.parent) {
+    if (!ts.isForOfStatement(loop) || !ts.isVariableDeclarationList(loop.initializer)) continue;
+    const binding = loop.initializer.declarations[0]?.name;
+    let position: number | undefined;
+    if (binding !== undefined && ts.isIdentifier(binding)) {
+      if (binding.text !== node.text) continue;
+    } else if (binding !== undefined && ts.isArrayBindingPattern(binding)) {
+      position = binding.elements.findIndex(
+        (element) =>
+          ts.isBindingElement(element) &&
+          ts.isIdentifier(element.name) &&
+          element.name.text === node.text
+      );
+      if (position < 0) continue;
+    } else continue;
+    const list = bare(loop.expression);
+    if (!ts.isArrayLiteralExpression(list)) return [];
+    return list.elements.flatMap((element) => {
+      const row = bare(element);
+      if (position === undefined) return writtenTitles(row);
+      const value = ts.isArrayLiteralExpression(row) ? row.elements[position] : undefined;
+      return value === undefined ? [] : writtenTitles(value);
+    });
+  }
+  return [];
+}
+/** Every title the repository's file `file` gives a test, as it writes it, or undefined where the
+ *  file does not exist. A Go test file's titles are its `Test…` functions. */
+function testTitles(file: string): ReadonlySet<string> | undefined {
+  const path = join(repositoryRoot, file);
+  if (!existsSync(path)) return undefined;
+  const text = readFileSync(path, "utf8");
+  if (file.endsWith("_test.go"))
+    return new Set(
+      Array.from(text.matchAll(/^func (Test\w+)\(\w+ \*testing\.T\)/gm), (match) => match[1])
+    );
+  const titles = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    const [title] = ts.isCallExpression(node) && isTestCall(node) ? node.arguments : [];
+    if (title !== undefined) for (const written of writtenTitles(title)) titles.add(written);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  return titles;
+}
+
+test("every cell of the attempt table has a witness: a cell-cover order of each host an /order cell lists, and each test a source or recovery cell names, which its file holds by that title", () => {
+  const covered = new Set<string>();
+  for (const host of ATTEMPT_HOSTS) {
+    for (const kind of ATTEMPT_KINDS) {
+      for (const mode of handoffModesFor(host)) {
+        const variant = { host, kind, mode };
+        for (const order of cellCover(ordersFor(host, kind, mode)).orders) {
+          let state = initialOrderState();
+          for (const step of order) {
+            covered.add(`${host} ${modelStateName(state)}/${step.event}/order`);
+            state = advanceOrderState(state, step, variant);
+          }
+        }
+      }
+    }
+  }
+  const files = new Map<string, ReadonlySet<string> | undefined>();
+  const unresolved: string[] = [];
+  for (const cell of ATTEMPT_CELLS) {
+    if (orderCells.has(cell.key)) {
+      for (const host of cell.hosts)
+        if (!covered.has(`${host} ${cell.key}`))
+          unresolved.push(`${cell.key}: no cell-cover order of ${host} takes it`);
+      continue;
+    }
+    if (cell.tests.length === 0) unresolved.push(`${cell.key}: names no witness`);
+    for (const { file, title } of cell.tests) {
+      if (!files.has(file)) files.set(file, testTitles(file));
+      const titles = files.get(file);
+      if (titles === undefined) unresolved.push(`${cell.key}: ${file} does not exist`);
+      else if (!titles.has(title))
+        unresolved.push(`${cell.key}: ${file} has no test titled ${JSON.stringify(title)}`);
+    }
+  }
+  expect(unresolved).toEqual([]);
+});
 
 test("a random order takes the initial frame, then draws each next step uniformly until the model offers none", () => {
   const variant = { host: "pi", kind: "plain", mode: "not-applicable" } as const;
