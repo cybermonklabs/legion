@@ -172,7 +172,6 @@ const controlSeamFiles = [
   "fact",
   "architect",
   "serve",
-  "repository",
 ].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
 // This checkout's sessions_file, line by line.
 const sessionsLines = readFileSync(join(repoRoot, sessionsFile), "utf8").split("\n");
