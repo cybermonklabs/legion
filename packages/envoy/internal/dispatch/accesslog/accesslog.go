@@ -113,6 +113,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
+	// route is the registered pattern, shared by access and handler-error lines.
+	route string
 	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu   sync.Mutex
 	kind string
@@ -373,13 +375,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	start := clk.Now()
 	rec := &recorder{
 		ResponseWriter: w,
+		route:          route,
 		kind:           KindAnonymous,
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 		logger:         logger,
 	}
 	completed := false
-	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() { rec.write(r, address(r), clk.Now().Sub(start), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		// net/http will write an implicit 200 for a handler that returned without an answer.
@@ -451,6 +454,16 @@ func Caller(ctx context.Context) (kind, id string) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	return rec.kind, rec.id
+}
+
+// RouteOf returns the request's registered route pattern, never its path or path values.
+// A context with no recorder, or one Detached masks, returns an empty string.
+func RouteOf(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	return rec.route
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -760,7 +773,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
@@ -793,7 +806,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// between them.
 	attrs := []any{
 		"method", Clip(r.Method),
-		"route", route,
+		"route", rec.route,
 		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", kind,
 		"caller", Clip(id),
@@ -833,7 +846,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
 	}
-	if build := pageBuild(route, r); build != "" {
+	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {

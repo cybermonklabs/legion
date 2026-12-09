@@ -2357,6 +2357,8 @@ func (s *server) logMeaningStatementEnded(ctx context.Context, parameters search
 // together. A meaning statement that answers before then runs no second statement, and one that
 // Postgres ended before then (an operator's pg_cancel_backend) starts the keyword read at once,
 // under what is left of the bound.
+// Only a test overrides the keyword deadline through searchFallbackBudget; zero keeps this
+// original statement deadline without changing the meaning statement's bound.
 //
 // The meaning answer wins whenever it comes: a meaning statement that answers, or that fails
 // otherwise than at its bound, is answered as it came, and the keyword read the hedge started has
@@ -2397,7 +2399,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return model.SearchResponse{}, err
 	}
 	started := time.Now()
-	deadline := started.Add(s.statementBound())
+	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))
 	read := make(chan hedgedKeywordRead, 1)
 	// cancelKeyword is nil until a keyword read starts, and ends that read's context. It is
 	// written once, under start, and read only after a call of start.Do has returned, which orders

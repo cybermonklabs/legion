@@ -1387,6 +1387,9 @@ func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Dura
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter})
 	endSearchStatementsAt(t, served, bound)
+	// This test reads the fallback's record, not whether the keyword read meets a deadline.
+	// Keep its allowance past the run while the held meaning statement still runs out at bound.
+	served.searchFallbackBudget = pastTheRun
 	issue := createInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, storedSearchRecord) {
 		t.Helper()
