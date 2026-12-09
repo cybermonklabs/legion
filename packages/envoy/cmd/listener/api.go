@@ -1111,15 +1111,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(w, d, record, item) {
-			return
-		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
 		}
 		defer charge.settle()
 		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession) {
+			return
+		}
+		// Planted defect C-5701-route: the size refusal comes after the sender limit's take and
+		// the role's resolution (answerRoleSend), not before them.
+		if refuseTooLargeToPublish(w, d, record, item) {
 			return
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
@@ -1779,11 +1781,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// A message past the server's max payload is refused before the route's budget is armed,
-		// and so before the read of the deployed subjects below, which is bus work.
-		if refuseTooLargeToPublish(w, d, record, item) {
-			return
-		}
 		// Every topic that would deliver to no session is refused by name: a session reads
 		// only what its own consumer holds, so such a publish would reach nobody, now or later;
 		// nothing retries into success, so it is the 400 the refusals above answer rather than a
@@ -1841,6 +1838,12 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings)
+			return
+		}
+		// Planted defect C-5701-route: the size refusal comes after the route's budget, its read of
+		// the deployed subjects, the sender limit's take and the role's resolution (sendToRole),
+		// not before them.
+		if refuseTooLargeToPublish(w, d, record, item) {
 			return
 		}
 		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
