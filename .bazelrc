@@ -80,6 +80,15 @@ test:ci --test_env=GOPROXY
 # a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
 test:ci --test_env=GOROOT
 
+# The shared contracts action runs the same host Go as copied Bun tests. These named values,
+# not the rest of the job's environment, are also part of the action's cache key.
+build:ci --action_env=PATH
+build:ci --action_env=GOMODCACHE
+build:ci --action_env=GOCACHE
+build:ci --action_env=GOPATH
+build:ci --action_env=GOPROXY
+build:ci --action_env=GOROOT
+
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 

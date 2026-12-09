@@ -129,11 +129,11 @@ func jsPackageAt(root string) bool {
 
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile`; then, where packages/contracts/package.json exists, the generated files: in a
-// tree whose root package.json has the `contracts` script, `bun run contracts` and the check that
-// it wrote packages/contracts/generated/stamp.json, and in an older tree, the check that the
-// install's postinstall left packages/contracts/src/dispatch-api.generated.ts; then `bun run --cwd
-// packages/contracts build`. A failed step is *run.Unreadable. Every later call for the root returns
+// --frozen-lockfile`; then, where packages/contracts/package.json exists, `bun run --cwd
+// packages/contracts build`. That build runs `bun run contracts` in a tree whose root manifest
+// names it, and must leave packages/contracts/generated/stamp.json. An older tree must have
+// packages/contracts/src/dispatch-api.generated.ts after install, from its postinstall.
+// A failed step is *run.Unreadable. Every later call for the root returns
 // the first call's answer, but a call that its context ended is run again by the next caller.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
@@ -174,19 +174,10 @@ func prepareJSRun(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	if contracts {
-		out, err = command(ctx, root, nil, "bun", "run", "contracts")
-		if err != nil {
-			return err
+	if !contracts {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
 		}
-		if out.Exit != 0 {
-			return &run.Unreadable{Reason: fmt.Sprintf("bun run contracts exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
-		}
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSStamp))); err != nil {
-			return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun run contracts in %s", prepareJSStamp, root)}
-		}
-	} else if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
-		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
 	}
 	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {
@@ -194,6 +185,11 @@ func prepareJSRun(ctx context.Context, root string) error {
 	}
 	if out.Exit != 0 {
 		return &run.Unreadable{Reason: fmt.Sprintf("bun run --cwd packages/contracts build exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+	}
+	if contracts {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSStamp))); err != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun run --cwd packages/contracts build in %s", prepareJSStamp, root)}
+		}
 	}
 	return nil
 }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { listingDigest, readStampOf } from "./contracts-stamp";
+import { listingDigest, mergeListings, readStampOf } from "./contracts-stamp";
 
 const scratch = temporaryDirectories("contracts-stamp-");
 
@@ -44,5 +44,30 @@ describe("readStampOf", () => {
       ]
     );
     expect(Object.keys(stamp.listings)).toEqual(["pkg", "pkg/static"]);
+  });
+
+  test("records absent resolution names without reading unrelated directory entries", () => {
+    const root = nestedTree();
+    const names = ["pkg.ts", "tsconfig.json"];
+    const before = listingDigest(root, "pkg", false, names);
+    writeFileSync(join(root, "pkg/README.md"), "not a resolution input\n");
+    expect(listingDigest(root, "pkg", false, names)).toBe(before);
+    writeFileSync(join(root, "pkg/tsconfig.json"), "{}\n");
+    expect(listingDigest(root, "pkg", false, names)).not.toBe(before);
+  });
+
+  test("merges selected names and never narrows a complete or recursive listing", () => {
+    const selected = { dir: "pkg", recursive: false, names: ["pkg.ts"] };
+    const other = { dir: "pkg", recursive: false, names: ["tsconfig.json"] };
+    expect(mergeListings([selected, other])).toEqual([
+      { dir: "pkg", recursive: false, names: ["pkg.ts", "tsconfig.json"] },
+    ]);
+    for (const complete of [
+      { dir: "pkg", recursive: false },
+      { dir: "pkg", recursive: true },
+    ]) {
+      expect(mergeListings([selected, complete])).toEqual([complete]);
+      expect(mergeListings([complete, selected])).toEqual([complete]);
+    }
   });
 });

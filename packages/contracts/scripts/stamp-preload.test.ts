@@ -44,7 +44,7 @@ export default {
   "main.js": "document.title = 'fixture';\n",
 };
 
-const suite = fixtureSuite("contracts-preload", EMBEDDED_DIRECTORY);
+const suite = fixtureSuite("contracts-preload", { ...EMBEDDED_DIRECTORY, ...CHECKED });
 
 beforeAll(() => {
   for (const file of ["stamp-preload.ts", "contracts-stamp.ts", "contracts-register.ts"]) {
@@ -54,13 +54,13 @@ beforeAll(() => {
     resolve(scripts, "../node_modules"),
     join(suite.base, "packages/contracts/node_modules")
   );
-  for (const [path, text] of Object.entries(CHECKED)) write(suite.base, path, text);
 }, 120_000);
 
-function bunTest(root: string) {
+function bunTest(root: string, env = process.env) {
   const done = Bun.spawnSync({
     cmd: [process.execPath, "test", "./ok.test.ts"],
     cwd: root,
+    env,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -94,6 +94,12 @@ describe("the stamp preload, under bun test", () => {
     expect(done.exitCode).toBe(0);
   }, 120_000);
 
+  test("a fresh artifact stamp passes without Go or Bun on PATH", () => {
+    const done = bunTest(suite.copy(), { ...process.env, PATH: suite.scratch() });
+    expect(done.output).toContain("1 pass");
+    expect(done.exitCode).toBe(0);
+  }, 120_000);
+
   test("a missing stamp fails, naming the stamp and each missing registered output", () => {
     const root = suite.copy();
     rmSync(join(root, "packages/contracts/generated/stamp.json"));
@@ -103,6 +109,35 @@ describe("the stamp preload, under bun test", () => {
       "missing packages/contracts/generated/stamp.json",
       `missing ${DERIVED}`
     );
+  }, 120_000);
+
+  for (const row of [
+    { name: "an old stamp", patch: { version: 1 } },
+    { name: "an invalid timestamp", patch: { written_at_ns: "not nanoseconds" } },
+    { name: "an incomplete file record", patch: { files: { [DERIVED]: {} } } },
+    { name: "missing recorded outputs", patch: { files: {} } },
+    { name: "missing recorded listings", patch: { listings: {} } },
+  ]) {
+    test(`${row.name} fails, naming the generation command`, () => {
+      const root = suite.copy();
+      const path = "packages/contracts/generated/stamp.json";
+      write(
+        root,
+        path,
+        JSON.stringify({ ...JSON.parse(readFileSync(join(root, path), "utf8")), ...row.patch })
+      );
+      failsNaming(bunTest(root));
+      const regenerated = suite.run(root, []);
+      expect(regenerated.stderr).toBe("");
+      expect(regenerated.exitCode).toBe(0);
+      expect(bunTest(root).exitCode).toBe(0);
+    }, 120_000);
+  }
+
+  test("a compiler configuration added after generation fails before running a test", () => {
+    const root = suite.copy();
+    write(root, "packages/contracts/scripts/tsconfig.json", "{}\n");
+    failsNaming(bunTest(root), "changed listing of packages/contracts/scripts");
   }, 120_000);
 
   test("a registered output deleted while the stamp is kept fails, naming it", () => {

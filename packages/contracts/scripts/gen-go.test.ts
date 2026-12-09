@@ -149,6 +149,7 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
   const omitted: Record<string, true> = {
     node_modules: true,
     dist: true,
+    generated: true,
     build: true,
     coverage: true,
     testdata: true,

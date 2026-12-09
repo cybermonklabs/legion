@@ -1,6 +1,6 @@
-// The two runs of the command: a write, which runs every step into the tree and then writes the
-// stamp of what it read, and a check, which runs them into a scratch directory and reports every
-// problem it finds.
+// The two runs of the command: a write reuses a fresh stamp only for the same generator
+// toolchain, otherwise runs every step and writes the stamp. A check always runs the steps
+// into scratch and reports every problem it finds.
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,15 +15,30 @@ import {
   type Step,
 } from "../../packages/contracts/scripts/contracts-register";
 import {
+  assertContractsFresh,
+  type FileRecord,
+  fileRecord,
+  type GeneratorIdentity,
   type Listing,
   listingLines,
+  mergeListings,
   publishStamp,
+  readStamp,
   readStampOf,
+  STAMP,
+  type Stamp,
 } from "../../packages/contracts/scripts/contracts-stamp";
 import { caseProblems } from "./cases";
 import { copyListProblems } from "./copies";
 import { drift, inventory } from "./drift";
-import { goDirectoriesOf, resolveInputs, tsClosure } from "./inputs";
+import {
+  type GeneratorInputs,
+  generatorInputs,
+  goDirectoriesOf,
+  type Resolved,
+  resolveInputs,
+  tsClosure,
+} from "./inputs";
 import { formatProblems, type Problem } from "./problems";
 import { checkRegister, NO_ENTRY } from "./register-check";
 import { replayProblems } from "./replay";
@@ -46,11 +61,10 @@ const COMMAND_PINS = ["packages/contracts/package.json", "bun.lock"];
 
 /** The files of the command itself that the stamp records beside the steps' inputs, where the
  * tree holds them. */
-function commandFiles(root: string): string[] {
-  return [
-    ...(isFile(root, COMMAND) ? tsClosure(root, COMMAND) : []),
-    ...COMMAND_PINS.filter((path) => existsSync(join(root, path))),
-  ];
+function commandInputs(root: string): Resolved {
+  const command = isFile(root, COMMAND) ? tsClosure(root, COMMAND) : { files: [], listings: [] };
+  command.files.push(...COMMAND_PINS.filter((path) => existsSync(join(root, path))));
+  return command;
 }
 
 function plan(root: string, dirs: RegisterDirs) {
@@ -83,11 +97,17 @@ function listingWithoutOutputs(
   root: string,
   dir: string,
   recursive: boolean,
-  outputs: Set<string>
+  outputs: Set<string>,
+  names?: string[]
 ) {
-  return listingLines(root, dir, recursive).filter(
+  return listingLines(root, dir, recursive, names).filter(
     (line) => !outputs.has(`${dir}/${line.slice(2)}`)
   );
+}
+
+/** The sha256 of the file at `path`, an absolute path. */
+function sha256Of(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
 function inputContents(
@@ -99,21 +119,44 @@ function inputContents(
   const read: InputContents = { files: new Map(), listings: new Map() };
   const add = (path: string) => {
     if (outputs.has(path) || read.files.has(path) || !isFile(root, path)) return;
-    read.files.set(
-      path,
-      createHash("sha256")
-        .update(readFileSync(join(root, path)))
-        .digest("hex")
-    );
+    read.files.set(path, sha256Of(join(root, path)));
   };
   for (const path of files) add(path);
-  for (const { dir, recursive } of listings) {
+  for (const { dir, recursive, names } of listings) {
     if (!statSync(join(root, dir), { throwIfNoEntry: false })?.isDirectory()) continue;
-    const lines = listingLines(root, dir, recursive);
+    const lines = listingLines(root, dir, recursive, names);
     for (const line of lines) if (line.startsWith("f ")) add(`${dir}/${line.slice(2)}`);
-    read.listings.set(dir, listingWithoutOutputs(root, dir, recursive, outputs));
+    read.listings.set(dir, listingWithoutOutputs(root, dir, recursive, outputs, names));
   }
   return read;
+}
+
+/** Whether the generator a run would use is the one the stamp records: the same effective Go
+ * settings and executable bytes, even after a binary is replaced at the same path or a cached
+ * tree is copied onto another host. */
+function sameToolchain(inputs: GeneratorInputs, stamp: Stamp) {
+  const generator = stamp.generator;
+  return (
+    generator !== undefined &&
+    generator.settings === inputs.settings &&
+    isDeepStrictEqual(Object.keys(generator.files).sort(), Object.keys(inputs.files).sort()) &&
+    Object.entries(inputs.files).every(
+      ([name, path]) => sha256Of(path) === generator.files[name]?.sha256
+    )
+  );
+}
+
+/** Whether the stamp may stand for a new run. Artifact readers trust a file whose key is
+ * unchanged; reusing a run reads every recorded file's bytes, since a restore or a copy can keep
+ * a file's size and times while its bytes change. */
+function reusable(root: string, inputs: GeneratorInputs, stamp: Stamp | undefined) {
+  return (
+    stamp !== undefined &&
+    sameToolchain(inputs, stamp) &&
+    Object.entries(stamp.files).every(
+      ([path, record]) => sha256Of(join(root, path)) === record.sha256
+    )
+  );
 }
 
 /** Writes every output into the tree, then the stamp of every input read and every output
@@ -124,59 +167,69 @@ function inputContents(
 export function writeContracts(rootArg: string): string {
   const root = realpathSync(rootArg);
   const { entries, steps, problems } = plan(root, PRODUCTION_REGISTER);
-  if (problems.length > 0) throw new Error(formatProblems(problems));
+  if (problems.length > 0) throw new Error(formatProblems(problems, ""));
   if (entries.length === 0) throw new Error(NO_ENTRY);
   requireTools(steps);
+  const identity = generatorInputs(root, steps);
+  try {
+    assertContractsFresh(root);
+    if (reusable(root, identity, readStamp(root))) return join(root, STAMP);
+  } catch {
+    // A missing, old, unreadable or stale stamp, or a recorded file gone, requires the full write.
+  }
   const outputs = new Set(steps.flatMap((step) => step.outputs.map((output) => output.path)));
-  const command = commandFiles(root);
+  const command = commandInputs(root);
   const before = resolveInputs(root, steps, { go: false });
   const goDirectories = goDirectoriesOf(root, steps);
-  // A directory listed both by itself and every level down is read every level down, as the
-  // stamp's listings merge it below.
-  const watched = new Map<string, Listing>([
-    [REGISTER_DIR, { dir: REGISTER_DIR, recursive: false }],
+  const toolFiles = new Map<string, FileRecord>();
+  const generator: GeneratorIdentity = {
+    settings: identity.settings,
+    files: Object.fromEntries(
+      Object.entries(identity.files).map(([name, path]) => {
+        const record = toolFiles.get(path) ?? fileRecord("/", path);
+        toolFiles.set(path, record);
+        return [name, record];
+      })
+    ),
+  };
+  const watched = mergeListings([
+    { dir: REGISTER_DIR, recursive: false },
+    ...command.listings,
+    ...[...before.values()].flatMap(({ listings }) => listings),
+    ...[...goDirectories.values()].flatMap(({ listings }) => listings),
   ]);
-  const embedFiles: string[] = [];
-  for (const directories of goDirectories.values()) {
-    for (const { dir, recursive } of directories.listings) {
-      watched.set(dir, { dir, recursive: (watched.get(dir)?.recursive ?? false) || recursive });
-    }
-    embedFiles.push(...directories.embedFiles);
-  }
   const readBefore = inputContents(
     root,
     [
       ...entries.map((entry) => entry.file),
-      ...command,
+      ...command.files,
       ...[...before.values()].flatMap(({ files }) => files),
-      ...embedFiles,
+      ...[...goDirectories.values()].flatMap(({ embedFiles, moduleFiles }) => [
+        ...embedFiles,
+        ...moduleFiles,
+      ]),
     ],
-    [...watched.values()],
+    watched,
     outputs
   );
   runSteps(orderSteps(entries, steps, before, goDirectories), root, root, { overlay: false });
-  const resolved = resolveInputs(root, steps, { go: true });
+  const resolved = resolveInputs(root, steps, { go: true, ignored: true });
   const files = new Set<string>([
     ...entries.map((entry) => entry.file),
-    ...command,
+    ...command.files,
     ...[...outputs].filter((path) => isFile(root, path)),
   ]);
-  const listings = new Map<string, Listing>([
-    [REGISTER_DIR, { dir: REGISTER_DIR, recursive: false }],
+  const listings = mergeListings([
+    { dir: REGISTER_DIR, recursive: false },
+    ...command.listings,
+    ...[...resolved.values()].flatMap(({ listings }) => listings),
   ]);
-  for (const { files: read, listings: listed } of resolved.values()) {
+  for (const { files: read } of resolved.values()) {
     for (const file of read) files.add(file);
-    for (const listing of listed) {
-      const seen = listings.get(listing.dir);
-      listings.set(listing.dir, {
-        dir: listing.dir,
-        recursive: (seen?.recursive ?? false) || listing.recursive,
-      });
-    }
   }
   // The stamp is read first and compared after, so an input that changes between the two reads
   // is either in the stamp, and compared, or seen by the next freshness check.
-  const stamp = readStampOf(root, [...files], [...listings.values()]);
+  const stamp = readStampOf(root, [...files], listings, generator);
   const changed: string[] = [];
   for (const [path, record] of Object.entries(stamp.files)) {
     if (outputs.has(path)) continue;
@@ -184,12 +237,13 @@ export function writeContracts(rootArg: string): string {
     if (earlier === undefined) changed.push(`${path} (added)`);
     else if (earlier !== record.sha256) changed.push(path);
   }
-  for (const [dir, { recursive }] of Object.entries(stamp.listings)) {
+  for (const [dir, { recursive, names }] of Object.entries(stamp.listings)) {
     const earlier = readBefore.listings.get(dir) ?? [];
-    if (!isDeepStrictEqual(earlier, listingWithoutOutputs(root, dir, recursive, outputs))) {
+    if (!isDeepStrictEqual(earlier, listingWithoutOutputs(root, dir, recursive, outputs, names))) {
       changed.push(`listing of ${dir}`);
     }
   }
+  if (!sameToolchain(generatorInputs(root, steps), stamp)) changed.push("generator toolchain");
   if (changed.length > 0) {
     throw new Error(
       `an input changed while the command ran, so the outputs may come from its earlier bytes and no stamp was written: ${changed.join(", ")}. Run \`bun run contracts\` again.`

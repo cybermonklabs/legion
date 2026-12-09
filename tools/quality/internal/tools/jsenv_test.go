@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// prepareJSFakeBunExit, when set, makes this test binary exit at once with its value: a test puts
-// the binary on PATH as `bun`, so PrepareJS runs a bun that does nothing and exits with that
-// status, with no Bun installed and no script file written.
+// prepareJSFakeBunExit makes this test binary act as bun and exit with its value, with no Bun
+// installed and no command script written. A row may also ask it to record its arguments or
+// publish the build's stamp.
 const prepareJSFakeBunExit = "QUALITY_TEST_FAKE_BUN_EXIT"
 
 func init() {
@@ -27,6 +27,26 @@ func init() {
 		n, err := strconv.Atoi(code)
 		if err != nil {
 			os.Exit(125)
+		}
+		if trace := os.Getenv("QUALITY_TEST_FAKE_BUN_TRACE"); trace != "" {
+			f, err := os.OpenFile(trace, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				os.Exit(125)
+			}
+			if _, err := f.WriteString(strings.Join(os.Args[1:], " ") + "\n"); err != nil {
+				os.Exit(125)
+			}
+			if err := f.Close(); err != nil {
+				os.Exit(125)
+			}
+		}
+		if strings.Join(os.Args[1:], " ") == "run --cwd packages/contracts build" && os.Getenv("QUALITY_TEST_FAKE_BUN_WRITE_STAMP") == "1" {
+			if err := os.MkdirAll(filepath.Dir(prepareJSStamp), 0o755); err != nil {
+				os.Exit(125)
+			}
+			if err := os.WriteFile(prepareJSStamp, []byte("{}\n"), 0o644); err != nil {
+				os.Exit(125)
+			}
 		}
 		os.Exit(n)
 	}
@@ -83,7 +103,7 @@ func TestPrepareJSWithTheContractsScriptAndNoStampIsUnreadable(t *testing.T) {
 	})
 	err := PrepareJS(context.Background(), root)
 	var u *run.Unreadable
-	if !errors.As(err, &u) || !strings.Contains(u.Reason, "packages/contracts/generated/stamp.json is missing after bun run contracts") {
+	if !errors.As(err, &u) || !strings.Contains(u.Reason, "packages/contracts/generated/stamp.json is missing after bun run --cwd packages/contracts build") {
 		t.Fatalf("err = %v, want *run.Unreadable naming the stamp bun run contracts writes", err)
 	}
 }
@@ -98,6 +118,28 @@ func TestPrepareJSWithTheContractsScriptAndItsStampIsReady(t *testing.T) {
 	})
 	if err := PrepareJS(context.Background(), root); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPrepareJSBuildGeneratesContractsOnceAndThenChecksItsStamp(t *testing.T) {
+	prepareJSFakeBun(t, 0)
+	root := t.TempDir()
+	trace := filepath.Join(t.TempDir(), "commands")
+	t.Setenv("QUALITY_TEST_FAKE_BUN_TRACE", trace)
+	t.Setenv("QUALITY_TEST_FAKE_BUN_WRITE_STAMP", "1")
+	testgit.Write(t, root, map[string]string{
+		"package.json":                    `{"scripts": {"contracts": "bun scripts/contracts.ts"}}` + "\n",
+		"packages/contracts/package.json": "{}\n",
+	})
+	if err := PrepareJS(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "install --frozen-lockfile\nrun --cwd packages/contracts build\n"; string(got) != want {
+		t.Fatalf("commands = %q, want %q", got, want)
 	}
 }
 

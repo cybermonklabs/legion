@@ -26,14 +26,14 @@ export interface Problem {
   message: string;
 }
 
-export function formatProblems(problems: Problem[]): string {
+export function formatProblems(problems: Problem[], prefix = "contracts:check: "): string {
   return problems
     .map((problem) => {
       const where =
         problem.kind === "drift" || problem.kind === "inventory"
           ? `${problem.file ?? ""}${problem.entry ? ` (entry ${problem.entry})` : ""}: `
           : "";
-      return `contracts:check: ${problem.kind}: ${where}${problem.message}`;
+      return `${prefix}${problem.kind}: ${where}${problem.message}`;
     })
     .join("\n");
 }

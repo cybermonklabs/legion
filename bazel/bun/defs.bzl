@@ -13,6 +13,9 @@ runs there, so a file the target does not declare is missing when it runs. Every
 pinned Bun, .bun-version and //:bazel_pins; a target with the install (install = True, the
 default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
 manifests, patches/ and .bun-version), so a change to any of them reaches it.
+A copied target that declares //:contracts_generation_inputs or //:contracts_fixture_inputs also
+receives //packages/contracts:generated, the one generation action's tree and stamp. The runner
+places those outputs before its script runs; checkout targets never receive this preparation.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -33,9 +36,9 @@ _INSTALL = [
 # //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# The registered generator in the target's own copy. A target that invokes it directly holds
-# //:contracts_generation_inputs; a fixture test additionally holds //:contracts_fixture_inputs.
-# Public package scripts already run this command and need no duplicate preparation.
+# The registered command still runs before every consumer. Copied targets receive the shared
+# generated tree first, so this command checks its stamp without running a generator.
+# A fixture test additionally holds //:contracts_fixture_inputs.
 GENERATE_CONTRACTS = "bun run contracts"
 
 def same_test_script(package, want):
@@ -53,6 +56,12 @@ fi
 
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, **kwargs):
     options = []
+    if not checkout and any([label in data for label in [
+        "//:contracts_generation_inputs",
+        "//:contracts_fixture_inputs",
+    ]]):
+        data = data + ["//packages/contracts:generated"]
+        options += ["--contracts-tree", "$(rlocationpath //packages/contracts:generated)"]
     if junit:
         options.append("--junit")
     if tmpdir_left_empty:
@@ -171,3 +180,48 @@ def bun_script_test(
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)
+
+def _contracts_generation_impl(ctx):
+    tree = ctx.actions.declare_directory(ctx.label.name + ".tree")
+    sources = ctx.actions.declare_file(ctx.label.name + ".sources")
+    ctx.actions.write(
+        sources,
+        "".join(["%s\t%s\n" % (file.path, file.short_path) for file in ctx.files.srcs]),
+    )
+    ctx.actions.run_shell(
+        inputs = depset(ctx.files.srcs + [sources, ctx.file._bun, ctx.file._install, ctx.file._runner]),
+        outputs = [tree],
+        arguments = [
+            ctx.file._runner.path,
+            ctx.file._bun.path,
+            ctx.file._install.path,
+            sources.path,
+            tree.path,
+        ],
+        command = """
+export TEST_SRCDIR="$PWD"
+TEST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/bun-contracts.XXXXXX")
+export TEST_TMPDIR
+trap 'rm -rf -- "$TEST_TMPDIR"' EXIT
+bash "$1" "$2" "$3" . --sources "$4" --contracts-output "$5" -- bun run contracts
+""",
+        use_default_shell_env = True,
+        execution_requirements = {
+            "no-sandbox": "1",
+            "requires-network": "1",
+        },
+        mnemonic = "ContractsGeneration",
+        progress_message = "Generating registered contracts once",
+    )
+    return [DefaultInfo(files = depset([tree]), runfiles = ctx.runfiles(files = [tree]))]
+
+contracts_generation = rule(
+    implementation = _contracts_generation_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
+        "_runner": attr.label(default = "//bazel/bun:runner.sh", allow_single_file = True),
+    },
+    doc = "The registered generated outputs and stamp, from one copy of the declared generation inputs.",
+)

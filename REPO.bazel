@@ -14,6 +14,8 @@ ignore_directories([
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",
+    # Contract outputs and their stamp come from //packages/contracts:generated, never source globs.
+    "packages/contracts/generated",
     # What the airlock model's lake build writes beside its sources (formal-models' `models run
     # airlock`, and //packages/envoy/internal/cipher/proxyrules:airlock_model, from the checkout), so a build
     # leaves the package's files as they were.

@@ -27,6 +27,10 @@
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
 #                         inside the repository's root, which a store outside the copy is not
+#   --contracts-tree PATH copy the shared generation action's outputs into the runtime copy
+#   --sources PATH        populate an action's copy from this tab-separated exec-path/relative-path
+#                         manifest instead of a runfiles tree
+#   --contracts-output PATH publish the registered outputs and stamp as this action's tree
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
 set -euo pipefail
@@ -40,6 +44,10 @@ tmpdir_left_empty=false
 checkout=false
 git_index=false
 store_in_copy=false
+sources_manifest=
+contracts_tree_rloc=
+contracts_tree=
+contracts_output=
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
@@ -47,6 +55,9 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     --checkout) checkout=true ;;
     --git-index) git_index=true ;;
     --store-in-copy) store_in_copy=true ;;
+    --sources) shift; sources_manifest="$TEST_SRCDIR/$1" ;;
+    --contracts-tree) shift; contracts_tree_rloc="$1"; contracts_tree="$TEST_SRCDIR/$1" ;;
+    --contracts-output) shift; contracts_output="$TEST_SRCDIR/$1" ;;
     *) echo "runner.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -60,7 +71,23 @@ if [ "$checkout" = true ]; then
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
-  cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  if [ -n "$sources_manifest" ]; then
+    while IFS=$'\t' read -r source path; do
+      mkdir -p "$ws/$(dirname "$path")"
+      cp -L "$TEST_SRCDIR/$source" "$ws/$path"
+    done < "$sources_manifest"
+  else
+    cp -RL "$TEST_SRCDIR/_main/." "$ws/"
+  fi
+  if [ -n "$contracts_tree" ]; then
+    cp -RL "$contracts_tree/." "$ws/"
+    (cd "$ws" && (cd "$contracts_tree" && find . -mindepth 1 -print0) | xargs -0 chmod u+w)
+    tree_in_ws="$ws/${contracts_tree_rloc#_main/}"
+    if [ "$contracts_tree_rloc" != "${contracts_tree_rloc#_main/}" ] && [ -e "$tree_in_ws" ]; then
+      chmod -R u+w "$tree_in_ws"
+      rm -rf -- "$tree_in_ws"
+    fi
+  fi
 fi
 
 if [ "$git_index" = true ]; then
@@ -99,6 +126,17 @@ if [ "$deps_manifest" != - ]; then
     mkdir -p "$ws/$workspace"
     cp -a "$deps/$workspace/node_modules" "$ws/$workspace/"
   done < "$deps/workspaces.txt"
+fi
+
+# The generation action also works outside CI, where no cache paths have been exported.
+# Capture the host's defaults before replacing HOME, rather than compile Go cold in this copy.
+if [ -n "$contracts_output" ] && command -v go >/dev/null 2>&1; then
+  if [ -z "${GOCACHE:-}" ] && gocache=$(go env GOCACHE 2>/dev/null) && [ -n "$gocache" ]; then
+    export GOCACHE="$gocache"
+  fi
+  if [ -z "${GOMODCACHE:-}" ] && gomodcache=$(go env GOMODCACHE 2>/dev/null) && [ -n "$gomodcache" ]; then
+    export GOMODCACHE="$gomodcache"
+  fi
 fi
 
 export HOME="$TEST_TMPDIR/home"
@@ -150,6 +188,24 @@ fi
 cd "$ws/$directory"
 status=0
 "${command[@]}" || status=$?
+
+if [ "$status" -eq 0 ] && [ -n "$contracts_output" ]; then
+  BUN_RUNNER_WORKSPACE="$ws" BUN_RUNNER_CONTRACTS_OUTPUT="$contracts_output" "$bun" --eval '
+    const { cpSync, mkdirSync } = require("node:fs");
+    const { dirname, join } = require("node:path");
+    const root = process.env.BUN_RUNNER_WORKSPACE;
+    const out = process.env.BUN_RUNNER_CONTRACTS_OUTPUT;
+    const { loadRegister } = await import(join(root, "packages/contracts/scripts/contracts-register.ts"));
+    const { STAMP } = await import(join(root, "packages/contracts/scripts/contracts-stamp.ts"));
+    const paths = new Set([STAMP, ...loadRegister(root).flatMap(entry =>
+      entry.steps.flatMap(step => step.outputs.map(output => output.path)))]);
+    for (const path of paths) {
+      const target = join(out, path);
+      mkdirSync(dirname(target), { recursive: true });
+      cpSync(join(root, path), target);
+    }
+  '
+fi
 
 if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2

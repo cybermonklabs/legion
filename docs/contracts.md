@@ -37,7 +37,7 @@ An entry's schema names are the `components.schemas` keys of its OpenAPI documen
 The name rule matches a declaration whose name is a schema name, exactly and case-sensitively.
 It reads Go type, `const` and `var` declarations at file level and in functions, Go functions, and Go methods by their bare name, each located as `Type.Method`.
 It reads TypeScript type aliases, interfaces, enums and named classes at any depth, variables whose initializer is a zod schema, functions, and `const`, `let` and `var` at any depth, loop heads and catch clauses included.
-A chain that reads a parse result (`parse`, `safeParse`, their async forms, `decode`, `data`, `error`, `success`, `issues`) is no zod schema.
+A chain that reads a parse result (`parse`, `safeParse`, their async forms, `decode`, `safeDecode`, `encode`, `data`, `error`, `success`, `issues`) is no zod schema.
 It reads no Go short declaration, parameter, result or receiver, no TypeScript parameter, destructuring binding or class member, and no field, interface member, object key, import or re-export.
 
 The structural rule matches, for a schema of three or more members, a zod object or a Go struct that declares every required member, or every declared member where the schema requires none; a member the copy adds stops no match.
@@ -78,7 +78,7 @@ When no own-contract pair exists, it stays listed in `copies` on the incidental 
 `kept_names` covers exact name matches of another concept, and `kept_matches` covers structural matches of another contract.
 A real copy may have a kept row on an incidental pair only while that same declaration has an own-contract `copies` row.
 That own-contract row's `child` must delete that declaration.
-The kept row's `reason` must name that `entry:schema/child`.
+The kept row's `reason` must name that `entry:schema` pair and its deleting child.
 A declaration that is a canonical producer of another registered contract is not a copy of the matched contract.
 Review holds these per-pair classifications.
 
@@ -106,6 +106,7 @@ An old copy under `sameoutput` is exempt only when its directory's `rows.json`, 
 The metadata gives its row id, merge-base path and symbol, a partial-function line range where needed, and the current name and file for a renamed copy.
 The check reads that immutable merge-base source with the same parsers as the current tree.
 Historical TypeScript literals use their immutable repository import closure, including JavaScript modules it passes through, and local compiler configuration, not live workspace declarations.
+The immutable closure follows full module syntax, including namespace re-exports and reference directives.
 An entire old declaration must still have the same parsed contents, apart from its recorded name change.
 Only unchanged nested declarations from the named original, within its recorded partial-function range, share the exemption.
 A new nested copy does not become old by being added inside the named function.
@@ -195,11 +196,11 @@ A change that adds a generator adds its row here in the same pull request, and `
 
 Each register entry names its `id`, `family`, `owner` and `release` (the release tag prefixes of the programs that ship it); its `baseline_path` (the document's path in a release made before releases attached documents, or `{none: <reason>}`); its `source`; each `step` with its generator, its inputs and its outputs; every `writer` and every `reader`, each with the `releases` that ship it; and its `compatibility`: `oasdiff`, `corpus`, `cases`, `replay` or `{none: <reason>}`.
 A generator step also names its `list`, the command that prints every output its generator can write.
-An output names, where they apply, its `tracked` mark (the commit rule, below), the `exception` child that ends the gen-go.ts step that writes it, and its `sources` with the `multiple_sources` child that ends an output of more than one source.
+An output names, where they apply, its `tracked` mark (the commit rule, below), the `exception` child that ends the gen-go.ts step that writes it, and, for a Go output, its `sources` with the `multiple_sources` child that ends a Go output of more than one source.
 An output of `kind: values` is JSON data a step emits, and names the `schema` of the entry's document the data is; the entry's reader module exports it (below).
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
-An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); `root_name`, the schema name of its JSON Schema documents' root where the root has no `title` (above, "Copies across languages"); and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
+An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); `root_name`, the schema name of its JSON Schema documents' root where the root has no `title` (above, "Copies across languages"); `notes`, a string; and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
 A row of those three names a declaration by its `path`, its `symbol` and, where its file declares that symbol more than once, `at`, the trimmed text of its first line.
 A `copies` row names the `schema` it copies and the `child` that deletes it.
 A `kept_names` row names its `reason`, and a `kept_matches` row its `schema` and `reason`, under "Copies across languages".
@@ -219,7 +220,7 @@ The register's reader refuses a row it cannot type, naming the file and the row:
 
 - one output two steps write, a step that writes no file at an output it declares, and an output a generator lists or a step writes that no entry names;
 
-- an output of more than one source whose entry names no `multiple_sources` child, a Go file the source paths of an emitter's entry do not cover, a generator without its pin, and a step that writes Go from TypeScript outside the gen-go.ts exception;
+- a Go output of more than one source whose entry names no `multiple_sources` child, a Go file the source paths of an emitter's entry do not cover, a generator without its pin, and a step that writes Go from TypeScript outside the gen-go.ts exception;
 
 - an entry that lists `checks` or a `values` output and runs no `packages/contracts/scripts/gen-reader.ts` step, and each schema a report part that is on finds (below).
 
@@ -299,14 +300,26 @@ They fail, naming the file, where the committed file differs from the step's out
 
 ## The commands
 
-- `bun run contracts` runs every step of the register in dependency order and writes every output into the tree, then `packages/contracts/generated/stamp.json`, the inputs it read, the outputs it wrote and a digest of each directory listing it read.
+- `bun run contracts` first checks `packages/contracts/generated/stamp.json`.
+  When it proves every output fresh, the command runs no step, writes nothing and prints its usual success line.
+  Otherwise it runs every step of the register in dependency order and writes every output into the tree, then the stamp of the inputs it read, the outputs it wrote and the directory listings it read.
+  The stamp records the generators' and command's TypeScript import closures, their package and compiler configurations, inherited configurations and the filename probes that select modules and configurations.
+  It also records the emitter's complete repository Go compile and embed inputs, module and workspace metadata, and complete Go-package and embed-directory listings.
+  An old or incomplete stamp cannot take the fast path.
+  Reusing a generator run also reads every recorded file's bytes against its digest, since a restore or a copy can keep a file's size and times while its bytes change, and requires the same effective Go settings and actual Bun, Go, gofmt and compiler executable bytes.
+  Only the write command makes those reads; the preload and Vite plugin validate the artifacts by their recorded keys and listings, without running or requiring Go.
   It needs `go` and `bun`, and names a missing one before any step runs.
   It reads its inputs before the steps run, and writes no stamp when an input or a directory listing it records changed while they ran, naming it, since the outputs may come from the earlier bytes (`scripts/contracts/run.ts#writeContracts`).
   An output that already holds its render is left alone, and a changed one is written whole and renamed into place, its temporary file outside every directory the stamp lists: a run beside another over the same inputs changes no output and no listing.
   Two runs at once over inputs that change while they run are not made safe beyond that: the run that sees the change writes no stamp.
   Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs it first, and no install script generates anything.
-  Bazel consumers declare `//:contracts_generation_inputs`, including the effective root Go workspace and the emitter's source-only Go/embed closure, and run generation before reading an output.
-  Package scripts already run the command; direct Bun targets use its ordered `before` hook.
+  Bazel's `//packages/contracts:generated` action runs the command once in a copy of `//:contracts_generation_inputs`, including the effective root Go workspace and the emitter's source-only Go/embed closure.
+  Copied Bun consumers that declare those inputs, or the fixture inputs, receive the generated tree and stamp before their scripts run.
+  Their own `bun run contracts` then takes the fast path.
+  The shared listing inputs include the watched Go directories' complete source populations and their child-directory entries, so a consumer's additional tests and BUILD files do not change those listings.
+  No Go listing is filtered or accepted after it changes.
+  Copied files retain the stamp's original `written_at_ns`; a changed file key still requires hashing its bytes, as in the preload and Vite plugin.
+  Package scripts still run the command; direct Bun targets retain its ordered `before` hook.
   The full `contracts / check` target checks the pristine checkout before generation, then runs every root command test; a later invocation runs the independent Go decoder (`.github/ci-notes/ci.md`, "Contracts in the Bazel graph").
   An image builds the outputs in the stage that runs the package script, which therefore holds Go and the register (`packages/envoy/docker/Dockerfile`'s web stage, `packages/daemon/docker/worker.Dockerfile`'s plugin stage).
 
@@ -331,7 +344,7 @@ That is `bun run contracts` for each file it writes; `packages/contracts/src/das
 For conflicts in generated documents, merge their sources first.
 Then run their generator.
 `bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, a file at an entry's `baseline_path` that git tracks and that no entry names as an output or covers by a source path, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
-It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts/register-check.ts#checkRegister`).
+It also fails on a Go output of more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts/register-check.ts#checkRegister`).
 
 ## The wire-package import rule
 

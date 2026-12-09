@@ -1,10 +1,13 @@
 // What each step reads: the files its paths name, the imports of each TypeScript file it starts,
 // and the Go its compile reads, with the directory listings the stamp records of them.
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, relative, resolve } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
+import ts from "typescript";
 import {
   expandGlob,
+  GEN_GO_SCRIPT,
   isFile,
   isGlob,
   type Step,
@@ -28,6 +31,7 @@ export interface GoDirectories {
   embedded: string[];
   listings: Listing[];
   embedFiles: string[];
+  moduleFiles: string[];
 }
 
 /** Each TypeScript file `text` names, with the forms a runner may read it by: as written, and
@@ -48,7 +52,9 @@ export function namedTypeScript(
 /** `path`, an absolute path, relative to `root` when it lies inside it, else undefined. */
 export function insideRoot(root: string, path: string): string | undefined {
   const rel = relative(root, path);
-  return rel === "" || rel.startsWith("..") || resolve(root, rel) !== path ? undefined : rel;
+  return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || resolve(root, rel) !== path
+    ? undefined
+    : rel;
 }
 
 interface BundleInput {
@@ -121,12 +127,89 @@ function workspaceImport(
   }
 }
 
-/** The repository files `entry` executes, as Bun runs it: what `bun build` bundles from it, and
- * for each package import that resolves to a workspace package of this repository
- * (workspaceImport), the closure of the file it resolves to and the package.json that maps it,
- * transitively. An installed package is no file of the closure: bun.lock and the pins in
- * package.json, which the stamp records, stand for it. */
-export function tsClosure(root: string, entry: string): string[] {
+const MODULE_EXTENSIONS = [
+  ".tsx",
+  ".ts",
+  ".jsx",
+  ".js",
+  ".json",
+  ".mts",
+  ".mjs",
+  ".cts",
+  ".cjs",
+  ".node",
+];
+const CONFIG_NAMES = ["package.json", "tsconfig.json", "jsconfig.json", "bunfig.toml"];
+
+/** The files and failed filename probes that can change Bun's resolution without editing an
+ * imported module: extension alternatives, directory entry points, package maps and compiler
+ * configuration, including extended configurations. Complete Go listings remain unfiltered. */
+function resolutionInputs(root: string, sources: Set<string>): Resolved {
+  const files = new Set(sources);
+  const listings: Listing[] = [];
+  const configs = new Set<string>();
+  const inspected = new Set<string>();
+  const probe = (dir: string, names: string[]) => {
+    if (!statSync(join(root, dir), { throwIfNoEntry: false })?.isDirectory()) return;
+    listings.push({ dir, recursive: false, names });
+  };
+  for (const file of sources) {
+    const dir = dirname(file);
+    const name = basename(file);
+    const stem = name.replace(/\.[^.]+$/, "");
+    probe(dir, [stem, ...MODULE_EXTENSIONS.map((extension) => `${stem}${extension}`)]);
+    if (stem === "index" && dir !== ".") {
+      const parent = dirname(dir);
+      const base = basename(dir);
+      probe(parent, [base, ...MODULE_EXTENSIONS.map((extension) => `${base}${extension}`)]);
+    }
+    for (let ancestor = dir; ; ancestor = dirname(ancestor)) {
+      if (inspected.has(ancestor)) break;
+      inspected.add(ancestor);
+      probe(ancestor, CONFIG_NAMES);
+      for (const name of CONFIG_NAMES) {
+        const path = ancestor === "." ? name : `${ancestor}/${name}`;
+        if (!isFile(root, path)) continue;
+        files.add(path);
+        if (name === "tsconfig.json" || name === "jsconfig.json") configs.add(path);
+      }
+      if (ancestor === ".") break;
+    }
+  }
+  for (const config of configs) {
+    const parsed = ts.parseConfigFileTextToJson(config, readFileSync(join(root, config), "utf8"));
+    const extended: unknown = parsed.config?.extends;
+    for (const name of typeof extended === "string"
+      ? [extended]
+      : Array.isArray(extended)
+        ? extended
+        : []) {
+      if (typeof name !== "string") continue;
+      let target: string;
+      if (name.startsWith(".")) {
+        const base = normalize(join(dirname(config), name));
+        target = isFile(root, base) ? base : `${base}.json`;
+        probe(dirname(base), [basename(base), basename(target)]);
+      } else {
+        try {
+          const resolved = sourceFile(root, Bun.resolveSync(name, dirname(join(root, config))));
+          if (resolved === undefined) continue;
+          target = resolved;
+        } catch {
+          continue; // Bun's build reports an unresolved configuration before generation.
+        }
+      }
+      if (files.has(target) || !isFile(root, target)) continue;
+      files.add(target);
+      configs.add(target);
+    }
+  }
+  return { files: [...files].sort(), listings };
+}
+
+/** The repository files `entry` executes, with the resolution probes that selected them.
+ * Installed libraries are represented by the recorded manifests and bun.lock. */
+export function tsClosure(root: string, entry: string): Resolved {
   const files = new Set<string>();
   const pending = [entry];
   const bundled = new Set<string>();
@@ -147,7 +230,87 @@ export function tsClosure(root: string, entry: string): string[] {
     }
   }
   if (files.size === 0) throw new Error(`bun build ${entry} read no file of the repository`);
-  return [...files];
+  return resolutionInputs(root, files);
+}
+
+export interface GeneratorInputs {
+  settings: string;
+  files: Record<string, string>;
+}
+/** The binaries and effective Go settings that may change generated bytes without a source
+ * edit. Paths locate binaries but do not enter settings: cached stamps can move between hosts
+ * and runtime copies, where the same executable bytes have different paths and file keys. */
+export function generatorInputs(root: string, steps: Step[]): GeneratorInputs {
+  const files: Record<string, string> = { runtime: realpathSync(process.execPath) };
+  const add = (name: string, path: string | null) => {
+    if (path !== null && existsSync(path)) files[name] = realpathSync(path);
+  };
+  add("bun", Bun.which("bun"));
+  const requests = new Map<string, { cwd: string; env?: Record<string, string> }>();
+  for (const step of steps) {
+    if (step.inputs.go_closure) {
+      const request = {
+        cwd: step.cwd ?? ".",
+        ...(step.env === undefined ? {} : { env: step.env }),
+      };
+      requests.set(JSON.stringify(request), request);
+    }
+    if (step.generator.kind === "script" && step.generator.script === GEN_GO_SCRIPT) {
+      const request = { cwd: isFile(root, "packages/envoy/go.mod") ? "packages/envoy" : "." };
+      requests.set(JSON.stringify(request), request);
+      if (request.cwd === ".") add("gofmt-path", Bun.which("gofmt"));
+    }
+  }
+  const settings: unknown[] = [Bun.version];
+  let index = 0;
+  for (const request of requests.values()) {
+    add("go", Bun.which("go"));
+    const asked = spawn(
+      [
+        "go",
+        "env",
+        "-json",
+        "GOROOT",
+        "GOTOOLDIR",
+        "GOVERSION",
+        "GOOS",
+        "GOARCH",
+        "CGO_ENABLED",
+        "GOEXPERIMENT",
+        "GOFLAGS",
+        "GOWORK",
+        "GOMOD",
+      ],
+      join(root, request.cwd),
+      request.env
+    );
+    if (asked.exitCode !== 0)
+      throw new Error(`the generator's Go toolchain could not be read: ${asked.stderr}`);
+    const values = JSON.parse(asked.stdout) as Record<string, string>;
+    const goroot = values.GOROOT;
+    const tools = values.GOTOOLDIR;
+    if (!goroot || !tools || !values.GOVERSION)
+      throw new Error("go env did not identify the generator's toolchain");
+    add(`${index}/go`, join(goroot, "bin/go"));
+    add(`${index}/gofmt`, join(goroot, "bin/gofmt"));
+    for (const tool of ["compile", "link", "asm", "cgo"])
+      add(`${index}/${tool}`, join(tools, tool));
+    for (const name of ["GOWORK", "GOMOD"]) {
+      const path = values[name];
+      if (!path || path === "off" || !statSync(path, { throwIfNoEntry: false })?.isFile()) continue;
+      add(`${index}/${name}`, path);
+      add(
+        `${index}/${name}.sum`,
+        name === "GOWORK" ? `${path}.sum` : join(dirname(path), "go.sum")
+      );
+      values[name] = insideRoot(root, realpathSync(path)) ?? path;
+    }
+    delete values.GOROOT;
+    delete values.GOTOOLDIR;
+    settings.push([request.cwd, values]);
+    index++;
+  }
+  return { settings: createHash("sha256").update(JSON.stringify(settings)).digest("hex"), files };
 }
 
 function goModules(root: string, step: Step): [string, string][] {
@@ -167,12 +330,37 @@ function goModules(root: string, step: Step): [string, string][] {
     });
 }
 
+/** Module metadata is read even when no package at the module root is compiled. */
+function moduleInputs(root: string, modules: string[], listings: Listing[]): string[] {
+  const files = new Set<string>();
+  for (const absolute of modules) {
+    const path = insideRoot(root, absolute);
+    if (path === undefined) continue;
+    const dir = dirname(path);
+    const names = path.endsWith("go.work") ? ["go.work", "go.work.sum"] : ["go.mod", "go.sum"];
+    listings.push({ dir, recursive: false, names });
+    for (const name of names) {
+      const file = dir === "." ? name : `${dir}/${name}`;
+      if (isFile(root, file)) files.add(file);
+    }
+  }
+  return [...files];
+}
+
+function workspaceFile(root: string, step: Step): string[] {
+  const asked = spawn(["go", "env", "GOWORK"], join(root, step.cwd ?? "."), step.env);
+  if (asked.exitCode !== 0) throw new Error(`go env GOWORK for step ${step.id}: ${asked.stderr}`);
+  const path = asked.stdout.trim();
+  return path === "" || path === "off" ? [] : [path];
+}
+
 /** The repository directories a step's Go compile reads, from `go list -e -deps`: `-e` lists a
  * package of a main module that has no file yet (a package only a step writes) by its import
  * path, whose directory follows from its module's. */
 function goDirectories(root: string, step: Step): GoDirectories {
   const pattern = step.inputs.go_closure as string;
-  const format = '{{if not .Standard}}{{.ImportPath}}|{{.Dir}}|{{join .EmbedPatterns " "}}{{end}}';
+  const format =
+    '{{if not .Standard}}{{.ImportPath}}|{{.Dir}}|{{join .EmbedPatterns " "}}|{{with .Module}}{{.GoMod}}{{end}}{{end}}';
   const listed = spawn(
     ["go", "list", "-e", "-deps", "-f", format, pattern],
     join(root, step.cwd ?? "."),
@@ -187,8 +375,9 @@ function goDirectories(root: string, step: Step): GoDirectories {
   const embedded: string[] = [];
   const listings: Listing[] = [];
   const embedFiles: string[] = [];
+  const metadata = workspaceFile(root, step);
   for (const line of listed.stdout.split("\n").filter(Boolean)) {
-    const [importPath = "", dir = "", patterns = ""] = line.split("|");
+    const [importPath = "", dir = "", patterns = "", goMod = ""] = line.split("|");
     let absolute: string | undefined;
     if (dir !== "") absolute = realpathSync(dir);
     else {
@@ -200,6 +389,7 @@ function goDirectories(root: string, step: Step): GoDirectories {
     const packageDir = absolute === undefined ? undefined : insideRoot(root, absolute);
     if (packageDir === undefined) continue;
     packages.add(packageDir);
+    if (goMod !== "") metadata.push(goMod);
     listings.push({ dir: packageDir, recursive: false });
     for (const raw of patterns.split(" ").filter(Boolean)) {
       embedded.push(`${packageDir}/${raw.replace(/^all:/, "").split("/")[0]}`);
@@ -212,7 +402,13 @@ function goDirectories(root: string, step: Step): GoDirectories {
     throw new Error(
       `go list -e -deps ${pattern} for step ${step.id} found no package in the repository, so what its compile reads is unknown`
     );
-  return { packages, embedded, listings, embedFiles };
+  return {
+    packages,
+    embedded,
+    listings,
+    embedFiles,
+    moduleFiles: moduleInputs(root, metadata, listings),
+  };
 }
 
 /** The listing the stamp records for a go:embed pattern of the package at packageDir: the
@@ -229,9 +425,13 @@ function embedListing(root: string, packageDir: string, raw: string): Listing | 
     : undefined;
 }
 
-function goClosure(root: string, step: Step, pattern: string): Resolved {
+interface GoClosure extends Resolved {
+  ignored: string[];
+}
+
+function goClosure(root: string, step: Step, pattern: string): GoClosure {
   const format =
-    '{{if not .Standard}}{{.Dir}}|{{join .GoFiles " "}}|{{join .CgoFiles " "}}|{{join .EmbedFiles " "}}|{{join .EmbedPatterns " "}}{{end}}';
+    '{{if not .Standard}}{{.Dir}}|{{join .GoFiles " "}} {{join .CgoFiles " "}} {{join .CFiles " "}} {{join .CXXFiles " "}} {{join .MFiles " "}} {{join .HFiles " "}} {{join .FFiles " "}} {{join .SFiles " "}} {{join .SwigFiles " "}} {{join .SwigCXXFiles " "}} {{join .SysoFiles " "}}|{{join .EmbedFiles " "}}|{{join .EmbedPatterns " "}}|{{with .Module}}{{.GoMod}}{{end}}|{{join .IgnoredGoFiles " "}} {{join .IgnoredOtherFiles " "}}{{end}}';
   const listed = spawn(
     ["go", "list", "-deps", "-f", format, pattern],
     join(root, step.cwd ?? "."),
@@ -242,15 +442,27 @@ function goClosure(root: string, step: Step, pattern: string): Resolved {
       `go list -deps ${pattern} for step ${step.id} exited ${listed.exitCode}: ${listed.stderr}`
     );
   const files: string[] = [];
+  const ignored: string[] = [];
   const listings: Listing[] = [];
+  const metadata = workspaceFile(root, step);
   for (const line of listed.stdout.split("\n").filter(Boolean)) {
-    const [dir = "", goFiles = "", cgoFiles = "", embedFiles = "", embedPatterns = ""] =
-      line.split("|");
+    const [
+      dir = "",
+      sourceFiles = "",
+      embedFiles = "",
+      embedPatterns = "",
+      goMod = "",
+      ignoredFiles = "",
+    ] = line.split("|");
     const packageDir = insideRoot(root, realpathSync(dir));
     if (packageDir === undefined) continue;
+    if (goMod !== "") metadata.push(goMod);
     listings.push({ dir: packageDir, recursive: false });
-    for (const file of [goFiles, cgoFiles, embedFiles].join(" ").split(" ").filter(Boolean)) {
+    for (const file of [sourceFiles, embedFiles].join(" ").split(" ").filter(Boolean)) {
       files.push(`${packageDir}/${file}`);
+    }
+    for (const file of ignoredFiles.split(" ").filter(Boolean)) {
+      if (!file.endsWith("_test.go")) ignored.push(`${packageDir}/${file}`);
     }
     for (const raw of embedPatterns.split(" ").filter(Boolean)) {
       const listing = embedListing(root, packageDir, raw);
@@ -261,7 +473,8 @@ function goClosure(root: string, step: Step, pattern: string): Resolved {
     throw new Error(
       `go list -deps ${pattern} for step ${step.id} found no file in the repository, so what its compile reads is unknown`
     );
-  return { files, listings };
+  files.push(...moduleInputs(root, metadata, listings));
+  return { files, listings, ignored };
 }
 
 /** The repository Go files a step's Go compile reads: the Go files of its go_closure's package and
@@ -296,11 +509,11 @@ function typeScriptEntries(root: string, step: Step): string[] {
 export function resolveInputs(
   root: string,
   steps: Step[],
-  options: { go: boolean }
+  options: { go: boolean; ignored?: boolean }
 ): Map<string, Resolved> {
   const resolved = new Map<string, Resolved>();
-  const tsClosures = new Map<string, string[]>();
-  const goClosures = new Map<string, Resolved>();
+  const tsClosures = new Map<string, Resolved>();
+  const goClosures = new Map<string, GoClosure>();
   for (const step of steps) {
     const files = new Set<string>();
     const listings: Listing[] = [];
@@ -311,13 +524,15 @@ export function resolveInputs(
     for (const entry of typeScriptEntries(root, step)) {
       const closure = tsClosures.get(entry) ?? tsClosure(root, entry);
       tsClosures.set(entry, closure);
-      for (const file of closure) files.add(file);
+      for (const file of closure.files) files.add(file);
+      listings.push(...closure.listings);
     }
     if (options.go && step.inputs.go_closure) {
       const key = JSON.stringify([step.inputs.go_closure, step.cwd ?? ".", step.env ?? {}]);
       const go = goClosures.get(key) ?? goClosure(root, step, step.inputs.go_closure);
       goClosures.set(key, go);
       for (const file of go.files) files.add(file);
+      if (options.ignored) for (const file of go.ignored) files.add(file);
       listings.push(...go.listings);
     }
     resolved.set(step.id, { files: [...files].sort(), listings });

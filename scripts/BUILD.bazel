@@ -7,8 +7,15 @@ load("//bazel/sh:defs.bzl", "harness_test")
 filegroup(
     name = "contracts_command",
     srcs = ["contracts.ts"] + glob(
-        ["contracts/**"],
+        [
+            "contracts/**",
+            "tsconfig*.json",
+            "jsconfig*.json",
+            "package.json",
+            "bunfig.toml",
+        ],
         exclude = ["**/*.test.ts"],
+        allow_empty = True,
     ),
     visibility = ["//visibility:public"],
 )

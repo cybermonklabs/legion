@@ -1,18 +1,65 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { loadRegister } from "../../packages/contracts/scripts/contracts-register";
 import {
   assertContractsFresh,
   listingDigest,
 } from "../../packages/contracts/scripts/contracts-stamp";
-import { bun, command, DERIVED, edit, fixtureSuite, PAGES_OUTPUT, write } from "./fixture";
+import {
+  bun,
+  command,
+  DERIVED,
+  edit,
+  FIXTURE_FILES,
+  fixtureSuite,
+  PAGES_OUTPUT,
+  write,
+} from "./fixture";
+import { generatorInputs, insideRoot } from "./inputs";
 
 // Every row runs the real command (`bun scripts/contracts.ts --root <tree>`) against a scratch tree
 // (scripts/contracts/fixture.ts). The tree is generated once by the command and committed, so each
 // row plants one fault in a copy and reads what the command writes.
 
-const suite = fixtureSuite("contracts-write");
+const STEP_RUNS = ".contract-step-runs";
+const suite = fixtureSuite("contracts-write", {
+  "packages/contracts/scripts/gen-api.ts": FIXTURE_FILES["packages/contracts/scripts/gen-api.ts"]
+    .replace(
+      'import { dirname, join } from "node:path";',
+      'import { dirname, join } from "node:path";\nimport { appendFileSync } from "node:fs";'
+    )
+    .replace(
+      "const document =",
+      `appendFileSync(join(import.meta.dir, "../../..", "${STEP_RUNS}"), "derive-fixture\\n");\nconst document =`
+    ),
+});
+
+/** Every registered output, not only the ignored generated tree, and the stamp itself. */
+function outputBytes(root: string) {
+  const paths = new Set([
+    "packages/contracts/generated/stamp.json",
+    ...loadRegister(root).flatMap((entry) =>
+      entry.steps.flatMap((step) => step.outputs.map(({ path }) => path))
+    ),
+  ]);
+  return Object.fromEntries(
+    [...paths].sort().map((path) => [path, readFileSync(join(root, path)).toString("hex")])
+  );
+}
 
 /** Registers, in fixture-doc, a step that writes Go at `out` from the emitted document. */
 function registerGoTypes(root: string, out: string, args = "") {
@@ -34,6 +81,7 @@ function registerGoTypes(root: string, out: string, args = "") {
 function stampOf(root: string): {
   files: Record<string, { sha256: string }>;
   listings: Record<string, { sha256: string }>;
+  generator: { settings: string };
 } {
   return JSON.parse(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8"));
 }
@@ -108,6 +156,232 @@ function bunAlone(): Record<string, string> {
 }
 
 describe("bun run contracts", () => {
+  for (const row of [
+    { name: "a fresh tree", change: (_root: string) => {}, runs: 1, sign: "A" },
+    {
+      name: "a changed register source",
+      change: (root: string) => edit(root, "packages/contracts/src/consts.ts", '"A"', '"B"'),
+      runs: 2,
+      sign: "B",
+    },
+    {
+      name: "a changed Go file in the emitter closure",
+      change: (root: string) =>
+        edit(root, "gomod/lib/lib.go", '"sign": sign,', '"sign": sign + "!",'),
+      runs: 2,
+      sign: "A!",
+    },
+    {
+      name: "a file added to a watched directory",
+      change: (root: string) =>
+        write(root, "gomod/pages/added.go", "package pages\n\nconst Added = true\n"),
+      runs: 2,
+      sign: "A",
+    },
+  ]) {
+    test(`fresh fast path: ${row.name} runs only the required steps and then writes nothing`, () => {
+      const root = suite.copy();
+      const before = outputBytes(root);
+      row.change(root);
+      const done = suite.run(root, []);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toContain(
+        "contracts: wrote every output the register names, and packages/contracts/generated/stamp.json"
+      );
+      expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(row.runs));
+      expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe(row.sign);
+      const settled = outputBytes(root);
+      if (row.runs === 1) expect(settled).toEqual(before);
+      else expect(settled).not.toEqual(before);
+      const again = suite.run(root, []);
+      expect(again.stderr).toBe("");
+      expect(again.exitCode).toBe(0);
+      expect(outputBytes(root)).toEqual(settled);
+      expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(row.runs));
+      if (row.runs === 1) {
+        // A no-op alone also passes with unconditional reuse; a missing output must regenerate.
+        rmSync(join(root, DERIVED));
+        const repaired = suite.run(root, []);
+        expect(repaired.stderr).toBe("");
+        expect(repaired.exitCode).toBe(0);
+        expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+        expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe("A");
+      }
+    }, 120_000);
+  }
+
+  // A restore or a copy can keep a file's whole key (size, times, inode) while its bytes change.
+  // The artifact readers' shortcut then takes the file as unchanged; a write's reuse reads bytes.
+  test("a source whose key the stamp still matches but whose bytes changed regenerates", () => {
+    const root = suite.copy();
+    const path = "packages/contracts/src/consts.ts";
+    const before = statSync(join(root, path));
+    edit(root, path, '"A"', '"Z"');
+    utimesSync(join(root, path), before.atime, before.mtime);
+    const now = statSync(join(root, path), { bigint: true });
+    const stampPath = join(root, "packages/contracts/generated/stamp.json");
+    const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+    stamp.files[path] = {
+      ...stamp.files[path],
+      size: Number(now.size),
+      mtimeNs: now.mtimeNs.toString(),
+      ctimeNs: now.ctimeNs.toString(),
+      ino: now.ino.toString(),
+    };
+    stamp.inventory_sha256 = createHash("sha256")
+      .update(JSON.stringify([stamp.files, stamp.listings]))
+      .digest("hex");
+    writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`);
+    expect(() => assertContractsFresh(root)).not.toThrow();
+    const done = suite.run(root, []);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+    expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe("Z");
+  }, 120_000);
+
+  test("records ignored Go source before an edit can enable its build constraint", () => {
+    const root = suite.copy();
+    const path = "gomod/pages/disabled.go";
+    write(root, path, "//go:build contracts_extra\n\npackage pages\n\nconst Extra = true\n");
+    expect(suite.run(root, []).exitCode).toBe(0);
+    expect(Object.keys(stampOf(root).files)).toContain(path);
+    edit(root, path, "//go:build contracts_extra", "//go:build !contracts_extra");
+    expect(suite.run(root, []).exitCode).toBe(0);
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(3));
+  }, 120_000);
+
+  test("records a local Go dependency's module metadata outside its compiled package directories", () => {
+    const root = suite.copy();
+    expect(Object.keys(stampOf(root).files)).toContain("gomod/lib/go.mod");
+    write(root, "gomod/lib/go.mod", "module fixturelib\n\ngo 1.22\n\n// changed metadata\n");
+    const done = suite.run(root, []);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+  }, 120_000);
+
+  test("a newly added compiler configuration is recorded, with its inherited configuration", () => {
+    const root = suite.copy();
+    write(root, "packages/contracts/scripts/tsconfig.json", '{"extends":"../generator.json"}\n');
+    write(root, "packages/contracts/generator.json", '{"compilerOptions":{"target":"ES2022"}}\n');
+    const done = suite.run(root, []);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    expect(Object.keys(stampOf(root).files)).toEqual(
+      expect.arrayContaining([
+        "packages/contracts/scripts/tsconfig.json",
+        "packages/contracts/generator.json",
+      ])
+    );
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+    edit(root, "packages/contracts/generator.json", "ES2022", "ES2023");
+    expect(suite.run(root, []).exitCode).toBe(0);
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(3));
+  }, 120_000);
+
+  test("a copied generation tree takes the fast path with consumer files and preserves strict listing refusals", () => {
+    const producer = suite.copy();
+    const consumer = suite.copy();
+    for (const root of [producer, consumer]) {
+      write(root, "gomod/pages/consumer_test.go", "package pages\n");
+    }
+    expect(suite.run(producer, []).exitCode).toBe(0);
+    for (const path of Object.keys(outputBytes(producer))) {
+      cpSync(join(producer, path), join(consumer, path));
+    }
+    write(consumer, "packages/consumer/extra.ts", "export const consumer = true;\n");
+    const before = outputBytes(consumer);
+    const done = suite.run(consumer, []);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    expect(outputBytes(consumer)).toEqual(before);
+    expect(readFileSync(join(consumer, STEP_RUNS), "utf8")).toBe("derive-fixture\n");
+    write(consumer, "gomod/pages/README.md", "a genuinely new watched entry\n");
+    expect(() => assertContractsFresh(consumer)).toThrow("changed listing of gomod/pages");
+  }, 120_000);
+
+  test("hashes Go settings without collapsing quoted flag contents or storing their plaintext", () => {
+    const root = suite.copy();
+    const steps = loadRegister(root).flatMap((entry) => entry.steps);
+    const restore = captureEnvironment(["GOFLAGS"]);
+    try {
+      process.env.GOFLAGS = `"-ldflags=-X 'main.Marker=a  b'"`;
+      const before = generatorInputs(root, steps).settings;
+      process.env.GOFLAGS = `"-ldflags=-X 'main.Marker=a b'"`;
+      const after = generatorInputs(root, steps).settings;
+      expect(after).not.toBe(before);
+      expect(before).toMatch(/^[a-f0-9]{64}$/);
+      expect(after).toMatch(/^[a-f0-9]{64}$/);
+    } finally {
+      restore();
+    }
+  }, 120_000);
+
+  test("a newly preferred module resolution regenerates rather than reusing its former import", () => {
+    const root = suite.copy();
+    write(
+      root,
+      "packages/contracts/scripts/choose/index.ts",
+      "export const pick = (document) => document.sign;\n"
+    );
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      'from "node:path";',
+      'from "node:path";\nimport { pick } from "./choose";'
+    );
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      "sign: document.sign",
+      "sign: pick(document)"
+    );
+    expect(suite.run(root, []).exitCode).toBe(0);
+    write(
+      root,
+      "packages/contracts/scripts/choose.ts",
+      'export const pick = (document) => document.sign + "!";\n'
+    );
+    const done = suite.run(root, []);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe("A!");
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(3));
+    expect(suite.run(root, []).exitCode).toBe(0);
+    expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(3));
+  }, 120_000);
+
+  for (const tool of ["bun", "go"] as const) {
+    test(`replacing the ${tool} executable at the same path prevents reuse of its former run`, () => {
+      const root = suite.copy();
+      const actual = tool === "bun" ? bun : hostTool("go");
+      if (actual === null) throw new Error("go is not on PATH");
+      const bin = suite.scratch();
+      const path = join(bin, tool);
+      write(bin, tool, `#!/bin/sh\n# identity one\nexec ${JSON.stringify(actual)} "$@"\n`);
+      chmodSync(path, 0o755);
+      const environment = {
+        ...suite.environment,
+        PATH: `${bin}${delimiter}${suite.environment.PATH}`,
+      };
+      expect(suite.run(root, [], environment).exitCode).toBe(0);
+      expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+      expect(suite.run(root, [], environment).exitCode).toBe(0);
+      expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(2));
+      edit(bin, tool, "identity one", "identity two");
+      expect(suite.run(root, [], environment).exitCode).toBe(0);
+      expect(readFileSync(join(root, STEP_RUNS), "utf8")).toBe("derive-fixture\n".repeat(3));
+    }, 120_000);
+  }
+
+  test("a source path beginning with two dots is inside the root unless it crosses a path boundary", () => {
+    const root = suite.copy();
+    expect(insideRoot(root, join(root, "..cache/source.ts"))).toBe("..cache/source.ts");
+    expect(insideRoot(root, join(root, "../outside.ts"))).toBeUndefined();
+    expect(insideRoot(root, root)).toBeUndefined();
+  }, 120_000);
   test("one write carries a TypeScript constant through the generated Go into the emitted document", () => {
     const root = suite.copy();
     edit(root, "packages/contracts/src/consts.ts", '"A"', '"B"');
@@ -181,6 +455,7 @@ describe("bun run contracts", () => {
     const root = suite.copy();
     expect(suite.run(root, []).exitCode).toBe(0);
     const stamp = stampOf(root);
+    expect(stamp.generator.settings).toMatch(/^[a-f0-9]{64}$/);
     expect(Object.keys(stamp.files)).toEqual(
       expect.arrayContaining([
         "packages/contracts/src/consts.ts",
@@ -308,6 +583,8 @@ describe("bun run contracts", () => {
     const done = suite.run(root, []);
     expect(done.exitCode).not.toBe(0);
     expect(done.stderr).toContain("its input gomod is a directory");
+    expect(done.stderr).toStartWith("contracts: register:");
+    expect(done.stderr).not.toContain("contracts:check:");
     expect(readFileSync(join(root, "gomod/consts/generated.go"), "utf8")).toContain(
       'const Sign = "A"'
     );

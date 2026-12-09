@@ -1,5 +1,17 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "contracts_generation")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+
+# Every copied Bun consumer of //:contracts_generation_inputs receives this tree through its
+# existing runner. The root checkout checker has no dependency on it.
+contracts_generation(
+    name = "generated",
+    srcs = ["//:contracts_generation_inputs"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = ["//visibility:public"],
+)
 
 # The committed outputs and Go source tables that generator and package tests read.
 _GO_READS = [
@@ -77,6 +89,8 @@ filegroup(
             "schemas/**",
             "scripts/*.ts",
             "src/**",
+            "*.json",
+            "scripts/*.json",
         ],
         exclude = [
             "**/*.test.ts",
@@ -85,11 +99,10 @@ filegroup(
             "src/dispatch-api.generated.ts",
             "src/dispatch-api-v2.generated.ts",
         ],
+        allow_empty = True,
     ) + _GO_READS + [
         "bunfig.toml",
         "fixtures/dispatch-frame-verdicts.json",
-        "package.json",
-        "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
 )
