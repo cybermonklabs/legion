@@ -2,10 +2,11 @@
 
 The text is cybermonklabs/legion's own tracked Markdown files and Go comments at one commit, so
 the fixture holds no text outside this public repository. The script reads that commit with
-`git archive`, cuts each file into 1,200-character pieces with 200 characters of overlap (a Go
-file's comments only), keeps the first 20,500 distinct pieces in sha256 order, embeds pieces
-0 to 2,399 as the corpus and pieces 20,000 to 20,099 as the held-out queries with
-all-MiniLM-L6-v2, and writes them as float16.
+`git archive` and cuts each file (a Go file's comments only) at every 1,200 characters: a file's
+first piece is its first 1,200 characters, and each later piece runs from 200 characters before
+its cut to 1,200 after it, up to 1,400 characters, each headed by the file's path. It keeps the
+first 20,500 distinct pieces in sha256 order, embeds pieces 0 to 2,399 as the corpus and pieces
+20,000 to 20,099 as the held-out queries with all-MiniLM-L6-v2, and writes them as float16.
 
 Run from the repository root, with a Python that has sentence-transformers and numpy:
 

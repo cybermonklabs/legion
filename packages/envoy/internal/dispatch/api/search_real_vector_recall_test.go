@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The fixed fixture uses all-MiniLM-L6-v2 revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41,
-// encoding this repository's own tracked Markdown files and Go comments at commit
-// 7cbf71f720ccb30ca6eb6f7dd2c9f447fe746c53 in 1200-character pieces with 200 overlap, and no
-// other text. It takes 2400 corpus vectors and 100 held-out queries from the first 20,500
-// distinct pieces in sha256 order. testdata/make_meaning_recall.py regenerates it.
+// The fixed fixture is this repository's own tracked Markdown files and Go comments at one
+// commit, embedded by all-MiniLM-L6-v2, and no other text: 2400 corpus vectors and 100 held-out
+// queries. testdata/make_meaning_recall.py is the one definition of the commit, the model's
+// revision and how the text is cut into pieces, and regenerates the fixture.
 // Native 384-dimensional values are stored as float16 to keep the fixture below 2 MiB.
 // That storage slightly perturbs the original values; fourfold expansion then preserves the
 // decoded vectors' cosine and Hamming order at the database's 1536 dimensions.
