@@ -205,6 +205,7 @@ type VersionedStore interface {
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
+	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
@@ -560,6 +561,16 @@ type Service struct {
 	// evictWG counts the forced evictions failRoomLocked spawns. They flush the room through
 	// the store, so shutdown joins them before it closes.
 	evictWG sync.WaitGroup
+	// refusalWG counts durable rewrites after a guarded landing refused page content. They run
+	// outside the document goroutine and every lock, and shutdown joins them before the store goes.
+	refusalWG sync.WaitGroup
+	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
+	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
+	pageApplies sync.Map
+	// pageCheckJudged sees each item the page membership check visits; nil outside tests.
+	pageCheckJudged func(crdt.InsertedItem)
+	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
+	afterGuardedRefusal func(room string, won []crdt.ID, err error)
 	// gateMu makes "is the service stopping?" and the Add that follows it one step, against
 	// Shutdown's store. sync.WaitGroup panics if an Add from zero lands while a Wait is
 	// registered, and without this the check and the Add straddle the store.
@@ -1202,6 +1213,10 @@ func New(deps Deps) *Service {
 	// room's integrated commits alone. Only the answer waits: the room relays an update to its
 	// other peers as soon as it applies it.
 	srv.AnswerOnceStored = true
+	// A page frame's relay carries what its own apply integrated. A part it guards waits for
+	// its predecessor and reaches other pages only in the separate judged landing commit.
+	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.
+	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
@@ -1272,6 +1287,8 @@ func New(deps Deps) *Service {
 	srv.OnInject = service.allowInject
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnLoadDocument = service.onLoadDocument
+	// It runs after persistence and relay observers exist, before any peer can use the room.
+	srv.OnRoomReady = service.onRoomReady
 	// ygo calls it as a room's first browser joins it, after the browser is in the room.
 	srv.OnFirstPeer = service.takeUpSettlementRoom
 	srv.OnLastPeer = service.settleLastPeer
@@ -1575,6 +1592,8 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
 	// room through the store, so it has to finish before the store can go.
 	s.waitEvictions(ctx)
+	// A guarded refusal rewrites stored blobs through the store too.
+	waitGroup(ctx, &s.refusalWG)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}

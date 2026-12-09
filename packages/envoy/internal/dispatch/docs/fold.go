@@ -4,7 +4,7 @@ package docs
 // share (foldRead), which folds rows totalling at most foldBufferBytes from memory once its
 // transaction has ended and streams larger logs inside it; the state the rows make (stateThrough);
 // the document that state decodes into (documentThrough, LoadDocument); the fold itself (fold,
-// readsBackOtherwise); and whether a document holds anything it cannot place (parks).
+// readsBackOtherwise); and whether a document holds anything it cannot place (parks, parksOrGuards).
 
 import (
 	"context"
@@ -26,6 +26,13 @@ import (
 func parks(doc *crdt.Doc) bool {
 	parked := doc.PendingStats()
 	return parked.Items > 0 || parked.DeleteRanges > 0
+}
+
+// parksOrGuards reports whether doc parks anything (parks) or holds a guarded struct, one a judged
+// apply parked that only a guarded landing can place.
+func parksOrGuards(doc *crdt.Doc) bool {
+	pending := doc.PendingStats()
+	return pending.Items > 0 || pending.DeleteRanges > 0 || pending.Guarded > 0
 }
 
 // stateThrough returns the state the room's stored updates through version, which updates replays,
@@ -150,7 +157,7 @@ const bufferedFolds = store.RoomsPoolSize
 // cycle: a waiter holds tx's connection, of the rooms pool or the compaction pool, but a holder of
 // a slot waits for nothing - it holds only its own transaction's connection while it reads the rows
 // and no connection at all while it folds them - so every holder gives its slot back.
-func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, use func(updateSource) error) error {
+func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, cuts *guardedCuts, use func(updateSource) error) error {
 	commit := func() error {
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit %s: %w", what, err)
@@ -161,7 +168,7 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 		if p.beforeFold != nil {
 			p.beforeFold(room)
 		}
-		if err := use(storedUpdates(ctx, tx, room, version)); err != nil {
+		if err := use(storedUpdates(ctx, tx, room, version, cuts)); err != nil {
 			return err
 		}
 		return commit()
@@ -173,7 +180,7 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	}
 	defer func() { <-p.foldSlots }()
 	updates := make([][]byte, 0, rows)
-	if err := eachUpdateThrough(ctx, tx, room, version, func(update []byte) error {
+	if err := eachUpdateThrough(ctx, tx, room, version, cuts, func(update []byte) error {
 		updates = append(updates, update)
 		return nil
 	}); err != nil {
@@ -197,23 +204,28 @@ func (p *PgVersioned) foldBuffer() int64 {
 	return foldBufferBytes
 }
 
+// storedLog is what a load's first statement reads (readStoredLog): the stamp of the state at the
+// head, the count and bytes of the rows at or below it, and marked, whether a guarded marker of a
+// row at or below the head stands, so a load with none reads no markers (readGuardedCuts).
 type storedLog struct {
-	stamp DocumentStamp
-	rows  int
-	bytes int64
+	stamp  DocumentStamp
+	rows   int
+	bytes  int64
+	marked bool
 }
 
 func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
-		select s.version, s.row_xmin, r.updates, r.bytes
+		select s.version, s.row_xmin, r.updates, r.bytes,
+			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version)
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes); err != nil {
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
@@ -230,9 +242,9 @@ type updateSource func(use func([]byte) error) error
 
 // storedUpdates replays the room's stored updates through version, reading them one row at a time
 // through q, the transaction or connection the caller is inside (eachUpdateThrough).
-func storedUpdates(ctx context.Context, q Queryer, room string, version persistence.Version) updateSource {
+func storedUpdates(ctx context.Context, q Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
 	return func(use func([]byte) error) error {
-		return eachUpdateThrough(ctx, q, room, version, use)
+		return eachUpdateThrough(ctx, q, room, version, cuts, use)
 	}
 }
 
@@ -343,9 +355,9 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 	return doc, nil
 }
 
-func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, use func([]byte) error) error {
+func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, cuts *guardedCuts, use func([]byte) error) error {
 	rows, err := q.Query(ctx, `
-		select update from doc_updates
+		select version, update from doc_updates
 		where artifact_id = $1 and version <= $2
 		order by version asc
 	`, room, int64(version))
@@ -354,9 +366,14 @@ func eachUpdateThrough(ctx context.Context, q Queryer, room string, version pers
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var rowVersion int64
 		var update []byte
-		if err := rows.Scan(&update); err != nil {
+		if err := rows.Scan(&rowVersion, &update); err != nil {
 			return fmt.Errorf("scan document update: %w", err)
+		}
+		update, err = cuts.cut(rowVersion, update)
+		if err != nil {
+			return err
 		}
 		if err := use(update); err != nil {
 			return err
@@ -384,9 +401,16 @@ type LoadedDocument struct {
 // ErrDocumentUnloadable.
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
+	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
-		return err
+		if err != nil || doc == nil {
+			return err
+		}
+		guarded, err := cuts.guarded()
+		if err != nil {
+			return err
+		}
+		return restoreGuardedScratch(doc, guarded)
 	})
 	if err != nil {
 		return LoadedDocument{}, err

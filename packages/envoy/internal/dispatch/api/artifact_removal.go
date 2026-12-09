@@ -468,11 +468,12 @@ type artifactClear struct {
 // artifactRemovalClears is every row the artifact's own delete leaves behind that this route can
 // meet, in key order.
 //
-// The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and
-// that an untouched document can hold, so the delete of the artifact row would be refused
-// while any of them stood. The rest are the artifact-keyed rows no foreign key reaches at
-// all: a `references` on them would make the pre-deploy census size the table it points at, which
-// those tables say in their own migrations (20261101182447_document_search.up.sql,
+// The first four (artifact_versions, doc_updates, doc_snapshots and doc_checkpoints) are the
+// foreign keys to artifacts(id) that carry no `on delete cascade` and that an untouched document
+// can hold, so the delete of the artifact row would be refused while any of them stood. The rest
+// are the artifact-keyed rows no foreign key reaches at all: a `references` on them would make the
+// pre-deploy census size the table it points at, which those tables say in their own migrations
+// (20261101182447_document_search.up.sql,
 // 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
 // against a census limit of one GiB. The keys that do cascade are left to the artifact row's own
 // delete, and the reference rows, which carry no key either, to package refs

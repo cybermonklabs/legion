@@ -1,9 +1,9 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -147,14 +147,13 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	assertStoredOrder(t, service, artifactID)
 }
 
-// A peer's update that waits on an item the room lacks parks every byte the room kept, and changes
-// nothing, so ygo logs it with an empty Update and its bytes in LoggedUpdate.Parked but calls no
-// OnUpdate for it. Dispatch drains the log after the peer's apply (onPeerUpdate) and stores the
-// parked bytes then, on their own, so the edit survives a restart before its predecessor arrives:
-// the store's load parks them again and integrates them once the predecessor comes. No class is
-// queued for the entry, since no OnUpdate hands it to the room's persistence, so nothing is left
-// pending. The replica applies Update then Parked, so a replica rebuilt from the log alone holds
-// everything the live room holds.
+// A peer's update that waits on an item the room lacks changes nothing and calls no OnUpdate.
+// A judged apply logs its held bytes as Guarded; an unjudged apply that fails after parking logs
+// them as Parked. The peer hook stores either kind before answering, with guarded markers for
+// the former, so a restart before the predecessor loses neither. The predecessor then releases
+// the waiting edit, through a judged landing for guarded content and an ordinary drain otherwise.
+// The stored history and rendered replica must hold both edits without leaving a pending append
+// or settlement for the original parked-only commit.
 func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 	t.Parallel()
 	t.Run("valid", func(t *testing.T) { parkedOnlyCommitSurvivesReload(t, false) })
@@ -192,11 +191,22 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	var updates atomic.Int64
 	room.OnUpdate(func([]byte, any) { updates.Add(1) })
 	stored := storedUpdateCount(t, service.store, artifactID)
-	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, server.Close)
-	peer := connectPeer(t, server.URL, artifactID, "alice")
-	if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
-		t.Fatalf("send the later update ahead of its predecessor: %v", err)
+	if truncated {
+		// An unjudged apply can fail after parking bytes; prove that the peer hook calls
+		// storeParked on that error, whereas a judged decoder failure rolls back.
+		err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: artifactID, Doc: room, Origin: "page"}, func() error {
+			return crdt.ApplyUpdateV1(room, parked, "legacy-error")
+		})
+		if err == nil {
+			t.Fatal("truncated delete set was accepted")
+		}
+	} else {
+		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+		testcleanup.Add(t, server.Close)
+		peer := connectPeer(t, server.URL, artifactID, "alice")
+		if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
+			t.Fatalf("send the later update ahead of its predecessor: %v", err)
+		}
 	}
 	// A peer update that only parks has no OnUpdate, so the peer path drains the log itself and
 	// stores the parked bytes (onPeerUpdate). A shutdown in that window must not lose an edit the
@@ -207,7 +217,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if updates.Load() != 0 {
 		t.Fatalf("the parked-only commit called OnUpdate %d time(s), want none", updates.Load())
 	}
-	if pending := room.PendingStats(); pending.Items == 0 {
+	if pending := room.PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked no item after its later update: %+v", pending)
 	}
 	if service.hasPendingUpdates(artifactID) || service.hasDurableAppend(artifactID) {
@@ -223,13 +233,16 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 		t.Fatal("the room has no rendered replica")
 	}
 	var applyErr error
-	loaded, err := service.persistence.Load(context.Background(), artifactID)
+	loaded, err := loadRoomHistory(context.Background(), service.persistence, artifactID)
 	if err != nil {
 		t.Fatalf("load the parked update before its predecessor arrives: %v", err)
 	}
 	restarted := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(restarted, loaded.Update, nil); err != nil {
 		t.Fatalf("open the parked update after restart: %v", err)
+	}
+	if err := restoreGuardedScratch(restarted, loaded.guarded); err != nil {
+		t.Fatal(err)
 	}
 	if err := crdt.ApplyUpdateV1(restarted, base, nil); err != nil {
 		t.Fatalf("send the predecessor after restart: %v", err)
@@ -285,16 +298,32 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if err != nil {
 		t.Fatalf("copy the live room: %v", err)
 	}
-	if got, want := crdt.EncodeStateAsUpdateV1(replayed, nil), crdt.EncodeStateAsUpdateV1(live, nil); !bytes.Equal(got, want) {
-		t.Fatal("the replica rebuilt from the log does not hold the live room's state")
+	// A landing can split a text struct where an ordinary drain merges it. Compare the
+	// clocks, deletions and both roots this fixture writes, not that encoding choice.
+	if got, want := replayed.StateVector(), live.StateVector(); !maps.Equal(got, want) {
+		t.Fatalf("the replayed clocks are %v, want %v", got, want)
+	}
+	if !sameDeletes(crdt.DeleteSetFromDoc(replayed), crdt.DeleteSetFromDoc(live)) {
+		t.Fatal("the replica and live room have different deletions")
+	}
+	if replayed.GetXmlFragment(fragmentName).ToXML() != live.GetXmlFragment(fragmentName).ToXML() {
+		t.Fatal("the replica and live room have different document trees")
+	}
+	if got, want := replayed.GetText("t").ToString(), live.GetText("t").ToString(); got != want {
+		t.Fatalf("the replayed text is %q, want %q", got, want)
+	}
+	for _, doc := range []*crdt.Doc{replayed, live} {
+		if pending := doc.PendingStats(); pending.Items+pending.Guarded+pending.DeleteRanges != 0 {
+			t.Fatalf("the replayed or live document still parks content: %+v", pending)
+		}
 	}
 }
 
 // A peer's update can change the room and park at once: one client's structs integrate, another's
 // wait for an edit the room lacks. ygo hands OnUpdate, and so the room's persistence, only what the
-// commit integrated, and logs what it parked in LoggedUpdate.Parked. Dispatch stores those parked
-// bytes too, as it stores a commit that only parked, so a restart before the predecessor arrives
-// keeps both clients' edits.
+// commit integrated, and logs what a page's judged apply parked in LoggedUpdate.Guarded. Dispatch
+// stores those guarded bytes with their markers too, as it stores a commit that only guarded, so a
+// restart before the predecessor arrives keeps both clients' edits.
 func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -331,20 +360,23 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	waitFor(t, 10*time.Second, "both parts of the peer's update to be stored", func() bool {
 		return storedUpdateCount(t, service.store, artifactID) >= stored+2
 	})
-	if pending := service.srv.GetDoc(artifactID).PendingStats(); pending.Items == 0 {
+	if pending := service.srv.GetDoc(artifactID).PendingStats(); pending.Items+pending.Guarded == 0 {
 		t.Fatalf("the room parked nothing of the update: %+v", pending)
 	}
 	waitFor(t, 10*time.Second, "the room to count no persistence update", func() bool {
 		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
 	})
 
-	loaded, err := service.persistence.Load(context.Background(), artifactID)
+	loaded, err := loadRoomHistory(context.Background(), service.persistence, artifactID)
 	if err != nil {
 		t.Fatalf("load the history before the predecessor arrives: %v", err)
 	}
 	restarted := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(restarted, loaded.Update, nil); err != nil {
 		t.Fatalf("open the stored history after a restart: %v", err)
+	}
+	if err := restoreGuardedScratch(restarted, loaded.guarded); err != nil {
+		t.Fatal(err)
 	}
 	if err := crdt.ApplyUpdateV1(restarted, predecessor, nil); err != nil {
 		t.Fatalf("send the predecessor after the restart: %v", err)

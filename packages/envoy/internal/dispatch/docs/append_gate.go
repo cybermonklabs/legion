@@ -299,18 +299,30 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string
 // (documentThrough).
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
-	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
+	cuts, err := readGuardedCuts(ctx, q, room, head)
+	if err != nil {
+		return false, err
+	}
+	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
-	if parks(doc) {
+	defer doc.Destroy()
+	guarded, err := cuts.guarded()
+	if err != nil {
+		return false, err
+	}
+	if err := restoreGuardedScratch(doc, guarded); err != nil {
+		return false, err
+	}
+	if parksOrGuards(doc) {
 		return false, nil
 	}
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
-		if parks(doc) {
+		if parksOrGuards(doc) {
 			return false, nil
 		}
 	}

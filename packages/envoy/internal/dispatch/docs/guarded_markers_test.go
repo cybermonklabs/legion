@@ -1,0 +1,917 @@
+package docs
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// guardedHistory has two writers: P creates a requirement, and U edits its content. A room
+// holding base but not P cannot place U. The invalid U inserts a list in that requirement.
+type guardedHistory struct {
+	base, predecessor, update, later []byte
+	client                           crdt.ClientID
+	clock                            uint64
+}
+
+func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
+	t.Helper()
+	base := newDocumentCopy(crdt.WithClientID(70))
+	testcleanup.Add(t, base.Destroy)
+	base.Transact(typeParagraph(base, "Earlier."))
+	p := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(base, nil), 71)
+	fragment := p.GetXmlFragment(fragmentName)
+	requirement := crdt.NewYXmlElement("requirement")
+	paragraph := crdt.NewYXmlElement("paragraph")
+	run := crdt.NewYXmlText()
+	predecessor := docspeer.Transact(p, func(tx *crdt.Transaction) {
+		fragment.InsertElement(tx, fragment.Len(), requirement)
+		requirement.SetAttribute(tx, pmdoc.BlockIDAttr, "guarded-requirement")
+		requirement.InsertElement(tx, 0, paragraph)
+		paragraph.InsertText(tx, 0, run)
+		run.Insert(tx, 0, "before", nil)
+	})
+	u := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(p, nil), 72)
+	req := elementOfType(t, u.GetXmlFragment(fragmentName), "requirement")
+	update := docspeer.Transact(u, func(tx *crdt.Transaction) {
+		if invalid {
+			req.InsertElement(tx, req.Len(), crdt.NewYXmlElement("bullet_list"))
+		} else {
+			text := firstPageText(t, req)
+			text.Insert(tx, text.Len(), " landed", nil)
+		}
+	})
+	ids, err := insertedRanges(update)
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("fixture has no inserted clocks: %v", err)
+	}
+	laterText := firstPageText(t, req)
+	later := docspeer.Transact(u, func(tx *crdt.Transaction) { laterText.Insert(tx, 0, "later suffix ", nil) })
+	return guardedHistory{crdt.EncodeStateAsUpdateV1(base, nil), predecessor, update, later, 72, ids[0].clock}
+}
+
+func storeGuardedHistory(t *testing.T, invalid, complete bool) (*store.Store, *PgVersioned, string, guardedHistory) {
+	t.Helper()
+	db := storetest.Open(t)
+	room := createDocument(t, db, "Earlier.")
+	p := NewPgVersioned(db)
+	f := makeGuardedHistory(t, invalid)
+	appendUpdates(t, p, room, f.base)
+	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+		t.Fatal(err)
+	}
+	if complete {
+		appendUpdates(t, p, room, f.predecessor)
+	}
+	return db, p, room, f
+}
+
+func TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap(t *testing.T) {
+	t.Parallel()
+	_, p, room, f := storeGuardedHistory(t, false, false)
+	ctx := context.Background()
+	scratch := copyPageDocument(t, f.base, 73)
+	if err := restoreGuardedScratch(scratch, f.update); err != nil {
+		t.Fatal(err)
+	}
+	if scratch.PendingStats().Guarded == 0 {
+		t.Fatal("the stored successor does not wait for its missing predecessor")
+	}
+	holds := func() bool {
+		t.Helper()
+		head, err := p.Head(ctx, room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := storedHistoryHolds(ctx, p.logger, p.pool(), room, int64(head),
+			[]BrowserUpdate{{Update: emptyUpdateV1}}, p.maxPendingItems)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if holds() {
+		t.Fatal("the append gate treated history with a guarded gap as complete")
+	}
+	appendUpdates(t, p, room, f.predecessor)
+	if !holds() {
+		t.Fatal("the append gate rejected complete history after its predecessor arrived")
+	}
+}
+
+func guardedMarkerCount(t *testing.T, db *store.Store, room string) int {
+	t.Helper()
+	var count int
+	if err := db.Pool.QueryRow(context.Background(), `select count(*) from doc_guarded_ranges where artifact_id = $1`, room).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func requireGuardedClient(t *testing.T, update []byte, client crdt.ClientID, from uint64, want bool) {
+	t.Helper()
+	ids, err := crdt.ContentIDsFromUpdateV1(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, span := range ids.Inserts.Ranges(client) {
+		found = found || span.Clock+span.Len > from
+	}
+	if found != want {
+		t.Fatalf("stored client %d at or past clock %d = %t, want %t", client, from, found, want)
+	}
+}
+
+// requireGuardedRead reads U's client, not only its text: the invalid U holds no text, and a
+// refusal must leave neither its list nor any other struct of that client in the read.
+func requireGuardedRead(t *testing.T, state []byte, landed bool) {
+	t.Helper()
+	requireGuardedClient(t, state, 72, 0, landed)
+	doc := copyPageDocument(t, state, 900)
+	if _, err := renderDocument(doc); err != nil {
+		t.Fatalf("read guarded history: %v", err)
+	}
+}
+
+func TestAGuardedPartIsStoredWithItsMarker(t *testing.T) {
+	t.Parallel()
+	db, _, room, f := storeGuardedHistory(t, false, false)
+	rows := storedRows(t, db, room)
+	if len(rows) != 2 || rows[1].contentChanged {
+		t.Fatalf("guarded rows = %#v", rows)
+	}
+	requireGuardedClient(t, rows[1].update, f.client, f.clock, true)
+	var version, client, clock, length int64
+	if err := db.Pool.QueryRow(context.Background(), `select version, client, clock, length from doc_guarded_ranges where artifact_id = $1`, room).Scan(&version, &client, &clock, &length); err != nil {
+		t.Fatal(err)
+	}
+	if version != rows[1].version || client != int64(f.client) || uint64(clock) != f.clock || length == 0 {
+		t.Fatalf("marker = %d %d:%d+%d", version, client, clock, length)
+	}
+}
+
+func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprint("invalid=", invalid), func(t *testing.T) {
+			db, p, room, f := storeGuardedHistory(t, invalid, false)
+			loaded, err := loadRoomHistory(context.Background(), p, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
+			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
+			s := newTestServiceOn(t, db)
+			s.settle = time.Hour
+			// The room reads its check's test seam once, as it installs the check after load.
+			var checked, landed atomic.Int64
+			s.pageCheckJudged = func(crdt.InsertedItem) { checked.Add(1) }
+			if err := s.warmLiveDocument(context.Background(), room); err != nil {
+				t.Fatal(err)
+			}
+			live := s.srv.GetDoc(room)
+			if live.PendingStats().Guarded == 0 || checked.Load() != 0 {
+				t.Fatalf("load guarded %d structs and judged %d items, want an incomplete group, unjudged",
+					live.PendingStats().Guarded, checked.Load())
+			}
+			live.OnUpdate(func(_ []byte, origin any) {
+				if _, ok := origin.(*crdt.GuardedLanding); ok {
+					landed.Add(1)
+				}
+			})
+			if err := crdt.ApplyUpdateV1(live, f.predecessor, "trusted predecessor"); err != nil {
+				t.Fatal(err)
+			}
+			if checked.Load() == 0 {
+				t.Fatal("the landing was not judged")
+			}
+			if invalid && landed.Load() != 0 || !invalid && landed.Load() != 1 {
+				t.Fatalf("landing commits = %d, invalid=%t", landed.Load(), invalid)
+			}
+			if _, err := renderDocument(live); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// The landing changes content in its own stored row. Replaying its earlier parked copy must
+// not move that change to the predecessor's row and turn the landing into a duplicate.
+func TestALoadWhoseHistoryHoldsThePredecessorLandsTheGroupAndStoresIt(t *testing.T) {
+	t.Parallel()
+	db, p, room, _ := storeGuardedHistory(t, false, true)
+	s := newTestServiceOn(t, db)
+	s.settle = time.Hour
+	if err := s.warmLiveDocument(context.Background(), room); err != nil {
+		t.Fatal(err)
+	}
+	waitForLandedAppends(t, s, room)
+	if guardedMarkerCount(t, db, room) != 0 {
+		t.Fatal("stored landing left pending markers")
+	}
+	rows := storedRows(t, db, room)
+	if len(rows) != 4 || !rows[3].contentChanged {
+		t.Fatalf("want base, guarded row, predecessor and content-changing landing, got %#v", rows)
+	}
+	report, err := CheckStoredOrder(context.Background(), db.Pool, room, time.Time{})
+	if err != nil || !report.Clean() {
+		t.Fatalf("stored-order landing replay: report=%+v error=%v", report, err)
+	}
+	loaded, err := p.Load(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedRead(t, loaded.Update, true)
+	at, err := p.MaterializeAt(context.Background(), room, loaded.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedRead(t, at, true)
+	if err := s.srv.CloseRoom(room, true); err != nil {
+		t.Fatal(err)
+	}
+	state := s.lockExistingState(room)
+	if state != nil {
+		defer s.unlockState(room, state)
+		if len(state.updateClasses) != 0 {
+			t.Fatalf("unload left %d update classes", len(state.updateClasses))
+		}
+	}
+}
+
+func TestAColdReadShowsAValidCompleteGuardedGroupAndOmitsARefusedOne(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprint("invalid=", invalid), func(t *testing.T) {
+			db, p, room, _ := storeGuardedHistory(t, invalid, true)
+			before := storedRows(t, db, room)
+			loaded, err := p.LoadDocument(context.Background(), room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, loaded.Doc.Destroy)
+			if _, err := renderDocument(loaded.Doc); err != nil {
+				t.Fatalf("cold read: %v", err)
+			}
+			requireGuardedRead(t, crdt.EncodeStateAsUpdateV1(loaded.Doc, nil), !invalid)
+			requireRowsAsStored(t, db, room, before)
+			if guardedMarkerCount(t, db, room) == 0 {
+				t.Fatal("cold read wrote a landing")
+			}
+		})
+	}
+}
+
+func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	p := NewPgVersioned(database)
+	f := makeGuardedHistory(t, false)
+	appendUpdates(t, p, room, f.base)
+	s := newTestServiceOn(t, storetest.SecondProcess(t, database))
+	s.settle = time.Hour
+	if err := s.warmLiveDocument(context.Background(), room); err != nil {
+		t.Fatal(err)
+	}
+	// The other process stores both rows after this room loaded: the catch-up reads the marked
+	// row, applies its kept bytes as a remote batch, and hands its guarded bytes to the landing.
+	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, p, room, f.predecessor)
+	var landed atomic.Int64
+	live := s.srv.GetDoc(room)
+	live.OnUpdate(func(update []byte, origin any) {
+		if _, ok := origin.(*remoteUpdateOrigin); ok {
+			requireGuardedClient(t, update, f.client, f.clock, false)
+		}
+		if _, ok := origin.(*crdt.GuardedLanding); ok {
+			landed.Add(1)
+		}
+	})
+	if _, err := s.catchUpRoom(context.Background(), s.store.Pool, room, live); err != nil {
+		t.Fatal(err)
+	}
+	if landed.Load() != 1 {
+		t.Fatalf("the catch-up made %d landing commits, want one", landed.Load())
+	}
+	waitForLandedAppends(t, s, room)
+	requireGuardedRead(t, crdt.EncodeStateAsUpdateV1(live, nil), true)
+	if guardedMarkerCount(t, database, room) != 0 {
+		t.Fatal("catch-up landing left its marker")
+	}
+}
+
+func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
+	t.Parallel()
+	for _, joined := range []bool{false, true} {
+		t.Run(fmt.Sprint("joined=", joined), func(t *testing.T) {
+			db, p, room, f := storeGuardedHistory(t, false, true)
+			ranges, err := insertedRanges(f.update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := []BrowserUpdate{{Update: f.update, ContentChanged: true, landed: ranges}}
+			if joined {
+				tx, err := db.Pool.Begin(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				if err := lockDocumentRoom(context.Background(), tx, room); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := p.AppendRoomUpdatesTx(context.Background(), tx, room, nil, u); err != nil {
+					t.Fatal(err)
+				}
+				// The pending marker remains visible to another reader until this append commits.
+				if guardedMarkerCount(t, db, room) == 0 {
+					t.Fatal("uncommitted append exposed its marker deletion")
+				}
+				if err := tx.Commit(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := p.AppendUpdatesWithCredit(context.Background(), room, u); err != nil {
+				t.Fatal(err)
+			}
+			if guardedMarkerCount(t, db, room) != 0 {
+				t.Fatal("landing left its marker")
+			}
+			rows := storedRows(t, db, room)
+			requireGuardedClient(t, rows[1].update, f.client, f.clock, false)
+			requireGuardedClient(t, rows[len(rows)-1].update, f.client, f.clock, true)
+			report, err := CheckStoredOrder(context.Background(), db.Pool, room, time.Time{})
+			if err != nil || !report.Clean() {
+				t.Fatalf("landing order = %+v, %v", report, err)
+			}
+		})
+	}
+}
+
+func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testing.T) {
+	t.Parallel()
+	// U is the refused client's valid prefix. Its later struct is the refused suffix, in its
+	// own row and in a checkpoint and a snapshot beside the other clients' content.
+	db, p, room, f := storeGuardedHistory(t, false, true)
+	spans, err := insertedRanges(f.later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := spans[0].clock
+	appendUpdates(t, p, room, f.later)
+	blob, err := mergeUpdates([][]byte{f.base, f.predecessor, f.update, f.later})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := p.Head(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`insert into doc_checkpoints (artifact_id, ceiling, state) values ($1,$2,$3)`,
+		`insert into doc_snapshots (artifact_id, version, state, name) values ($1,$2,$3,'guarded')`,
+	} {
+		if _, err := db.Pool.Exec(context.Background(), sql, room, int64(head), blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := storedRows(t, db, room)
+	won, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: from}}, errors.New("membership"))
+	if err != nil || len(won) != 1 {
+		t.Fatalf("refusal = %v, %v", won, err)
+	}
+	after := storedRows(t, db, room)
+	if len(before) != len(after) {
+		t.Fatal("refusal changed row count")
+	}
+	prefix, err := crdt.ContentIDsFromUpdateV1(f.update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range after {
+		if row.version != before[i].version {
+			t.Fatal("refusal changed versions")
+		}
+		requireGuardedClient(t, row.update, f.client, from, false)
+		if bytes.Equal(row.update, before[i].update) != (i != len(after)-1) {
+			t.Fatalf("row %d: only the suffix's row changes", row.version)
+		}
+	}
+	if !bytes.Equal(after[1].update, f.update) {
+		t.Fatal("refusal changed the valid prefix's row")
+	}
+	blobs, err := db.Pool.Query(context.Background(), `select state from doc_checkpoints where artifact_id=$1 union all select state from doc_snapshots where artifact_id=$1`, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blobs.Close()
+	count := 0
+	for blobs.Next() {
+		var kept []byte
+		if err := blobs.Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(ids.Inserts.Ranges(f.client), prefix.Inserts.Ranges(f.client)) {
+			t.Fatalf("refused client's ranges = %v, want the valid prefix %v", ids.Inserts.Ranges(f.client), prefix.Inserts.Ranges(f.client))
+		}
+		requireGuardedClient(t, kept, 70, 0, true)
+		requireGuardedClient(t, kept, 71, 0, true)
+		count++
+	}
+	if err := blobs.Err(); err != nil || count != 2 {
+		t.Fatalf("rewritten checkpoint and snapshot blobs=%d, %v", count, err)
+	}
+}
+
+func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
+	t.Parallel()
+	db, _, room, f := storeGuardedHistory(t, true, true)
+	logs, logger := testLogger(slog.LevelWarn)
+	a, b := newTestServiceOnTo(t, db, logger), newTestServiceOnTo(t, storetest.SecondProcess(t, db), logger)
+	items := []crdt.ID{{Client: f.client, Clock: f.clock}}
+	cause := &crdt.RefusedItemsError{Items: items, Cause: &pageUpdateRefusal{failures: []pageItemRefusal{{id: items[0], typ: "requirement", inserted: "bullet_list", rule: errors.New("membership")}}}}
+	done := make(chan error, 2)
+	for _, s := range []*Service{a, b} {
+		s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
+		s.refuseGuardedLater(room, items, cause)
+	}
+	for _, what := range []string{"first durable refusal", "second durable refusal"} {
+		if err := testwait.Receive(t, what, done); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	lines := logs.Lines("dispatch: refuse a parked part")
+	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
+		t.Fatalf("refusal logs: %s", lines)
+	}
+}
+
+func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
+	t.Parallel()
+	for _, old := range []bool{false, true} {
+		t.Run(fmt.Sprint("old-fold=", old), func(t *testing.T) {
+			db, p, room, f := storeGuardedHistory(t, false, true)
+			if old {
+				rows := storedRows(t, db, room)
+				parts := make([][]byte, len(rows))
+				for i := range rows {
+					parts[i] = rows[i].update
+				}
+				merged, err := mergeUpdates(parts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := rows[len(rows)-1].version
+				if _, err := db.Pool.Exec(context.Background(), `update doc_updates set update=$3 where artifact_id=$1 and version=$2`, room, last, merged); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Pool.Exec(context.Background(), `delete from doc_updates where artifact_id=$1 and version<$2`, room, last); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				compactAged(t, p, db, room)
+			}
+			rows := storedRows(t, db, room)
+			if len(rows) != 1 || guardedMarkerCount(t, db, room) == 0 {
+				t.Fatal("compaction lost marker or did not fold")
+			}
+			requireGuardedClient(t, rows[0].update, f.client, f.clock, true)
+			loaded, err := loadRoomHistory(context.Background(), p, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
+			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
+			requireGuardedRead(t, mustGuardedState(t, loaded.Update, loaded.guarded), true)
+		})
+	}
+}
+
+func mustGuardedState(t *testing.T, kept, guarded []byte) []byte {
+	t.Helper()
+	state, err := stateWithGuarded(kept, guarded, maxUpdateItems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestACompactionThatReadBeforeARefusalDropsItsWrite(t *testing.T) {
+	t.Parallel()
+	db, p, room, f := storeGuardedHistory(t, true, true)
+	ageUpdatesThrough(t, db, room, everyVersion, time.Hour)
+	duringCompactionFold(p, room, func() {
+		if _, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	compactUnderTail(t, p, room)
+	rows := storedRows(t, db, room)
+	if len(rows) != 3 {
+		t.Fatalf("stale compaction wrote %d rows, want original 3", len(rows))
+	}
+	for _, row := range rows {
+		requireGuardedClient(t, row.update, f.client, f.clock, false)
+	}
+}
+
+func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
+	t.Parallel()
+	// The single-row readers receive a complete compacted row; a selected incremental row
+	// without its predecessor cannot be materialized into a complete group.
+	readers := []struct {
+		name string
+		read func(*testing.T, *PgVersioned, string) []byte
+	}{
+		{"Load", func(t *testing.T, p *PgVersioned, r string) []byte {
+			v, e := p.Load(context.Background(), r)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return v.Update
+		}},
+		{"LoadDocument", func(t *testing.T, p *PgVersioned, r string) []byte {
+			v, e := p.LoadDocument(context.Background(), r)
+			if e != nil {
+				t.Fatal(e)
+			}
+			testcleanup.Add(t, v.Doc.Destroy)
+			return crdt.EncodeStateAsUpdateV1(v.Doc, nil)
+		}},
+		{"MaterializeAt", func(t *testing.T, p *PgVersioned, r string) []byte {
+			h, e := p.Head(context.Background(), r)
+			if e != nil {
+				t.Fatal(e)
+			}
+			v, e := p.MaterializeAt(context.Background(), r, h)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return v
+		}},
+		{"GetUpdate", func(t *testing.T, p *PgVersioned, r string) []byte {
+			h, e := p.Head(context.Background(), r)
+			if e != nil {
+				t.Fatal(e)
+			}
+			v, _, ok, e := p.GetUpdate(context.Background(), r, h)
+			if e != nil || !ok {
+				t.Fatalf("GetUpdate: %t %v", ok, e)
+			}
+			return v
+		}},
+		{"RestoreSnapshot", func(t *testing.T, p *PgVersioned, r string) []byte {
+			v, _, ok, e := p.RestoreSnapshot(context.Background(), r, "guarded")
+			if e != nil || !ok {
+				t.Fatalf("RestoreSnapshot: %t %v", ok, e)
+			}
+			return v
+		}},
+		{"catch-up", func(t *testing.T, p *PgVersioned, r string) []byte {
+			_, _, rows, err := readCatchUp(context.Background(), p.pool(), r, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keptParts, guardedParts [][]byte
+			for _, row := range rows {
+				kept, guarded, err := splitGuardedBlob(row.update, row.markers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				keptParts = append(keptParts, kept)
+				if len(guarded) > 0 {
+					guardedParts = append(guardedParts, guarded)
+				}
+			}
+			kept, err := mergeUpdates(keptParts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guarded, err := mergeUpdates(guardedParts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return mustGuardedState(t, kept, guarded)
+		}},
+		{"readCompaction", func(t *testing.T, p *PgVersioned, r string) []byte {
+			// Compaction is deliberately the raw reader. Force another old row so it has
+			// two rows to fold, then require the resulting state to retain the guarded IDs.
+			appendUpdates(t, p, r, emptyUpdateV1)
+			ageUpdatesThrough(t, p.store, r, everyVersion, time.Hour)
+			pool, err := p.store.Pool.Compaction()
+			if err != nil {
+				t.Fatal(err)
+			}
+			folded, _, err := p.readCompaction(context.Background(), pool, r, tailRule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(folded.state) == 0 {
+				t.Fatal("compaction reader returned no folded state")
+			}
+			var markers []byte
+			if err := p.pool().QueryRow(context.Background(), `select jsonb_agg(array[client,clock,length]) from doc_guarded_ranges where artifact_id=$1`, r).Scan(&markers); err != nil {
+				t.Fatal(err)
+			}
+			kept, guarded, err := splitGuardedBlob(folded.state, markers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(guarded) == 0 {
+				t.Fatal("compaction reader discarded guarded bytes")
+			}
+			return mustGuardedState(t, kept, guarded)
+		}},
+		{"CheckStoredOrder", func(t *testing.T, p *PgVersioned, r string) []byte {
+			// The compacted base is deliberately not checked. A following no-op makes
+			// this exercise the marker-aware fold instead of returning an unchecked report.
+			if _, err := p.AppendParkedUpdate(context.Background(), r, emptyUpdateV1); err != nil {
+				t.Fatal(err)
+			}
+			report, e := CheckStoredOrder(context.Background(), p.pool(), r, time.Time{})
+			if e != nil || !report.Clean() {
+				t.Fatalf("stored order: %+v %v", report, e)
+			}
+			v, e := p.Load(context.Background(), r)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return v.Update
+		}},
+	}
+	for _, reader := range readers {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, invalid := range []bool{false, true} {
+				db, p, room, _ := storeGuardedHistory(t, invalid, true)
+				compactAged(t, p, db, room)
+				rows := storedRows(t, db, room)
+				if _, err := db.Pool.Exec(context.Background(), `insert into doc_snapshots (artifact_id,name,version,state) values ($1,'guarded',$2,$3)`, room, rows[0].version, rows[0].update); err != nil {
+					t.Fatal(err)
+				}
+				requireGuardedRead(t, reader.read(t, p, room), !invalid)
+			}
+		})
+	}
+}
+
+func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
+	t.Parallel()
+	db, p, room, f := storeGuardedHistory(t, false, true)
+	// The same IDs in an unmarked row remain durable and unjudged. A global per-client cut
+	// would wrongly take them out as well.
+	appendUpdates(t, p, room, f.update)
+	tx, err := db.Pool.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	cuts, err := readGuardedCuts(context.Background(), tx, room, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := storedRows(t, db, room)
+	for _, row := range rows {
+		kept, cut, err := cuts.split(row.version, row.update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.version == 2 {
+			if len(cut) == 0 {
+				t.Fatal("marked row was not cut")
+			}
+		} else if !bytes.Equal(kept, row.update) || cut != nil {
+			t.Fatalf("unmarked row %d was cut", row.version)
+		}
+	}
+}
+
+// A history replacement clears the markers of the rows it removes. The artifact removal's
+// clear is the API route's row (TestRemovingADocumentClearsGuardedMarkersAndRefusedClients).
+func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"rebuild", "delete", "prune"} {
+		t.Run(mode, func(t *testing.T) {
+			db, p, room, f := storeGuardedHistory(t, false, false)
+			if guardedMarkerCount(t, db, room) == 0 {
+				t.Fatal("fixture stored no marker")
+			}
+			switch mode {
+			case "rebuild":
+				tx, err := db.Pool.Begin(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				if _, err := p.RebuildTx(context.Background(), tx, room, 2, f.base); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			case "delete":
+				if err := p.Delete(context.Background(), room); err != nil {
+					t.Fatal(err)
+				}
+			case "prune":
+				// The prune's later appends reuse the guarded row's version.
+				if err := p.PruneAfter(context.Background(), room, 1, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if guardedMarkerCount(t, db, room) != 0 {
+				t.Fatal("history clear left guarded markers")
+			}
+		})
+	}
+}
+
+func TestAReadWithNoMarkersCutsNothing(t *testing.T) {
+	t.Parallel()
+	var cuts *guardedCuts
+	f := makeGuardedHistory(t, false)
+	kept, cut, err := cuts.split(1, f.update)
+	if err != nil || cut != nil || !bytes.Equal(kept, f.update) {
+		t.Fatalf("unmarked split changed bytes: %v", err)
+	}
+	db, p, room, _ := storeGuardedHistory(t, false, true)
+	if _, err := db.Pool.Exec(context.Background(), `delete from doc_guarded_ranges where artifact_id=$1`, room); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := p.Load(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedRead(t, loaded.Update, true)
+}
+
+// An append ordered after a committed refusal stores neither the refused item nor that
+// client's later structs, while keeping another client's valid structs from the same update.
+func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
+	t.Parallel()
+	db, p, room, f := storeGuardedHistory(t, true, false)
+	writer := copyPageDocument(t, f.base, 73)
+	writer.Transact(typeParagraph(writer, "valid other client"))
+	other := crdt.EncodeStateAsUpdateV1(writer, nil)
+	mixed, err := mergeUpdates([][]byte{f.update, f.later, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
+		t.Fatal(err)
+	}
+	rows := storedRows(t, db, room)
+	for _, row := range rows {
+		requireGuardedClient(t, row.update, f.client, f.clock, false)
+	}
+	requireGuardedClient(t, rows[len(rows)-1].update, 73, 0, true)
+	loaded, err := p.Load(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
+	// A raw fold sees the same absence, without consulting either new table.
+	var parts [][]byte
+	for _, row := range rows {
+		parts = append(parts, row.update)
+	}
+	legacy, err := mergeUpdates(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedClient(t, legacy, f.client, f.clock, false)
+}
+
+// A trusted struct Q that another process stored builds on the guarded U, so it parks in the
+// ordinary queue. The landing of U supplies Q's predecessor and drains Q in its own commit, as
+// any ordinary drain runs inside the commit that supplies its predecessor. The drained Q is never
+// judged, and the landing's one stored row restates it, as any commit that drains parked structs does.
+func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	p := NewPgVersioned(database)
+	f := makeGuardedHistory(t, false)
+	appendUpdates(t, p, room, f.base)
+	writer := copyPageDocument(t, f.base, 75)
+	for _, update := range [][]byte{f.predecessor, f.update} {
+		if err := decodeStoredState(writer, update); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "requirement"))
+	trusted := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, text.Len(), " trusted", nil) })
+	trustedIDs, err := crdt.ContentIDsFromUpdateV1(trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServiceOn(t, storetest.SecondProcess(t, database))
+	s.settle = time.Hour
+	var judgedTrusted atomic.Int64
+	s.pageCheckJudged = func(item crdt.InsertedItem) {
+		if item.ID.Client == 75 {
+			judgedTrusted.Add(1)
+		}
+	}
+	if err := s.warmLiveDocument(context.Background(), room); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, p, room, f.predecessor)
+	live := s.srv.GetDoc(room)
+	var landings, others atomic.Int64
+	live.OnUpdate(func(_ []byte, origin any) {
+		switch origin.(type) {
+		case *crdt.GuardedLanding:
+			landings.Add(1)
+		case *remoteUpdateOrigin, nil:
+		default:
+			others.Add(1)
+		}
+	})
+	before := len(storedRows(t, database, room))
+	if _, err := s.catchUpRoom(context.Background(), s.store.Pool, room, live); err != nil {
+		t.Fatal(err)
+	}
+	if landings.Load() != 1 || others.Load() != 0 || judgedTrusted.Load() != 0 {
+		t.Fatalf("landing commits=%d other commits=%d judged trusted items=%d, want 1, 0 and 0", landings.Load(), others.Load(), judgedTrusted.Load())
+	}
+	if parksOrGuards(live) {
+		t.Fatalf("the room still waits after the landing: %+v", live.PendingStats())
+	}
+	for _, update := range [][]byte{f.update, trusted} {
+		if !pageHolds(t, live, update) {
+			t.Fatal("the room does not hold the landed and the drained structs")
+		}
+	}
+	waitForLandedAppends(t, s, room)
+	loaded, err := p.Load(context.Background(), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := copyPageDocument(t, loaded.Update, 76)
+	for _, update := range [][]byte{f.update, trusted} {
+		if !pageHolds(t, stored, update) {
+			t.Fatal("the store does not hold the landed and the drained structs")
+		}
+	}
+	rows := storedRows(t, database, room)
+	if len(rows) != before+1 {
+		t.Fatalf("the room stored %d rows for the landing, want its one row", len(rows)-before)
+	}
+	landedIDs, err := crdt.ContentIDsFromUpdateV1(f.update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := rows[len(rows)-1]
+	if !last.contentChanged || !trustedIn(t, last.update, landedIDs) || !trustedIn(t, last.update, trustedIDs) {
+		t.Fatal("the landing's row does not hold both the guarded structs and the drained trusted struct as a content change")
+	}
+	if guardedMarkerCount(t, database, room) != 0 {
+		t.Fatal("the landing left its marker")
+	}
+	report, err := CheckStoredOrder(context.Background(), database.Pool, room, time.Time{})
+	if err != nil || !report.Clean() || report.UpdatesAwaitingPredecessor != 0 {
+		t.Fatalf("stored order = %+v, %v; want clean with nothing awaiting", report, err)
+	}
+}
+
+// trustedIn reports whether update holds every inserted clock of want.
+func trustedIn(t *testing.T, update []byte, want crdt.ContentIDs) bool {
+	t.Helper()
+	got, err := crdt.ContentIDsFromUpdateV1(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return crdt.ExcludeIDSet(want.Inserts, got.Inserts).IsEmpty()
+}

@@ -99,13 +99,9 @@ func CheckMark(place, mark string, payload any) error {
 	if !AdmitsChild(place, "text") {
 		return fmt.Errorf("%w: node %q cannot contain text bearing mark %q", ErrSchema, place, typ)
 	}
-	if place == "code_block" {
-		// Keep the same mark alphabet as validateNode's code_block branch.
-		switch typ {
-		case "proofAuthored", "proofSuggestion", "proofComment", "proofFlagged", "proofApproved":
-		default:
-			return fmt.Errorf("%w: node %q cannot contain mark %q", ErrSchema, place, typ)
-		}
+	// markAllowedInTextblock's code_block alphabet is validateNode's code_block branch's.
+	if place == "code_block" && !markAllowedInTextblock(typ, place) {
+		return fmt.Errorf("%w: node %q cannot contain mark %q", ErrSchema, place, typ)
 	}
 	attrs, ok := rawMarkAttrs(payload)
 	if !ok {

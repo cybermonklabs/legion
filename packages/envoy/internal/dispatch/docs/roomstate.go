@@ -205,6 +205,7 @@ type documentUpdateClass struct {
 	resident       *residentLoad
 	observed       time.Time
 	instance       *roomInstance
+	landed         []guardedRange
 }
 
 // queuedClass is a class in the room's queue (roomState.updateClasses), with where it stands:
@@ -424,6 +425,7 @@ func (s *Service) unusedLocked(state *roomState) bool {
 type parkedBytes struct {
 	update   []byte
 	instance *roomInstance
+	guarded  bool
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the

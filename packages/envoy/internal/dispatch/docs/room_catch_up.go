@@ -56,23 +56,25 @@ const (
 // history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
 // headVersion has it) - and every row past $2, the version the room's instance holds every update
 // through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2.
+// version when there is nothing past $2. Each row carries, from the same snapshot, the guarded
+// ranges whose smallest retained row at or above their version it is (rowMarkersSQL).
 const catchUpStatement = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
 		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
 		from doc_updates where artifact_id = $1
 	)
-	select bounds.low, bounds.high, stored.version, stored.update
+	select bounds.low, bounds.high, stored.version, stored.update, ` + rowMarkersSQL + `
 	from bounds
 	left join doc_updates stored
 		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
 	order by stored.version`
 
-// storedRow is one stored update a catch-up read.
+// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names.
 type storedRow struct {
 	version int64
 	update  []byte
+	markers []byte
 }
 
 // readCatchUp is catchUpStatement through q: the lowest stored version and the head (0 for none),
@@ -85,12 +87,12 @@ func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (lo
 	defer result.Close()
 	for result.Next() {
 		var version *int64
-		var update []byte
-		if err := result.Scan(&low, &high, &version, &update); err != nil {
+		var update, markers []byte
+		if err := result.Scan(&low, &high, &version, &update, &markers); err != nil {
 			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
 		if version != nil {
-			rows = append(rows, storedRow{version: *version, update: update})
+			rows = append(rows, storedRow{version: *version, update: update, markers: markers})
 		}
 	}
 	if err := result.Err(); err != nil {
@@ -149,23 +151,37 @@ func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live 
 	}
 	versions := make([]int64, 0, len(rows))
 	updates := make([][]byte, 0, len(rows))
+	var guardedParts [][]byte
+	var guarded []byte
 	for _, row := range rows {
 		if _, held := slices.BinarySearch(above, row.version); held {
 			continue
 		}
 		versions = append(versions, row.version)
-		updates = append(updates, row.update)
+		kept, cut, err := splitGuardedBlob(row.update, row.markers)
+		if err != nil {
+			err = fmt.Errorf("cut the guarded part of a stored update a catch-up applies: %w", err)
+			s.failRoom(room, err)
+			return 0, err
+		}
+		updates = append(updates, kept)
+		if len(cut) > 0 {
+			guardedParts = append(guardedParts, cut)
+		}
 	}
 	if len(updates) == 0 {
 		return catchUpCurrent, nil
 	}
 	batch, err := mergeUpdates(updates)
+	if err == nil && len(guardedParts) > 0 {
+		guarded, err = mergeUpdates(guardedParts)
+	}
 	if err != nil {
 		err = fmt.Errorf("merge the stored updates a catch-up applies: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
 	if !open {
 		return catchUpGone, nil
 	}
@@ -202,7 +218,9 @@ func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live 
 // room recorded for the batch's transaction - nil when the batch changed nothing, whose slot it
 // cancels, since a slot left queued holds the worker at the room's next update - and whether the
 // room still held live; a room that does not writes nothing.
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte) (applied []byte, open bool, err error) {
+// The guarded part is restored after the batch commits, under the same open hold. Its landing is
+// a commit of its own, outside the batch's suppression slot, so this room stores and relays it.
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
@@ -219,6 +237,9 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte) (a
 	unsubscribe()
 	if applied == nil {
 		s.cancelSuppressedPersistence(room, slot)
+	}
+	if err == nil && len(guarded) > 0 {
+		err = live.ApplyGuardedUpdateV1(guarded)
 	}
 	return applied, true, err
 }

@@ -1,0 +1,810 @@
+package docs
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/cluster"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+func copyPageDocument(t *testing.T, state []byte, client crdt.ClientID) *crdt.Doc {
+	t.Helper()
+	doc := newDocumentCopy(crdt.WithClientID(client))
+	testcleanup.Add(t, doc.Destroy)
+	if len(state) > 0 {
+		if err := decodeStoredState(doc, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return doc
+}
+
+func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
+	t.Helper()
+	var pending []*crdt.YXmlFragment
+	pending = append(pending, fragment)
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, child := range current.Children() {
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				if element.NodeName == typ {
+					return element
+				}
+				pending = append(pending, &element.YXmlFragment)
+			}
+		}
+	}
+	t.Fatalf("fixture has no %s", typ)
+	return nil
+}
+
+func firstPageText(t *testing.T, fragment *crdt.YXmlElement) *crdt.YXmlText {
+	t.Helper()
+	text := crafted.FirstText(&fragment.YXmlFragment)
+	if text == nil {
+		t.Fatal("fixture has no text")
+	}
+	return text
+}
+
+const pageCheckSeed = "Earlier.\n\n:::requirement{#requirement}\nRequired.\n:::\n\n:::check{#check}\nChecked.\n:::\n"
+
+type pageCheckRow struct {
+	name, seed string
+	change     func(*testing.T, *crdt.Doc) []byte
+	decoder    bool
+}
+
+func pageChange(change func(*testing.T, *crdt.Doc, *crdt.Transaction)) func(*testing.T, *crdt.Doc) []byte {
+	return func(t *testing.T, doc *crdt.Doc) []byte {
+		return docspeer.Transact(doc, func(tx *crdt.Transaction) { change(t, doc, tx) })
+	}
+}
+
+func pageChild(parent, child string) func(*testing.T, *crdt.Doc) []byte {
+	return func(t *testing.T, doc *crdt.Doc) []byte {
+		fragment := doc.GetXmlFragment(fragmentName)
+		var element *crdt.YXmlElement
+		if parent != "" {
+			element = elementOfType(t, fragment, parent)
+		}
+		return docspeer.Transact(doc, func(tx *crdt.Transaction) {
+			if element == nil {
+				fragment.InsertElement(tx, fragment.Len(), crdt.NewYXmlElement(child))
+			} else {
+				element.InsertElement(tx, element.Len(), crdt.NewYXmlElement(child))
+			}
+		})
+	}
+}
+
+func pageAttribute(typ, key string, value any) func(*testing.T, *crdt.Doc) []byte {
+	return func(t *testing.T, doc *crdt.Doc) []byte {
+		element := elementOfType(t, doc.GetXmlFragment(fragmentName), typ)
+		return docspeer.Transact(doc, func(tx *crdt.Transaction) { element.SetAttributeValue(tx, key, value) })
+	}
+}
+
+func pageMark(typ, key string, value any) func(*testing.T, *crdt.Doc) []byte {
+	return func(t *testing.T, doc *crdt.Doc) []byte {
+		text := firstPageText(t, elementOfType(t, doc.GetXmlFragment(fragmentName), typ))
+		return docspeer.Transact(doc, func(tx *crdt.Transaction) { text.Format(tx, 0, text.Len(), crdt.Attributes{key: value}) })
+	}
+}
+
+func pageDepth(level int) func(*testing.T, *crdt.Doc) []byte {
+	return func(t *testing.T, doc *crdt.Doc) []byte {
+		fragment := doc.GetXmlFragment(fragmentName)
+		return docspeer.Transact(doc, func(tx *crdt.Transaction) { crafted.WriteDeepChain(tx, fragment, level, "deep") })
+	}
+}
+
+func pageRefusalRows() []pageCheckRow {
+	return []pageCheckRow{
+		{name: "list-in-requirement", change: pageChild("requirement", "bullet_list")},
+		{name: "heading-in-check", change: pageChild("check", "heading")},
+		{name: "text-in-requirement", change: func(t *testing.T, d *crdt.Doc) []byte {
+			r := elementOfType(t, d.GetXmlFragment(fragmentName), "requirement")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { r.InsertText(tx, 0, crdt.NewYXmlText()) })
+		}},
+		{name: "reading-at-top-level", change: pageChild("", "reading")},
+		{name: "inline-text-at-top-level", change: func(t *testing.T, d *crdt.Doc) []byte {
+			f := d.GetXmlFragment(fragmentName)
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { f.InsertText(tx, 0, crdt.NewYXmlText()) })
+		}},
+		{name: "unknown-element", change: pageChild("", "unknown_element_for_page_check")},
+		{name: "undeclared-typed-block-attribute", change: pageAttribute("requirement", "undeclared", true)},
+		{name: "refused-typed-block-value", seed: ":::ask{#ask}\nQuestion?\n:::\n", change: pageAttribute("ask", "urgency", "urgent")},
+		{name: "mark-payload-not-an-object", change: pageMark("paragraph", "strong", true)},
+		{name: "link-mark-in-code-block", seed: "```\ncode\n```\n", change: pageMark("code_block", "link", map[string]any{"href": "https://example.com"})},
+		{name: "embed-in-text", change: func(t *testing.T, d *crdt.Doc) []byte {
+			text := crafted.FirstText(d.GetXmlFragment(fragmentName))
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { text.InsertEmbed(tx, 0, map[string]any{"bad": true}, nil) })
+		}},
+		{name: "list-inside-a-new-requirement", change: func(t *testing.T, d *crdt.Doc) []byte {
+			f := d.GetXmlFragment(fragmentName)
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				r := crdt.NewYXmlElement("requirement")
+				f.InsertElement(tx, 0, r)
+				r.SetAttribute(tx, pmdoc.BlockIDAttr, "new-requirement")
+				r.InsertElement(tx, 0, crdt.NewYXmlElement("bullet_list"))
+			})
+		}},
+		{name: "one-level-past-the-tree-bound", change: pageDepth(pmdoc.MaxTreeDepth + 1)},
+		{name: "one-level-past-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedEmptyArrays(101))},
+		{name: "node-attribute-101-arrays-around-a-scalar", change: pageAttribute("paragraph", "nested", crafted.NestedValue(101)), decoder: true},
+		{name: "mark-attribute-depth100", change: func(t *testing.T, d *crdt.Doc) []byte {
+			u, e := crafted.NestedLinkUpdate(d, crafted.NestedValue(100))
+			if e != nil {
+				t.Fatal(e)
+			}
+			return u
+		}},
+	}
+}
+
+func pageCheckRoom(t *testing.T, seed string) (*Service, string, *statusFramePage, *statusFramePage, *storetest.LockedLog) {
+	t.Helper()
+	return pageCheckRoomJudged(t, seed, nil)
+}
+
+// pageCheckRoomJudged installs judged before the room's first load, where the room's check reads
+// the service's test seam once.
+func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedItem)) (*Service, string, *statusFramePage, *statusFramePage, *storetest.LockedLog) {
+	t.Helper()
+	if seed == "" {
+		seed = pageCheckSeed
+	}
+	logs, logger := testLogger(slog.LevelWarn)
+	database := storetest.Open(t)
+	room := createDocument(t, database, seed)
+	tree, err := pmdoc.Parse(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed from the saved version, including readable kinds this build may not create yet.
+	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, NewPgVersioned(database), room, update)
+	s := newTestServiceOnTo(t, database, logger)
+	s.settle = time.Hour
+	s.pageCheckJudged = judged
+	server := newTestServer(t, s)
+	a := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	a.handshake()
+	b := dialStatusFramePage(t, server.URL, room, writableStatusFramePage())
+	b.handshake()
+	waitForLandedAppends(t, s, room)
+	return s, room, a, b, logs
+}
+
+func requirePageStillOpen(t *testing.T, p *statusFramePage) {
+	t.Helper()
+	statuses := len(p.statuses)
+	probe := newDocumentCopy()
+	testcleanup.Add(t, probe.Destroy)
+	m := probe.GetMap("page-check-barrier")
+	update := docspeer.Transact(probe, func(tx *crdt.Transaction) { m.Set(tx, "barrier", true) })
+	p.sendSync(ygsync.EncodeUpdate(update))
+	p.readUntil("page's barrier answer", func() bool { return len(p.statuses) > statuses })
+	if p.statuses[len(p.statuses)-1] != 1 {
+		t.Fatalf("barrier refused: %v", p.statuses)
+	}
+}
+
+func encodeSyncStep2Update(update []byte) []byte {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarUint(uint64(ygsync.MsgSyncStep2))
+		e.WriteVarBytes(update)
+	})
+}
+
+func pageRefusalMessages(t *testing.T, lines []string) (pairs [][2]uint64, statelessAt, statusAt int) {
+	t.Helper()
+	statelessAt, statusAt = -1, -1
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "read ") {
+			continue
+		}
+		message, e := hex.DecodeString(strings.TrimPrefix(line, "read "))
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, kind, n, ok := documentMessageKind(message)
+		if !ok {
+			t.Fatal("unnamed response")
+		}
+		switch kind {
+		case hocuspocusStatelessType:
+			payload, e := encoding.NewDecoder(message[n:]).ReadVarString()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if !strings.HasPrefix(payload, contracts.DocumentUpdateRefusedMessagePrefix) {
+				continue
+			}
+			if statelessAt >= 0 {
+				t.Fatal("two refusal messages for one page apply")
+			}
+			statelessAt = i
+			if e := json.Unmarshal([]byte(strings.TrimPrefix(payload, contracts.DocumentUpdateRefusedMessagePrefix)), &pairs); e != nil {
+				t.Fatal(e)
+			}
+		case hocuspocusSyncStatusType:
+			flag, e := encoding.NewDecoder(message[n:]).ReadVarUint()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if flag == 0 {
+				statusAt = i
+			}
+		}
+	}
+	return
+}
+
+func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T) {
+	t.Parallel()
+	for _, row := range pageRefusalRows() {
+		t.Run(row.name, func(t *testing.T) {
+			s, room, page, other, logs := pageCheckRoom(t, row.seed)
+			before := crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
+			rows := storedRows(t, s.store, room)
+			text, err := s.Text(context.Background(), room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := copyPageDocument(t, before, 807)
+			update := row.change(t, writer)
+			// Prove this fixture reaches integration in the unguarded, unchecked path.
+			control := copyPageDocument(t, before, 808)
+			controlErr := decodeStoredState(control, update)
+			if row.decoder {
+				if controlErr == nil {
+					t.Fatal("decoder control did not fail")
+				}
+			} else if controlErr != nil || bytes.Equal(before, crdt.EncodeStateAsUpdateV1(control, nil)) {
+				t.Fatalf("control never integrated the fixture: %v", controlErr)
+			}
+			start := len(page.lines)
+			page.sendSync(ygsync.EncodeUpdate(update))
+			if row.decoder {
+				page.readUntil("decoder failure's unrefused answer", func() bool { return len(page.statuses) == 2 })
+			} else {
+				page.readToTheEnd("schema refusal")
+			}
+			pairs, message, status := pageRefusalMessages(t, page.lines[start:])
+			if row.decoder {
+				if len(pairs) > 0 || page.ended != nil || page.statuses[len(page.statuses)-1] != 0 {
+					t.Fatalf("decoder failure got refusal handling: %v %v", pairs, page.ended)
+				}
+				if lines := logs.Lines("dispatch: refuse a page's"); lines != "" {
+					t.Fatal(lines)
+				}
+			} else {
+				var close *gws.CloseError
+				if !errors.As(page.ended, &close) || close.Code != contracts.DocumentTooLargeCloseCode || close.Text != contracts.DocumentUpdateRefusedCloseReason {
+					t.Fatalf("close = %v", page.ended)
+				}
+				if len(pairs) != 1 || pairs[0][0] != 807 || message < 0 || status <= message {
+					t.Fatalf("refusal order/pairs: %v stateless=%d status=%d", pairs, message, status)
+				}
+				ids, e := crdt.ContentIDsFromUpdateV1(update)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if !ids.Inserts.Has(807, pairs[0][1]) {
+					t.Fatal("refusal clock does not name an inserted item")
+				}
+				lines := logs.Lines("dispatch: refuse a page's")
+				if strings.Count(lines, "dispatch: refuse a page's") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "connection=") || !strings.Contains(lines, "client=807") || !strings.Contains(lines, "error=") {
+					t.Fatalf("refusal log: %s", lines)
+				}
+			}
+			if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)) {
+				t.Fatal("refused update changed room bytes")
+			}
+			requireRowsAsStored(t, s.store, room, rows)
+			after, e := s.Text(context.Background(), room)
+			if e != nil || !reflect.DeepEqual(after, text) {
+				t.Fatalf("API read changed: %v %v", after, e)
+			}
+			// An explicit document answer is a barrier after every earlier relay on this socket.
+			updates, step2s := other.updates, other.step2s
+			other.sendSync(ygsync.EncodeSyncStep1(other.doc))
+			other.readUntil("other page's read barrier", func() bool { return other.step2s > step2s })
+			if other.updates != updates {
+				t.Fatal("refused frame reached the other page")
+			}
+		})
+	}
+}
+
+func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
+	t.Parallel()
+	rows := []pageCheckRow{
+		{name: "empty-list", change: pageChild("", "bullet_list")},
+		{name: "second-paragraph-in-a-table-cell", seed: "| A |\n| - |\n| B |\n", change: pageChild("table_cell", "paragraph")},
+		{name: "table-without-header-row", seed: "| A |\n| - |\n| B |\n", change: func(t *testing.T, d *crdt.Doc) []byte {
+			table := elementOfType(t, d.GetXmlFragment(fragmentName), "table")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { table.Delete(tx, 0, 1) })
+		}},
+		{name: "list-item-starting-with-a-heading", seed: "- item\n", change: func(t *testing.T, d *crdt.Doc) []byte {
+			item := elementOfType(t, d.GetXmlFragment(fragmentName), "list_item")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { item.InsertElement(tx, 0, crdt.NewYXmlElement("heading")) })
+		}},
+		{name: "turn-into-callout-inside-an-ask", seed: ":::ask{#ask}\nQuestion?\n:::\n", change: pageChild("ask", "callout")},
+		{name: "deleting-the-last-paragraph-of-a-requirement", change: func(t *testing.T, d *crdt.Doc) []byte {
+			r := elementOfType(t, d.GetXmlFragment(fragmentName), "requirement")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { r.Delete(tx, 0, r.Len()) })
+		}},
+		{name: "content-inside-a-deleted-parent", change: func(t *testing.T, d *crdt.Doc) []byte {
+			f := d.GetXmlFragment(fragmentName)
+			r := elementOfType(t, f, "requirement")
+			index := 0
+			for i, n := range f.Children() {
+				if n == r {
+					index = i
+				}
+			}
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				r.InsertElement(tx, 0, crdt.NewYXmlElement("bullet_list"))
+				f.Delete(tx, index, 1)
+			})
+		}},
+		{name: "core-attribute-with-a-typed-block-attribute-name", change: pageAttribute("paragraph", "urgency", "high")},
+		{name: "unknown-entry-in-a-mark-payload", change: pageMark("paragraph", "link", map[string]any{"href": "https://example.com", "future": true})},
+		{name: "malformed-entry-in-a-mark-payload", change: pageMark("paragraph", "link", map[string]any{"href": false})},
+		{name: "at-the-tree-bound", change: pageDepth(pmdoc.MaxTreeDepth)},
+		{name: "at-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedValue(100))},
+		{name: "mark-attribute-depth99", change: func(t *testing.T, d *crdt.Doc) []byte {
+			u, e := crafted.NestedLinkUpdate(d, crafted.NestedValue(99))
+			if e != nil {
+				t.Fatal(e)
+			}
+			return u
+		}},
+		{name: "pasted-ask-with-null-server-attributes", seed: ":::ask{#ask}\nQuestion?\n:::\n", change: func(t *testing.T, d *crdt.Doc) []byte {
+			a := elementOfType(t, d.GetXmlFragment(fragmentName), "ask")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				for _, key := range pmdoc.ServerAttributes("ask") {
+					a.SetAttributeValue(tx, key, nil)
+				}
+			})
+		}},
+		{name: "string-embed-is-text", change: func(t *testing.T, d *crdt.Doc) []byte {
+			text := crafted.FirstText(d.GetXmlFragment(fragmentName))
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { text.InsertEmbed(tx, 0, "carried text", nil) })
+		}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			s, room, page, other, logs := pageCheckRoom(t, row.seed)
+			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 809)
+			update := row.change(t, writer)
+			// The same update applied without the check must integrate: the row tests the
+			// count or order rule, not an update the room could never place.
+			control := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 810)
+			if e := decodeStoredState(control, update); e != nil || control.PendingStats().Items != 0 {
+				t.Fatalf("unchecked apply: %v, pending %+v", e, control.PendingStats())
+			}
+			page.sendSync(ygsync.EncodeUpdate(update))
+			page.readUntil("accepted edit's answer", func() bool { return len(page.statuses) == 2 })
+			if page.statuses[1] != 1 {
+				t.Fatalf("ordinary update got status %v", page.statuses)
+			}
+			waitForLandedAppends(t, s, room)
+			if !pageHolds(t, s.srv.GetDoc(room), update) {
+				t.Fatal("the checked room does not hold the ordinary update")
+			}
+			loaded, e := s.persistence.Load(context.Background(), room)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if !pageHolds(t, copyPageDocument(t, loaded.Update, 811), update) {
+				t.Fatal("the store does not hold the ordinary update")
+			}
+			step2s := other.step2s
+			other.sendSync(ygsync.EncodeSyncStep1(other.doc))
+			other.readUntil("relayed ordinary update and document barrier", func() bool { return other.step2s > step2s })
+			if !pageHolds(t, other.doc, update) {
+				t.Fatal("the other page did not receive the ordinary update")
+			}
+			if lines := logs.Lines("dispatch: refuse"); lines != "" {
+				t.Fatal(lines)
+			}
+		})
+	}
+}
+
+// pageHolds reports whether doc already holds update: applying it again to a copy of doc changes
+// neither the copy's clocks nor its deletions nor what it parks. A room's own format cleanup
+// commits, and a page's own client, do not change the answer.
+func pageHolds(t *testing.T, doc *crdt.Doc, update []byte) bool {
+	t.Helper()
+	state := crdt.EncodeStateAsUpdateV1(doc, nil)
+	before := copyPageDocument(t, state, 950)
+	after := copyPageDocument(t, state, 951)
+	if err := decodeStoredState(after, update); err != nil {
+		t.Fatalf("apply the update to a copy of the document: %v", err)
+	}
+	return sameStoredState(before, after)
+}
+
+func TestANullFormatRemovesAMarkWithoutARefusal(t *testing.T) {
+	t.Parallel()
+	t.Run("strong on a paragraph", func(t *testing.T) {
+		s, room, page, _, logs := pageCheckRoom(t, "")
+		writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 812)
+		for index, value := range []any{map[string]any{}, nil} {
+			u := pageMark("paragraph", "strong", value)(t, writer)
+			page.sendSync(ygsync.EncodeUpdate(u))
+			page.readUntil("mark update's answer", func() bool { return len(page.statuses) == index+2 })
+			if page.statuses[index+1] != 1 {
+				t.Fatal("mark addition or removal refused")
+			}
+		}
+		waitForLandedAppends(t, s, room)
+		if lines := logs.Lines("dispatch: refuse"); lines != "" {
+			t.Fatal(lines)
+		}
+	})
+	t.Run("link on a code block's text", func(t *testing.T) {
+		// A code block's text admits only the record marks: the check refuses a page's link there
+		// (link-mark-in-code-block), and would refuse a null link format there if it judged it as a
+		// mark. Only an origin the check does not judge can put the link there; Server.Inject's is one.
+		var nulls atomic.Int64
+		s, room, page, _, logs := pageCheckRoomJudged(t, "```\ncode\n```\n", func(item crdt.InsertedItem) {
+			if format, ok := item.Content.(*crdt.ContentFormat); ok && format.Key == "link" && format.Val == nil {
+				nulls.Add(1)
+			}
+		})
+		live := s.srv.GetDoc(room)
+		link := map[string]any{"href": "https://example.com"}
+		marked := pageMark("code_block", "link", link)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 831))
+		if e := s.srv.Inject(context.Background(), cluster.Inbound{Room: room, Kind: cluster.KindSync, Data: marked}); e != nil {
+			t.Fatal(e)
+		}
+		step2s := page.step2s
+		page.sendSync(ygsync.EncodeSyncStep1(page.doc))
+		page.readUntil("unjudged link", func() bool { return page.step2s > step2s })
+		state := crdt.EncodeStateAsUpdateV1(live, nil)
+		writer := copyPageDocument(t, state, 832)
+		code := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "code_block"))
+		text := code.ToString()
+		// ygo, as Yjs, inserts a null format only where the range starts inside the marked run: taking
+		// the mark off its whole run deletes the run's markers and inserts no format. This removal
+		// starts one character in, so its update inserts a null link format.
+		u := docspeer.Transact(writer, func(tx *crdt.Transaction) { code.Format(tx, 1, code.Len()-1, crdt.Attributes{"link": nil}) })
+		// The same update applied without the check must integrate: the row tests the null format,
+		// not an update the room parks.
+		control := copyPageDocument(t, state, 833)
+		if e := decodeStoredState(control, u); e != nil || control.PendingStats().Items != 0 || control.PendingStats().DeleteRanges != 0 {
+			t.Fatalf("unchecked apply: %v, pending %+v", e, control.PendingStats())
+		}
+		statuses := len(page.statuses)
+		page.sendSync(ygsync.EncodeUpdate(u))
+		page.readUntil("null link format's answer", func() bool { return len(page.statuses) > statuses })
+		if page.statuses[len(page.statuses)-1] != 1 {
+			t.Fatalf("null link format refused: %v", page.statuses)
+		}
+		if n := nulls.Load(); n != 1 {
+			t.Fatalf("the room judged %d null link formats, want the page's one", n)
+		}
+		waitForLandedAppends(t, s, room)
+		if !pageHolds(t, live, u) {
+			t.Fatal("the room does not hold the null link format")
+		}
+		if lines := logs.Lines("dispatch: refuse"); lines != "" {
+			t.Fatal(lines)
+		}
+		after := firstPageText(t, elementOfType(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 834).GetXmlFragment(fragmentName), "code_block"))
+		want := []crdt.Delta{
+			{Op: crdt.DeltaOpInsert, Insert: text[:1], Attributes: crdt.Attributes{"link": link}},
+			{Op: crdt.DeltaOpInsert, Insert: text[1:]},
+		}
+		if got := after.ToDelta(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("live code text = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"page Update", "page SyncStep2", "guarded landing", "catch-up batch", "published live write", "Server.Inject", "load"} {
+		t.Run(path, func(t *testing.T) {
+			var judged atomic.Int64
+			s, room, page, _, _ := pageCheckRoomJudged(t, "", func(crdt.InsertedItem) { judged.Add(1) })
+			live := s.srv.GetDoc(room)
+			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 813)
+			u := pageChild("requirement", "bullet_list")(t, writer)
+			want := path == "page Update" || path == "page SyncStep2" || path == "guarded landing"
+			switch path {
+			case "page Update", "page SyncStep2":
+				message := ygsync.EncodeUpdate(u)
+				if path == "page SyncStep2" {
+					message = encodeSyncStep2Update(u)
+				}
+				page.sendSync(message)
+				page.readToTheEnd("judged page refusal")
+			case "guarded landing":
+				if e := live.ApplyGuardedUpdateV1(u); e != nil {
+					t.Fatal(e)
+				}
+			case "catch-up batch":
+				_, open, e := s.applyRemoteBatch(room, live, u, nil)
+				if e != nil || !open {
+					t.Fatalf("catch-up batch: open=%t err=%v", open, e)
+				}
+			case "published live write":
+				slot := s.prepareSuppressedPersistence(room)
+				origin := &liveWriteOrigin{slot: slot}
+				if e := crdt.ApplyUpdateV1(live, u, origin); e != nil {
+					t.Fatal(e)
+				}
+			case "Server.Inject":
+				if e := s.srv.Inject(context.Background(), cluster.Inbound{Room: room, Kind: cluster.KindSync, Data: u}); e != nil {
+					t.Fatal(e)
+				}
+			case "load":
+				// A direct trusted load is made before installing the check on its replacement room.
+				if e := s.srv.CloseRoom(room, true); e != nil {
+					t.Fatal(e)
+				}
+				appendUpdates(t, s.persistence.pgVersioned(), room, u)
+				if e := s.warmLiveDocument(context.Background(), room); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if (judged.Load() > 0) != want {
+				t.Fatalf("%s judged %d inserted items, want judged=%t", path, judged.Load(), want)
+			}
+			if !want && !pageHolds(t, s.srv.GetDoc(room), u) {
+				t.Fatalf("%s did not apply to the room", path)
+			}
+		})
+	}
+}
+
+func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
+	t.Parallel()
+	verdicts := map[string]struct {
+		refuse bool
+		why    string
+	}{
+		"a tree the reader refuses":             {false, "an empty callout breaks only a count rule"},
+		"a tree only the renderer refuses":      {false, "a missing blockId is no inserted undeclared attribute"},
+		"a paragraph whose text holds an embed": {true, "a non-string embed belongs to no alphabet"},
+		"a mark nested past the bound":          {true, "mark payload nesting exceeds the read bound"},
+		"a mark on a code block's text":         {true, "strong is not a record mark"},
+		"a mark whose value is not an object":   {true, "mark payload is not an object"},
+	}
+	for _, corruption := range OutsideSchemaCorruptionsForTest {
+		t.Run(corruption.Name, func(t *testing.T) {
+			verdict, ok := verdicts[corruption.Name]
+			if !ok || verdict.why == "" {
+				t.Fatal("corruption has no membership verdict and reason")
+			}
+			db := storetest.Open(t)
+			artifact := createDocument(t, db, "Earlier.")
+			p := NewPgVersioned(db)
+			seed := newDocumentCopy()
+			testcleanup.Add(t, seed.Destroy)
+			seed.Transact(typeParagraph(seed, "Earlier."))
+			appendUpdates(t, p, artifact, crdt.EncodeStateAsUpdateV1(seed, nil))
+			before := storedRows(t, db, artifact)
+			if e := corruption.Corrupt(context.Background(), db, artifact); e != nil {
+				t.Fatal(e)
+			}
+			after := storedRows(t, db, artifact)
+			if len(after) != len(before)+1 {
+				t.Fatal("corruption did not write one fixture row")
+			}
+			live := copyPageDocument(t, before[0].update, 814)
+			fragment := live.GetXmlFragment(fragmentName)
+			live.SetApplyCheck(insertedMembershipCheck(fragment, nil))
+			e := crdt.ApplyUpdateV1(live, after[len(after)-1].update, "page")
+			if errors.Is(e, crdt.ErrApplyCheck) != verdict.refuse {
+				t.Fatalf("%s: apply=%v, want refusal=%t", verdict.why, e, verdict.refuse)
+			}
+		})
+	}
+	if len(verdicts) != len(OutsideSchemaCorruptionsForTest) {
+		t.Fatal("verdict inventory contains a removed corruption")
+	}
+}
+
+func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
+	t.Parallel()
+	s, room, a, b, _ := pageCheckRoom(t, "")
+	base := crdt.EncodeStateAsUpdateV1(a.doc, nil)
+	bad := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, base, 815))
+	goodDoc := copyPageDocument(t, base, 816)
+	text := firstPageText(t, elementOfType(t, goodDoc.GetXmlFragment(fragmentName), "requirement"))
+	good := docspeer.Transact(goodDoc, func(tx *crdt.Transaction) { text.Insert(tx, 0, "valid ", nil) })
+	// Each socket runs on its own server goroutine, so both frames race for the room lock.
+	a.sendSync(ygsync.EncodeUpdate(bad))
+	b.sendSync(ygsync.EncodeUpdate(good))
+	a.readToTheEnd("invalid concurrent page's refusal")
+	b.readUntil("valid concurrent page's answer", func() bool { return len(b.statuses) == 2 })
+	if b.statuses[1] != 1 {
+		t.Fatal("valid concurrent page refused")
+	}
+	waitForLandedAppends(t, s, room)
+	if got := currentLiveMarkdown(t, s, room); !strings.Contains(got, "valid Required.") {
+		t.Fatalf("room = %q", got)
+	}
+}
+
+func TestTwoConcurrentRowDeletionsBothApply(t *testing.T) {
+	t.Parallel()
+	s, room, a, b, _ := pageCheckRoom(t, "| Header |\n| ------ |\n| First |\n| Second |\n")
+	base := crdt.EncodeStateAsUpdateV1(a.doc, nil)
+	writers := []*crdt.Doc{copyPageDocument(t, base, 817), copyPageDocument(t, base, 818)}
+	var updates [][]byte
+	for i, d := range writers {
+		table := elementOfType(t, d.GetXmlFragment(fragmentName), "table")
+		u := docspeer.Transact(d, func(tx *crdt.Transaction) { table.Delete(tx, i+1, 1) })
+		if _, e := renderDocument(d); e != nil {
+			t.Fatalf("individual deletion is not valid: %v", e)
+		}
+		updates = append(updates, u)
+	}
+	control := copyPageDocument(t, base, 819)
+	for _, u := range updates {
+		if e := decodeStoredState(control, u); e != nil {
+			t.Fatal(e)
+		}
+	}
+	a.sendSync(ygsync.EncodeUpdate(updates[0]))
+	b.sendSync(ygsync.EncodeUpdate(updates[1]))
+	for _, p := range []*statusFramePage{a, b} {
+		p.readUntil("row deletion's answer", func() bool { return len(p.statuses) == 2 })
+		if p.statuses[1] != 1 {
+			t.Fatal("concurrent row deletion refused")
+		}
+	}
+	waitForLandedAppends(t, s, room)
+	if !sameStoredState(control, s.srv.GetDoc(room)) {
+		t.Fatal("row deletion merge differs from the unchecked apply")
+	}
+	loaded, e := s.persistence.Load(context.Background(), room)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !sameStoredState(control, copyPageDocument(t, loaded.Update, 820)) {
+		t.Fatal("stored deletion merge differs from the unchecked apply")
+	}
+}
+
+func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
+	t.Parallel()
+	base := newDocumentCopy()
+	testcleanup.Add(t, base.Destroy)
+	// Build outside the check; every paragraph has one text item. The four edits below must
+	// visit only their inserted items, not these 5,000 existing siblings.
+	fragment := base.GetXmlFragment(fragmentName)
+	base.Transact(func(tx *crdt.Transaction) {
+		for range 5000 {
+			p := crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(tx, fragment.Len(), p)
+			text := crdt.NewYXmlText()
+			p.InsertText(tx, 0, text)
+			text.Insert(tx, 0, "x", nil)
+		}
+	})
+	state := crdt.EncodeStateAsUpdateV1(base, nil)
+	for _, row := range []struct {
+		name     string
+		blocks   int
+		deletion bool
+		want     int
+	}{{"one character", 0, false, 1}, {"new block", 1, false, 3}, {"deleted block", 0, true, 0}, {"paste three blocks", 3, false, 9}} {
+		t.Run(row.name, func(t *testing.T) {
+			d := copyPageDocument(t, state, 821)
+			f := d.GetXmlFragment(fragmentName)
+			u := docspeer.Transact(d, func(tx *crdt.Transaction) {
+				switch {
+				case row.deletion:
+					f.Delete(tx, 0, 1)
+				case row.blocks == 0:
+					text := firstPageText(t, f.Children()[0].(*crdt.YXmlElement))
+					text.Insert(tx, 0, "y", nil)
+				default:
+					for range row.blocks {
+						p := crdt.NewYXmlElement("paragraph")
+						f.InsertElement(tx, 0, p)
+						text := crdt.NewYXmlText()
+						p.InsertText(tx, 0, text)
+						text.Insert(tx, 0, "new", nil)
+					}
+				}
+			})
+			live := copyPageDocument(t, state, 822)
+			count := 0
+			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), func(crdt.InsertedItem) { count++ }))
+			if e := crdt.ApplyUpdateV1(live, u, "page"); e != nil {
+				t.Fatal(e)
+			}
+			if count != row.want {
+				t.Fatalf("judged %d items, want %d", count, row.want)
+			}
+		})
+	}
+}
+
+func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &storetest.StatementCounter{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	base := makeGuardedHistory(t, false).base
+	writer := copyPageDocument(t, base, 823)
+	update := pageAttribute("paragraph", "carried", true)(t, writer)
+	scratch := copyPageDocument(t, base, 824)
+	service := &Service{store: traced}
+	calls := 0
+	service.pageCheckJudged = func(crdt.InsertedItem) { calls++ }
+	service.installPageUpdateCheck("no-query", scratch)
+	origin := &struct{ page bool }{true}
+	service.pageApplies.Store(origin, struct{}{})
+	before := counter.Count()
+	if err := crdt.ApplyUpdateV1(scratch, update, origin); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || counter.Count() != before {
+		t.Fatalf("checked %d items and made %d queries", calls, counter.Count()-before)
+	}
+	// The traced pool is live: the counter is not an unconnected stand-in.
+	if _, err := traced.Pool.Exec(context.Background(), `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	if counter.Count() != before+1 {
+		t.Fatal("statement counter did not observe its control query")
+	}
+}
+
+func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
+	t.Parallel()
+	_, room, page, _, logs := pageCheckRoom(t, "")
+	u := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 825))
+	page.sendSync(ygsync.EncodeUpdate(u))
+	page.readToTheEnd("refusal log")
+	lines := logs.Lines("dispatch: refuse a page's")
+	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("log misses %s: %s", field, lines)
+		}
+	}
+	if strings.Count(lines, "dispatch: refuse a page's") != 1 {
+		t.Fatal(lines)
+	}
+	got := refusedClientClocks([]crdt.ID{{Client: 3, Clock: 9}, {Client: 2, Clock: 7}, {Client: 3, Clock: 4}})
+	if !reflect.DeepEqual(got, [][2]uint64{{2, 7}, {3, 4}}) {
+		t.Fatalf("refusal minima = %v", got)
+	}
+}

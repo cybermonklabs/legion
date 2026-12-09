@@ -355,6 +355,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			ContentChanged: stored[index].changed,
 			Credit:         stored[index].credit,
 			Observed:       class.observed,
+			landed:         class.landed,
 		}
 	}
 	return updates, taking

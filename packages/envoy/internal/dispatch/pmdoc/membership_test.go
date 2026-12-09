@@ -100,13 +100,21 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 
 func TestTheBoundaryRowsOfTheSpec(t *testing.T) {
 	t.Parallel()
-	child := func(parent, typ string) func() error {
-		return func() error {
-			if !AdmitsChild(parent, typ) {
-				return fmt.Errorf("%w: %q does not admit child %q", ErrSchema, parent, typ)
+	for _, row := range []struct {
+		name          string
+		parent, child string
+		admits        bool
+	}{
+		{"a list item starts with a heading", "list_item", "heading", true},
+		{"a paragraph inside an ask is retyped to a callout", "ask", "callout", true},
+		{"a list in a requirement", "requirement", "bullet_list", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := AdmitsChild(row.parent, row.child); got != row.admits {
+				t.Fatalf("AdmitsChild(%q, %q) = %t, want %t", row.parent, row.child, got, row.admits)
 			}
-			return nil
-		}
+		})
 	}
 	for _, row := range []struct {
 		name    string
@@ -114,9 +122,6 @@ func TestTheBoundaryRowsOfTheSpec(t *testing.T) {
 		refusal []string
 		unknown bool
 	}{
-		{"a list item starts with a heading", child("list_item", "heading"), nil, false},
-		{"a paragraph inside an ask is retyped to a callout", child("ask", "callout"), nil, false},
-		{"a list in a requirement", child("requirement", "bullet_list"), []string{"requirement", "bullet_list", "does not admit"}, false},
 		{"a forbidden mark in a code block", func() error {
 			return CheckMark("code_block", "link", map[string]any{"href": "https://example.com"})
 		}, []string{"code_block", "link", "cannot contain"}, false},

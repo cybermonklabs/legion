@@ -117,7 +117,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// path leaves them (appendRoomTx). A flush left short this way is failed by its caller, which
 	// rolls this prefix back with it (Service.flushThrough).
 	updates = updates[:admitted]
-	plan, err := p.appendWrites(ctx, tx, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -253,7 +253,7 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 // write, so a route that goes on to append an event (an upload, issue creation) holds it before
 // its event, as an answer marking this document a copy owed does (owedCopiesOf);
 // Ledger.Commit's later recordLatestEditSource then waits on nothing.
-func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
+func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads Queryer, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
 	if len(updates) == 0 {
 		return appendPlan{}, errors.New("append document updates: no update to append")
 	}
@@ -307,6 +307,25 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
+	// A guarded part's markers are stored with its row. A landing moves the bytes it landed out of
+	// the guarded rows and drops their markers, reading those rows through reads, under the same
+	// durable room lock as this append (landedGuardRewrites).
+	var landed []guardedRange
+	for index, update := range updates {
+		if len(update.guarded) > 0 {
+			clients, clocks, lengths := rangeColumns(update.guarded)
+			plan.queue("store the document update's guarded markers", insertGuardedRangesStatement,
+				room, versions[index], clients, clocks, lengths)
+		}
+		landed = append(landed, update.landed...)
+	}
+	rewrites, err := landedGuardRewrites(ctx, reads, room, landed)
+	if err != nil {
+		return appendPlan{}, err
+	}
+	for _, rewrite := range rewrites {
+		plan.add(rewrite)
+	}
 	if !owes {
 		return plan, nil
 	}

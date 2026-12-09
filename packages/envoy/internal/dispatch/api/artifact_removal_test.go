@@ -788,6 +788,23 @@ func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
 	assertNoRowNamesTheDocument(t, database, document.ID)
 }
 
+func TestRemovingADocumentClearsGuardedMarkersAndRefusedClients(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "TEST", "An untouched guarded document", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	for _, statement := range []string{
+		`insert into doc_guarded_ranges (artifact_id,version,client,clock,length) values ($1,1,42,0,1)`,
+		`insert into doc_refused_clients (artifact_id,client,from_clock,cause) values ($1,43,0,'membership')`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement, document.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removedDocument(t, handler, document.ID)
+	assertNoRowNamesTheDocument(t, database, document.ID)
+}
+
 // Two document services run against one database, as two Dispatch processes do, and both hold a
 // room of the same untouched document. The removal goes through the first of them, and both
 // rooms close: the removal's own transaction announces it to every process

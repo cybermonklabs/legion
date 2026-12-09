@@ -2779,6 +2779,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
 
+- **Stored documents: a page's held-back part.**
+  This build checks what each page update inserts before it has any effect (`internal/dispatch/docs/page_update_check.go`), and refuses a node, mark or attribute the schema never admits at its place with `4413` (reason `DOC_UPDATE_REFUSED`) after a stateless message naming the refused Yjs clients and clocks.
+  A part of a page update that waits for an edit the room lacks is stored as the earlier build stores it, with a marker beside it in `doc_guarded_ranges` (migration `20261209061329`), and every read of this build lands it only through the same check.
+  The earlier build reads neither table, and loads and serves those bytes as it always did, so a page's held-back part that the earlier build loads together with its predecessor lands there unjudged, as it did before this build.
+  When a room lands such a part, the append that stores the landing also moves the landed bytes out of the row that held them back, leaving a skip, and deletes their marker, in one transaction: either build then meets the part once, in the landing's own row.
+  A later refusal of such a part closes no page: the first process to record the client in `doc_refused_clients` removes the part from every stored update, checkpoint and snapshot under the document's lock, so a process of either build that loads the document afterwards finds none of it.
+  The refused client's later structs are never stored: an append that the database orders after the refusal leaves them out.
+
 - **NATS.**
   The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
   A change to the stream's `MaxAge`, `Duplicates` or subjects, or to a durable's config, takes a new generation (`streamConfigGeneration` in `internal/bus/stream.go`, `consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`, each pinned by a test row).
@@ -6458,6 +6466,8 @@ A row after which the fold parks structs is that only when no later row carries 
 the room stores a peer's edit that arrives ahead of the edit it builds on at once, so a restart keeps it, and the commit that integrates it once that edit arrives stores it again, so the check folds the history a second time without such rows and reports them as `pending` only when that fold differs.
 A row still parked when the history ends is counted as `awaiting`, not a mismatch:
 the store alone cannot tell an edit whose predecessor has not arrived from a dependency never stored, and a dependency the room held and the store lost also leaves every later version rendering text the fold lacks.
+The part of a row a marker of `doc_guarded_ranges` names, a page's part a room held back until its predecessor arrived, is taken out of that row in the fold and in its second fold alike, read in the same snapshot, and lands in the fold only through the check a room makes of what a page inserts, as a room's load lands it.
+Once a room has landed such a part, its row holds a skip where the part stood and the landing's own row holds the part, so the fold meets the content change at the update whose class records it.
 It reads `DATABASE_URL` as the other subcommands do and runs no migration; with no `--artifact` it checks every document.
 Each document is read in one repeatable-read transaction, which stays open while the check renders the document at every checked update:
 tens of thousands of updates hold one snapshot for minutes, and an open snapshot on the primary holds back vacuum.
@@ -8235,6 +8245,12 @@ Each item below names a path with its method and identity, then its purpose.
   What this process did with the document since the process started, and what its room holds now:
   `{"room_failures": n, "lock_waiting_compactions": n, "room_closes": n, "notified_head": n, "swept_head": n, "listen_stands": n, "notified_issue_closes": n, "rechecked_issue_closes": n, "relayed_awareness": {"<client>": {"states": n, "removals": n, "expired": n}, ...}, "settlement_resumptions": [RFC 3339 time, ...], "awareness_clients": n}` - its room failures, lock-waiting compactions, closes of a room of the document by the service (a replaced history, an issue's close or reopen, a failed room's eviction, shutdown;
   not ygo's idle retirement), the highest version its room of the document held every update through after a catch-up another process's notification asked for, or its retry (not a room's start, the retry of a catch-up nothing notified, or a catch-up asked again after a replaced history), and after the sweep each `LISTEN` that stands runs, the `LISTEN`s its listener has stood up (one at start, one more for each redial; the same for every document), the notifications that the document's issue closed or reopened that its issue-open lane applied (not the recheck after a `LISTEN`, nor the append gate's close of a room whose append it refused) and, apart from them, the closes of its room the recheck after a `LISTEN` made (not a recheck that found the room's record matching the issue), per awareness client the states and removals of that client its room took from other processes' notifications (not an entry it dropped as stale, nor a change the room made itself) and, apart from them, the room's removals, with no notification, of a client it took from another process (its expiry of that client, or a local peer's frame that removes it), the time of each settlement-resumption pass that armed the document's owed settlement, and the awareness client entries its room of the document holds now (0 with no room here), which `maxAwarenessClientsPerRoom` bounds.
+  Not mounted otherwise.
+
+- `/api/v1/artifacts/{id}/_test/yjs-state` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  The document as Yjs holds it: `{"live": base64, "stored": base64}`, this process's resident room encoded as a Yjs update, read as every read of a room is, and the state a fresh load of the stored history decodes to through the load path, each `null` where there is none.
+  A browser test reads the whole document before each edit it records with it: the frames of a page's socket do not carry it, since a page admitted over HTTP already holds the document when its socket syncs.
   Not mounted otherwise.
 
 - `/api/v1/artifacts/{id}/_test/hold-persistence` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)

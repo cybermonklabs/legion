@@ -62,7 +62,7 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 
 	var remains bool
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from server_processes where instance = $1::uuid)`, expired).Scan(&remains); err != nil || !remains {
-		t.Fatalf("expired row %s still registered: %v, error %v; want it excluded without pruning", expired, remains, err)
+		t.Fatalf("expired row %s is gone (exists %v, error %v); want it kept in the table and left out of the answer", expired, remains, err)
 	}
 }
 

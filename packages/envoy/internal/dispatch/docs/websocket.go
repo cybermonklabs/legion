@@ -227,17 +227,17 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 		}
 	}()
 	if loaded, rendered, ok := a.service.takePreload(room); ok {
-		load.read(loaded.Version, loaded.Update, rendered)
+		load.read(loaded, rendered)
 		return nil, nil
 	}
-	result, err := a.store.Load(context.Background(), room)
+	result, err := loadRoomHistory(context.Background(), a.store, room)
 	if err == nil {
 		err = loadableHistory(result.Update)
 	}
 	if err != nil {
 		return nil, err
 	}
-	load.read(result.Version, result.Update, admissionRendering{})
+	load.read(result, admissionRendering{})
 	return nil, nil
 }
 
@@ -865,6 +865,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			s.observeRoomUpdates(room, replica)
 		}
 	})
+	// Judging starts after the trusted load and with every observer above in place. A guarded part
+	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
+	s.installPageUpdateCheck(room, doc)
 	resident = true
 	return nil
 }
@@ -893,9 +896,12 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
+	// The origin is visible to the document's judged-origin predicate for this apply alone.
+	s.pageApplies.Store(info.Origin, struct{}{})
 	err := apply()
+	s.pageApplies.Delete(info.Origin)
 	s.storeParked(info.Room)
-	return err
+	return s.refusePageUpdate(info, err)
 }
 
 // refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
@@ -970,18 +976,23 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 
 // storeParked appends the parked bytes its drains queued, taking them in the order they were queued
 // (classifyDrained), each on its own and gated on the cursor of the room instance that parked
-// it (AppendParkedUpdate). It stores them with no class, no credit and no settlement owed: they
-// changed nothing the room renders, and the commit that integrates them marks the document owed.
-// A load of the stored history parks them again and integrates them once their predecessor
-// arrives, which a browser that reconnects sends; the commit that integrates them stores them a
-// second time, in its own update, which a load applies to no effect, since a struct a document
-// already holds is skipped. The bytes are bounded by the room's pending queue (MaxPendingItems),
-// which refuses an update that would park past it, and a struct sent again parks only once, so a
-// peer that keeps sending what cannot integrate cannot grow the store past that bound per room
-// instance. The bytes carry no observed time, so the gate refuses them once the document's issue
-// is closed, whenever the room took them (observedBeforeClose). On that refusal (ErrIssueClosed)
-// storeParked calls refuseClosedIssueAppend for the instance that parked them, as
-// StoreUpdateStored does for a refused browser update; any other failed append fails the room.
+// it: ordinary parked bytes with AppendParkedUpdate, and the guarded bytes a page's judged apply
+// parked with AppendGuardedUpdate, which stores their markers in the same transaction. It stores
+// them with no class, no credit and no settlement owed: they changed nothing the room renders, and
+// the commit that integrates them marks the document owed. A load of the stored history parks
+// ordinary bytes again and integrates them once their predecessor arrives, which a browser that
+// reconnects sends; the commit that integrates them stores them a second time, in its own update,
+// which a load applies to no effect, since a struct a document already holds is skipped. A load
+// cuts guarded bytes out by their markers and guards them again (onRoomReady); the landing commit
+// that integrates them stores them in its own update, whose append moves them out of the row that
+// guarded them and deletes their markers (landedGuardRewrites), so the store holds them once. The
+// bytes are bounded by the room's pending queue (MaxPendingItems), which refuses an update that
+// would park past it, and a struct sent again parks only once, so a peer that keeps sending what
+// cannot integrate cannot grow the store past that bound per room instance. The bytes carry no
+// observed time, so the gate refuses them once the document's issue is closed, whenever the room
+// took them (observedBeforeClose). On that refusal (ErrIssueClosed) storeParked calls
+// refuseClosedIssueAppend for the instance that parked them, as StoreUpdateStored does for a
+// refused browser update; any other failed append fails the room.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -998,7 +1009,13 @@ func (s *Service) storeParked(room string) {
 			continue
 		}
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
-		if _, err := s.persistence.AppendParkedUpdate(ctx, room, next.update); err != nil {
+		var err error
+		if next.guarded {
+			_, err = s.persistence.AppendGuardedUpdate(ctx, room, next.update)
+		} else {
+			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
+		}
+		if err != nil {
 			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		}
 	}
@@ -1033,12 +1050,18 @@ func (s *Service) storeParked(room string) {
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (settles, changed, local bool) {
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
-	if len(logged.Parked) > 0 && !published && !remote {
+	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
+	if !published && !remote && held {
 		state := s.lockState(room)
-		state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
+		if len(logged.Parked) > 0 {
+			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
+		}
+		if len(logged.Guarded) > 0 {
+			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true})
+		}
 		s.unlockState(room, state)
 	}
-	if len(logged.Parked) > 0 && bytes.Equal(logged.Update, emptyUpdateV1) {
+	if held && bytes.Equal(logged.Update, emptyUpdateV1) {
 		return false, false, false
 	}
 	class := documentUpdateClass{
@@ -1047,6 +1070,16 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		resident:       instance.resident,
 		observed:       time.Now(),
+	}
+	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
+		// The landing is an ordinary durable commit, which also holds what its drain of the
+		// ordinary pending queue integrated. Its append moves the bytes it landed out of their
+		// guarded rows and deletes their markers (landedGuardRewrites).
+		if ranges, err := insertedRanges(logged.Update); err == nil {
+			class.landed = ranges
+		} else {
+			s.log().Warn("dispatch: read the clocks a guarded landing stored", "room", room, "error", err)
+		}
 	}
 	if _, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
 		// A repair's writer appends its update in its own transaction, under the document's

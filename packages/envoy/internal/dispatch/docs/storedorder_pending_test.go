@@ -66,7 +66,7 @@ func replayStoredOrder(t *testing.T, since time.Time, updates ...[]byte) StoredO
 		before = after
 	}
 	var report StoredOrderReport
-	if err := foldStoredOrder(context.Background(), tx, "replay", since, nil, &report); err != nil {
+	if err := foldStoredOrder(context.Background(), tx, "replay", since, nil, nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	return report
@@ -182,7 +182,7 @@ func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
 	updates = append(append([][]byte{updates[0]}, slices.Repeat([][]byte{{0, 0}}, prefix)...), updates[1:]...)
 	tx := &storedOrderReplayTx{updates: updates, classes: make([]bool, len(updates))}
 	var report StoredOrderReport
-	if err := foldStoredOrder(context.Background(), tx, "replay", time.Time{}, nil, &report); err != nil {
+	if err := foldStoredOrder(context.Background(), tx, "replay", time.Time{}, nil, nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	if tx.scanned > 2*len(updates)+16 {
