@@ -9,9 +9,7 @@
       "filename": "binutils_2.40-2_arm64.deb",
       "size": 64944,
       "sha256": "546129bb85470fa3b5398d7429cd87c5353ab47f37e9d5e28abc57e6923a24fa",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/b/binutils/binutils_2.40-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/b/binutils/binutils_2.40-2_arm64.deb"]
     },
     {
       "name": "binutils-aarch64-linux-gnu",
@@ -53,9 +51,7 @@
       "filename": "bzip2_1.0.8-5+b1_arm64.deb",
       "size": 48868,
       "sha256": "7624d678ce308bc301f2932fb5c60392de09c569b9be4f2ae2dfe9a59cd73868",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/b/bzip2/bzip2_1.0.8-5%2bb1_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/b/bzip2/bzip2_1.0.8-5%2bb1_arm64.deb"]
     },
     {
       "name": "ca-certificates",
@@ -75,9 +71,7 @@
       "filename": "cpp_4%3a12.2.0-3_arm64.deb",
       "size": 6832,
       "sha256": "b4a7ff301927330e6120450fcfcbcf016cf58e485dc6f113b110e8a8280fbfca",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/g/gcc-defaults/cpp_12.2.0-3_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/g/gcc-defaults/cpp_12.2.0-3_arm64.deb"]
     },
     {
       "name": "cpp-12",
@@ -97,9 +91,7 @@
       "filename": "dpkg-dev_1.21.23_all.deb",
       "size": 1354256,
       "sha256": "43547075395dbe9290e6a5f34e9ba93aa5dcf7dfc5698c3d30cc3c85e5f7e3de",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/d/dpkg/dpkg-dev_1.21.23_all.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/d/dpkg/dpkg-dev_1.21.23_all.deb"]
     },
     {
       "name": "g++",
@@ -108,9 +100,7 @@
       "filename": "g++_4%3a12.2.0-3_arm64.deb",
       "size": 1336,
       "sha256": "12d5e878436f9fd76802f46aeb635a404b946facb49f151bc3960a3267dd07fc",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/g/gcc-defaults/g%2b%2b_12.2.0-3_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/g/gcc-defaults/g%2b%2b_12.2.0-3_arm64.deb"]
     },
     {
       "name": "g++-12",
@@ -130,9 +120,7 @@
       "filename": "gcc_4%3a12.2.0-3_arm64.deb",
       "size": 5244,
       "sha256": "81e86d3d3cd6731201b88fe5d8881aa281d7ffbfd8cc1c269c7a116c7b405e8d",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/g/gcc-defaults/gcc_12.2.0-3_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/g/gcc-defaults/gcc_12.2.0-3_arm64.deb"]
     },
     {
       "name": "gcc-12",
@@ -152,9 +140,7 @@
       "filename": "git_1%3a2.39.5-0+deb12u3_arm64.deb",
       "size": 7152820,
       "sha256": "435176549a9f5c8bbadaa126b64a036b38ea34ad9f3eb128dc40b8407a5b5620",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/g/git/git_2.39.5-0%2bdeb12u3_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/g/git/git_2.39.5-0%2bdeb12u3_arm64.deb"]
     },
     {
       "name": "git-man",
@@ -163,9 +149,7 @@
       "filename": "git-man_1%3a2.39.5-0+deb12u3_all.deb",
       "size": 2053236,
       "sha256": "904dbd8dbc3db34c6780fb0abfe35816d4a90a490126ef0a055a77a0c5dcab82",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/g/git/git-man_2.39.5-0%2bdeb12u3_all.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/g/git/git-man_2.39.5-0%2bdeb12u3_all.deb"]
     },
     {
       "name": "libasan8",
@@ -196,9 +180,7 @@
       "filename": "libbinutils_2.40-2_arm64.deb",
       "size": 645336,
       "sha256": "1987db5a2ca550be3153dce8b23d6b2e038079c4de0b26b349e5b742e293ad23",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/b/binutils/libbinutils_2.40-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/b/binutils/libbinutils_2.40-2_arm64.deb"]
     },
     {
       "name": "libbrotli1",
@@ -295,9 +277,7 @@
       "filename": "libctf-nobfd0_2.40-2_arm64.deb",
       "size": 143508,
       "sha256": "27a232cba9b33bd8495e7ccc8ffbe24c729574a8073df0851decba037fb12a63",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/b/binutils/libctf-nobfd0_2.40-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/b/binutils/libctf-nobfd0_2.40-2_arm64.deb"]
     },
     {
       "name": "libctf0",
@@ -306,9 +286,7 @@
       "filename": "libctf0_2.40-2_arm64.deb",
       "size": 79188,
       "sha256": "539036b9ecf8af5e803962ffcf0639332dcb3a027a7ab10b174f8f92272f5b21",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/b/binutils/libctf0_2.40-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/b/binutils/libctf0_2.40-2_arm64.deb"]
     },
     {
       "name": "libcurl3-gnutls",
@@ -328,9 +306,7 @@
       "filename": "libdpkg-perl_1.21.23_all.deb",
       "size": 603796,
       "sha256": "3f817fd9266ce2638c64b5df77da11f98f5df4f3301e1c04140be16790f72112",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/d/dpkg/libdpkg-perl_1.21.23_all.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/d/dpkg/libdpkg-perl_1.21.23_all.deb"]
     },
     {
       "name": "liberror-perl",
@@ -383,9 +359,7 @@
       "filename": "libgprofng0_2.40-2_arm64.deb",
       "size": 680048,
       "sha256": "dd0d7fe758461a2a5560b272a7b71b26b571258554adfb5e9b72c4f18ddf6b24",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/b/binutils/libgprofng0_2.40-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/b/binutils/libgprofng0_2.40-2_arm64.deb"]
     },
     {
       "name": "libhwasan0",
@@ -405,9 +379,7 @@
       "filename": "libisl23_0.25-1.1_arm64.deb",
       "size": 609984,
       "sha256": "e7232e299714254a9473d7eacdf6879eedf02b950c87da145f5d605800710c6c",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/i/isl/libisl23_0.25-1.1_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/i/isl/libisl23_0.25-1.1_arm64.deb"]
     },
     {
       "name": "libitm1",
@@ -427,9 +399,7 @@
       "filename": "libjansson4_2.14-2_arm64.deb",
       "size": 40208,
       "sha256": "49fda2bcfdf6b78098a5cdc9eaee23ef1f3b331559f02f1e32bc26f1fb6b4aec",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/j/jansson/libjansson4_2.14-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/j/jansson/libjansson4_2.14-2_arm64.deb"]
     },
     {
       "name": "liblsan0",
@@ -449,9 +419,7 @@
       "filename": "libmpc3_1.3.1-1_arm64.deb",
       "size": 49200,
       "sha256": "19fd1712d02a9ee3eeff5b6678a8766a12f2858c3384258c7abc15edd891739f",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/m/mpclib3/libmpc3_1.3.1-1_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/m/mpclib3/libmpc3_1.3.1-1_arm64.deb"]
     },
     {
       "name": "libmpfr6",
@@ -460,9 +428,7 @@
       "filename": "libmpfr6_4.2.0-1_arm64.deb",
       "size": 600328,
       "sha256": "d818fbfb555561bff56694cc628dc9939f393a07026aefd237e9c818b9f2cb77",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/m/mpfr4/libmpfr6_4.2.0-1_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/m/mpfr4/libmpfr6_4.2.0-1_arm64.deb"]
     },
     {
       "name": "libnghttp2-14",
@@ -482,9 +448,7 @@
       "filename": "libnsl-dev_1.3.0-2_arm64.deb",
       "size": 66132,
       "sha256": "baf8a2ef1e9faec26dd84e62d0e8b653f54d2211a7a89c1b67965aee8a3da790",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/libn/libnsl/libnsl-dev_1.3.0-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/libn/libnsl/libnsl-dev_1.3.0-2_arm64.deb"]
     },
     {
       "name": "libnsl2",
@@ -493,9 +457,7 @@
       "filename": "libnsl2_1.3.0-2_arm64.deb",
       "size": 36908,
       "sha256": "8f9ba58b219779b43c4ccc78c79b0a23f721fc96323c202abb31e02f942104b3",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/libn/libnsl/libnsl2_1.3.0-2_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/libn/libnsl/libnsl2_1.3.0-2_arm64.deb"]
     },
     {
       "name": "libpq-dev",
@@ -515,9 +477,7 @@
       "filename": "libpsl5_0.21.2-1_arm64.deb",
       "size": 58600,
       "sha256": "90a68e4a6d9eb95abee32595762dbf67974f13c158e4ce4a05c7c2b54440db73",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5_0.21.2-1_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5_0.21.2-1_arm64.deb"]
     },
     {
       "name": "librtmp1",
@@ -658,9 +618,7 @@
       "filename": "make_4.3-4.1_arm64.deb",
       "size": 391184,
       "sha256": "7ef5f5c0e3f909c811f941598107119af0a0554641b5cc590f584cea6a55d204",
-      "urls": [
-        "https://deb.debian.org/debian/pool/main/m/make-dfsg/make_4.3-4.1_arm64.deb"
-      ]
+      "urls": ["https://deb.debian.org/debian/pool/main/m/make-dfsg/make_4.3-4.1_arm64.deb"]
     },
     {
       "name": "openssl",
