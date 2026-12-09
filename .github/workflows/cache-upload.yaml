@@ -82,7 +82,7 @@ jobs:
         if: ${{ steps.writer.outputs.set == 'true' }}
         run: |
           . .github/scripts/ci-log-guard.sh
-          ci_log_guard go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
+          GOWORK=off ci_log_guard go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
 
       # why: .github/ci-notes/cache-upload.md#the-uploads-identity-and-its-names
       - id: aws
