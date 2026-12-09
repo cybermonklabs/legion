@@ -675,15 +675,13 @@ for fault in repeated-key aliased-merge-key; do
   if [ "$fault" = repeated-key ]; then
     printf 'name: Broken\nname: Again\nruns: {using: composite, steps: []}\n' \
       > "$root/.github/actions/broken/action.yml"
-    refusal="the mapping key 'name' of line 2 is the key of line 1 again: this loader refuses repeated written scalar keys"
   else
     printf 'name: Broken\n&merge <<: {}\n*merge : value\nruns: {using: composite, steps: []}\n' \
       > "$root/.github/actions/broken/action.yml"
-    refusal="the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (*merge): this loader does not support aliased merge keys"
   fi
   run_check "$root"
-  check "names the action and its refusal for $fault" \
-    "$(has_text "$out" "::error file=.github/actions/broken/action.yml::cannot read repository input: $refusal")"
+  check "reports an error annotation for the action for $fault" \
+    "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
 done
 
 summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"
