@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The merge bot staging records for repo on day. This read is not implemented and returns 501.",
+    "description": "The merge bot's stagings started on the UTC day, oldest first, with members, pushes, cancellations and departures. Unsent pushes have no sent_at or run URL. Issue tests and comment links are empty for unseen projects. A day with no staging returns an empty list. A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
     "operationId": "getApiV2MergeBotStaging",
     "parameters": [
       {
@@ -39,6 +39,19 @@
           }
         }
       },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MergeBotStagingsV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
       "400": {
         "description": "Bad Request",
         "content": {
@@ -56,8 +69,8 @@
           }
         }
       },
-      "501": {
-        "description": "Not Implemented",
+      "404": {
+        "description": "Not Found",
         "content": {
           "application/json": {
             "schema": {
@@ -77,9 +90,11 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "FEATURE_OFF": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,
+      "INVALID_REPOSITORY": 400,
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,

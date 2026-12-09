@@ -762,14 +762,16 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
-		"GET /api/v2/search-results":    url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
+		"GET /api/v2/known-sessions":        url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-records":        searchedWindow,
+		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 
 		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
 		// the relay, which this server has none of (routesNoSeedAnswers).

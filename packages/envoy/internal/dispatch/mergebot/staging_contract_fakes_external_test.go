@@ -152,6 +152,14 @@ func (s *failGroupOnce) DayStagings(ctx context.Context, repo string, day time.T
 	return nil, errors.ErrUnsupported
 }
 
+func (s *failGroupOnce) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s *failGroupOnce) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (s *failGroupOnce) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
 	return false, errors.ErrUnsupported
 }
@@ -237,6 +245,14 @@ func (s *failGroupOnce) QueueReadHolding(ctx context.Context, repo, groupSHA str
 }
 
 func (s *outcomeWriteFailure) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s *outcomeWriteFailure) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s *outcomeWriteFailure) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	return nil, errors.ErrUnsupported
 }
 
@@ -328,6 +344,14 @@ func (s failGroupRecords) DayStagings(ctx context.Context, repo string, day time
 	return nil, errors.ErrUnsupported
 }
 
+func (s failGroupRecords) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s failGroupRecords) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (s failGroupRecords) StartStaging(ctx context.Context, staging mergebot.Staging) (bool, error) {
 	return false, errors.ErrUnsupported
 }
@@ -413,6 +437,14 @@ func (s failGroupRecords) QueueReadHolding(ctx context.Context, repo, groupSHA s
 }
 
 func (s *failCauseOnce) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s *failCauseOnce) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (s *failCauseOnce) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	return nil, errors.ErrUnsupported
 }
 
