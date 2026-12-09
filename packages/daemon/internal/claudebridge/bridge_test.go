@@ -190,7 +190,16 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //   - "replay <file>": no init of the fake's own — the lines of testdata/<file>, a recorded Claude
 //     Code stream, written as they were recorded, the last held back until the gate opens;
 //   - "stoppable <file>": replays a recorded interrupt, waiting for the control requests at the
-//     recorded boundaries and for the test's "stop-result" release before the result;
+//     recorded boundaries and for the test's "stop-result" release before the result. Words after
+//     the file leave the recorded re-emission without the message, so it re-emits no delivery, and
+//     where they hold "<local-command-stdout>" or "<bash-stdout>" the message is appended to the
+//     transcript first (appendTranscriptRow);
+//   - a message that holds "<local-command-stdout>" or "<bash-stdout>": no re-emission, and the
+//     message appended as a user row of its input's uuid to the session's transcript
+//     (appendTranscriptRow) before the result, as Claude Code 2.1.310 writes and answers such a
+//     message but echoes none of it; then an assistant message "done";
+//   - "dropped <text>": neither the re-emission nor a transcript row, as a message Claude Code
+//     ends its step without taking; then an assistant message "done";
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
 	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
@@ -351,8 +360,19 @@ func fakeClaude() int {
 			replay(record, file)
 			continue
 		}
-		if file, ok := strings.CutPrefix(body, "stoppable "); ok {
-			if !stoppable(file, msg.Message) {
+		if rest, ok := strings.CutPrefix(body, "stoppable "); ok {
+			file, words, unechoed := strings.Cut(rest, " ")
+			message := msg.Message
+			if unechoed {
+				message = nil
+			}
+			if strings.Contains(words, "<local-command-stdout>") || strings.Contains(words, "<bash-stdout>") {
+				if err := appendTranscriptRow(msg.UUID, msg.Message); err != nil {
+					fmt.Fprintln(record, "transcript", err)
+					return 3
+				}
+			}
+			if !stoppable(file, message) {
 				return 3
 			}
 			continue
@@ -387,8 +407,18 @@ func fakeClaude() int {
 		if uuid == "" {
 			uuid = "u"
 		}
-		emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
-			"uuid": uuid, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+		switch {
+		case strings.Contains(body, "<local-command-stdout>") || strings.Contains(body, "<bash-stdout>"):
+			if err := appendTranscriptRow(uuid, msg.Message); err != nil {
+				fmt.Fprintln(record, "transcript", err)
+				return 3
+			}
+		case strings.HasPrefix(body, "dropped "):
+			// Neither written nor echoed.
+		default:
+			emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
+				"uuid": uuid, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+		}
 		switch {
 		case body == "handoff ok":
 			assistant(map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__legion__legion", "input": map[string]any{"op": "handoff_complete", "summary": "s"}})
@@ -479,6 +509,32 @@ func fakeClaude() int {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "completed"})
 		}
 	}
+}
+
+// fakeTranscript is the session's native transcript under the rig's CLAUDE_CONFIG_DIR, in the
+// project directory holdTranscript holds it in too: where Claude Code appends a user row of each
+// user message it takes.
+func fakeTranscript() string {
+	return filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+}
+
+// appendTranscriptRow appends message to fakeTranscript as the user row of uuid, in the layout
+// Claude Code writes and nativeWrites reads, as one write of one whole line.
+func appendTranscriptRow(uuid string, message json.RawMessage) error {
+	path := fakeTranscript()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	row, err := json.Marshal(map[string]any{"type": "user", "uuid": uuid, "sessionId": sessionID, "message": message})
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(append(row, '\n'))
+	return errors.Join(err, file.Close())
 }
 
 type fakeClaudeInput struct {

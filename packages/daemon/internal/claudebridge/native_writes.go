@@ -6,51 +6,88 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 )
 
-// nativeSnapshot is what one read of the native transcript found (nativeWrites): the user UUIDs
-// it records, or why it could not be read.
+// nativeSnapshot is what one read of the native transcript found (nativeWrites): which read it
+// was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, where it ended in each
+// transcript file, how many bytes it read and how long it took, or why it could not be read.
 type nativeSnapshot struct {
+	read    uint64
 	written map[string]struct{}
+	files   map[string]nativeFile
+	bytes   int64
+	took    time.Duration
 	err     error
 }
 
-// readNative starts the one read of this session's native transcript, apart from the loop, which
-// takes its snapshot from reading (reconciled). A transcript is as long as its session, and even
-// its open can wait, so the loop waits on it no more than on any other input, and Run ends
-// without it: the read's goroutine is never waited for, and its one send cannot block.
+// nativeFile is where a read of one transcript file ended: the file it read, and the offset just
+// past the last complete line it read. The next read of the same path starts there, while the
+// file is the same one and no shorter; a file replaced or cut is read from its start
+// (readNativeFile).
+type nativeFile struct {
+	info os.FileInfo
+	end  int64
+}
+
+// readNative starts a read of this session's native transcript, apart from the loop, which takes
+// its snapshot from reading (reconciled). It reads each transcript file on from where the last
+// read that succeeded ended, so its cost is what Claude Code wrote since, not the session's
+// length. Even its open can wait, so the loop waits on it no more than on any other input, and
+// Run ends without it: the read's goroutine is never waited for, and its one send cannot block.
+// The deliveries in unechoed when it starts are the ones it answers (covered), and the stops in
+// settling whose readFrom it reaches are the ones it settles.
 func (b *bridge) readNative() {
 	read := make(chan nativeSnapshot, 1)
 	b.reading = read
-	cfg := b.cfg
+	b.reads++
+	b.covered = len(b.unechoed)
+	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	go func() {
-		written, err := cfg.nativeWrites()
-		read <- nativeSnapshot{written: written, err: err}
+		start := time.Now()
+		written, ended, total, err := cfg.nativeWrites(files)
+		read <- nativeSnapshot{read: number, written: written, files: ended, bytes: total, took: time.Since(start), err: err}
 	}()
 }
 
-// reconciled takes the snapshot of the read readNative started. Every queued delivery with a
-// native UUID waited for it, and each is answered as deliver answers one once a snapshot is
-// loaded, in the order they came, or else keeps its place in the queue. No UUID was echoed
-// meanwhile, since no delivery with one is sent before a snapshot loads (sendable), so the snapshot
-// is all the evidence there is. A failed read proves nothing: each of them is refused, no snapshot
-// loads, and the next delivery with a UUID reads the transcript again. The stops whose turns
-// ended while their withdrawals waited for the read are settled next, in order, each unless its
-// bound passed first, and then the queue goes on.
+// reconciled takes the snapshot of the read readNative started. A read that succeeded adds its
+// user UUIDs to the loaded snapshot, or becomes it where none is loaded, and is where the next
+// read starts; one that failed proves nothing and leaves both as they were. The deliveries whose
+// steps ended unechoed before the read started are answered next (answerUnechoed). Then each
+// queued delivery with a native UUID is answered as deliver answers one once a snapshot is
+// loaded, in the order they came, or else keeps its place in the queue. Those queued before the
+// first snapshot loaded waited for it: where that read failed, each of them is refused, and the
+// next delivery with a UUID reads the transcript again. The stops whose turns ended while their
+// withdrawals waited for a read are settled next, in order, each unless its bound passed first: a
+// stop whose step ended a delivery with a native UUID unechoed waits for a read that started after
+// that step's end (readFrom), and keeps waiting in settling, the next read starting, until one
+// has. Where this read reaches it and succeeded, each such delivery the transcript records was
+// taken, so the stop neither withdraws it nor answers it not taken (takeWritten). Then the queue
+// goes on.
 func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	b.reading = nil
 	if snapshot.err == nil {
-		b.native = snapshot.written
+		b.log.Printf("read %d bytes of the native transcript in %v", snapshot.bytes, snapshot.took)
+		if b.native == nil {
+			b.native = snapshot.written
+		} else {
+			maps.Copy(b.native, snapshot.written)
+		}
+		b.nativeFiles = snapshot.files
+	} else {
+		b.log.Printf("the read of the native transcript failed after %v: %v", snapshot.took, snapshot.err)
 	}
+	b.answerUnechoed(snapshot.err)
 	kept := b.queue[:0]
 	for _, d := range b.queue {
 		switch {
 		case d.uuid == "":
-		case snapshot.err != nil:
+		case snapshot.err != nil && b.native == nil:
 			d.respond(fmt.Errorf("cannot reconcile this delivery with the native transcript: %w", snapshot.err))
 			continue
 		case b.answeredNatively(d, kept):
@@ -63,19 +100,73 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 	settling := b.settling
 	b.settling = nil
 	for _, p := range settling {
+		if p.readFrom > snapshot.read {
+			b.settling = append(b.settling, p)
+			continue
+		}
 		select {
 		case <-p.bound:
 			b.abandonStop(p, "not_taken", nil)
 		default:
+			if p.readFrom != 0 && snapshot.err == nil {
+				b.takeWritten(p)
+			}
 			b.settleStop(p)
 		}
+	}
+	if len(b.settling) > 0 && b.reading == nil {
+		b.readNative()
 	}
 	b.startQueued()
 }
 
+// answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
+// were there when it started and each redelivery that joined one of them: as taken where the
+// transcript records its UUID, since Claude Code wrote it, and errNotTaken where it does not. A
+// failed read, or one an error cut short, proves nothing, and answers each errNotTaken. Each
+// delivery whose step ended once the read was under way waits for the next read, which starts
+// here.
+func (b *bridge) answerUnechoed(err error) {
+	for _, d := range b.unechoed[:b.covered] {
+		if _, written := b.native[d.uuid]; err == nil && written {
+			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
+			d.respond(nil)
+		} else {
+			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
+			d.respond(errNotTaken)
+		}
+	}
+	b.unechoed = slices.Delete(b.unechoed, 0, b.covered)
+	b.covered = 0
+	if len(b.unechoed) > 0 {
+		b.readNative()
+	}
+}
+
+// awaitUnechoed takes d, a delivery whose step ended without its echo. One with a native UUID
+// waits for a read of the transcript that starts after the step's end (answerUnechoed): one it
+// starts now, or, where a read is under way, the next, since the one under way may have passed
+// the row Claude Code wrote. One with none has nothing to look for and is answered errNotTaken.
+func (b *bridge) awaitUnechoed(d delivery) {
+	if d.uuid == "" {
+		d.respond(errNotTaken)
+		return
+	}
+	b.log.Printf("Envoy delivery %s waits for the native transcript: its step ended without its echo", d.id)
+	b.unechoed = append(b.unechoed, d)
+	if b.reading == nil {
+		b.readNative()
+	}
+}
+
 // answeredNatively answers d, a delivery with a native UUID, where the loaded snapshot already
 // settles it: the transcript, or an echo since, records its user row, or a delivery of that UUID
-// waits ahead of it in earlier or for its echo in taking. It reports whether it answered d.
+// waits ahead of it in earlier or for its echo in taking. A delivery of a UUID in unechoed joins
+// that wait instead, right behind the last delivery of its UUID there, so the read that answers
+// that one answers d too and d is never written to Claude Code a second time. So does one of a
+// UUID a stop's ended step left unechoed (turnStop.taking) while that stop waits in settling: d
+// joins the stop's taking, and what the read and the stop decide for that delivery they decide
+// for d. It reports whether it answered d or made it wait so.
 func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	same := func(other delivery) bool { return other.uuid == d.uuid }
 	_, written := b.native[d.uuid]
@@ -86,7 +177,24 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 		d.respond(errors.New("this native turn is already waiting for Claude Code"))
 	case slices.ContainsFunc(b.taking, same):
 		d.respond(errors.New("this native turn is awaiting Claude Code's write acknowledgement"))
+	case slices.ContainsFunc(b.unechoed, same):
+		last := len(b.unechoed) - 1
+		for b.unechoed[last].uuid != d.uuid {
+			last--
+		}
+		b.log.Printf("Envoy delivery %s joins the read of the native transcript its UUID waits for", d.id)
+		b.unechoed = slices.Insert(b.unechoed, last+1, d)
+		if last < b.covered {
+			b.covered++
+		}
 	default:
+		for _, p := range b.settling {
+			if slices.ContainsFunc(p.taking, same) {
+				b.log.Printf("Envoy delivery %s joins the read of the native transcript that settles stop %s", d.id, p.requests[0].id)
+				p.taking = append(p.taking, d)
+				return true
+			}
+		}
 		return false
 	}
 	return true
@@ -97,19 +205,23 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 // (packages/claude-envoy's readClaudeProject). A regular file, and a link to one, is no project.
 // Neither the plugin's handled markers nor matching text prove that Claude wrote a turn. A failed
 // read cannot prove an existing write.
-func (cfg Config) nativeWrites() (map[string]struct{}, error) {
-	written := make(map[string]struct{})
+//
+// from is where the last read that succeeded ended in each transcript file, nil before the first
+// one. Each file is read on from there (readNativeFile), so written holds the UUIDs of the rows
+// written since, every UUID of the file for one read from its start, and ended is where this
+// read ended in each file it found; total is how many bytes it read.
+func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]struct{}, ended map[string]nativeFile, total int64, err error) {
+	written, ended = make(map[string]struct{}), make(map[string]nativeFile)
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
-		return nil, errors.New("the native transcript needs this session's id")
+		return nil, nil, 0, errors.New("the native transcript needs this session's id")
 	}
 	config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
 	if config == "" {
 		home := envValue(cfg.Env, "HOME")
 		if home == "" {
-			var err error
 			home, err = os.UserHomeDir()
 			if err != nil {
-				return nil, err
+				return nil, nil, 0, err
 			}
 		}
 		config = filepath.Join(home, ".claude")
@@ -117,10 +229,10 @@ func (cfg Config) nativeWrites() (map[string]struct{}, error) {
 	projects := filepath.Join(config, "projects")
 	entries, err := os.ReadDir(projects)
 	if errors.Is(err, os.ErrNotExist) {
-		return written, nil
+		return written, ended, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	for _, entry := range entries {
 		link := entry.Type()&os.ModeSymlink != 0
@@ -128,7 +240,8 @@ func (cfg Config) nativeWrites() (map[string]struct{}, error) {
 			continue
 		}
 		project := filepath.Join(projects, entry.Name())
-		file, err := os.Open(filepath.Join(project, cfg.SessionID+".jsonl"))
+		path := filepath.Join(project, cfg.SessionID+".jsonl")
+		file, err := os.Open(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -138,30 +251,58 @@ func (cfg Config) nativeWrites() (map[string]struct{}, error) {
 			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, 0, err
 		}
-		err = readNativeWrites(file, written)
+		end, read, err := readNativeFile(file, from[path], written)
 		closeErr := file.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read native user UUIDs: %w", err)
+			return nil, nil, 0, fmt.Errorf("read native user UUIDs: %w", err)
 		}
 		if closeErr != nil {
-			return nil, closeErr
+			return nil, nil, 0, closeErr
 		}
+		ended[path] = end
+		total += read
 	}
-	return written, nil
+	return written, ended, total, nil
 }
 
-func readNativeWrites(source io.Reader, written map[string]struct{}) error {
+// readNativeFile reads the user UUIDs of file into written, from where last ended where file is
+// the file last read and is no shorter than that, and from its start otherwise: a file replaced,
+// or cut, holds rows the last read never saw before that offset. It answers where this read
+// ended and how many bytes it read. A file that cannot seek, such as a pipe, is read from the
+// start, where it always begins.
+func readNativeFile(file *os.File, last nativeFile, written map[string]struct{}) (nativeFile, int64, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nativeFile{}, 0, err
+	}
+	var start int64
+	if last.info != nil && os.SameFile(last.info, info) && info.Mode().IsRegular() && info.Size() >= last.end {
+		start = last.end
+	}
+	if start > 0 {
+		if _, err := file.Seek(start, io.SeekStart); err != nil {
+			return nativeFile{}, 0, err
+		}
+	}
+	read, err := readNativeWrites(file, written)
+	return nativeFile{info: info, end: start + read}, read, err
+}
+
+// readNativeWrites reads the user UUIDs of source's complete rows into written, and answers how
+// many bytes those rows take: the offset, from where source started, just past the last of them.
+func readNativeWrites(source io.Reader, written map[string]struct{}) (int64, error) {
 	reader := bufio.NewReader(source)
+	var read int64
 	for {
 		line, err := reader.ReadBytes('\n')
 		// Claude may still be appending the last row. Only newline-terminated rows are evidence.
 		if errors.Is(err, io.EOF) {
-			return nil
+			return read, nil
 		}
 		if err != nil {
-			return err
+			return read, err
 		}
 		var row struct {
 			Type    string `json:"type"`
@@ -171,10 +312,11 @@ func readNativeWrites(source io.Reader, written map[string]struct{}) error {
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
-			return err
+			return read, err
 		}
 		if row.Type == "user" && row.Message.Role == "user" && row.UUID != "" {
 			written[row.UUID] = struct{}{}
 		}
+		read += int64(len(line))
 	}
 }

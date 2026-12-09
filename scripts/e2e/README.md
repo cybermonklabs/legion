@@ -165,6 +165,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
 
+## [claude-bridge-redelivery.sh](docs/claude-bridge-redelivery.md)
+
+### [Negative control](docs/claude-bridge-redelivery.md#negative-control)
+
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)

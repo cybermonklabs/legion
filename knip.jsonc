@@ -41,6 +41,9 @@
         "scripts/e2e/verification-results.ts",
         // scripts/e2e/docs/envoy-session-recovery.md gives its command and selectors.
         "scripts/e2e/envoy-session-recovery.ts",
+        // scripts/e2e/claude-bridge-redelivery.sh runs it, and it runs itself as the fake Claude
+        // Code.
+        "scripts/e2e/claude-bridge-redelivery.ts",
         // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.

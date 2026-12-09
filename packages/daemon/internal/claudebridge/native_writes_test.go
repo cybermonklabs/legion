@@ -38,30 +38,37 @@ func deliverReconciled(t *testing.T, b *bridge, d delivery) {
 	b.reconciled(<-b.reading)
 }
 
+// Only newline-terminated rows are read, and the offset the read answers is just past the last of
+// them, which is where the next read starts (readNativeFile): a row still being written is read
+// whole there.
 func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
 	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
 	for _, row := range []struct {
 		name    string
 		text    string
 		written bool
+		end     int
 		wantErr bool
 	}{
 		{name: "empty"},
-		{name: "complete row", text: complete + "\n", written: true},
-		{name: "complete row before fragment", text: complete + "\n" + `{"type":`, written: true},
+		{name: "complete row", text: complete + "\n", written: true, end: len(complete) + 1},
+		{name: "complete row before fragment", text: complete + "\n" + `{"type":`, written: true, end: len(complete) + 1},
 		{name: "fragment alone", text: `{"type":`},
 		{name: "valid JSON without newline", text: complete},
 		{name: "malformed completed row", text: "{invalid}\n", wantErr: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			written := make(map[string]struct{})
-			err := readNativeWrites(strings.NewReader(row.text), written)
+			end, err := readNativeWrites(strings.NewReader(row.text), written)
 			if (err != nil) != row.wantErr {
 				t.Fatalf("readNativeWrites error = %v, want error %t", err, row.wantErr)
 			}
 			_, found := written[dispatchUUID]
 			if found != row.written || len(written) > 1 {
 				t.Fatalf("native UUIDs = %v, want target written %t", written, row.written)
+			}
+			if !row.wantErr && end != int64(row.end) {
+				t.Fatalf("readNativeWrites ended at %d, want %d: just past the last complete row", end, row.end)
 			}
 		})
 	}
@@ -240,7 +247,17 @@ func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T
 // where a long transcript would be only as long as the machine makes it.
 func (r *rig) holdTranscript() string {
 	r.t.Helper()
-	directory := filepath.Join(filepath.Dir(r.record), "projects", "project")
+	return r.holdTranscriptIn("project")
+}
+
+// holdTranscriptIn is holdTranscript in the project directory named project. A pipe in a
+// directory other than the one the fake Claude Code writes its rows to (fakeTranscript) holds
+// each read of the transcript, which reads every project directory in the order of their names,
+// while that file stays a file: a read waits on the pipe before it reads the fake's rows where
+// project's name sorts before "project", and after it where it sorts after.
+func (r *rig) holdTranscriptIn(project string) string {
+	r.t.Helper()
+	directory := filepath.Join(filepath.Dir(r.record), "projects", project)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		r.t.Fatal(err)
 	}
@@ -550,5 +567,376 @@ func TestDispatchSendReconciliationLeavesALaterPromptsTurnToItself(t *testing.T)
 	r.expectInterrupts(1)
 	if recorded := r.recorded(); strings.Contains(recorded, "say captured by the first stop") || !strings.Contains(recorded, `"text":"wait later-result"`) {
 		t.Fatalf("Claude Code did not read the later prompt alone:\n%s", recorded)
+	}
+}
+
+// writes is how many user messages of uuid the bridge wrote to the fake Claude Code.
+func (r *rig) writes(uuid string) int {
+	n := 0
+	for _, line := range strings.Split(r.recorded(), "\n") {
+		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) && strings.Contains(line, `"uuid":"`+uuid+`"`) {
+			n++
+		}
+	}
+	return n
+}
+
+// stepEnds waits for the turn a delivery started to begin and to end: the step's result has
+// reached the bridge.
+func (r *rig) stepEnds() {
+	r.t.Helper()
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+}
+
+// notTaken is the inbox's answer to delivery id that Claude Code ended its step without taking.
+func notTaken(id string) InboxAnswer {
+	return InboxAnswer{ID: id, Error: errNotTaken.Error()}
+}
+
+// Claude Code 2.1.310 writes a user message that holds <local-command-stdout> or <bash-stdout> to
+// its transcript and answers it, but echoes none of it (fakeClaude plays it so). Such a delivery
+// is answered as taken at its step's end, once the read of the transcript after that end finds
+// its row, and Envoy's redelivery of it is answered as taken at once: Claude Code reads it once.
+func TestADeliveryClaudeCodeWroteWithoutAnEchoIsTakenAtItsStepsEnd(t *testing.T) {
+	for _, row := range []struct{ name, body string }{
+		{name: "local-command-stdout", body: "<local-command-stdout>the person pasted this block</local-command-stdout>"},
+		{name: "bash-stdout", body: "<bash-stdout>the person pasted this output</bash-stdout>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: row.body}
+			inbox.writeLine(delivery)
+			r.stepEnds()
+			if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+				t.Fatalf("the delivery Claude Code wrote to its transcript with no echo was answered %+v, want it taken; the bridge logged:\n%s", answer, r.log)
+			}
+			inbox.writeLine(delivery)
+			if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+				t.Fatalf("the redelivery of a delivery Claude Code took was answered %+v, want it taken", answer)
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+// A delivery Claude Code ended its step without writing or echoing is not taken, and the read of
+// the transcript after that step is what says so: its answer waits for that read, and once the
+// read finds no row of it, it is errNotTaken, so Envoy delivers it again, and that redelivery
+// reaches Claude Code.
+func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsNotTaken(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken"}
+	inbox.writeLine(delivery)
+	finishTranscript(t, r.transcriptRead(held), "")
+	r.stepEnds()
+	inbox.noAnswer()
+	finishTranscript(t, r.transcriptRead(held), "")
+	if answer := inbox.answer(); answer != notTaken("dropped") {
+		t.Fatalf("the delivery Claude Code neither wrote nor echoed was answered %+v, want %+v", answer, notTaken("dropped"))
+	}
+	inbox.writeLine(delivery)
+	r.stepEnds()
+	finishTranscript(t, r.transcriptRead(held), "")
+	if answer := inbox.answer(); answer != notTaken("dropped") {
+		t.Fatalf("the redelivery Claude Code dropped again was answered %+v, want %+v", answer, notTaken("dropped"))
+	}
+	if n := r.writes(dispatchUUID); n != 2 {
+		t.Fatalf("the bridge wrote the delivery and its redelivery to Claude Code %d times, want twice:\n%s", n, r.recorded())
+	}
+}
+
+// Envoy's redelivery of a delivery whose step ended without its echo, coming while the read of the
+// transcript after that step is under way, is not written to Claude Code: it waits for that read,
+// whose answer answers both, taken where the transcript holds the row and not taken where it does
+// not.
+func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testing.T) {
+	for _, row := range []struct {
+		name, body string
+		want       InboxAnswer
+	}{
+		{name: "written", body: "<local-command-stdout>the person pasted this block</local-command-stdout>", want: InboxAnswer{ID: "pasted", OK: true}},
+		{name: "unwritten", body: "dropped say never taken", want: notTaken("pasted")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, "-p", "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: row.body}
+			inbox.writeLine(delivery)
+			finishTranscript(t, r.transcriptRead(held), "")
+			r.stepEnds()
+			inbox.noAnswer()
+			reading := r.transcriptRead(held)
+			inbox.writeLine(delivery)
+			r.logged("Envoy delivery pasted joins the read of the native transcript its UUID waits for")
+			r.quiet()
+			inbox.noAnswer()
+			finishTranscript(t, reading, "")
+			for _, which := range []string{"the delivery", "its redelivery"} {
+				if answer := inbox.answer(); answer != row.want {
+					t.Fatalf("%s was answered %+v, want %+v", which, answer, row.want)
+				}
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+// Each read of the transcript after a step reads on from where the last one ended: the test
+// spoils, in place, every byte the reads have read, and a read that parsed them again would fail
+// on them and answer the delivery not taken. A transcript cut shorter than that end, or replaced
+// by another file, is read from its start: an offset kept past either would miss the row Claude
+// Code wrote, or start in the middle of one.
+func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(nativeRow("an-earlier-native-turn")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inbox := r.dialInbox()
+	take := func(id, uuid string) {
+		t.Helper()
+		inbox.writeLine(InboxDelivery{ID: id, UUID: uuid, Content: "<bash-stdout>" + id + "</bash-stdout>"})
+		r.stepEnds()
+		if answer := inbox.answer(); answer != (InboxAnswer{ID: id, OK: true}) {
+			t.Fatalf("delivery %s, which Claude Code wrote to its transcript, was answered %+v, want it taken; the bridge logged:\n%s", id, answer, r.log)
+		}
+	}
+	take("first", "44444444-4444-4444-8444-444444444441")
+
+	spoiled, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range spoiled {
+		if spoiled[i] != '\n' {
+			spoiled[i] = 'x'
+		}
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt(spoiled, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	take("second", "44444444-4444-4444-8444-444444444442")
+
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	take("third", "44444444-4444-4444-8444-444444444443")
+
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, []byte(nativeRow("a-replaced-transcript-"+strings.Repeat("p", 4096))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	take("fourth", "44444444-4444-4444-8444-444444444444")
+}
+
+// A read of the transcript after the step that an error cuts short proves nothing about the
+// delivery the step ended without echoing, though the part it read holds its row: the delivery is
+// answered not taken, so Envoy delivers it again, and the read after that redelivery's step, which
+// succeeds, answers it taken.
+func TestAFailedReadAfterTheStepAnswersTheDeliveryNotTaken(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	spoiled := r.holdTranscriptIn("spoiled")
+	inbox := r.dialInbox()
+	delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<local-command-stdout>the person pasted this block</local-command-stdout>"}
+	inbox.writeLine(delivery)
+	finishTranscript(t, r.transcriptRead(spoiled), "")
+	r.stepEnds()
+	inbox.noAnswer()
+	finishTranscript(t, r.transcriptRead(spoiled), "{not a native row\n")
+	if answer := inbox.answer(); answer != notTaken("pasted") {
+		t.Fatalf("the delivery a failed read could not find was answered %+v, want %+v", answer, notTaken("pasted"))
+	}
+	inbox.writeLine(delivery)
+	r.stepEnds()
+	finishTranscript(t, r.transcriptRead(spoiled), "")
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+		t.Fatalf("the redelivery a read that succeeded found was answered %+v, want it taken", answer)
+	}
+	if n := r.writes(dispatchUUID); n != 2 {
+		t.Fatalf("the bridge wrote the delivery and its redelivery to Claude Code %d times, want twice:\n%s", n, r.recorded())
+	}
+}
+
+// A Stop whose turn ends while the read of the transcript after an earlier step is under way, and
+// that captured a person's delivery with a native UUID, waits for that same read, as it waits for
+// the first one (awaitsTranscript), and settles once it ends: the read answers the earlier
+// delivery taken, and the Stop withdraws the one it captured, which Claude Code never reads.
+func TestAStopThatWaitsForTheReadAfterAStepSettlesWhenItEnds(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
+	finishTranscript(t, r.transcriptRead(held), "")
+	r.stepEnds()
+	inbox.noAnswer()
+	reading := r.transcriptRead(held)
+	turn := r.beginStopPrompt(toolStop)
+	inbox.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
+	r.logged("Envoy delivery queued waits for the next step")
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	c.noAnswer()
+	finishTranscript(t, reading, "")
+	inbox.deliveryAnswer("pasted", "", "")
+	inbox.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
+	c.stopAnswer("stop", "stopped", "dispatch-queued")
+	r.quiet()
+	if recorded := r.recorded(); strings.Contains(recorded, "say must not run") || r.writes(dispatchUUID) != 1 {
+		t.Fatalf("Claude Code read the withdrawn delivery, or the earlier one twice:\n%s", recorded)
+	}
+}
+
+// stoppedStep stops the turn a delivery just written to the inbox started, once the bridge has
+// read the step's init, and waits for that stopped step's end: it answers the turn and the stop's
+// client.
+func (r *rig) stoppedStep(w *inboxClient) (string, *inboxClient) {
+	r.t.Helper()
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	// The model frame proves that the bridge has read the step's init.
+	if got := r.nextRaw()["type"]; got != "legion_set_model" {
+		r.t.Fatalf("want the step's init before stop, got %s", got)
+	}
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.expect("message_end", nil)
+	r.expect("agent_end", nil)
+	return turn, c
+}
+
+// A step a Stop aborts is a step's end too. A delivery of it that Claude Code wrote to its
+// transcript with no echo was taken: the Stop waits for the read of the transcript after that
+// step, and once the read finds the row the delivery is answered taken, and the Stop neither
+// withdraws it nor names it. Envoy's redelivery of it is then answered taken and never written to
+// Claude Code again. A delivery the read does not find goes on as before: a person's is withdrawn
+// and named, any other is answered not taken.
+func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) {
+	const pasted = " <bash-stdout>the person pasted this output</bash-stdout>"
+	for _, row := range []struct {
+		name, message, words string
+		// errText is the delivery's answer, the stop's turn id following it for a withdrawal.
+		errText, code string
+		withdrawn     []string
+	}{
+		{name: "an agent's delivery written", words: pasted},
+		{name: "a person's delivery written", message: "dispatch-pasted", words: pasted},
+		{name: "a person's delivery not written", message: "dispatch-pasted", words: " dropped",
+			errText: "withdrawn by a stop of turn ", code: "withdrawn", withdrawn: []string{"dispatch-pasted"}},
+		{name: "an agent's delivery not written", words: " dropped", errText: errNotTaken.Error()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			w, inbox := r.idleWatch(), r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: row.message, Content: toolStop + row.words}
+			inbox.writeLine(delivery)
+			turn, c := r.stoppedStep(w)
+			want := row.errText
+			if row.code == "withdrawn" {
+				want += turn
+			}
+			inbox.deliveryAnswer("pasted", want, row.code)
+			c.stopAnswer("stop", "stopped", row.withdrawn...)
+			if row.errText == "" {
+				inbox.writeLine(delivery)
+				inbox.deliveryAnswer("pasted", "", "")
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+// Envoy's redelivery of a delivery whose step a Stop aborted, coming while the Stop waits for the
+// read of the transcript after that step, is not written to Claude Code: it joins the Stop's wait,
+// and the read's answer answers it with the delivery, taken where the transcript records the row.
+// The Stop settles once that read ends, and names neither.
+func TestARedeliveryDuringAStopsReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"}
+	inbox.writeLine(delivery)
+	finishTranscript(t, r.transcriptRead(held), "")
+	_, c := r.stoppedStep(w)
+	inbox.noAnswer()
+	reading := r.transcriptRead(held)
+	inbox.writeLine(delivery)
+	r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
+	c.noAnswer()
+	finishTranscript(t, reading, "")
+	for _, which := range []string{"the delivery", "its redelivery"} {
+		var got stopWireAnswer
+		inbox.readLine(&got)
+		if got.ID != "pasted" || !got.OK || got.Error != "" || got.Code != "" {
+			t.Fatalf("%s was answered %+v, want it taken", which, got)
+		}
+	}
+	c.stopAnswer("stop", "stopped")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// A Stop whose three-second bound passes while the read of the transcript after the step it
+// stopped is still under way is answered not_taken and withdraws nothing. The delivery that step
+// ended without its echo is then no longer the Stop's but what any step that ended without its
+// echo leaves (abandonStop): Claude Code wrote it, so it is answered taken once a read finds its
+// row, never not taken, and it is never written to Claude Code again.
+func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
+	finishTranscript(t, r.transcriptRead(held), "")
+	_, c := r.stoppedStep(w)
+	inbox.noAnswer()
+	reading := r.transcriptRead(held)
+	clock.raise(turnStopTimeout)
+	c.stopAnswer("stop", "not_taken")
+	inbox.noAnswer()
+	finishTranscript(t, reading, "")
+	// The delivery waits for a read that starts after the Stop gave it up: the next one, once the
+	// bridge has closed the pipe the read under way had open.
+	r.waitFor("the second read of the transcript to end", func() bool {
+		return strings.Count(r.log.String(), "bytes of the native transcript in") >= 2
+	})
+	finishTranscript(t, r.transcriptRead(held), "")
+	inbox.deliveryAnswer("pasted", "", "")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
 	}
 }

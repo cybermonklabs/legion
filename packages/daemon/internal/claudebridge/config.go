@@ -38,13 +38,23 @@
 // A new inbox client supplies the native user UUID. At the first delivery that carries a UUID, the
 // bridge reads this session's native transcript from each project directory under the Claude
 // config directory, a link to one included. It keeps the user UUIDs of the first read that
-// succeeds, reads the transcript no more, and adds each UUID Claude Code echoes after. The read
-// runs apart from the bridge's loop, so the daemon, a stop and Claude Code's output are served
-// while it lasts; until it ends, each delivery with a UUID, and each delivery behind one, waits in
-// its place in the queue. An existing user row is acknowledged without another turn; an unwritten
-// UUID is still delivered. A failed native read acknowledges nothing and refuses each delivery
-// that waited for it, and the next delivery with a UUID reads the transcript again. Claude Code
-// preserves the input UUID in its native user row and replayed user frame.
+// succeeds and adds each UUID Claude Code echoes after. The read runs apart from the bridge's
+// loop, so the daemon, a stop and Claude Code's output are served while it lasts; until it ends,
+// each delivery with a UUID, and each delivery behind one, waits in its place in the queue. An
+// existing user row is acknowledged without another turn; an unwritten UUID is still delivered. A
+// failed native read acknowledges nothing and refuses each delivery that waited for it, and the
+// next delivery with a UUID reads the transcript again. Claude Code preserves the input UUID in
+// its native user row and replayed user frame.
+//
+// Claude Code writes some user messages to its transcript without echoing them: those that hold
+// `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
+// with a UUID leaves it unanswered, and the bridge reads the transcript again, each file on from
+// where the last read of it ended, so the read costs what was written since. The delivery is
+// taken where that read finds its user row, and not taken where it does not or where the read
+// fails, which has Envoy deliver it again. A redelivery of its UUID that comes meanwhile waits
+// for the same answer and is not written to Claude Code a second time. A step a stop ended is
+// such a step too: the stop settles once that read ends, and a delivery the read finds is taken,
+// never withdrawn.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as

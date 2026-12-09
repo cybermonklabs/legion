@@ -58,7 +58,9 @@ var (
 	// errClaudeExited answers each Envoy delivery Claude Code had not taken when it exited.
 	errClaudeExited = errors.New("Claude Code has exited")
 	// errNotTaken answers a delivery sent as a step whose result came with no re-emission of it:
-	// Claude Code dropped the message, which it re-emits before the result of the step taking it.
+	// Claude Code dropped the message. Where no stop ended that step, one with a native UUID gets
+	// it only once a read of the transcript after that result holds no user row of it either
+	// (answerUnechoed).
 	errNotTaken = errors.New("Claude Code ended the step without taking the delivery")
 )
 
@@ -72,11 +74,12 @@ type event struct {
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
-// with nil once Claude Code has taken it (re-emitted it, --replay-user-messages), else with why it
-// never will. blocks is the delivery as Claude Code's own content blocks where it carries more
-// than its text — a person's own message and the pictures it embeds — and nil where content is
-// the whole of it; the bridge reads none of it (writeUser). seq is its place among the deliveries
-// the loop queued, which is how a stop names those it captured (turnStop).
+// with nil once Claude Code has taken it (re-emitted it, --replay-user-messages, or written its
+// user row to the transcript), else with why it never will. blocks is the delivery as Claude
+// Code's own content blocks where it carries more than its text — a person's own message and the
+// pictures it embeds — and nil where content is the whole of it; the bridge reads none of it
+// (writeUser). seq is its place among the deliveries the loop queued, which is how a stop names
+// those it captured (turnStop).
 type delivery struct {
 	id      string
 	uuid    string
@@ -98,11 +101,23 @@ type bridge struct {
 	toShim, toClaude *output
 	frames           *shimwire.Writer
 	encoded          lineCopy
-	// native is the user UUIDs of this session's native transcript, read once at the first
-	// delivery with a UUID and added to at each echo of one, and nil until a read succeeds.
-	// reading receives the snapshot of the read under way (readNative), and is nil when none is.
-	native  map[string]struct{}
-	reading <-chan nativeSnapshot
+	// native is the user UUIDs of this session's native transcript, read at the first delivery
+	// with a UUID, added to at each echo of one and by each later read, and nil until a read
+	// succeeds. A later read starts whenever a step ends without the echo of a delivery it sent
+	// (unechoed, turnStop.taking), and reads each transcript file on from where the last read that
+	// succeeded ended in it (nativeFiles). reading receives the snapshot of the read under way
+	// (readNative), and is nil when none is; reads is how many reads have started, which makes the
+	// one under way read number reads.
+	native      map[string]struct{}
+	nativeFiles map[string]nativeFile
+	reading     <-chan nativeSnapshot
+	reads       uint64
+	// unechoed is the deliveries with a native UUID that a step ended without their echo, each
+	// waiting for a read of the transcript that starts after its step ended to say whether Claude
+	// Code wrote it, and each redelivery of one of their UUIDs, behind it (answeredNatively). The
+	// first covered of them are the ones the read under way answers (answerUnechoed).
+	unechoed []delivery
+	covered  int
 	// arrivals is how many deliveries the loop has queued, the next one's seq.
 	arrivals uint64
 	// settling is the stops whose turn ended while what they withdraw waits for the transcript's
@@ -292,8 +307,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		if claudeDone {
 			answerAll(b.taking, errClaudeExited)
+			answerAll(b.unechoed, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
-			b.taking, b.queue = nil, nil
+			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
 			b.dropStop("", errClaudeExited)
 			for _, p := range b.settling {
 				b.abandonStop(p, "", errClaudeExited)
@@ -531,14 +547,15 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // deliver queues an Envoy delivery: between turns it starts one at once; during a turn of the
 // bridge's own it is the next step's message, and during one Claude Code started by itself it is
 // the turn the bridge starts when that one ends. It is answered once Claude Code has taken it
-// (echoed).
+// (echoed, or answerUnechoed where its step ended without its echo).
 //
 // A delivery with a native UUID is reconciled first: one the session's transcript records, or one
-// of a UUID already waiting, is answered and never queued (answeredNatively). The transcript is
-// read apart from the loop at the first such delivery, and again at the next one after a read that
-// failed (readNative). Until that read ends, each delivery with a UUID waits unread in its place
-// in the queue, and each delivery behind one waits behind it (sendable); reconciled answers them
-// in order once it ends.
+// of a UUID already waiting, is answered and never queued, and one of a UUID whose step ended
+// without its echo joins the read that answers that one (answeredNatively). The transcript is
+// read apart from the loop at the first such delivery, again at the next one after a read that
+// failed, and after each step that ended without the echo of one (readNative). Until the first
+// read succeeds, each delivery with a UUID waits unread in its place in the queue, and each
+// delivery behind one waits behind it (sendable); reconciled answers them in order once it ends.
 func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" {
 		if b.native != nil && b.answeredNatively(d, b.queue) {
@@ -894,7 +911,11 @@ func answerAll(deliveries []delivery, err error) {
 // step of a turn's is followed by the next Envoy delivery, else the turn's end; a self-started
 // turn's ends that turn, no step of the bridge's being open in it, and the next Envoy delivery
 // then starts a turn of the bridge's own. A delivery the step sent that Claude Code ended it
-// without taking never will be. The result a command's `started` owes is that command's
+// without echoing was taken only where Claude Code wrote it to its transcript: Claude Code 2.1.310
+// writes a user message that holds `<local-command-stdout>` or `<bash-stdout>`, and answers it,
+// but echoes none. So one with a native UUID waits for a read of the transcript that starts after
+// this result, which answers it, and one with none is answered not taken (awaitUnechoed). The
+// step ends here whatever the read finds. The result a command's `started` owes is that command's
 // (commandLifecycle), and ends neither the step nor the turn: the command answered no user
 // message of the bridge's, and the turn it was run in, if any, runs on. A user message the
 // bridge writes while that command still runs is answered by a result of Claude Code's own, so
@@ -922,7 +943,11 @@ func answerAll(deliveries []delivery, err error) {
 //
 // A stop of the turn is settled at its end (settleStop), with what this result says of it. Where
 // what it withdraws waits for that read (awaitsTranscript), the turn's end is still told at once,
-// and the stop is settled once the read ends (reconciled).
+// and the stop is settled once the read ends (reconciled). So is a stop whose step this result
+// ended without the echo of a delivery with a native UUID: that delivery is taken where a read of
+// the transcript that starts after this result records it, and only otherwise the stop's to
+// withdraw or answer not taken, so the stop waits for such a read (readFrom), which starts here
+// unless one is under way.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
@@ -956,8 +981,13 @@ func (b *bridge) result(res resultLine) {
 	if p != nil {
 		b.pendingStop = nil
 		p.aborted, p.stepped, p.ended, p.taking = aborted, stepped, b.arrivals, b.taking
+		if slices.ContainsFunc(p.taking, func(d delivery) bool { return d.uuid != "" }) {
+			p.readFrom = b.reads + 1
+		}
 	} else {
-		answerAll(b.taking, errNotTaken)
+		for _, d := range b.taking {
+			b.awaitUnechoed(d)
+		}
 	}
 	b.taking = nil
 	failure := ""
@@ -1016,6 +1046,9 @@ func (b *bridge) result(res resultLine) {
 	case b.awaitsTranscript(p):
 		b.log.Printf("stop %s waits for the native transcript to settle what it withdraws", p.requests[0].id)
 		b.settling = append(b.settling, p)
+		if b.reading == nil {
+			b.readNative()
+		}
 	default:
 		b.settleStop(p)
 	}
