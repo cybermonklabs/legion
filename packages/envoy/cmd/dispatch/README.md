@@ -6778,7 +6778,7 @@ An issue's write enqueues its text through its table's trigger (0073, as 0140 re
 Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
-A search at a past time reads those windows by meaning; a search of the present does not read them (**Meaning search of the present reads no comment or document window**, above).
+A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present does not read them (**Meaning search of the present reads no comment or document window**, above).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 An issue's text is its title and its spec, the latest version of its primary document (its title alone while that is blank), and a new version of the spec queues the issue again through `0140`'s trigger on `artifact_versions`, so meaning search, and the related-item check below, find an issue with a terse title by what its spec says.
@@ -8922,8 +8922,8 @@ Each item below names a path with its method and identity, then its purpose.
   A complete issue key with a hyphen, a space, or no separator ranks that issue first.
   `keywords_only=true` runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured, and its answer is not stamped `degraded`, because nothing is unavailable: the caller asked for the words alone.
   The command bar sends it on every keystroke, so a person typing waits on no model call.
-  A request that leaves it out searches by meaning too wherever an embedder is configured, but a search of the present finds comments and documents by their words alone, and on a server with an embedder one whose `kind` names comments, documents or both and no other kind runs the keyword leg alone, unstamped ([Search](#search));
-  a search at a past time (`as_of`) searches every kind by meaning.
+  A request that leaves it out searches by meaning too wherever an embedder is configured, except that until comments and documents have vector indexes of their own a search of the present finds them by keyword only, and on a server with an embedder one whose `kind` names only those kinds runs the keyword leg alone, unstamped ([Search](#search));
+  a search at a past time (`as_of`) is unchanged and searches every kind by meaning.
 
 - `/api/v1/search/coverage` (GET; cookie, trusted header, or bearer)
 

@@ -3191,7 +3191,10 @@ export const dispatchToolSpecs = [
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
-      "the only kinds ranked, counted and paged; with no kind named every kind is searched.",
+      "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
+      "Issues, asks and messages are also found by meaning; until comments and documents have " +
+      "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
+      "past time (as_of) is unchanged.",
     arguments: (z) => ({
       query: z
         .string({
@@ -3241,8 +3244,9 @@ export const dispatchToolSpecs = [
       "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
-      "It searches by meaning and by the text's rarest words, and says how it searched; when " +
-      "meaning search cannot run it searches by keywords only and says why. When it could not " +
+      "It searches by meaning and by the text's rarest words, and says how it searched; until " +
+      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "When meaning search cannot run it searches by keywords only and says why. When it could not " +
       "search at all it says why and names the dispatch search to run instead. exclude_issues " +
       "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
       "under a parent can leave out that parent and its children without changing how rare the " +
