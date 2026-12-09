@@ -8,6 +8,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { ISSUE_LABEL_MAX } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -61,6 +63,7 @@ import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { CONTENTS_PANE_QUERY } from "./contents-frame";
 import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
@@ -292,6 +295,59 @@ async function openIssueActions(): Promise<void> {
   if (control.getAttribute("aria-expanded") !== "true") {
     await user.click(control);
   }
+}
+
+/** Row one of the header (`IssueIdentityRow.tsx`): the identity block's line that holds "Issue
+ *  actions". From 1024 px up, as happy-dom's own window is wide, it draws the approval control
+ *  after that menu, and the properties line draws none (decision 612). */
+function rowOne(): HTMLElement {
+  const block = document.querySelector("[data-identity-block]");
+  const row = [...(block?.children ?? [])].find(
+    (child) => child.querySelector(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`) !== null
+  );
+  if (!(row instanceof HTMLElement)) throw new Error("the header draws no row one");
+  return row;
+}
+
+/** A width a case can move while the header is mounted, as `CONTENTS_PANE_QUERY` reads it: 1024
+ *  px and wider, the width the header's approval control stands on row one from (decision 612).
+ *  It answers that query by the width and keeps the listeners `useMediaQuery` registers on it,
+ *  so `setWidth` delivers the `change` a browser sends; every other query is answered as
+ *  happy-dom answers it, against its own 1024 px window. */
+function movableHeaderWidth(width: number): {
+  readonly restore: () => void;
+  readonly setWidth: (next: number) => void;
+} {
+  const originalMatchMedia = window.matchMedia;
+  const listeners = new Set<(event: Event) => void>();
+  let now = width;
+  const wide = {
+    addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+      if (type === "change" && typeof listener === "function") listeners.add(listener);
+    },
+    addListener: () => {},
+    dispatchEvent: () => true,
+    get matches() {
+      return now >= 1024;
+    },
+    media: CONTENTS_PANE_QUERY,
+    onchange: null,
+    removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+      if (type === "change" && typeof listener === "function") listeners.delete(listener);
+    },
+    removeListener: () => {},
+  } as MediaQueryList;
+  window.matchMedia = (query: string) =>
+    query === CONTENTS_PANE_QUERY ? wide : originalMatchMedia.call(window, query);
+  return {
+    restore: () => {
+      window.matchMedia = originalMatchMedia;
+    },
+    setWidth: (next: number) => {
+      now = next;
+      for (const listener of listeners) listener(new Event("change"));
+    },
+  };
 }
 
 test("the header updates whose turn when a human clarification is latest", async () => {
@@ -620,8 +676,9 @@ test("the header keeps state actions available while approval awaits", async () 
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    expect(within(rowOne()).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(rowOne()).getByRole("button", { name: "Approve" })).not.toBeNull();
     // Close is an action, not a property, so it sits behind row one's one actions control.
     await openIssueActions();
     expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
@@ -654,8 +711,9 @@ test("the header draws a gated root issue's steps where the header's one chip sa
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const line = rowOne();
+    const steps = await within(line).findByTestId("issue-approval-steps");
     // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
@@ -669,10 +727,8 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
-    expect(
-      within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
-    ).toBe(1);
-    expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(within(line).queryAllByRole("button", { name: "Awaiting approval" }).length).toBe(1);
+    expect(within(line).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
     expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -696,8 +752,8 @@ test("the header draws the steps of a root whose parent is in another project", 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const steps = await within(rowOne()).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -729,8 +785,9 @@ test("the header keeps the primary document's chip when no gated step reviews it
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const line = rowOne();
+    const steps = await within(line).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -739,15 +796,116 @@ test("the header keeps the primary document's chip when no gated step reviews it
     // The step holds no primary document, so it carries neither its state nor its actions.
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    // The primary document's own chip stays in the state row, with both of its controls.
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    // The primary document's own chip stays on the steps' line, with both of its controls.
+    expect(within(line).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(line).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(line).getByRole("button", { name: "Request changes" })).not.toBeNull();
     expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
     restore();
+  }
+});
+
+// Decision 612 and R23: R13 fixes the order of the properties line, not where the approval
+// control stands. From 1024 px up row one draws it, after the overflow menu, in the band that
+// stays at the top of the screen; below 1024 px the properties line draws it, after the count of
+// what waits on the reader. It is one element that a width crossing 1024 px moves and never draws
+// again (`approval-place.ts`): the chip and its two actions are the same elements on either line,
+// and a Request changes dialog open as the width crosses stays open, with the words typed in it
+// and the focus in its box, and as it closes gives the focus back to the Request changes that
+// opened it, on the line that holds it then.
+test("the approval control stands after the overflow menu from 1024 px up and after the count below 1024 px, one control whose open dialog keeps its words across 1024 px", async () => {
+  const user = userEvent.setup();
+  const width = movableHeaderWidth(1440);
+  const restore = stubHeader(awaitingApprovalIssue());
+  const view = renderHeader("/issues/CORE-1/conversation");
+  /** The item of `line` that holds `element`: the nearest element from `element` up whose parent
+   *  is `line`, or null where `line` does not hold it. */
+  const itemOf = (line: HTMLElement, element: Element): Element | null => {
+    let item: Element | null = element;
+    while (item !== null && item.parentElement !== line) item = item.parentElement;
+    return item;
+  };
+
+  try {
+    await screen.findByRole("button", { name: "Approve" });
+    const menu = screen.getByRole("button", { name: CONTROL_LABELS.issue_actions }).parentElement;
+    const count = screen.getByTestId("issue-whose-turn");
+    expect(count.textContent).toBe("Waiting on you (1)");
+    const properties = screen.getByTestId("issue-state-actions");
+    const row = rowOne();
+    // The chip and its two actions as the header draws them at 1440 px: every width after it
+    // draws these same elements, moved.
+    const chip = documentChip(row);
+    const actions = headerReviewActions(row);
+    expect(actions.length).toBe(2);
+    /** That the header draws the document's chip and its two actions once, the elements it drew
+     *  at 1440 px, on `line`, beside each other, with `before` the line's item just before them,
+     *  at the width `at` says. */
+    const expectPlaced = (at: string, line: HTMLElement, before: Element | null) => {
+      expect(
+        document.querySelectorAll("[data-approval-artifact]").length,
+        `the chips drawn at ${at}`
+      ).toBe(1);
+      expect(documentChip(line), `the chip on the line at ${at} is drawn again`).toBe(chip);
+      expect(
+        itemOf(line, chip)?.previousElementSibling,
+        `what stands before the chip at ${at}`
+      ).toBe(before);
+      const drawn = headerReviewActions(line);
+      expect(drawn.length, `the actions drawn on the line at ${at}`).toBe(actions.length);
+      expect(
+        drawn.every((action, index) => action === actions[index]),
+        `the actions on the line at ${at} are drawn again`
+      ).toBe(true);
+      for (const action of actions) {
+        expect(chip.parentElement?.contains(action), `an action beside the chip at ${at}`).toBe(
+          true
+        );
+      }
+    };
+
+    expectPlaced("1440 px", row, menu);
+    act(() => width.setWidth(1023));
+    await waitFor(() => expectPlaced("1023 px", properties, count));
+    act(() => width.setWidth(1024));
+    await waitFor(() => expectPlaced("1024 px", row, menu));
+    act(() => width.setWidth(390));
+    await waitFor(() => expectPlaced("390 px", properties, count));
+    act(() => width.setWidth(1440));
+    await waitFor(() => expectPlaced("1440 px", row, menu));
+
+    // Request changes opened on row one, with a reason typed in its box, stays open across both
+    // crossings, the same dialog with the same words and the focus still in its box.
+    const { dialog } = await openRequestChanges(user);
+    const reason = within(dialog).getByRole("textbox", { name: "Reason" });
+    const crossTo = async (at: string, next: number, line: HTMLElement, before: Element | null) => {
+      act(() => width.setWidth(next));
+      await waitFor(() => expectPlaced(at, line, before));
+      expect(line.contains(dialog), `the dialog moved with the control at ${at}`).toBe(true);
+      expect(
+        screen.getByRole("dialog", { name: "Request changes" }),
+        `the Request changes dialog at ${at}`
+      ).toBe(dialog);
+      expect(reason).toHaveValue(CHANGE_REASON);
+      expect(reason).toHaveFocus();
+    };
+    await crossTo("900 px", 900, properties, count);
+    await crossTo("1440 px", 1440, row, menu);
+
+    // Escape closes it, and the focus goes back to the Request changes that opened it.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    const requestChanges = actions.find((action) =>
+      ACTION_WORDS["request-changes"].test(action.textContent ?? "")
+    );
+    await waitFor(() => expect(requestChanges).toHaveFocus());
+  } finally {
+    view.unmount();
+    restore();
+    width.restore();
   }
 });
 
@@ -993,10 +1151,9 @@ test("the header keeps an unrequested draft approval passive", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     // The shared chip draws nothing for a draft, so these words are the header's own: its
-    // approval control says nobody has asked for one.
-    expect(
-      within(screen.getByTestId("issue-state-actions")).getByText(CONTROL_LABELS.not_requested)
-    ).toBeInTheDocument();
+    // approval control, on row one at happy-dom's 1024 px (decision 612), says nobody has asked
+    // for one.
+    expect(within(rowOne()).getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Draft" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Approve$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Request changes" })).not.toBeInTheDocument();
@@ -1135,10 +1292,11 @@ test("the approval chip's keys press its own actions, and only while those take 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const approve = await within(stateActions).findByRole("button", { name: "Approve v2" });
-    const requestChanges = within(stateActions).getByRole("button", { name: "Request changes" });
-    const chip = stateActions.querySelector<HTMLElement>("[data-approval-artifact]");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const line = rowOne();
+    const approve = await within(line).findByRole("button", { name: "Approve v2" });
+    const requestChanges = within(line).getByRole("button", { name: "Request changes" });
+    const chip = line.querySelector<HTMLElement>("[data-approval-artifact]");
     if (chip === null) throw new Error("the header draws no approval chip");
 
     // Off the chip, on Edit title, neither key applies, and `a` sends no review.
@@ -1345,12 +1503,14 @@ const changeRequest: ArtifactReview = {
 
 /** Opens the Request changes dialog by Enter on the header's Request changes, as a keyboard reader
  *  does, and types `CHANGE_REASON` into its text box, which the dialog focuses as it opens. Returns
- *  the dialog and the header's line of state controls, which the document's chip stands on. */
+ *  the dialog and the header's line the document's chip stands on: row one at happy-dom's 1024 px
+ *  (decision 612). */
 async function openRequestChanges(
   user: UserEvent
-): Promise<{ readonly dialog: HTMLElement; readonly stateActions: HTMLElement }> {
-  const stateActions = await screen.findByTestId("issue-state-actions");
-  const requestChanges = await within(stateActions).findByRole("button", {
+): Promise<{ readonly dialog: HTMLElement; readonly line: HTMLElement }> {
+  await screen.findByRole("heading", { level: 1, name: issue.title });
+  const line = rowOne();
+  const requestChanges = await within(line).findByRole("button", {
     name: "Request changes",
   });
   act(() => requestChanges.focus());
@@ -1359,15 +1519,15 @@ async function openRequestChanges(
   const reason = within(dialog).getByRole("textbox", { name: "Reason" });
   await waitFor(() => expect(reason).toHaveFocus());
   await user.keyboard(CHANGE_REASON);
-  return { dialog, stateActions };
+  return { dialog, line };
 }
 
-/** The chip's two actions the header draws, found as the header finds them: by the words each
- *  draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands inside the
- *  same line, so its own Request changes is left out. */
-function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
+/** The chip's two actions the header draws on `line`, found as the header finds them: by the
+ *  words each draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands
+ *  inside the same line, so its own Request changes is left out. */
+function headerReviewActions(line: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
-  return within(stateActions)
+  return within(line)
     .queryAllByRole("button")
     .filter(
       (button) =>
@@ -1376,9 +1536,9 @@ function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
     );
 }
 
-/** The document's approval chip on the header's line of state controls. */
-function documentChip(stateActions: HTMLElement): HTMLElement {
-  const chip = stateActions.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
+/** The document's approval chip on the header's `line`. */
+function documentChip(line: HTMLElement): HTMLElement {
+  const chip = line.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
   if (chip === null) throw new Error("the header draws no approval chip for the document");
   return chip;
 }
@@ -1416,8 +1576,8 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
   const view = renderHeader();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    const { dialog, line } = await openRequestChanges(user);
+    expect(headerReviewActions(line).length).toBe(2);
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1429,8 +1589,8 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    expect(headerReviewActions(line)).toEqual([]);
+    await waitFor(() => expect(documentChip(line)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1443,8 +1603,8 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
   const view = renderHeader();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    const { dialog, line } = await openRequestChanges(user);
+    expect(headerReviewActions(line).length).toBe(2);
     const reason = within(dialog).getByRole("textbox", { name: "Reason" });
     expect(reason).toHaveFocus();
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -1456,8 +1616,8 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    expect(headerReviewActions(line)).toEqual([]);
+    await waitFor(() => expect(documentChip(line)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1475,9 +1635,9 @@ test("a change request closed by Escape while its write is out leaves the focus 
   const view = renderHeader();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
-    const requestChanges = headerReviewActions(stateActions).find((action) =>
+    const { dialog, line } = await openRequestChanges(user);
+    expect(headerReviewActions(line).length).toBe(2);
+    const requestChanges = headerReviewActions(line).find((action) =>
       ACTION_WORDS["request-changes"].test(action.textContent ?? "")
     );
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
@@ -1506,8 +1666,8 @@ test("a change request closed by Escape while its write is out leaves the focus 
       landing.resolve();
       await landing.promise;
     });
-    await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    await waitFor(() => expect(headerReviewActions(line)).toEqual([]));
+    await waitFor(() => expect(documentChip(line)).toHaveFocus());
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
     // A case that fails while the write is held still lets it land before the header goes.
@@ -1530,8 +1690,8 @@ test.each(["Cancel", "Escape"])(
     const view = renderHeader("/issues/CORE-1", queryClient);
 
     try {
-      const { dialog, stateActions } = await openRequestChanges(user);
-      expect(headerReviewActions(stateActions).length).toBe(2);
+      const { dialog, line } = await openRequestChanges(user);
+      expect(headerReviewActions(line).length).toBe(2);
       act(() => {
         queryClient.setQueryData<IssueDetails>(
           ["issue", "CORE-1"],
@@ -1540,7 +1700,7 @@ test.each(["Cancel", "Escape"])(
         // The ask's event refreshes the open asks the header's count and its actions read too.
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
-      await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
+      await waitFor(() => expect(headerReviewActions(line)).toEqual([]));
       expect(dialog).toBeInTheDocument();
 
       if (shutBy === "Cancel") {
@@ -1553,7 +1713,7 @@ test.each(["Cancel", "Escape"])(
       }
 
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
-      await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+      await waitFor(() => expect(documentChip(line)).toHaveFocus());
     } finally {
       view.unmount();
       restore();
@@ -1563,9 +1723,10 @@ test.each(["Cancel", "Escape"])(
 
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
-// opens. The Status select stands on the same line but outside that box, so when the issue's read
-// turns closed and disables it, the focus goes on to "Issue actions", not to the chip, whether the
-// document's request still waits on the reader or not.
+// opens. The Status select stands outside that box, on the properties line, while at happy-dom's
+// 1024 px the chip stands on row one right after "Issue actions" (decision 612), so when the
+// issue's read turns closed and disables the select, the focus goes on to "Issue actions", not to
+// the chip, whether the document's request still waits on the reader or not.
 test.each(["waits on the reader", "is answered"])(
   "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
@@ -1578,8 +1739,8 @@ test.each(["waits on the reader", "is answered"])(
     try {
       const stateActions = await screen.findByTestId("issue-state-actions");
       const status = within(stateActions).getByRole("combobox", { name: "Status" });
-      const chip = documentChip(stateActions);
-      expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
+      const chip = documentChip(rowOne());
+      expect(headerReviewActions(rowOne()).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
@@ -3792,6 +3953,91 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   }
 });
 
+/** Three labels, the first two as long as Dispatch takes (`ISSUE_LABEL_MAX`), as R23's first is
+ *  (`e2e/issue-page-n.e2e.ts`): on `LINE` each of those two is a 296 px chip, which a row holds
+ *  with the count after it, and never with the other beside it. */
+const LONG_FIRST_LABELS = [
+  "first-label-as-long-as-dispatch-takes-".padEnd(ISSUE_LABEL_MAX, "x"),
+  "second-label-as-long-as-dispatch-takes-".padEnd(ISSUE_LABEL_MAX, "x"),
+  "redesign",
+];
+
+// Part N's R23 (`#b-r-first-label`, the plan's g28): the line draws at least the first label
+// whole. Where its chip does not fit on the row beside the field before the labels, the labels
+// start a row of their own and draw it whole with the count after it, and so they do where the
+// chip fits there but the count after it does not: in 200 px and in 330 px of room, where
+// `main`'s rule drew the box empty with the count alone beside it. Where the chip and the count
+// fit beside the field, in 400 px, the labels stay there.
+test("a first label the row beside the field does not hold with the count starts a row of its own, drawn whole with the count after it", async () => {
+  const sizes = installResizeObserver();
+  const room = { width: 200 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...LONG_FIRST_LABELS] });
+  const view = renderHeader();
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    const firstWithCount = {
+      count: "+2 labels",
+      hidden: [],
+      shown: LONG_FIRST_LABELS.slice(0, 1),
+    };
+    /** Where the labels' box stands, and whether the count stands beside it. */
+    const placed = () => {
+      const outer = box.getBoundingClientRect();
+      return {
+        boxTop: outer.top,
+        countBeside:
+          screen.getByTestId("issue-labels-left").getBoundingClientRect().top < outer.bottom,
+        minWidth: box.style.minWidth,
+      };
+    };
+    // The frame that lays the chips out notifies the observer, which reads them.
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 200 px of room, too few for the first chip").toEqual(
+      firstWithCount
+    );
+    expect(placed(), "the labels start a row of their own at 200 px").toEqual({
+      boxTop: LINE.row + 2,
+      countBeside: true,
+      minWidth: "min(296px, 100%)",
+    });
+
+    // The room widens: the frame it widens in notifies the box's new width, and the next frame,
+    // which lays the chips out again, notifies the observer, which reads them.
+    await act(nextFrame);
+    room.width = 330;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(
+      labelsDrawn(room.width),
+      "in 330 px of room, which holds the first chip beside the field and not the count after it"
+    ).toEqual(firstWithCount);
+    expect(placed(), "the labels start a row of their own at 330 px").toEqual({
+      boxTop: LINE.row + 2,
+      countBeside: true,
+      minWidth: "min(331px, 100%)",
+    });
+
+    await act(nextFrame);
+    room.width = 400;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 400 px of room, the first chip and the count").toEqual(
+      firstWithCount
+    );
+    expect(placed(), "the labels stay beside the field at 400 px").toEqual({
+      boxTop: 2,
+      countBeside: true,
+      minWidth: "",
+    });
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+  }
+});
+
 /** Sends the box's size as a browser would in a ResizeObserver entry. */
 function installLabelResizeObserver(reportFreshInFrame = false) {
   const original = globalThis.ResizeObserver;
@@ -4247,20 +4493,36 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
     await expectAfterTwoFrames(6, oneChip);
 
-    // At 100 px, the count is beside the box but leaves no room for a chip. At 70 px the
-    // count moves below the box. No chip came out, but the count's move still needs a reading.
+    // At 100 px the first chip fits beside the field before the labels, but the count after it
+    // does not: the labels start a row of their own (part N's R23, `#b-r-first-label`), which
+    // holds all three and no count.
     setRoom(100);
     await nextReadingFrame();
-    expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
-      count: "+3 labels",
-      hidden: [],
-      shown: [],
-    });
+    expect(labelsDrawn(room.width), "the labels start a row of their own at 100 px").toEqual(
+      allThree
+    );
+    expect(box.style.minWidth, "the box takes the first whole pixel past the room").toBe(
+      "min(101px, 100%)"
+    );
+    expect(box.getBoundingClientRect().top, "the box should be on a row of its own").toBe(
+      LINE.row + 2
+    );
+    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+    await expectAfterTwoFrames(7, allThree);
+
+    // At 115 px the first chip and the count fit beside the field again. At 70 px, in that
+    // reading's frame, the count moves below the box. No chip came out, but the count's move
+    // still needs a reading.
+    setRoom(115);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "the labels go back beside the field at 115 px").toEqual(
+      oneChip
+    );
     expect(
       screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
       "the count starts beside the box"
     ).toBeLessThan(box.getBoundingClientRect().bottom);
-    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+    expect(fullLabelReadings(), "the fit at 115 px takes one reading").toBe(8);
 
     setRoom(70);
     expect(
@@ -4276,9 +4538,9 @@ async function expectLabelsFitAfterInFrameChange() {
       "the count should stay below the box after the reading"
     ).toBeGreaterThan(box.getBoundingClientRect().bottom);
     expect(fullLabelReadings(), "moving the count without removing a chip takes one reading").toBe(
-      8
+      9
     );
-    await expectAfterTwoFrames(8, oneChip);
+    await expectAfterTwoFrames(9, oneChip);
 
     room.width = 480;
     act(() => {
@@ -4295,7 +4557,7 @@ async function expectLabelsFitAfterInFrameChange() {
       hidden: [],
       shown: TWENTY_LABELS.slice(0, 5),
     });
-    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(9);
+    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(10);
 
     setRoom(430);
     expect(labelsHidden(), "the box and count should be hidden before the reading at 430 px").toBe(
@@ -4306,13 +4568,13 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(labelsDrawn(room.width), "four whole chips fit beside the count at 430 px").toEqual(
       fourChips
     );
-    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(10);
-    await expectAfterTwoFrames(10, fourChips);
+    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(11);
+    await expectAfterTwoFrames(11, fourChips);
 
     setRoom(400);
     await nextReadingFrame();
     expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
-    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
+    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(12);
 
     // Five chips would fit at 480 px, but a widening in the reading's frame keeps the four.
     setRoom(480);
@@ -4321,12 +4583,14 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(
       fullLabelReadings(),
       "widening in the reading's frame should not take another reading"
-    ).toBe(11);
+    ).toBe(12);
     expect(labelsDrawn(room.width), "widening in the reading's frame should keep the fit").toEqual(
       fourChips
     );
 
-    // Both readings find room for all three chips. Only drawing the box narrows it.
+    // Both readings find room for all three chips. Only drawing the box narrows it, until the trim
+    // would take out the first chip: the box starts a row of its own with that chip and the count
+    // after it (part N's R23, `#b-r-first-label`).
     performance.clearMeasures(LABELS_MEASURE);
     room.width = 150;
     room.narrowWhenDrawn = 45;
@@ -4348,9 +4612,21 @@ async function expectLabelsFitAfterInFrameChange() {
     await nextReadingFrame();
     expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
     expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
-    const settled = { count: "+3 labels", hidden: [], shown: [] };
+    const settled = { count: "+2 labels", hidden: [], shown: ["api"] };
     expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
-    expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
+    expect(labelsDrawn(room.width, room.narrowWhenDrawn), "the trimmed line holds still").toEqual(
+      settled
+    );
+    expect(box.style.minWidth, "the box takes the first whole pixel past the room").toBe(
+      "min(151px, 100%)"
+    );
+    expect(box.getBoundingClientRect().top, "the box should be on a row of its own").toBe(
+      LINE.row + 2
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count stands after the first chip, on its row"
+    ).toBeLessThan(box.getBoundingClientRect().bottom);
   } finally {
     view.unmount();
     restore();
@@ -4365,10 +4641,19 @@ async function expectLabelsFitAfterInFrameChange() {
   await expectLabelGrid(gridClient);
 }
 
+// The row drives the label grid frame by frame at many widths and needs more than `test:web`'s 60 s
+// guard on a loaded runner (83 s in `main`'s `dispatch-ui` job before the grid's own fix). So it
+// takes a guard of its own, as `docs/testing.md` asks of such a row: `useRowGuard` for the shared
+// wait's deadline, and the same value as `test`'s third argument for Bun's kill of the row.
+const NARROWING_BOX_GUARD_MS = 300_000;
+
 test(
   "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
-  expectLabelsFitAfterInFrameChange,
-  300_000
+  async () => {
+    useRowGuard(NARROWING_BOX_GUARD_MS);
+    await expectLabelsFitAfterInFrameChange();
+  },
+  NARROWING_BOX_GUARD_MS
 );
 
 // Each full reading has one measure and reads each chip once. A notification in that frame can

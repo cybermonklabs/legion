@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import {
   type ListedReplies,
   type ListedReply,
@@ -303,7 +304,7 @@ export function IssueComposer({
   return (
     <section
       aria-label={CONTROL_LABELS.write}
-      className={pageComposer.foot}
+      className={`${pageComposer.foot} ${pageInkText}`}
       data-testid={FOOT_BOX_TEST_ID}
       {...{ [FOOT_BOX_ATTRIBUTE]: "" }}
       hidden={!shown}

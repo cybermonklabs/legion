@@ -1253,6 +1253,92 @@ html:has([data-issue-page])
   color: var(--color-prose-link);
 }
 
+/* A document opened on the new issue page (`issue-page/ArtifactRoutePanel.tsx`, its region
+   `opened-artifact`) draws its name and its words in the page's own colours (part N's R13), in
+   both schemes, since each `--color-page-*` swaps its value in the dark one. Its header is today's
+   (`artifacts/ArtifactHeader.tsx`), whose heading carries today's slate, so the name takes the
+   page's ink here. The editor's words: its text, headings, bold and links in the ink, a link
+   underlined in the bullets' grey as a node's words draw theirs, since the ink alone would not
+   tell it from the words around it; a quote and a lead in the muted grey, a caption and a list's
+   numbers in the quiet grey, a list's bullets in the bullets' grey, code on the marked grey, a
+   code block in the ink on the pane, with no colour of its own for each token, a rule and a
+   table's rules in the line and hairline greys, and a typed block's header as the page draws its
+   own labels. These rules are in no layer, so they outrank Tailwind's utilities and Typography's
+   `prose` colours, which are in one; each selector outranks the library's and this file's rule
+   for the same element above, but for a link's, which takes that rule's weight under `:where()`
+   and comes after it, so the ask slots' rollback below still wins over it. Today's page draws no
+   `[data-issue-page]`, so its documents keep the colours above. */
+[data-issue-page] [data-testid="opened-artifact"] [data-testid="artifact-header"] h2 {
+  color: var(--color-page-ink);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc .proof-editor {
+  --code-bg: var(--color-page-mark);
+  --pre-bg: var(--color-page-pane);
+  --pre-color: var(--color-page-ink);
+  --blockquote-border: var(--color-page-hair);
+  --blockquote-color: var(--color-page-muted);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc .prose {
+  --tw-prose-body: var(--color-page-ink);
+  --tw-prose-headings: var(--color-page-ink);
+  --tw-prose-lead: var(--color-page-muted);
+  --tw-prose-links: var(--color-page-ink);
+  --tw-prose-bold: var(--color-page-ink);
+  --tw-prose-counters: var(--color-page-quiet);
+  --tw-prose-bullets: var(--color-page-bullet);
+  --tw-prose-hr: var(--color-page-line);
+  --tw-prose-quotes: var(--color-page-muted);
+  --tw-prose-quote-borders: var(--color-page-hair);
+  --tw-prose-captions: var(--color-page-quiet);
+  --tw-prose-kbd: var(--color-page-ink);
+  --tw-prose-code: var(--color-page-ink);
+  --tw-prose-pre-code: var(--color-page-ink);
+  --tw-prose-pre-bg: var(--color-page-pane);
+  --tw-prose-th-borders: var(--color-page-hair);
+  --tw-prose-td-borders: var(--color-page-line);
+}
+
+:where([data-issue-page] [data-testid="opened-artifact"]) .dispatch-doc .milkdown a {
+  color: var(--color-page-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--color-page-bullet);
+  text-underline-offset: 3px;
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc .milkdown pre .token {
+  color: inherit;
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc .milkdown :is(th, td) {
+  border-color: var(--color-page-hair);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc .milkdown th {
+  background-color: var(--color-page-pane);
+}
+
+[data-issue-page]
+  [data-testid="opened-artifact"]
+  .dispatch-doc
+  :is([data-proof-block-name], [data-proof-block-attributes]) {
+  color: var(--color-page-quiet);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-proof-block-name] {
+  text-transform: none;
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-proof-block-badge] {
+  background-color: var(--color-page-mark);
+  color: var(--color-page-muted);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-proof-block-title] {
+  color: var(--color-page-ink);
+}
+
 /* A node's words in the issue page's outline (part G, R1) stand flush in
    their row: the first block of them takes no margin above it and the last none below. The
    spacing between their blocks is set further down, beside `.dispatch-markdown`'s own rules. */
@@ -1912,4 +1998,58 @@ html:has([data-issue-page])
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
+}
+
+/* An opened document's typed blocks take the page's colours too (part N's R13), in both schemes,
+   as the opened-artifact rules further up do: a decision block (`doc/typed-block-drawing.ts`'s
+   `renderAskBlockShell`), drawn as the page draws its own decision nodes (`theme/classes.ts`'s
+   `pageKindBullet` and `pageKindTag`), and a comment's mark in the words (the editor's decoration
+   of it, marked with its `data-mark-kind`), whose ground is drawn whole, since a ground drawn part
+   transparent is no page colour. The open ask's card in a decision block's footer takes the
+   page's palette from `inbox/AskCard.tsx`. Like the rules further up, these are in no layer, so
+   they outrank the utilities of each part's own classes. */
+[data-issue-page]
+  [data-testid="opened-artifact"]
+  .dispatch-doc
+  section[data-proof-block-type="ask"] {
+  border-color: var(--color-page-hair);
+  border-left-color: var(--color-page-decision);
+  background-color: var(--color-page-decision-tint);
+}
+
+[data-issue-page]
+  [data-testid="opened-artifact"]
+  .dispatch-doc
+  section[data-proof-block-type="ask"]
+  > [data-proof-block-content] {
+  color: var(--color-page-ink);
+}
+
+[data-issue-page]
+  [data-testid="opened-artifact"]
+  .dispatch-doc
+  section[data-proof-block-type="ask"][data-dispatch-ask-malformed="true"]
+  > [data-proof-block-content] {
+  color: var(--color-page-muted);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-dispatch-ask-header] strong {
+  color: var(--color-page-decision);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-dispatch-ask-pill] {
+  background-color: var(--color-page-mark);
+  color: var(--color-page-muted);
+}
+
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-mark-kind="comment"] {
+  background-color: var(--color-page-mark);
+  border-bottom-color: var(--color-page-hair);
+}
+
+[data-issue-page]
+  [data-testid="opened-artifact"]
+  .dispatch-doc
+  [data-mark-kind="comment"].mark-active {
+  border-bottom-color: var(--color-page-muted);
 }

@@ -532,9 +532,9 @@ test.each(BOTH)(
         expect(box()).toBeDisabled();
         expect(clearControl()).toBeDisabled();
       } else {
-        // The day as text, with no box and nothing that would open one.
+        // The day as the row's text button, disabled, with no box.
         expect(queryBox()).toBeNull();
-        expect(screen.queryByRole("button", { name: /Due date of CORE-1$/ })).toBeNull();
+        expect(textControl(HELD)).toBeDisabled();
         expect(screen.getByText(HELD)).toBeInTheDocument();
       }
     } finally {
@@ -544,7 +544,7 @@ test.each(BOTH)(
       const none = renderControl(layout, { closed_at: closedAt, due_date: null });
       try {
         expect(queryBox()).toBeNull();
-        expect(screen.queryByRole("button", { name: /Due date of CORE-1$/ })).toBeNull();
+        expect(textControl(null)).toBeDisabled();
         expect(screen.getByText(CONTROL_LABELS.none)).toBeInTheDocument();
       } finally {
         none.unmount();

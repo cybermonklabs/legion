@@ -7,6 +7,9 @@ import { type Address, sameAddress } from "./send-request";
  *  address changes, including when the host opens a comment edit over this line. */
 export function usePressedReason(
   pressedAt: Address,
+  // A composer of the plain look that `reasonOnPress` asks for draws its reason only once
+  // pressed, too.
+  reasonOnPress: boolean,
   outlined: boolean,
   submitReason: string | undefined,
   outlineReason: string | undefined
@@ -19,6 +22,9 @@ export function usePressedReason(
   const pressedReasonId = useId();
   const refusedPress = () => {
     if (outlined && submitReason !== undefined && submitReason !== outlineReason) {
+      setPressed({ at: pressedAt, said: submitReason });
+    }
+    if (reasonOnPress && !outlined && submitReason !== undefined) {
       setPressed({ at: pressedAt, said: submitReason });
     }
   };

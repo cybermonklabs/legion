@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
@@ -21,7 +21,11 @@ import {
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
-import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
+import {
+  requestedDocument,
+  useWaitingItems,
+  useWaitingRequests,
+} from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -40,23 +44,29 @@ import { useWaitingPress } from "./waiting";
 /**
  * The header's one properties line (the prototype's `#hdr-props`): the status, the priority,
  * the assignee, the children's progress as a bar with its two counts, the count of what waits
- * on the reader - or, while nothing does, whose turn the issue is - the approval control, the
- * one marker where the issue's message route reaches nobody, and then the labels, as many as fit
- * on the line, which ends with a count of those left over that opens Details at its Labels row.
- * Nothing else: every other property, and every control of one, is in Details
- * (`IssueMargin.tsx`).
+ * on the reader - or, while nothing does, whose turn the issue is - then the place of the
+ * approval control (`HeaderApprovalControl`), which stands there below 1024 px, the one marker
+ * where the issue's message route reaches nobody, and then the labels, as many as fit on the
+ * line, which ends with a count of those left over that opens Details at its Labels row. From
+ * 1024 px up the approval control stands on row one instead, after the overflow menu (decision
+ * 612, `IssueIdentityRow.tsx`), one element the header moves between the two
+ * (`approval-place.ts`), and this line keeps the same order without it. Nothing else: every
+ * other property, and every control of one, is in Details (`IssueMargin.tsx`).
  *
  * The line wraps rather than scrolling: nothing here is reached by dragging a row sideways.
  */
 export function IssuePropertiesRow({
-  documentArtifact,
+  approvalPlace,
   isClosed,
   issue,
   onOpenLabels,
   priorityWrite,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  /** This line's place for the approval control, after the count, which the header fills below
+   *  1024 px and leaves empty from 1024 px up, where the control stands on row one (decision
+   *  612, `approval-place.ts`). */
+  approvalPlace: Ref<HTMLDivElement>;
   isClosed: boolean;
   issue: IssueDetails;
   /** Opens Details at its Labels row, which lists every label with its control. */
@@ -85,23 +95,10 @@ export function IssuePropertiesRow({
   // events that name its key, never by its age (`EVENT_FRESH`), and none is the issue's whole
   // comments list: a Change is matched to its decision by its anchor, with no blocks read.
   const waiting = useWaitingItems(issue.key).items;
-  // The document each approval request that waits on the reader is on (`requestedDocument`). A
-  // stale approval is no request and moves no control.
-  const requested = waiting.flatMap((item) =>
-    item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
-  );
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  const entries = gatedStepEntries(issue);
-  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
-  // entries rather than the gate's words: a gate that names no step for the primary document
-  // leaves that document's own state and its two controls to the chip.
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
-  );
-  const approval = documentArtifact?.approval;
 
   return (
     <div
@@ -182,19 +179,70 @@ export function IssuePropertiesRow({
           </span>
         </span>
       ) : null}
-      {/* The approval control: a root issue of a gated project reads its gate step by
-          step, and the one chip stays beside those steps whenever no step reviews the primary
-          document, so an open request on that document can always be answered here. Every
-          other issue keeps the one chip, which says "Not requested" while nobody has asked.
-          Each document whose own request waits on the reader carries its own Approve and
-          Request changes here, the chip and each entry alike, and no other does; they are
-          Details' otherwise, with the steps' reasons. The chip, and each step's name, chip and
-          two actions (`layout="contents"`), are items of this line, the two actions kept
-          together as one: the approval control stands beside the count, and where the line has
-          no room left the two actions take the line under it together. */}
+      {/* The approval control's place below 1024 px, beside the count: where the line has no
+          room left, its two actions take the line under it together. From 1024 px up it is row
+          one's, and this is empty (decision 612). No box of its own: the control's parts are
+          items of this line. */}
+      <div className="contents" ref={approvalPlace} />
+      {/* One marker, where the route reaches nobody; whether it reaches anyone otherwise, and
+          the route itself, are Details'. It speaks for the saved route only. */}
+      {writes.drafts.route === (issue.route ?? "") ? (
+        <UnreachableRouteMarker issue={issue} showRoute />
+      ) : null}
+      <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
+    </div>
+  );
+}
+
+/**
+ * The header's approval control: a root issue of a gated project reads its gate step by step,
+ * and the one chip stays beside those steps whenever no step reviews the primary document, so
+ * an open request on that document can always be answered in the header. Every other issue
+ * keeps the one chip, which says "Not requested" while nobody has asked. Each document whose own
+ * request waits on the reader carries its own Approve and Request changes here, the chip and
+ * each entry alike, and no other does; they are Details' otherwise, with the steps' reasons. The
+ * chip, and each step's name, chip and two actions (`layout="contents"`), are items of the line
+ * that draws the control, the two actions kept together as one, so where that line has no room
+ * left the two actions take the line under it together.
+ *
+ * The header draws it once, on one line at a time (decision 612, R23, `IssueHeader.tsx`): from
+ * 1024 px up on row one, after the overflow menu (`IssueIdentityRow.tsx`), inside the band that
+ * stays at the top of the screen from 761 px up, so the control stays in sight while the
+ * properties line scrolls away; below 1024 px on the properties line, after the count of what
+ * waits on the reader (`IssuePropertiesRow`). Its three parts - the Not requested pill, the
+ * document's chip and the gate's steps - are one element the header moves between the two lines
+ * (`approval-place.ts`), never drawn again, so its dialogs, an open one with the words typed in
+ * it among them, the boxes the header's keys and focus keeper read (`approval-chip-box.ts`) and
+ * its test ids are the same on both, and the same elements. A dialog it opens from row one draws
+ * whole above the band, which takes the dialog's stacking order while it holds one
+ * (`IssueHeader.tsx`).
+ */
+export function HeaderApprovalControl({
+  documentArtifact,
+  issue,
+}: {
+  documentArtifact: Artifact | undefined;
+  issue: IssueDetails;
+}): ReactNode {
+  // The document each approval request that waits on the reader is on (`requestedDocument`).
+  // The requests are the approval-request items of the rule the properties line's count reads,
+  // over its two reads they come from alone, the reader's login and the issue's open asks
+  // (`useWaitingRequests`), so a stale approval is no request and moves no control.
+  const requested = useWaitingRequests(issue.key).map((item) => requestedDocument(item.ask, issue));
+  const entries = gatedStepEntries(issue);
+  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
+  // entries rather than the gate's words: a gate that names no step for the primary document
+  // leaves that document's own state and its two controls to the chip.
+  const stepHoldsPrimaryDocument = entries.some(
+    (entry) => entry.document?.id === issue.primary_artifact_id
+  );
+  const approval = documentArtifact?.approval;
+
+  return (
+    <>
       {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
         approval.state === "draft" ? (
-        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
+        <span className={approvalPillClassName("draft", "compact", true)} {...pageChrome}>
           {CONTROL_LABELS.not_requested}
         </span>
       ) : (
@@ -217,13 +265,7 @@ export function IssuePropertiesRow({
           size="compact"
         />
       )}
-      {/* One marker, where the route reaches nobody; whether it reaches anyone otherwise, and
-          the route itself, are Details'. It speaks for the saved route only. */}
-      {writes.drafts.route === (issue.route ?? "") ? (
-        <UnreachableRouteMarker issue={issue} showRoute />
-      ) : null}
-      <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
-    </div>
+    </>
   );
 }
 
@@ -340,8 +382,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * The labels, in Dispatch's order, as many as fit on what is left of the line once every other
  * property is drawn, and then the count of those left over, which opens Details at its Labels
  * row, where every label is listed with its control. An issue whose labels fit draws them all
- * and no count. Where what is left of a line holds no label and the count has gone on to the
- * next line anyway, the labels go on with it.
+ * and no count. The line draws at least the first label whole (part N's R23, `#b-r-first-label`):
+ * where the box would hold no chip on what is left of the line beside the field before the labels -
+ * the first chip does not fit there, or the count beside the box leaves it too little room - the
+ * labels start a line of their own, the first chip whole on it and the count after it there where
+ * it fits, else on the line under it.
  *
  * What fits is read off the page, never guessed at a width the typeface decides. For a reading
  * every chip is laid out with the count at its widest, and that layout is read once (`fitOf`):
@@ -370,7 +415,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * `fitOf` put it. Only the first break in a chain hides the box and count and takes a re-reading.
  * A break in that reading's frame removes chips until all remaining chips fit.
  * The count includes every chip removed, and no reading follows. This ends the chain when only
- * the drawn fit narrows the box, as when it brings in a classic scrollbar.
+ * the drawn fit narrows the box, as when it brings in a classic scrollbar. Where the trim would
+ * take out the first chip, it puts the box on a line of its own at the first chip's width, as
+ * `fitOf` does, and draws that chip whole there with the count after it (part N's R23,
+ * `#b-r-first-label`). The trim records the width it leaves, so its own change starts no reading,
+ * and the line then holds still.
  */
 function HeaderLabels({
   labels,
@@ -439,7 +488,16 @@ function HeaderLabels({
         if (frameRereading) {
           // The count can return or grow after a trim and narrow the box again.
           while (shown < frameFit.shown) {
-            drawFit({ ...frameFit, shown });
+            // Where the trim would take out the first chip, the box keeps it on a line of its own.
+            const boxMinWidth =
+              shown === 0 && frameFit.boxMinWidth === undefined
+                ? measured("check", () => ownLineWidth(element, frameEnds))
+                : undefined;
+            drawFit(
+              boxMinWidth === undefined
+                ? { ...frameFit, shown }
+                : { ...frameFit, boxMinWidth, shown: 1 }
+            );
             width = measured("check", () => element.getBoundingClientRect().width);
             shown = within(frameEnds, width);
           }
@@ -552,9 +610,10 @@ function HeaderLabels({
 }
 
 /** What the labels' line draws, as a reading decides it (`fitOf`): how many chips; the width the
- *  count keeps if the reading drew it; and, where the box goes on to the count's line with it, the
- *  least width that takes it there. If a trim brings back a count the reading did not draw, the
- *  count takes its own width and the trim reads the box's width again after each draw. */
+ *  count keeps if the reading drew it; and, where the labels start a line of their own
+ *  (part N's R23, `#b-r-first-label`), the box's least width, which takes it there. If a trim
+ *  brings back a count the reading did not draw, the count takes its own width and the trim reads
+ *  the box's width again after each draw. */
 interface LabelsFit {
   readonly boxMinWidth?: string;
   readonly countWidth?: number;
@@ -597,6 +656,30 @@ function measured<T>(detail: "reading" | "check", read: () => T): T {
   }
 }
 
+/** The least width, in whole px, that takes the labels' box on to a line of its own with its
+ *  first chip whole (part N's R23, `#b-r-first-label`): the first chip's width, and at least the
+ *  first whole pixel past `room`, the room beside the field before the box, so the field's line
+ *  does not hold the box. */
+function ownLineLeast(firstEnd: number, room: number): number {
+  return Math.max(Math.ceil(firstEnd), Math.ceil(room + FIT_SLACK));
+}
+
+/** `ownLineLeast` for the box as drawn, as its `min-width`, at most the line's width: the room
+ *  beside the field runs from the box's left to its line's end, inside the line's padding and
+ *  rule. It reads the box, its line and the line's style, and makes no writes. Undefined where the
+ *  box is on no line. */
+function ownLineWidth(box: HTMLElement, ends: readonly number[]): string | undefined {
+  const line = box.parentElement;
+  if (line === null) return undefined;
+  const style = getComputedStyle(line);
+  const room =
+    line.getBoundingClientRect().right -
+    pixels(style.paddingRight) -
+    pixels(style.borderRightWidth) -
+    box.getBoundingClientRect().left;
+  return `min(${ownLineLeast(ends[0] ?? 0, room)}px, 100%)`;
+}
+
 type CountPlace = "beside" | "under";
 
 /** Which row holds the count relative to the box. */
@@ -606,19 +689,27 @@ function countPlaceOf(box: DOMRect, count: DOMRect): CountPlace {
 
 /**
  * Reads every chip and the count at its widest after the browser lays them out. It reads the
- * box, the chip and count sizes and positions, and the chip gap. If the box moves to the count's
- * line, it also reads that line's gap and room. It makes no writes. It returns the fit, the box's
+ * box, the chip and count sizes and positions, and the chip gap. If the box starts a line of its
+ * own, it also reads the line's gap and width. It makes no writes. It returns the fit, the box's
  * width, where each chip would end on one line, and where the fit places a count it draws.
  *
  * The chips the box's first line holds whole beside the count, by the browser's own wrap, are the
  * ones the line draws. Drawn with no count, the box would take the count's room and the gap
  * before it as well, where the count stands on the box's line, and the line would break nowhere
- * else: every chip fits that room where the last would end within it were the chips one line,
- * each line of them going on one gap after the line above it ended. Where the count has gone on
- * to the next line and the box's first line holds no chip, the box takes the first chip's width,
- * or the line's where the chip is wider, and so goes on to the count's line, first on it. There
- * it is the line less the count and the gap before it where the count still fits beside it, and
- * the whole line where it does not, and it draws the chips that end within that.
+ * else: every chip fits that room, the room beside the field before the box, where the last would
+ * end within it were the chips one line, each line of them going on one gap after the line above
+ * it ended.
+ *
+ * Where the box's first line holds no chip, whether the count stands beside the box or has gone
+ * on to the next line, the labels start a line of their own (part N's R23, `#b-r-first-label`): the
+ * first chip does not fit beside the field before the box, or it does and the count after it does
+ * not. The box takes the first chip's width as its least width, or the first whole pixel past the
+ * room beside the field where the chip fits that room, and at most the line's width. No room beside
+ * the field holds that, so the browser's wrap puts the box on the next line, first on it, and the
+ * count after it there where it fits, else on the line under it. There the box is the line less the
+ * count and the gap before it where the count fits beside it, and the whole line where it does not,
+ * and it draws the chips that end within that: the first chip at least, whole, wherever the line is
+ * as wide as that chip.
  */
 function fitOf(
   box: HTMLElement,
@@ -654,15 +745,18 @@ function fitOf(
   if (counter === undefined) return { fit: { shown: chips.length }, width, ends };
   const beside = countPlaceOf(outer, counter) === "beside";
   const line = box.parentElement;
-  if (within(ends, beside ? counter.right - outer.left : width) === ends.length) {
+  // The room beside the field before the box, from the box's left to the line's end: the box's
+  // own width, and the gap and the count after it where the count stands beside the box.
+  const besideField = beside ? counter.right - outer.left : width;
+  if (within(ends, besideField) === ends.length) {
     return { fit: { shown: chips.length }, width, ends };
   }
   const wrapped = chips.findIndex((chip) => missesFirstLine(chip, outer));
   let shown = wrapped === -1 ? chips.length : wrapped;
   let boxMinWidth: string | undefined;
   let countPlace: CountPlace = beside ? "beside" : "under";
-  if (shown === 0 && !beside && line !== null) {
-    const least = Math.ceil(ends[0] ?? 0);
+  if (shown === 0 && line !== null) {
+    const least = ownLineLeast(ends[0] ?? 0, besideField);
     const style = getComputedStyle(line);
     const across =
       line.getBoundingClientRect().width -

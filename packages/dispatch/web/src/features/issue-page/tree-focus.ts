@@ -1,4 +1,7 @@
+import { type RefObject, useLayoutEffect, useState } from "react";
+
 import { focusOnDocument } from "../shell/roving";
+import { abortOnReaderAct } from "./reader-acts";
 
 /**
  * What the page's trees share about where the focus is, kept apart from the stage and the
@@ -26,6 +29,69 @@ export function nodeRowSelectorOf(id: string): string {
  *  the focus there, and no reader put it there. */
 export function focusIsLoose(tree: HTMLElement | null): boolean {
   return focusOnDocument() || (tree !== null && document.activeElement?.contains(tree) === true);
+}
+
+/** The element a view's stage or chord is giving the view's opening focus to, while it gives it
+ *  (`focusAsOpening`), and null at every other moment. */
+let openingFocus: HTMLElement | null = null;
+
+/** Puts a view's opening focus on `to` without scrolling to it: the view's tab-stop row or a
+ *  failed read's Retry, which its stage gives it (`slots/stage.tsx`'s `ViewStage`), or the view's
+ *  tree itself, which the chord that opens a view focuses where the tree draws no row yet
+ *  (`useIssueKeymap.ts`'s `reachPart`). A row takes it as the opening's, and does not place
+ *  itself on screen while it holds it (`useOpeningFocus`). */
+export function focusAsOpening(to: HTMLElement): void {
+  openingFocus = to;
+  try {
+    to.focus({ preventScroll: true });
+  } finally {
+    openingFocus = null;
+  }
+}
+
+/** Whether `element` takes the opening focus a view's stage or chord is giving right now
+ *  (`focusAsOpening`): true only in the focus events that focus raises. */
+export function takesOpeningFocus(element: Element): boolean {
+  return openingFocus !== null && element.contains(openingFocus);
+}
+
+/**
+ * Whether `row`, a row of a view, holds the focus its view's stage gave it as the view opened
+ * (`focusAsOpening`), while which it does not place itself on screen (`NodeRow.tsx`'s
+ * `useRowOnScreen`, its `placesItself`), as the outline's first row the page opens on does not
+ * (`IssueTree.tsx`'s `unplaced`). The page's rule put a first row lower than the screen at the
+ * screen's foot, and a cold load of the Spec view at 390 px opened 232 px down, its title above
+ * the screen, where a view is to open at 0 px. True from that focus until the reader's first act
+ * (`abortOnReaderAct`) or the focus leaving the row, so a row the reader moves to later, or comes
+ * back to, places itself as before. The focus is read as the row takes it, by a listener added as
+ * the row is laid out, which is before the stage's observer of the view's drawing gives it.
+ */
+export function useOpeningFocus(row: RefObject<HTMLElement | null>): boolean {
+  const [opening, setOpening] = useState(false);
+  useLayoutEffect(() => {
+    const element = row.current;
+    if (element === null) return;
+    let acts: AbortController | undefined;
+    const taken = () => {
+      if (!takesOpeningFocus(element)) return;
+      acts?.abort();
+      acts = abortOnReaderAct(() => setOpening(false));
+      setOpening(true);
+    };
+    const left = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && element.contains(event.relatedTarget)) return;
+      acts?.abort();
+      setOpening(false);
+    };
+    element.addEventListener("focusin", taken);
+    element.addEventListener("focusout", left);
+    return () => {
+      element.removeEventListener("focusin", taken);
+      element.removeEventListener("focusout", left);
+      acts?.abort();
+    };
+  }, [row]);
+  return opening;
 }
 
 /** The row of `tree` that holds the focus, on the row itself or on a control inside it; null

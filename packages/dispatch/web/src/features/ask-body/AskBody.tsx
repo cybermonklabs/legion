@@ -10,6 +10,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -140,6 +141,8 @@ export interface AskBodyProps {
   /** `block`: the body sits inside its decision block, which draws the question and the kind
    *  (`AskCardProps.frame`). */
   frame: AskFrame;
+  /** The host's event-driven freshness for identity and recipient reads, else the app's defaults. */
+  freshness?: EventFreshness;
   /** The caller's thread read mark, placed on an answered record when its answer is the newest
    *  write the caller shows (`AskCompletionCard`). */
   markRecord?: DwellRef;
@@ -167,8 +170,8 @@ export interface AskBodyProps {
    *  `NoTooltips` whatever the host hands (`ON_PAGE`), so today's Dashboard, which is drawn
    *  there, keeps `main`'s children while the new page's Dashboard and Threads' opened record
    *  (`issue-page/threads/ThreadRecord.tsx`, through `DashboardAskBody`) hand `page` and draw
-   *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
-   *  hosts hand none, so every other surface draws the elements it always drew. */
+   *  every element of the body in the page's colours (part N's R13), as `AskCard` does for the new
+   *  page's opened documents. The other hosts hand none and draw what they always drew. */
   palette?: AskPalette;
   /** Where the caller's texts around the body quote to (`threads/quote-reply.ts`): `answer` names
    *  the body's answer box, which takes a quote handed
@@ -229,6 +232,7 @@ export function AskBody({
   documentLink,
   form,
   frame,
+  freshness,
   kindWords,
   markRecord,
   marks,
@@ -355,7 +359,7 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const viewer = useQuery({ ...whoAmIQuery(), ...freshness }).data?.login;
   // The root while the body draws an ask to answer: the element the card's actions are kept by
   // (`registerAskCard`), inside the card around it where one stands, which its keys act in.
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -685,9 +689,11 @@ export function AskBody({
         control={(name) => (
           <AskAsker
             ask={displayedAsk}
+            freshness={freshness}
             label={name}
             onOpenChange={setAskerOpen}
             open={askerOpen}
+            palette={palette}
             thread={threadQuery.data}
           />
         )}

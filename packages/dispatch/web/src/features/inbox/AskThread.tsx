@@ -19,9 +19,11 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
-import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { pagePaneBg, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
+  linkHoverText,
+  linkText,
   pageInkText,
   pageLineBorder,
   pageQuietText,
@@ -30,6 +32,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
+import type { AskPalette } from "../ask-body/ask-text";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -87,11 +90,14 @@ function AskReply({
   current = false,
   markRef,
   owner,
+  palette,
   threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
+  /** Whose colours the reply draws in (`THREAD_TONES`). */
+  palette: AskPalette;
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
@@ -101,13 +107,14 @@ function AskReply({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className={`rounded-lg p-2 text-sm ${THREAD_TONES[palette].box}`}
       data-reply=""
       ref={markRef}
     >
-      <div className={textPrimaryOnSurfaceMuted}>
+      <div className={THREAD_TONES[palette].words}>
         <PostBody
           deleted={postDeletion(comment)}
+          textClassName={THREAD_TONES[palette].deleted}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="ask-thread-reply"
@@ -115,7 +122,7 @@ function AskReply({
         />
       </div>
       <p
-        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
+        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${THREAD_TONES[palette].byline}`}
       >
         {/* The byline is one run of text, spaced and wrapped as text rather than as the row's flex
             items, as `ThreadBody.tsx`'s turn heads draw it. */}
@@ -220,6 +227,31 @@ const ON_PAGE = {
   ink: pageInkText,
   quiet: pageQuietText,
   rule: pageLineBorder,
+} as const;
+
+/** The thread's colours by the palette its card hands (`AskPalette`), as
+ *  `ask-body/AskCompletionCard.tsx` keeps its own: `main`'s are the classes every surface of
+ *  today's pages draws, a deleted reply's line keeping `DeletedBody`'s own; the new issue page's
+ *  (part N's R13) are its pane grey under a reply and, from the unsent box's colours, the ink for
+ *  a reply's words and for a link (the fold's control, and `AskThreadDisclosure`'s two), the quiet
+ *  grey for the byline and a deleted reply's line, and the rule over the thread. */
+export const THREAD_TONES = {
+  main: {
+    box: surfaceMutedBg,
+    byline: textMutedOnSurfaceMuted,
+    deleted: undefined,
+    link: `${linkText} ${linkHoverText}`,
+    rule: borderDefault,
+    words: textPrimaryOnSurfaceMuted,
+  },
+  page: {
+    box: pagePaneBg,
+    byline: ON_PAGE.quiet,
+    deleted: ON_PAGE.quiet,
+    link: ON_PAGE.ink,
+    rule: ON_PAGE.rule,
+    words: ON_PAGE.ink,
+  },
 } as const;
 
 /** Text the reader wrote that no form will send any more, read-only and copyable where its box
@@ -544,6 +576,9 @@ export interface AskThreadProps {
   repliesWhileOpen?: boolean;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
+  /** Whose colours each reply draws in (`THREAD_TONES`): the new issue page's, which an opened
+   *  document's question card hands inside `NoTooltips`, or by default today's. */
+  palette?: AskPalette;
 }
 
 /**
@@ -574,6 +609,7 @@ export function AskThread({
   unread,
   repliesWhileOpen = false,
   threadOn,
+  palette = "main",
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
@@ -599,6 +635,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            palette={palette}
             threadOn={threadOn}
           />
         ))}
@@ -611,6 +648,7 @@ export function AskThread({
       count={folded.length}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
+      textClassName={THREAD_TONES[palette].link}
       replies={(id) => (
         <ul className="space-y-2" id={id}>
           {folded.map((comment) => (
@@ -619,6 +657,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              palette={palette}
               threadOn={threadOn}
             />
           ))}
@@ -641,7 +680,9 @@ export function AskThread({
   return (
     <section
       aria-label="Replies"
-      className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
+      className={
+        embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${THREAD_TONES[palette].rule}`
+      }
       // The handle the card holding this thread tells its replies' words from the question's by:
       // Define is offered over the question and the options alone (`AskBody`).
       data-ask-thread=""

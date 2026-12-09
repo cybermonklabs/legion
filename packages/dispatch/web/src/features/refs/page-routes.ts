@@ -37,6 +37,10 @@ export type IssueRoute =
   | { key: string; kind: "decisions" }
   | { key: string; kind: "children" }
   | { key: string; kind: "artifacts" }
+  /** The new issue page's Documents (part N's R2, R4), `/issues/<key>/documents`: not
+   *  `documents`, which a project's route holds (`ProjectRoute`, `isProjectRoute`). Today's page
+   *  has no tab there and draws Not found (`features/issue/IssuePage.tsx`). */
+  | { key: string; kind: "issue-documents" }
   | { key: string; kind: "collaborators" }
   | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
@@ -239,6 +243,9 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   if (target === "spec") {
     return { key, kind: "spec" };
   }
+  if (target === "documents") {
+    return { key, kind: "issue-documents" };
+  }
   const plain = plainIssueTab(target);
   if (plain !== undefined) {
     return { key, kind: plain };
@@ -389,6 +396,9 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "handoff") {
     return `${issue}/handoffs/${encodeURIComponent(route.handoffId)}`;
+  }
+  if (route.kind === "issue-documents") {
+    return `${issue}/documents`;
   }
   if (route.kind === "dashboard") {
     return `${issue}/dashboard`;

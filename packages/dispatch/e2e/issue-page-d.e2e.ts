@@ -63,9 +63,11 @@ The view row is one line at every width.
 `;
 
 /** What the seed below gives each control of the view row to count: no question and no thread
- *  of the reader's, two statements, one check, no plan and no decision. Dashboard draws no count,
- *  and neither does Threads, since no thread waits on the reader. */
-const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
+ *  of the reader's, two statements, one check, no plan and no decision. Dashboard and Documents
+ *  draw no count, and neither does Threads, since no thread waits on the reader. */
+const SEEDED_COUNTS: Readonly<
+  Record<Exclude<Preset, "dashboard" | "threads" | "documents">, number>
+> = {
   conversation: 0,
   decisions: 0,
   plan: 0,
@@ -100,7 +102,7 @@ const WIDTHS = [320, 390, 768, 1024, 1280, 1440] as const;
 /** R10's widths with 390 px first, the width the view row's negative control names. */
 const PHONE_FIRST = [390, ...WIDTHS.filter((width) => width !== 390)] as const;
 
-/** The column that holds the stage and the foot, inside its insets. */
+/** The width inside the column that holds the stage and the foot. */
 async function stageWidth(page: Page): Promise<number> {
   return page.getByTestId("issue-column").evaluate((column) => {
     const style = getComputedStyle(column);
@@ -277,12 +279,14 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
-    // The pane: 260 px against the rail with no view on; under a view, no pane and the stage
-    // has the column's 1328 px.
+    // The pane: 260 px at the left edge of the box every view draws its content in (R24), the
+    // whole width inside the page's 28 px inset, so at x 84 with no view on; beside it, past its
+    // 28 px of room, the stage has 1040 px; under a view, no pane and the stage has the box's
+    // 1328 px.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
-    expect(pane.x, "the pane is not against the rail").toBe(56);
+    expect(pane.x, "the pane does not stand at the content box's left edge").toBe(84);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1068 px").toBe(1068);
+    expect(await stageWidth(page), "the stage beside the pane is not 1040 px").toBe(1040);
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -493,7 +497,8 @@ test("the controls are toggles with an address each, one line at every width, an
 
     // The toolbar Filters: the controls in `PRESET_ORDER`, Dashboard first, each named by its
     // view's word alone. The four filters are described by their signals, with the seed's counts.
-    // Dashboard and Conversation have no count, and Threads has none for this seed (below).
+    // Dashboard, Conversation and Documents have no count, and Threads has none for this seed
+    // (below).
     await expect(presetToolbar(page), "no toolbar named Filters holds the controls").toHaveCount(1);
     await expect(presetToggles(page)).toHaveCount(PRESET_ORDER.length);
     const expectedNames = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]);
@@ -511,6 +516,10 @@ test("the controls are toggles with an address each, one line at every width, an
         preset === "conversation" ? "true" : "false"
       );
       if (preset === "dashboard" || preset === "conversation") continue;
+      if (preset === "documents") {
+        await expect(presetCount(page, preset), "Documents draws a count").toHaveCount(0);
+        continue;
+      }
       // Threads counts the rows of Waiting on me, and no thread of this seed waits on the reader,
       // so it draws no count (dispatch://INFRA-5704/spec#b-r-control).
       if (preset === "threads") {
@@ -570,8 +579,8 @@ test("the controls are toggles with an address each, one line at every width, an
     await page.keyboard.press("ArrowLeft");
     await expect(presetToggle(page, PRESET_ORDER[PRESET_ORDER.length - 1])).toBeFocused();
 
-    // Keys opens the list of keys, which names each view's chord; the five of Conversation and
-    // the filters are read here.
+    // Keys opens the list of keys, which names each view's chord; Conversation's and the four
+    // filters' (Spec, Verification, Plan and Decisions) are read here.
     await filterRow(page).getByRole("button", { exact: true, name: "Keys" }).click();
     const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(keys).toBeVisible();
@@ -590,6 +599,7 @@ test("the controls are toggles with an address each, one line at every width, an
       ["d", "decisions"],
       ["c", "conversation"],
     ] as const) {
+      // no opening focus: /collaborators lands it in Details, and the press after it is no load.
       await focusThePage(page);
       await page.keyboard.press("t");
       await page.keyboard.press(second);

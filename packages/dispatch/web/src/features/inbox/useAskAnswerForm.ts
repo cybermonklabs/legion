@@ -33,6 +33,7 @@ import type {
 } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -80,6 +81,9 @@ interface UseAskAnswerFormOptions {
     bounds: WriteBounds
   ) => Promise<Comment>;
   getAskThread: (id: string) => Promise<AskRead>;
+  /** How the read of who is reading is kept fresh, where the host keeps it fresh by events; by
+   *  default, the app's. */
+  freshness?: EventFreshness;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -323,6 +327,7 @@ export function useAskAnswerForm({
   answer,
   ask,
   createReply,
+  freshness,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -337,7 +342,7 @@ export function useAskAnswerForm({
   // the ask reads that one write, through the read of the Inbox after an Inbox Send too
   // (`useInboxSendHold`).
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const viewer = useQuery({ ...whoAmIQuery(), ...freshness }).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);

@@ -47,10 +47,12 @@ declare global {
  *   pick: a button named `Priority of <key>` or `Assignee of <key>` and then the value it draws,
  *   `priorityTrigger` and `assigneeTrigger`), the
  *   children's progress `[data-testid="issue-progress-children"]` and
- *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
- *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
- *   `[data-testid="issue-header-labels"] > [data-header-label]` and their count
- *   `[data-testid="issue-labels-left"]` (`IssuePropertiesRow.tsx`).
+ *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, below
+ *   1024 px the approval control, the route's marker `[data-testid="issue-route-unreachable"]`,
+ *   the labels `[data-testid="issue-header-labels"] > [data-header-label]` and their count
+ *   `[data-testid="issue-labels-left"]` (`IssuePropertiesRow.tsx`). From 1024 px up the approval
+ *   control stands on the identity line, after the overflow menu (decision 612,
+ *   `approval-place.ts`).
  */
 
 /** The desktop the rows read at 1440 px. */
@@ -679,17 +681,17 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
  * The header's height limit at `width`: at 1440 px 3 lines and 130 px, and 4 lines and 130 px
  * where the issue's project gates two steps, since the header then draws one approval entry for
  * each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
- * 8 lines and 250 px while no approval request waits on the reader and 9 lines and 280 px while
- * one does. No other width has a limit.
+ * which takes more than two lines there, root R13's 9 lines and 280 px, whether or not an
+ * approval request waits on the reader (the parts' decision 612), since part N's R23 draws the
+ * first label whole on a line of its own. No other width has a limit.
  */
 function headerLimit(
   width: number,
-  requestWaiting: boolean,
   gatedSteps: number
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === DESKTOP.width) return { height: 130, lines: gatedSteps >= 2 ? 4 : 3 };
   if (width !== IPHONE_13.width) return undefined;
-  return requestWaiting ? { height: 280, lines: 9 } : { height: 250, lines: 8 };
+  return { height: 280, lines: 9 };
 }
 
 /**
@@ -706,7 +708,7 @@ export async function expectHeaderWithinItsLimit(
   drawnIn: string,
   gatedSteps = 1
 ): Promise<void> {
-  const limit = headerLimit(width, requestWaiting, gatedSteps);
+  const limit = headerLimit(width, gatedSteps);
   if (limit === undefined) return;
   const gated = gatedSteps >= 2 ? ` on a project that gates ${gatedSteps} steps` : "";
   const where = `at ${width} px in ${drawnIn} with ${requestWaiting ? "a request" : "no request"} waiting${gated}`;

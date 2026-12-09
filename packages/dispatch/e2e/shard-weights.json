@@ -143,8 +143,15 @@
       "issue-page-look.e2e.ts": 2.75,
       "issue-page-m.e2e.ts": 6.78,
       "issue-page-n-dialog-return.e2e.ts": 7.65,
+      "issue-page-n-documents.e2e.ts": 56.76,
       "issue-page-n-header.e2e.ts": 20.57,
+      "issue-page-n-inventory.e2e.ts": 144.62,
+      "issue-page-n-scale-comments.e2e.ts": 262.59,
+      "issue-page-n-scale-documents.e2e.ts": 78.0,
+      "issue-page-n-scale-mixed.e2e.ts": 51.4,
+      "issue-page-n-views.e2e.ts": 54.3,
       "issue-page-n-waiting.e2e.ts": 9.94,
+      "issue-page-n.e2e.ts": 14.29,
       "issue-page-p.e2e.ts": 8.11,
       "issue-page-q.e2e.ts": 12.34,
       "issue-page-switch.e2e.ts": 7.11,
@@ -286,6 +293,7 @@
       "download-names.e2e.ts": 6.07,
       "heavy-streamed-turn.e2e.ts": 12,
       "issue-page-d.e2e.ts": 11.25,
+      "issue-page-n.e2e.ts": 10.1,
       "issue.e2e.ts": 8.35,
       "keyboard-agents-picker.e2e.ts": 4.87,
       "keyboard-session-pickers.e2e.ts": 4.5,
@@ -364,8 +372,15 @@
       "issue-page-l.e2e.ts": 11.42,
       "issue-page-look.e2e.ts": 2.98,
       "issue-page-m.e2e.ts": 10.91,
+      "issue-page-n-documents.e2e.ts": 44.97,
       "issue-page-n-header.e2e.ts": 34.85,
+      "issue-page-n-inventory.e2e.ts": 146.55,
+      "issue-page-n-scale-comments.e2e.ts": 313.17,
+      "issue-page-n-scale-documents.e2e.ts": 58.56,
+      "issue-page-n-scale-mixed.e2e.ts": 72.0,
+      "issue-page-n-views.e2e.ts": 69.68,
       "issue-page-n-waiting.e2e.ts": 7.3,
+      "issue-page-n.e2e.ts": 12.52,
       "issue-page-p.e2e.ts": 8.48,
       "issue-page-q.e2e.ts": 9.27,
       "issue-page-switch.e2e.ts": 6.35,
@@ -454,6 +469,7 @@
       "heavy-streamed-turn.e2e.ts": 17.58,
       "issue-page-d.e2e.ts": 11.78,
       "issue-page-m.e2e.ts": 54.78,
+      "issue-page-n.e2e.ts": 5.8,
       "issue.e2e.ts": 8.69,
       "keyboard-agents-picker.e2e.ts": 5.92,
       "keyboard-session-pickers.e2e.ts": 4.89,
@@ -2167,14 +2183,118 @@
       "issue-page-n-dialog-return.e2e.ts": {
         "a dialog opened from a row's act gives the focus back to the row": 7.65
       },
+      "issue-page-n-documents.e2e.ts": {
+        "Escape and t c turn a view off and leave the node the reader was on focused in the outline": 12.78,
+        "a Rebuild by keyboard keeps the focus in the opened document": 8.09,
+        "a cold load of a document's address makes Documents the active control": 4.16,
+        "a press on a document's thread card in Details leaves its Reply box on screen when a picture above its anchor loads after the press": 5.36,
+        "a press on an opened document's thread card in Details leaves the focus in its Reply box on screen": 4.72,
+        "a reference to a block of a document the outline does not draw opens that document on the block @phone": 11.94,
+        "a wide table in a reply that Threads draws scrolls inside itself, and the page does not @phone": 4.87,
+        "a wide table in a thread Dashboard lists scrolls inside itself, and the page does not @phone": 4.37,
+        "an address lands the focus once on a gone node": 9.69,
+        "an address lands the focus once on a node beside the view": 8.76,
+        "an address lands the focus once on a node the view draws": 8.48,
+        "an address naming a question the issue does not hold says so in the page's own words": 4.66,
+        "documents open from Documents and are never rows of the outline @phone": 55.7,
+        "every address of the old page still resolves and each new one opens its view @phone": 52.0,
+        "every stored text the new page draws keeps a wide block inside the page, and the page never scrolls in two dimensions @phone": 59.19,
+        "every way a document opens but a chip's makes Documents the active control @phone": 44.15,
+        "live: a fresh page load opens the socket at the current head and stays within a bounded request budget": 4.46,
+        "the filter row is one line at every width @phone": 51.06,
+        "the first load stays inside its request budget": 18.0,
+        "the first node starts on the first screen, with six nodes in full at 1440 px @phone": 9.23,
+        "the page draws no internal word and no helper text @phone": 65.35,
+        "the page never scrolls in two dimensions @phone": 38.17,
+        "the view row draws every control whole with a view on and long counts › with no view on, at 1440 px and at 1280 px": 204.28,
+        "the view row draws every control whole with a view on and long counts › with the Spec view on and with a document opened from Documents' list, at 1440 and 1280 px": 68.56,
+        "the view row draws no More where every control fits": 4.52,
+        "the view row's controls stand with one equal gap and each is as wide as what it draws": 46.53
+      },
       "issue-page-n-header.e2e.ts": {
         "a box the fit moves on to the count's line draws no chip it hides when it narrows in the reading's frame": 5.32,
         "the header fits its labels within 50 ms of a load @phone": 51.73,
         "the header links the issue's pull request @phone": 19,
         "the title block draws its lower line from the first pixel scrolled": 6.22
       },
+      "issue-page-n-inventory.e2e.ts": {
+        "the new page carries every element of the old one: closed at 1440 px": 57.74,
+        "the new page carries every element of the old one: closed at 390 px @phone": 78.55,
+        "the new page carries every element of the old one: open at 1440 px": 71.16,
+        "the new page carries every element of the old one: open at 390 px @phone": 96.26
+      },
+      "issue-page-n-scale-comments.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone": 304.3
+      },
+      "issue-page-n-scale-documents.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the documents copy @phone": 84.0
+      },
+      "issue-page-n-scale-mixed.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the mixed copy @phone": 43.08
+      },
+      "issue-page-n-views.e2e.ts": {
+        "Details follows the focused row of every view": 11.2,
+        "a brief row of the Outline sheet that turns a view on closes the sheet @phone": 7.45,
+        "a view opens at the top of the page and a row editor draws its text inset from its border @phone": 29.33,
+        "a view opens at the top of the page from a scrolled Conversation, by its control and by its chord @phone": 39.7,
+        "a view that waits for its reads says what it waits for": 20.56,
+        "each view keeps its phone column below 762 px": 23.26,
+        "every view draws its content at one width": 71.99,
+        "every way a view opens starts it at the top of a scrolled page @phone": 141.58
+      },
       "issue-page-n-waiting.e2e.ts": {
         "the count of what waits on the reader opens the first thing that waits @phone": 9.94
+      },
+      "issue-page-n.e2e.ts": {
+        "Diff vs current in the Outline sheet opens the document at the top with the focus on its opening @phone": 6.76,
+        "Escape leaves the caret, then closes a document, then clears the words, then turns every filter off, then leaves the outline": 5.52,
+        "Focus branch in the Outline sheet leaves the focus where the reader can see it @phone": 5.62,
+        "RowActs draws only the acts ROW_ACTS lists": 7.51,
+        "a bare web address is a link in a document written through the API, as in a comment › after punctuation or an escaped scheme colon": 2.52,
+        "a change committed while the page loads is shown without a reload": 2.05,
+        "a comment that writes an ask's id short reads as the ask's citation, opens it, and its peek follows an edit of the question with no reload": 3.45,
+        "a dialog opened from a row's act gives the focus back to the row": 6.06,
+        "a document address whose ?mark= two comments share lists both, and a press on one lands on it @phone": 5.0,
+        "a document address whose block fragment writes the block's id short opens the document at that block": 10.6,
+        "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 2.46,
+        "a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox": 0.98,
+        "a first live socket opening without a change makes no API request": 4.15,
+        "a layer opened while the Outline sheet is open draws above the sheet or closes it first @phone": 34.61,
+        "a link in the words of a history's turn in phone Details is followed in the page @phone": 4.6,
+        "a link pressed in phone Details is followed in the page @phone": 53.9,
+        "a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone": 5.11,
+        "a reference to an ask's option in a comment is a link that opens the ask at that part": 2.02,
+        "a reply from the history and an edit from a node's facts go through the box": 2.75,
+        "a reply under a resolved question stands under the question at every width @phone": 9.94,
+        "a rotation loses no event and makes no extra read of the issue @phone @firefox": 19.57,
+        "a spec address that writes an anchored comment's id short opens it and is replaced by the whole id": 2.9,
+        "an out-of-schema document does not reconnect from cached text": 2.01,
+        "an uploaded document is linked from the history and the presets fit every width": 6.78,
+        "artifacts upload, version, references, and phone layout @phone": 4.08,
+        "each Download version link names the download address and each picture the version address @webkit @firefox": 1.15,
+        "every act of a tall focused row stays above the box and takes a press where it is drawn @phone": 82.57,
+        "every chord the page bound before the redesign brings a target on screen with the focus in it": 6.02,
+        "every colour of the page and of Details is a page colour › Conversation with Details open": 31.21,
+        "every colour of the page and of Details is a page colour › Dashboard, Documents' list, a view's loading line and an item address's matches": 17.45,
+        "every colour of the page and of Details is a page colour › an opened document, its short marks and its questions": 22.84,
+        "every colour of the page and of Details is a page colour › the four views and Threads": 19.48,
+        "every place Details draws a stored text follows its links in the page @phone": 34.17,
+        "no control of a row with its editor open stands under the held line of acts": 4.0,
+        "on a phone, a conversation whose asks read failed opens on its open question, and a refetch keeps it there @phone": 2.8,
+        "on a phone, a reader who leaves the conversation while it loads lands on its open question when they come back @phone": 1.79,
+        "on a phone, the conversation opens with its open question in view whichever read answers last @phone": 7.26,
+        "round-trips through the filters leave one open document connection and the typed text": 6.3,
+        "t f filters inside the preset, $mod+Alt+m comments on a selection, and / stays the global search": 4.92,
+        "the approval control keeps its dialog across 1024 px and draws it whole above the header @phone": 6.5,
+        "the backlink an ask's option writes names the ask as its source, not an artifact": 1.92,
+        "the conversation downloads no editor transport; a document loads it on demand": 3.09,
+        "the header draws its first label whole at every width": 138.0,
+        "the issue scope reaches the header controls and the tab chords, and ? lists them under Issue": 5.41,
+        "the node menu lists every file of the issue, and an item's name is not truncated @phone": 1.6,
+        "the node menu's filter narrows its files by name and kind": 1.82,
+        "the node menu's upload stages a file with a Summary for its version, and Cancel sends nothing": 2.4,
+        "the spec saves as spec.md holding its Markdown @webkit @firefox": 1.69,
+        "the version history compares two versions of a document with the change view": 2.15
       },
       "issue-page-p.e2e.ts": {
         "Approve by Enter on the header's chip leaves the focus on the approved chip": 4.14,
@@ -3193,6 +3313,7 @@
         "a Snooze pick in the reading column's head takes none of the reader's next keys as text @firefox @webkit": 2.55,
         "a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @firefox @webkit": 14.27,
         "a chip of the Inbox's bar that has the keyboard focus is shown whole, with its whole name, at every width, and where no whole chip fits +N more stands alone and lists every chip @webkit": 11.33,
+        "a chip of the Inbox's row that has the keyboard focus is shown whole, with its whole name, at every width @webkit": 10.76,
         "a chip taken off from the keyboard hands the focus to the next chip, then the previous, then the filter trigger, and Clear filters hands it to the trigger": 16.38,
         "a column filter is visible and removable from the row even while its column is hidden": 2.73,
         "a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit": 3.28,
@@ -3208,29 +3329,37 @@
         "after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @firefox @webkit": 11.58,
         "an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @firefox @webkit": 6.26,
         "an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit": 25.84,
+        "at 390 px chips over one line scroll nothing in the row sideways and move the first row at most one chip line, on the Inbox and the project List": 4.32,
         "at 390 px narrowings over one line scroll nothing in the bar sideways and move no first row, on the Inbox and the project List": 5.43,
         "at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @firefox @webkit": 2.33,
         "at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @firefox @webkit": 9.62,
+        "each chip the Tab key reaches in the Inbox's +N more panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox @webkit": 3.97,
         "each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox @webkit": 5.23,
         "every list of options a reader picks from holds a text box that narrows it, at 1440 and 390 @webkit": 98.05,
         "every narrowing that is no column opens from its page's one filter trigger": 8.07,
         "however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filters panel": 7.74,
         "however many narrowings are on, the Inbox's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filter panel": 11.58,
+        "however many narrowings are on, their chips take at most one more line of the Inbox's row, at every width": 8.77,
         "no list of options on R2's pages lacks a text box: no page draws a native select, at 1440 and 390": 18.65,
         "no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit": 11.09,
         "no press in the shared controls drops the keyboard focus onto the page, at every width @webkit": 19.69,
         "selecting a row moves no row, and the bar that appears is fixed over the list": 4.9,
         "taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @firefox @webkit": 7.12,
         "the Delivery page reaches every facet from its row, in both views, and its list answers keys only on a focused row": 4.38,
+        "the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the checkbox of the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit": 18.3,
         "the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit": 15.83,
+        "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit": 7.7,
         "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit": 11.54,
         "the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit": 9.46,
+        "the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit": 5.84,
         "the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit": 5.73,
         "the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @firefox @webkit": 8.67,
         "the Inbox selection bar keeps the last checkbox reachable and Snooze lands clear of the bar at 390 and 1440 @phone": 12.74,
         "the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer": 3.61,
         "the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @firefox @webkit": 6.33,
+        "the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width @webkit": 12.0,
         "the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width its line draws chips @webkit": 12.9,
+        "the Inbox's first item starts within 203 px of the window, and within 255 px under three narrowings": 7.04,
         "the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @firefox @webkit": 3.99,
         "the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser": 4.06,
         "the selection bar gone from the keyboard hands the focus to the row marked last, or after a snooze to the row after the snoozed rows, never the body, on the Inbox and the project List @webkit": 18.9,
@@ -3538,6 +3667,13 @@
         "below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit": 15.19,
         "below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit": 7.31
       },
+      "issue-page-n.e2e.ts": {
+        "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 4.81,
+        "a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox": 3.79,
+        "a rotation loses no event and makes no extra read of the issue @phone @firefox": 25.8,
+        "each Download version link names the download address and each picture the version address @webkit @firefox": 3.06,
+        "the spec saves as spec.md holding its Markdown @webkit @firefox": 4.43
+      },
       "issue.e2e.ts": {
         "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 8.35
       },
@@ -3607,6 +3743,7 @@
         "Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @firefox @webkit": 14.05,
         "a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @firefox @webkit": 6.81,
         "a Snooze pick in the reading column's head takes none of the reader's next keys as text @firefox @webkit": 3.27,
+        "a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place in sight, and scrolls by no more than the line that closes above the list @firefox @webkit": 17.8,
         "a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @firefox @webkit": 20.46,
         "a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit": 4.27,
         "a filter panel cut to a short window scrolls to its last control @firefox @webkit": 4.2,
@@ -3622,7 +3759,9 @@
         "each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox @webkit": 6.51,
         "no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit": 18.74,
         "taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @firefox @webkit": 7.35,
+        "taking off the Inbox's only narrowing by its chip or by Clear filters at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all @firefox @webkit": 9.47,
         "the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit": 22.43,
+        "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit": 11.4,
         "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit": 13.64,
         "the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit": 10.7,
         "the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit": 7.77,
@@ -3982,12 +4121,63 @@
         "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 27.42,
         "the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone": 3.98
       },
+      "issue-page-n-documents.e2e.ts": {
+        "a reference to a block of a document the outline does not draw opens that document on the block @phone": 2.83,
+        "a wide table in a reply that Threads draws scrolls inside itself, and the page does not @phone": 6.8,
+        "a wide table in a thread Dashboard lists scrolls inside itself, and the page does not @phone": 4.9,
+        "documents open from Documents and are never rows of the outline @phone": 48.39,
+        "every address of the old page still resolves and each new one opens its view @phone": 50.6,
+        "every stored text the new page draws keeps a wide block inside the page, and the page never scrolls in two dimensions @phone": 62.6,
+        "every way a document opens but a chip's makes Documents the active control @phone": 31.86,
+        "the filter row is one line at every width @phone": 11.27,
+        "the first node starts on the first screen, with six nodes in full at 1440 px @phone": 4.95,
+        "the page draws no internal word and no helper text @phone": 75.22,
+        "the page never scrolls in two dimensions @phone": 45.17
+      },
       "issue-page-n-header.e2e.ts": {
         "the header fits its labels within 50 ms of a load @phone": 59.93,
         "the header links the issue's pull request @phone": 9.78
       },
+      "issue-page-n-inventory.e2e.ts": {
+        "the new page carries every element of the old one: closed at 390 px @phone": 84.71,
+        "the new page carries every element of the old one: open at 390 px @phone": 112.06
+      },
+      "issue-page-n-scale-comments.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone": 313.17
+      },
+      "issue-page-n-scale-documents.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the documents copy @phone": 67.54
+      },
+      "issue-page-n-scale-mixed.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the mixed copy @phone": 55.33
+      },
+      "issue-page-n-views.e2e.ts": {
+        "a brief row of the Outline sheet that turns a view on closes the sheet @phone": 8.36,
+        "a view opens at the top of the page and a row editor draws its text inset from its border @phone": 29.95,
+        "a view opens at the top of the page from a scrolled Conversation, by its control and by its chord @phone": 28.85,
+        "every way a view opens starts it at the top of a scrolled page @phone": 125.0
+      },
       "issue-page-n-waiting.e2e.ts": {
         "the count of what waits on the reader opens the first thing that waits @phone": 7.3
+      },
+      "issue-page-n.e2e.ts": {
+        "Diff vs current in the Outline sheet opens the document at the top with the focus on its opening @phone": 7.74,
+        "Focus branch in the Outline sheet leaves the focus where the reader can see it @phone": 4.44,
+        "a document address whose ?mark= two comments share lists both, and a press on one lands on it @phone": 4.02,
+        "a layer opened while the Outline sheet is open draws above the sheet or closes it first @phone": 31.67,
+        "a link in the words of a history's turn in phone Details is followed in the page @phone": 5.6,
+        "a link pressed in phone Details is followed in the page @phone": 51.99,
+        "a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone": 6.5,
+        "a reply under a resolved question stands under the question at every width @phone": 6.46,
+        "a rotation loses no event and makes no extra read of the issue @phone @firefox": 17.57,
+        "artifacts upload, version, references, and phone layout @phone": 6.34,
+        "every act of a tall focused row stays above the box and takes a press where it is drawn @phone": 14.1,
+        "every place Details draws a stored text follows its links in the page @phone": 28.79,
+        "on a phone, a conversation whose asks read failed opens on its open question, and a refetch keeps it there @phone": 1.81,
+        "on a phone, a reader who leaves the conversation while it loads lands on its open question when they come back @phone": 3.2,
+        "on a phone, the conversation opens with its open question in view whichever read answers last @phone": 6.94,
+        "the approval control keeps its dialog across 1024 px and draws it whole above the header @phone": 5.8,
+        "the node menu lists every file of the issue, and an item's name is not truncated @phone": 1.2
       },
       "issue-page-p.e2e.ts": {
         "a focus that enters the header from below moves no page @phone": 3.22,
@@ -4495,6 +4685,12 @@
       "issue-page-m.e2e.ts": {
         "a person hands an ask to another person and it moves between the two Inboxes @webkit": 54.78
       },
+      "issue-page-n.e2e.ts": {
+        "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 7.7,
+        "a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox": 4.13,
+        "each Download version link names the download address and each picture the version address @webkit @firefox": 5.9,
+        "the spec saves as spec.md holding its Markdown @webkit @firefox": 6.6
+      },
       "issue.e2e.ts": {
         "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 8.69
       },
@@ -4583,6 +4779,7 @@
         "no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit": 25.07,
         "no press in the shared controls drops the keyboard focus onto the page, at every width @webkit": 37.22,
         "taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @firefox @webkit": 12.79,
+        "taking off the Inbox's only narrowing by its chip or by Clear filters at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all @firefox @webkit": 12.2,
         "the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit": 26.94,
         "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit": 17.31,
         "the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit": 14.97,
@@ -4591,6 +4788,7 @@
         "the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @firefox @webkit": 19.38,
         "the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width its line draws chips @webkit": 26.46,
         "the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @firefox @webkit": 11.41,
+        "the selection bar gone from the keyboard hands the focus to the row marked last, else to the row now at its place, never the body, on the Inbox and the project List @webkit": 37.5,
         "the selection bar gone from the keyboard hands the focus to the row marked last, or after a snooze to the row after the snoozed rows, never the body, on the Inbox and the project List @webkit": 44.17,
         "the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @firefox @webkit": 28.68
       },
@@ -4673,6 +4871,7 @@
       },
       "inbox-phone.e2e.ts": {
         "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 4.69,
+        "on a phone a narrowed Inbox shows its filter chips and Clear filters under the bar @phone @phone-only": 4.1,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 3.98,
         "on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only": 15.62,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 4.54,

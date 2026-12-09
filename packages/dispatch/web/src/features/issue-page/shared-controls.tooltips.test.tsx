@@ -55,6 +55,7 @@ import {
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { UNSUBSCRIBE_TONES, UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -3904,4 +3905,75 @@ test("every page colour pair of the ON_PAGE tables is registered in CONTRAST_CHE
   expect(empty).toEqual([]);
   expect(unread).toEqual([]);
   expect([...new Set(unregistered)]).toEqual([]);
+});
+
+// Outside `NoTooltips` the Unfollow and Unsubscribe confirmation (`issue/UnsubscribeDialog.tsx`)
+// draws `UNSUBSCRIBE_TONES.main`: each entry is the class `main`'s line held, and each coloured
+// element of the drawn dialog holds the class `main`'s line gave it.
+test("outside NoTooltips the unfollow confirmation holds the classes main's dialog holds", () => {
+  const cancel = `${shellClasses.secondaryButtonBorder} ${shellClasses.textMutedHoverToSecondary}`;
+  const confirm = `${shellClasses.secondaryButtonBorder} ${shellClasses.secondaryButtonText} ${classes.hoverToDangerText} ${classes.dangerHoverBorder}`;
+  expect(UNSUBSCRIBE_TONES.main).toEqual({
+    backdrop: classes.backdrop40,
+    cancel,
+    card: shellClasses.card,
+    confirm,
+    message: classes.textPrimaryOnSurface,
+  });
+  const view = draw(
+    <UnsubscribeDialog
+      label="Unfollow"
+      message="Unfollow Implementer?"
+      onCancel={() => undefined}
+      onConfirm={() => undefined}
+    />,
+    "outside"
+  );
+  try {
+    const dialog = within(view.baseElement).getByRole("dialog", { name: "Unfollow" });
+    expect({
+      backdrop: view.container.querySelector("[aria-hidden='true']")?.className,
+      cancel: within(dialog).getByRole("button", { name: "Cancel" }).className,
+      card: dialog.className,
+      confirm: within(dialog).getByRole("button", { name: "Confirm" }).className,
+      message: dialog.querySelector("p")?.className,
+    }).toEqual({
+      backdrop: `fixed inset-0 z-40 ${classes.backdrop40}`,
+      cancel: `rounded border px-3 py-1.5 text-sm font-medium ${cancel}`,
+      card: `pointer-events-auto w-full max-w-sm space-y-4 rounded-lg border p-4 shadow-xl ${shellClasses.card}`,
+      confirm: `rounded border px-3 py-1.5 text-sm font-medium ${confirm}`,
+      message: `text-sm ${classes.textPrimaryOnSurface}`,
+    });
+  } finally {
+    undraw(view);
+  }
+});
+
+// The Unfollow and Unsubscribe dialog's page colours (`UNSUBSCRIBE_TONES.page`), which the walk
+// above does not read, as their table is not named `ON_PAGE`: the message and each button's words,
+// at rest and under the pointer, on the button's own ground, else the card's, are pairs
+// `classes.ts` registers in `CONTRAST_CHECKS` as words.
+test("every page colour pair of the Unsubscribe dialog is registered in CONTRAST_CHECKS", () => {
+  const tones = UNSUBSCRIBE_TONES.page;
+  const cardGround = pageLook(tones.card)?.bg.get("");
+  const unregistered: string[] = [];
+  let read = 0;
+  for (const entry of ["message", "cancel", "confirm"] as const) {
+    const look = pageLook(tones[entry]);
+    if (look === undefined) {
+      unregistered.push(`UNSUBSCRIBE_TONES.page.${entry}: a colour of main's`);
+      continue;
+    }
+    for (const [state, text] of look.text) {
+      read += 1;
+      const ground = look.bg.get(state) ?? look.bg.get("") ?? cardGround;
+      if (ground !== undefined && registeredAsText(text, ground)) continue;
+      unregistered.push(
+        `UNSUBSCRIBE_TONES.page.${entry}: ${text} text on ${ground}${state === "" ? "" : ` (${state})`}`
+      );
+    }
+  }
+  expect(unregistered).toEqual([]);
+  // The message, Cancel, and Confirm at rest and under the pointer.
+  expect(read).toBe(4);
 });

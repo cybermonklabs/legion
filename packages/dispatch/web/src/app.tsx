@@ -352,6 +352,7 @@ function signOutFailure(error: Error): string {
 function NavigationContents({
   closeButtonRef,
   compact,
+  issueFrame,
   onClose,
   onCreateIssue,
   onHideSidebar,
@@ -364,6 +365,7 @@ function NavigationContents({
 }: {
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   compact: boolean;
+  issueFrame: boolean;
   onClose: () => void;
   onCreateIssue: () => void;
   onHideSidebar: () => void;
@@ -420,7 +422,7 @@ function NavigationContents({
       <Sidebar
         onHide={compact ? undefined : onHideSidebar}
         onNavigate={onClose}
-        onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
+        onOpenInboxDrawer={compact && !issueFrame ? undefined : onOpenInboxDrawer}
         user={user}
       />
       {/* Identity is chrome: who you are and how to leave are read once, while the navigation
@@ -972,6 +974,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     <NavigationContents
       closeButtonRef={closeButtonRef}
       compact={isCompactViewport || issueFrame}
+      issueFrame={issueFrame}
       onClose={() => setNavigationOpen(false)}
       onCreateIssue={() => setCreateOpen(true)}
       onHideSidebar={() => setSidebarHidden(true)}
@@ -1199,13 +1202,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5">{navigation}</div>
           </aside>
         )}
-        {/* In the frame `<main>` has no padding of its own: the page's header, its view row, its
-            Contents pane and its column each keep the inset the prototype gives them, the pane
-            against the rail, which `md:pl-14` makes room for. Its references open no card on
-            hover (R6). Outside the frame, on a page that does not fill the screen, `main`
-            carries `data-document-scroll`, so the foot's end room goes here; in the frame the
-            column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
-            `hooks/useFootInset.ts` says why). */}
+        {/* In the frame `<main>` has no padding of its own: the page's header and its view row
+            each keep the inset the prototype gives them, and the Contents pane and its column
+            stand inside that inset, at the left of the one box every view draws its content in
+            (`IssueOutlinePage.tsx`), right of the rail, which `md:pl-14` makes room for. Its
+            references open no card on hover (R6). Outside the frame, on a page that does not fill
+            the screen, `main` carries `data-document-scroll`, so the foot's end room goes here;
+            in the frame the column beside the Contents pane carries it (`IssueOutlinePage.tsx`;
+            `FOOT_LAYERS` in `hooks/useFootInset.ts` says why). */}
         <main
           className={
             issueFrame

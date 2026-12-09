@@ -1,13 +1,13 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useState } from "react";
 
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { onQuote } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import {
   AskReplyComposer,
   AskThread,
   type AskThreadProps,
+  THREAD_TONES,
   takesReply,
   UnsentReply,
   useUnsentReply,
@@ -26,6 +26,7 @@ type AskThreadDisclosureProps = Pick<
   | "currentReplyId"
   | "owner"
   | "order"
+  | "palette"
   | "quote"
   | "unread"
 >;
@@ -42,6 +43,7 @@ export function AskThreadDisclosure({
   order,
   quote,
   unread,
+  palette = "main",
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
@@ -58,7 +60,7 @@ export function AskThreadDisclosure({
     return (
       <button
         aria-expanded="false"
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`mt-3 min-h-11 text-sm font-medium ${THREAD_TONES[palette].link}`}
         onClick={() => {
           void thread.refetch();
         }}
@@ -86,6 +88,7 @@ export function AskThreadDisclosure({
         markNewest={markNewest}
         order={order}
         owner={owner}
+        palette={palette}
         quote={quote}
         showComposer={false}
         thread={thread}
@@ -104,7 +107,7 @@ export function AskThreadDisclosure({
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`mt-3 min-h-11 text-sm font-medium ${THREAD_TONES[palette].link}`}
         onClick={() => setComposerOpen((open) => !open)}
         type="button"
       >

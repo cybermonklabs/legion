@@ -6,6 +6,7 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
@@ -43,6 +44,9 @@ export interface VersionViewProps {
   /** Where the version's words stand, for Define (`documentPlace`), whose definitions name the
    *  version drawn (`version`); undefined offers no Define. */
   definePlace: DefinitionPlace | undefined;
+  /** How the read of who is reading is kept fresh, where the host keeps it fresh by events; by
+   *  default, the app's. */
+  freshness?: EventFreshness;
   highlight: Highlight | undefined;
   /** The issue the document is on, which the version's text is a text of; null for a project
    *  document. */
@@ -67,6 +71,7 @@ export function VersionView({
   changeBaseline,
   createdAt,
   definePlace,
+  freshness,
   highlight,
   issueKey,
   keyScope,
@@ -101,7 +106,7 @@ export function VersionView({
   // built again while the reader reads. This view reads the person at build time only, so the
   // login - equal to itself across re-reads - is both what the editor needs and the signal
   // that it has arrived.
-  const login = useQuery(whoAmIQuery()).data?.login;
+  const login = useQuery({ ...whoAmIQuery(), ...freshness }).data?.login;
   const queryClient = useQueryClient();
   // The server's reading of this version's text, in its version mode: what the editor draws,
   // with no parse of its own. `DisplayTree` is the same JSON `DocumentJSON` describes - one

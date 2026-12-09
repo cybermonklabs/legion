@@ -6,16 +6,19 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
+import { pageColumn } from "../../../theme/classes";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
+import { contentColumn } from "../content-column";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { ViewSignalHead } from "../view-signal-head";
 import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
@@ -59,7 +62,7 @@ interface DrawnRecord {
  * where its choice now holds it.
  *
  * It draws no outline, no children's section, none of the issue's three sentences and no version
- * control (R1): only the two columns, in the outline's measure.
+ * control (R1): only the two columns, at the width every view draws its content at (`pageColumn`).
  */
 export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { hash, search, state } = useLocation();
@@ -152,6 +155,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
 
   const main = (
     <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="">
+      {wide ? null : <ViewSignalHead preset="threads" />}
       {wide ? null : (
         <button
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
@@ -205,10 +209,12 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   return (
     <section
       aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
+      className={`${pageColumn} flex min-w-0 gap-6 pb-6`}
+      {...contentColumn("threads")}
     >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+          <ViewSignalHead preset="threads" />
           <ThreadList
             issue={issue}
             lists={lists}

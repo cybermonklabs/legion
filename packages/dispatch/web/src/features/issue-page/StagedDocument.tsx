@@ -1,14 +1,71 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
-import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import type { TypedBlockNames } from "../doc/typed-block-drawing";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
+import { typedBlockAttributeWord, typedBlockTypeWord } from "./page-words";
+import { useWhoIsReading } from "./useIssueTree";
+
+/** The page's words for a typed block's type and its attributes (`page-words.ts`), in sentence
+ *  case, which the opened document and a row's editor draw in place of the schema's tokens
+ *  (part N's R9, R12). */
+export const BLOCK_NAMES: TypedBlockNames = {
+  attribute: typedBlockAttributeWord,
+  type: typedBlockTypeWord,
+};
+
+/**
+ * The document runtime wrapped so every editor it makes draws its typed blocks in the page's
+ * sentence-case words (`ask-block.ts`'s `nameTypedBlocks`). The words go in as the editor is
+ * constructed, before its build draws a block (`beforeBuild`, which `editor.ts` calls after
+ * `installTypedBlocks`), so each typed block is drawn once, in them. The editor answers its handle
+ * only after its build's last batch, many tasks after the first batch began taking edits; words
+ * installed on the handle draw every typed block again under a reader already in the editor, so
+ * the box loses the words its scroll is anchored on, and the caret moves down the window.
+ * `ask-block.ts` is imported dynamically, as `editor.ts` imports it, so the editor's library stays
+ * out of the page's own chunk before its first paint. Its import starts as the runtime is first
+ * drawn, and the editor's making waits for it: a row is handed its editor's hold as the editor is
+ * constructed (`onEditorConstructed`), so the wait moves no hand-over past the block's drawing. An
+ * import that failed fails the making before an editor or its view is made, which the document
+ * says.
+ */
+export function useNamedDocumentRuntime(): DocumentRuntimeValue {
+  const runtime = useContext(DocumentRuntime);
+  useEffect(() => {
+    // A failure here is the editor's to say: its own call imports the module again.
+    importWhenOnline(() => import("../doc/ask-block")).catch(() => undefined);
+  }, []);
+  return useMemo<DocumentRuntimeValue>(
+    () => ({
+      ...runtime,
+      createEditor: async (root, options) => {
+        const { nameTypedBlocks } = await importWhenOnline(() => import("../doc/ask-block"));
+        return runtime.createEditor(root, {
+          ...options,
+          beforeBuild: (view) => {
+            nameTypedBlocks(view, options.blockSchema, BLOCK_NAMES);
+            options.beforeBuild?.(view);
+          },
+        });
+      },
+    }),
+    [runtime]
+  );
+}
 
 /**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
@@ -61,7 +118,8 @@ export function StagedDocument({
   onVersionChange: (version: number | null) => void;
   showDiff: boolean;
 }): ReactNode {
-  const user = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
+  const user = useWhoIsReading();
+  const namedRuntime = useNamedDocumentRuntime();
   const reportAdmission = useReportAdmission();
   const box = useRef<HTMLDivElement>(null);
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
@@ -100,21 +158,23 @@ export function StagedDocument({
         {user.data === undefined ? (
           <p>Loading document…</p>
         ) : (
-          <ProofDocument
-            artifact={artifact}
-            highlight={undefined}
-            highlightTerm={undefined}
-            isClosed={isClosed}
-            key={artifact.id}
-            onEditorConstructed={onEditorConstructed}
-            onEditorHandle={takeEditor}
-            onToolbarChange={onToolbarChange}
-            onVersionChange={onVersionChange}
-            owner={{ key: issueKey, kind: "issue" }}
-            showDiff={showDiff}
-            user={user.data}
-            version={undefined}
-          />
+          <DocumentRuntime.Provider value={namedRuntime}>
+            <ProofDocument
+              artifact={artifact}
+              highlight={undefined}
+              highlightTerm={undefined}
+              isClosed={isClosed}
+              key={artifact.id}
+              onEditorConstructed={onEditorConstructed}
+              onEditorHandle={takeEditor}
+              onToolbarChange={onToolbarChange}
+              onVersionChange={onVersionChange}
+              owner={{ key: issueKey, kind: "issue" }}
+              showDiff={showDiff}
+              user={user.data}
+              version={undefined}
+            />
+          </DocumentRuntime.Provider>
         )}
       </EditorBox>
     </DocumentStage>
@@ -160,6 +220,11 @@ export function StagedDocument({
  * closed issue's, or one this build's schema is out of date for, its article marked so
  * (`ProofDocument.tsx`'s `data-read-only`) - draws none of it.
  *
+ * The box draws its words 12 px in from its left and right edges, at every width (`px-3`): with
+ * none, the editor's first letter stood on the box's edge, where the cue draws its rule, at 1440
+ * and at 390 px. The inset is across the box alone, so the height the row holds the box to and
+ * the block it scrolls to the box's top (`holdEditorAtBlock`) are measured as they were.
+ *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
 export function EditorBox({
@@ -172,7 +237,7 @@ export function EditorBox({
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
-        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
+        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain px-3 [&_.ProseMirror]:[overflow-wrap:anywhere]! [&_[data-proof-block-name]]:normal-case!"
         ref={ref}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >

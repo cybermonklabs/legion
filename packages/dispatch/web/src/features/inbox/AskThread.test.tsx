@@ -11,6 +11,15 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import {
+  borderDefault,
+  linkHoverText,
+  linkText,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
 
@@ -172,6 +181,48 @@ test("a deleted reply in an ask thread reads as deleted and gives no part of its
     if (row === null) throw new Error("the thread drew no reply");
     await waitFor(() => expect(row.textContent).toContain("Deleted by alice"));
     expect(row.textContent).not.toContain("Holding on");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The thread's colours (`THREAD_TONES`): with no palette, the rule over the thread, a reply, a
+// deleted reply's line and the fold's control each draw exactly the classes `main`'s lines set.
+// Three replies, so the oldest folds behind the control, the newest two shown and one deleted.
+test("a reply drawn with no palette holds the classes main's reply holds", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  // Bodies that name nothing, so no reply reads a reference.
+  const replies = [
+    { ...reply, body: "First.", id: "comment-1" },
+    { ...reply, ...DELETION, body: "", created_at: "2026-09-09T03:00:00Z", id: "comment-2" },
+    { ...reply, body: "Agreed.", created_at: "2026-09-09T04:00:00Z", id: "comment-3" },
+  ];
+  const thread = { data: { ...read, replies } } as unknown as AskThreadQuery;
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskThread ask={answeredAsk} order="oldest" showComposer={false} thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(view.getByRole("region", { name: "Replies" }).className).toBe(
+      `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
+    );
+    const row = [...view.container.querySelectorAll("[data-reply]")].at(-1);
+    expect(row?.className).toBe(`rounded-lg p-2 text-sm ${surfaceMutedBg}`);
+    expect(row?.firstElementChild?.className).toBe(textPrimaryOnSurfaceMuted);
+    expect(row?.lastElementChild?.className).toBe(
+      `mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`
+    );
+    expect(view.container.querySelector("[data-post-deleted]")?.className).toBe(
+      `italic ${textMutedOnSurface} `
+    );
+    expect(view.getByRole("button", { name: "Show 1 earlier reply" }).className).toBe(
+      `min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`
+    );
   } finally {
     view.unmount();
   }

@@ -17,6 +17,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import type { AskPalette } from "../ask-body/ask-text";
 import { compiledBlockSchema } from "../doc/schema";
 import { type BlockItemKind, blockFragment, isBlockItemKind } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
@@ -157,6 +158,7 @@ export function listedEdges<E extends GraphEdge>(
  *  are, and an excerpt in its muted grey. Its words are the application's on both. */
 const LIST_TOKENS = {
   app: {
+    deleted: textMutedOnSurface,
     excerpt: textSecondaryOnSurface,
     heading: textSecondaryOnSurface,
     line: textMutedOnSurface,
@@ -164,12 +166,20 @@ const LIST_TOKENS = {
     row: borderDefault,
   },
   page: {
+    deleted: pageMutedText,
     excerpt: pageMutedText,
     heading: pageMutedText,
     line: pageQuietText,
     link: `${pageInkText} ${pageRowAct}`,
     row: pageLineBorder,
   },
+} as const;
+
+/** The colour of `ReferencedByToggle`'s control by the palette its host hands (`AskPalette`):
+ *  today's link, or the page's link that the list's rows draw in the page's colours. */
+const TOGGLE_TOKENS = {
+  main: LIST_TOKENS.app.link,
+  page: LIST_TOKENS.page.link,
 } as const;
 
 /** Beyond this the row clamps the excerpt and offers to expand it. The real clamp is CSS, so
@@ -397,11 +407,15 @@ export function ReferencedByToggle({
   count,
   expanded,
   onToggle,
+  palette = "main",
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
   onToggle: () => void;
+  /** The colours the control draws in (`TOGGLE_TOKENS`): today's by default, or the new issue
+   *  page's, which an opened document's question card hands inside `NoTooltips`. */
+  palette?: AskPalette;
 }): ReactNode {
   if (count === 0) {
     return (
@@ -417,7 +431,7 @@ export function ReferencedByToggle({
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-sm font-medium ${linkText} ${linkHoverText}`}
+      className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-sm font-medium ${TOGGLE_TOKENS[palette]}`}
       onClick={onToggle}
       type="button"
     >
@@ -433,6 +447,7 @@ export function ReferencedBy({
   className,
   page = false,
   pages,
+  palette,
   reference,
   retried,
   retryRef,
@@ -454,6 +469,10 @@ export function ReferencedBy({
       entry: (index: number) => Element | null | undefined
     ) => ReactNode;
   };
+  /** The colours the list draws in, apart from which edges it lists (`page`): the new issue
+   *  page's, which an opened document's question card hands inside `NoTooltips`, or today's.
+   *  Where none is handed, `page` decides them. */
+  palette?: AskPalette;
   reference: string;
   /** Notes the reader's press of Retry for the hand-off of its host (`useFocusHandOff`'s
    *  `pressed`): set as Retry is pressed, and forgotten where the list still reads as failed once
@@ -475,7 +494,7 @@ export function ReferencedBy({
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = listedEdges(query.data?.edges, reference, page);
   const groups = groupBySource(edges ?? []);
-  const tokens = LIST_TOKENS[page ? "page" : "app"];
+  const tokens = LIST_TOKENS[(palette ?? (page ? "page" : "main")) === "page" ? "page" : "app"];
   // With `page` and `pages`, the list's rows are one sequence, each source's rows in the order
   // its card draws them, of which the list draws the first `pages.drawn`. Each source draws
   // those of its rows that fit in what is left of that number (`rowsLeft`), in its place in the
@@ -628,7 +647,11 @@ export function ReferencedBy({
                           has an empty excerpt that still names the block it links to: the row
                           then draws no excerpt rather than an empty paragraph. */}
                       {deleted !== null ? (
-                        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+                        <DeletedBody
+                          className="mt-1 block text-sm"
+                          deleted={deleted}
+                          textClassName={tokens.deleted}
+                        />
                       ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}

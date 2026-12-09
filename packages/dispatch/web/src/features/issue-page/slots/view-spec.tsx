@@ -1,11 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { whoAmIQuery } from "../../../api/queries";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { pageColumn } from "../../../theme/classes";
 import { useAddressTarget } from "../address-target";
+import { contentColumn } from "../content-column";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
@@ -16,17 +15,17 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
+import { useWhoIsReading } from "../useIssueTree";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /**
  * The Spec view's slot: what the stage draws in place of the outline
  * with Spec on (`slots/stage.tsx`). It is `SpecFilterBody` over the issue's one tree as the Spec
- * view leaves it (`presetView`), at the width the approved picture draws it (the prototype's
- * `.spec`, 1080 px), and reads everything else itself: the tree and the outline's reads
- * (`useOutlineReads`), who is reading, the Contents list's last request (`useOutlineRequest`),
- * and the node the address names, which the view keeps whatever the words filter leaves and puts
- * the focus on.
+ * view leaves it (`presetView`), at the width every view draws its content at (`pageColumn`),
+ * and reads everything else itself: the tree and the outline's reads (`useOutlineReads`), who is
+ * reading, the Contents list's last request (`useOutlineRequest`), and the node the address
+ * names, which the view keeps whatever the words filter leaves and puts the focus on.
  */
 export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   const { hash, search } = useLocation();
@@ -53,7 +52,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // Who is reading, so a decision of theirs reads as their own words (R5), read as the tree reads
   // it (`useIssueTree`, `EVENT_FRESH`): staleness is per observer, so under the app's 30 s
   // `staleTime` the view opened later would ask for it again.
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  const viewer = useWhoIsReading().data?.login;
   // The address's own node, resolved against the whole tree and kept by the view
   // (`useAddressTarget`, as the outline reads it).
   const { named, reveal } = useAddressTarget(root, address);
@@ -88,11 +87,18 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   }, [onAddressDrawn, revealed, tells, view.root]);
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
+  // While the view is on, the page's Escape that turns every view off (part N's R1) comes before
+  // a statement gives the view up too, words or none.
+  const viewEscape: { holdsEscape?: boolean } =
+    address.preset !== "conversation" ? { holdsEscape: true } : {};
   return (
     <NoTooltips>
-      {/* The view's measure, the prototype's `.spec`: at most 1080 px, in the middle of the
-          column; on a phone 4 px from the left edge and 10 px from the right, as the outline. */}
-      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto">
+      {/* The view's measure, the width every view draws its content at (`pageColumn`); on a
+          phone 4 px from the left edge and 10 px from the right, as the outline. */}
+      <div
+        className={`${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`}
+        {...contentColumn("spec")}
+      >
         <SpecFilterBody
           // The reader's acts since the address was followed, which the stage watches and the
           // body's landing reads: a reader who acted keeps the page as they left it.
@@ -103,6 +109,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
           // The words filter's Escape comes before the view is left; turning the view off with
           // Escape is a later step of the page's key table.
           holdsEscape={address.filter !== ""}
+          {...viewEscape}
           issue={issue}
           namesLine={names}
           onEditing={onEditing}

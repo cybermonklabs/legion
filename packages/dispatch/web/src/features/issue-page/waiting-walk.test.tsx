@@ -14,6 +14,7 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
@@ -40,7 +41,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { presetPath } from "./issue-address";
-import { DASHBOARD_WORDS } from "./page-words";
+import { CONTROL_LABELS, DASHBOARD_WORDS } from "./page-words";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
@@ -266,6 +267,7 @@ const BARE = `/issues/${KEY}`;
 const DASHBOARD = presetPath(KEY, "dashboard");
 const CONVERSATION = presetPath(KEY, "conversation");
 const DECISIONS = presetPath(KEY, "decisions");
+const VERIFICATION_DOCUMENT = `/issues/${KEY}/artifacts/verification-md`;
 
 /** The address the router is at. */
 function address(): string {
@@ -433,6 +435,29 @@ test("any control of the row other than Dashboard drawn: Enter on the count does
   }
 });
 
+test("a document drawn: the first press closes it, opens Dashboard and puts the focus on the list's first item", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const view = drawPage(VERIFICATION_DOCUMENT, store);
+  try {
+    expect(
+      await screen.findByRole("button", { name: CONTROL_LABELS.back_to_documents }),
+      "the document did not open"
+    ).toBeVisible();
+    await expectCounts(keys.length, { list: false });
+    await pressCount(user, "pointer");
+    await waitFor(() => expect(address()).toBe(DASHBOARD));
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.back_to_documents }),
+      "the press left the document open"
+    ).toBeNull();
+    await focusOn(keys[0] ?? "", "the press from the document left the focus off the first item");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the focus on item k of the five shown, k < 5: the next press puts it on item k + 1", async () => {
   const user = userEvent.setup();
   const store = six();
@@ -507,6 +532,41 @@ test("an item answered between presses: the next press goes to the next item sti
     await expectCounts(keys.length - 2);
     await pressCount(user, "pointer");
     await focusOn(keys[4] ?? "", "the press after the answered focused item went back");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a focus that passes through an item, as Shift+Tab back to the count does, does not move the walk: the next press goes on from the item the last press landed on", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(keys.length, { list: false });
+    await walk(user, keys, 2, "Enter");
+    // The walk back to the count from item 2 passes through item 1: a focus, and no press.
+    const passed = screen.getByTestId(itemId(keys[0] ?? ""));
+    await act(async () => passed.focus());
+    expect(focusedTestId(), "the focus did not pass through item 1").toBe(itemId(keys[0] ?? ""));
+    await pressCount(user, "Enter");
+    await focusOn(keys[2] ?? "", "the press went on from the item the focus passed through");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an item the reader presses by the pointer is the one the next press goes on from", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(keys.length, { list: false });
+    await walk(user, keys, 2);
+    await user.click(screen.getByTestId(itemId(keys[3] ?? "")));
+    await pressCount(user, "pointer");
+    await focusOn(keys[4] ?? "", "the press did not go on from the item the reader pressed");
   } finally {
     view.unmount();
   }
@@ -608,6 +668,79 @@ test("Dashboard drawn, at its own address or the bare one: a press moves the foc
     } finally {
       view.unmount();
     }
+  }
+});
+
+// The item a press lands on is put back on screen each time it grows, as a thread item grows once
+// its own read answers, until the walk's next press, the reader's next act, or the item leaving
+// the list. happy-dom lays nothing out and observes no size, so each item's box is given, 40 px
+// tall and whole on screen until it grows to the window's height, and each size observer still
+// watching an item is called by hand once it grows.
+test("the item a press lands on is put back on screen as it grows, until the next press, the reader's next act or the item leaving the list", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const items = itemsOf(store);
+  const sizes = installResizeObserver();
+  const grown = new Set<Element>();
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.matches('[data-testid^="dashboard-item-"]')
+      ? new DOMRect(0, 200, 600, grown.has(this) ? window.innerHeight : 40)
+      : new DOMRect();
+  });
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const view = drawPage(DASHBOARD, store);
+  /** Grows `element` and tells the observers watching it, and answers whether the page scrolled. */
+  const grow = (element: HTMLElement): boolean => {
+    scrolled.mockClear();
+    grown.add(element);
+    sizes.resize(element);
+    return scrolled.mock.calls.length > 0;
+  };
+  try {
+    await expectCounts(keys.length);
+    await walk(user, keys, 1);
+    const first = screen.getByTestId(itemId(keys[0] ?? ""));
+    expect(sizes.observed(), "the walk watches no size of the item it landed on").toContain(first);
+    expect(grow(first), "the item the press landed on was not put back on screen as it grew").toBe(
+      true
+    );
+
+    // The next press watches the item it lands on, and no more the one before.
+    await walk(user, keys.slice(1), 1);
+    const second = screen.getByTestId(itemId(keys[1] ?? ""));
+    expect(sizes.observed(), "the walk watches no size of the item it landed on").toContain(second);
+    expect(sizes.observed(), "the walk still watches the item before the press").not.toContain(
+      first
+    );
+    expect(grow(first), "the item before the press was put back on screen").toBe(false);
+
+    // The reader's next act ends the watch.
+    await user.keyboard("{Shift}");
+    expect(
+      sizes.observed(),
+      "the walk still watches the item after the reader's act"
+    ).not.toContain(second);
+    expect(grow(second), "the item was put back on screen after the reader's act").toBe(false);
+
+    // The item leaving the list ends the watch, at the change of size its going is.
+    await walk(user, keys.slice(2), 1);
+    const third = screen.getByTestId(itemId(keys[2] ?? ""));
+    expect(sizes.observed(), "the walk watches no size of the item it landed on").toContain(third);
+    await answered(view.client, store, items[2] as WaitingItem);
+    await expectCounts(keys.length - 1);
+    expect(third.isConnected, "the answered item is still in the list").toBe(false);
+    expect(grow(third), "the walk placed an item that has left the list").toBe(false);
+    expect(sizes.observed(), "the walk still watches an item that has left the list").not.toContain(
+      third
+    );
+  } finally {
+    view.unmount();
+    sizes.restore();
+    boxes.mockRestore();
+    scrolled.mockRestore();
   }
 });
 

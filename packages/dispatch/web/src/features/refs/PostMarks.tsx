@@ -30,6 +30,7 @@ export function DeletedBody({
   deleted,
   marks,
   onRendered,
+  textClassName: lineTextClassName = textMutedOnSurface,
 }: {
   /** The actor's name as the host names it, where the host names actors by its own rule; absent
    *  everywhere else, where `AgentName` names the actor. */
@@ -45,6 +46,8 @@ export function DeletedBody({
   };
   /** Called once the line is on the page, as `MarkdownBody` calls it once a body is. */
   onRendered?: () => void;
+  /** The line's text colour: today's muted grey by default, or a host's own in its place. */
+  textClassName?: string;
 }): ReactNode {
   useEffect(() => onRendered?.(), [onRendered]);
   const actor =
@@ -54,7 +57,7 @@ export function DeletedBody({
   const time = <Timestamp at={deleted.at} />;
   return (
     <span
-      className={`italic ${textMutedOnSurface} ${className}`}
+      className={`italic ${lineTextClassName} ${className}`}
       data-post-deleted=""
       {...marks?.own}
     >

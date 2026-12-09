@@ -9,6 +9,7 @@ import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { VIEW_LOADING } from "../view-loading-line";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -36,6 +37,25 @@ const list = () => document.querySelector("[data-thread-list]");
 const record = () => document.querySelector("[data-thread-record]");
 const rows = () => document.querySelectorAll("[data-thread-row]");
 const backToList = () => screen.queryByRole("button", { name: THREADS_WORDS.back_to_list });
+
+/** What Threads' loading line says while a read its rows wait for is out. */
+const LOADING_THREADS = "Loading the threads…";
+
+/** Waits until every read All's rows wait for has answered but the asks' page, which the case
+ *  holds: the comments' and the messages' pages and the marks' reads. */
+async function answeredButAsks(client: QueryClient): Promise<void> {
+  await waitFor(() => {
+    for (const queryKey of [
+      commentThreadsQuery(KEY).queryKey,
+      messageThreadsQuery(KEY, "in").queryKey,
+      threadEventsQuery(KEY).queryKey,
+      dashboardRepliesQuery(KEY).queryKey,
+      ["user-state"],
+    ]) {
+      expect(client.getQueryData(queryKey), `${JSON.stringify(queryKey)} is out`).toBeDefined();
+    }
+  });
+}
 
 describe("the widths (R2)", () => {
   test("at 1440 px the list and the opened record stand side by side", async () => {
@@ -133,21 +153,47 @@ describe("load, failure, an older build and empty", () => {
     );
     const drawn = drawThreads(listPath);
     try {
-      const { client } = drawn;
-      await waitFor(() => {
-        for (const queryKey of [
-          commentThreadsQuery(KEY).queryKey,
-          messageThreadsQuery(KEY, "in").queryKey,
-          threadEventsQuery(KEY).queryKey,
-          dashboardRepliesQuery(KEY).queryKey,
-          ["user-state"],
-        ]) {
-          expect(client.getQueryData(queryKey), `${JSON.stringify(queryKey)} is out`).toBeDefined();
-        }
-      });
+      await answeredButAsks(drawn.client);
       expect(rows().length, "All drew rows with the asks' page out").toBe(0);
       await act(async () => asks.resolve());
       await waitFor(() => expect(rows().length, "All drew no row once the asks answered").toBe(20));
+    } finally {
+      asks.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("while its reads are out Threads draws the loading line that names what it waits for", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    const asks = Promise.withResolvers<void>();
+    answerThreads();
+    answerRequests(
+      http.get("/api/v1/issues/:key/asks", async () => {
+        await asks.promise;
+        return Response.json(asksThreadBody);
+      })
+    );
+    const drawn = drawThreads(listPath);
+    try {
+      await answeredButAsks(drawn.client);
+      const line = screen.queryByRole("status");
+      expect(line?.textContent, "Threads drew no loading line with the asks' page out").toBe(
+        LOADING_THREADS
+      );
+      expect(line?.matches(VIEW_LOADING), "the line is not the page's loading line").toBe(true);
+      expect(list()?.contains(line ?? null), "the loading line stands outside the list").toBe(true);
+      expect(rows().length, "All drew rows with the asks' page out").toBe(0);
+      expect(
+        screen.queryByText(EMPTY_STATE_LINES.threads),
+        "All drew its empty line with the asks' page out"
+      ).toBeNull();
+      await act(async () => asks.resolve());
+      await waitFor(() => expect(rows().length, "All drew no row once the asks answered").toBe(20));
+      expect(
+        screen.queryByRole("status"),
+        "the loading line stayed once the asks answered"
+      ).toBeNull();
     } finally {
       asks.resolve();
       drawn.done();

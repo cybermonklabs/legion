@@ -14,6 +14,7 @@ import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-wo
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { gotoIssueOnItsFirstLoad } from "./issue-page-n";
 import { withIssuePage } from "./issue-page-option";
 import {
   expectHeaderDrawn,
@@ -204,8 +205,10 @@ const HEADER_LABELS_MEASURE = "issue-header-labels";
 test("the header fits its labels within 50 ms of a load @phone", async ({ browser }) => {
   // Measured in builds Job e2e-rows-5tkp5 at dd4508e8, with the cold load at Conversation's
   // address: 1.1 min on chromium and 37.1 s on iphone, each the copy written and the block index
-  // drained, then one cold load; the bound is about three times the longer, for a slow leg.
-  test.setTimeout(200_000);
+  // drained, then one cold load. Its slowest run under four workers on 4 CPUs was 150 s, on
+  // iphone, in builds Job `e2e-rows-nvhkg`; the bound is at least twice that, rounded up to ten
+  // seconds.
+  test.setTimeout(300_000);
   const viewport = test.info().project.name === "iphone" ? IPHONE_13 : DESKTOP;
   const { copy, reader } = await seedLargestScaleCopy();
   await patchIssue(copy.key, { labels: [...HEADER_LABELS] });
@@ -223,7 +226,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
     let measures: { duration: number; detail: unknown }[];
     try {
       const traffic = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${copy.key}/conversation`);
+      await gotoIssueOnItsFirstLoad(page, `/issues/${copy.key}/conversation`);
       await expectHeaderDrawn(page);
       await expectLoadSettled(traffic);
       // The second past network idle that c-header-labels names: a reading the load's last answers

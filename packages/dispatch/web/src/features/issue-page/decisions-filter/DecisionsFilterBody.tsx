@@ -13,7 +13,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
-import { textMutedOnCanvas } from "../../../theme/classes";
+import { pageColumn } from "../../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
@@ -28,6 +28,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusOnDocument } from "../../shell/roving";
+import { contentColumn } from "../content-column";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -45,6 +46,7 @@ import {
   isReader,
   PRESET_NAMES,
   STATE_LINES,
+  VIEW_LOADING_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
@@ -52,6 +54,8 @@ import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
+import { ViewLoadingLine } from "../view-loading-line";
+import { ViewSignalHead } from "../view-signal-head";
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
 import {
@@ -77,7 +81,7 @@ const NOTHING = (): void => {};
  * It is one list in four parts, each under its own heading and in this order: the open
  * questions; the decisions that wait for the reader's review, each with Keep and Change; the
  * reader's decisions, newest first, where another person's entry stands too, with that person's
- * name on its row; and, folded at the foot, the agents' decisions that no statement rests on.
+ * name on its row; and, unfolded at the foot, the agents' decisions that no statement rests on.
  * Which entry stands in which part is `decisions-parts.ts`, which is pure, read through the seam
  * (`decisions-entries.ts`); this draws it. A part that holds nothing is not drawn, and no
  * sentence explains the parts: their headings are the whole of it (R22). Before the parts
@@ -103,17 +107,15 @@ const NOTHING = (): void => {};
  * element keeps no focus while the list draws a row, nor while it draws the foot once the reads
  * that say which questions and decisions there are hold their answers: a focus on it goes on to
  * the tab stop, or to the foot's control where the list draws no row, which is how `t d` reaches
- * a list that holds only the foot. A page opened on one reaches that control by the same rule
- * where nothing holds the focus: on the page itself, or on the app's main element, which holds
- * the list and which the app focuses when a link inside it opens the page (`focusIsLoose`). On
- * an issue the view draws nothing for, with no row and no foot, there is nowhere to pass it, and
- * the tree keeps it. A key with nowhere to go says so at the row it was pressed on, or at the
- * list's tab stop where it was pressed on no row, as the outline's keys do (the tester's F16):
- * Left on a row of the parts says the list has no level above it; on a row of the foot, which
- * stands a level down, under the foot's control, it goes up to that control, as Left goes to a
- * row's parent in the outline. Until the reads that say which questions and decisions there are
- * hold their answers, `q` and `w` with nowhere to go say nothing: no question or decision to go
- * to may mean only that they have not arrived (`decisions-entries.ts`).
+ * a list that holds only the folded foot. On an issue the view draws nothing for, with no row
+ * and no foot, there is nowhere to pass it, and the tree keeps it. A key with nowhere to go says
+ * so at the row it was pressed on, or at the list's tab stop where it was pressed on no row, as
+ * the outline's keys do (the tester's F16): Left on a row of the parts says the list has no level
+ * above it; on a row of the foot, which stands a level down, under the foot's control, it goes up
+ * to that control, as Left goes to a row's parent in the outline. Until the reads that say which
+ * questions and decisions there are hold their answers, `q` and `w` with nowhere to go say
+ * nothing: no question or decision to go to may mean only that they have not arrived
+ * (`decisions-entries.ts`).
  *
  * A read that says which entries there are and stands refused - the decisions, the asks - draws
  * the page's one line for a failed read over the list (`slots/failed-read-line.tsx`), with a
@@ -199,9 +201,8 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { failures, parts, readsHeld, retry, retrying, unreadable, writeUps } = useDecisionsEntries(
-    { issue, reader, root, view }
-  );
+  const { failures, out, parts, readsHeld, retry, retrying, unreadable, writeUps } =
+    useDecisionsEntries({ issue, reader, root, view });
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
   // focused row name its keeper by: a name, never an id (R9, R22).
   const agentText = useAgentText();
@@ -232,13 +233,16 @@ export function DecisionsFilterBody({
   const footControl = useRef<HTMLButtonElement | null>(null);
   const headings = useId();
 
+  // jscpd:ignore-start: the list's focus, tab stop and pins, held as IssueTree.tsx holds the
+  // outline's; the foot shown at first (R26) made this copy of main's new
   const [focused, setFocused] = useState<string | undefined>(undefined);
   // Where the list's one tab stop rests, which outlives the focus leaving it (R9).
   const [stop, setStop] = useState<string | undefined>(undefined);
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
-  const [footShown, setFootShown] = useState(false);
-  // The key that cycles how much is drawn: the list as it opens, then everything - the foot
-  // unfolded and every body open - then the list as it opens again.
+  const [footShown, setFootShown] = useState(true);
+  // jscpd:ignore-end
+  // The key that cycles how much is drawn: every body open, then only focused or pinned bodies
+  // open again, as the view opens; the foot unfolded on both presses (R26).
   const [everything, setEverything] = useState(false);
   // The node a key or the page is taking the reader to, once its row is drawn.
   const [wanted, setWanted] = useState<string | undefined>(undefined);
@@ -454,7 +458,7 @@ export function DecisionsFilterBody({
   }, [readsHeld]);
   // The tree element takes the focus only to pass it on: to the list's tab stop, else to the
   // foot's control where `placeFoot` lets it take it. `t d` focuses the tree where it finds no
-  // tab stop in it (`useIssueKeymap.ts`), and a list that holds only the foot has none. Where
+  // tab stop in it (`useIssueKeymap.ts`), and a list that holds only the folded foot has none. Where
   // neither takes it the tree keeps the focus, which leaves it in the list: until the reads
   // hold, and on an issue the view draws nothing for. A focus that came up from a row is the
   // row's own.
@@ -467,20 +471,16 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  // A page opened on a list that holds only the foot has no row for the stage to focus
-  // (`slots/stage.tsx`), so the foot's control takes the focus once, on the stage's own terms:
-  // no address names an entry and nothing holds the focus. Nothing holds it on the page itself,
-  // or on an element that holds the list (`focusIsLoose`): the app focuses its main element at
-  // each page change but the first (`app.tsx`), so a page opened by a link inside the app, from
-  // another issue, the Inbox or a board, finds the focus there. It is placed by `placeFoot`, as
-  // a focus on the tree is passed, so `t d` and a page opened here reach the control by one
-  // rule, and it waits, as the tree does, for the reads that say which questions and decisions
-  // there are. The reads may answer after the body mounts, so this looks again on every render
-  // until it has acted. Where they are cached, as on Back to the page's address, it acts in the
-  // commit the page mounts in, and the app then moves the focus to its main element, since React
-  // runs a child's effects before its parent's. So a frame after it placed the focus it looks
-  // once more, and places it again where nothing holds it then, as the stage does; a focus the
-  // reader or a script put elsewhere in that frame stays.
+  // Once the reader folds the foot of a list that holds only the foot, the list has no row for
+  // the stage to focus (`slots/stage.tsx`), so where the focus is then loose the foot's control
+  // takes it once, on the stage's own terms: no address names an entry and nothing holds the
+  // focus. Nothing holds it on the page itself, or on an element that holds the list, such as
+  // the app's main element (`focusIsLoose`). It is placed by `placeFoot`, as a focus on the tree
+  // is passed, so `t d` and a loose focus reach the control by one rule, and it waits, as the
+  // tree does, for the reads that say which questions and decisions there are. The reads may
+  // answer after the fold, so this looks again on every render until it has acted. A frame
+  // after it placed the focus it looks once more, and places it again where nothing holds it
+  // then; a focus the reader or a script put elsewhere in that frame stays.
   const footReached = useRef(false);
   // That frame, which goes with the body: the body cancels it as it leaves the page.
   const footAgain = useRef<number | undefined>(undefined);
@@ -512,7 +512,7 @@ export function DecisionsFilterBody({
   // The reads can answer while the tree holds the focus: `t d` gave it before they did, or the
   // stage did as a refused read's line left. Where they answer with no row to draw and the foot
   // drawn, the focus goes on to the foot's control (`placeFoot`), as the tree would have passed
-  // it had they answered first, and it is the body's own there, as on a page opened here. Any
+  // it had they answered first, and it is the body's own there. Any
   // render can bring the answer, so this looks after every one.
   useLayoutEffect(() => {
     if (document.activeElement === tree.current) placeFoot();
@@ -677,12 +677,8 @@ export function DecisionsFilterBody({
     editing: false,
     holdsEscape,
     onCycle: () => {
-      // Folding the foot takes its rows away, and a focus on one of them would drop to the
-      // page: it goes to the foot's control, which stays where the rows were.
-      if (everything && focused !== undefined && partOf.get(focused) === "agents")
-        footControl.current?.focus({ preventScroll: true });
       setEverything(!everything);
-      setFootShown(!everything);
+      setFootShown(true);
     },
     // Enter on a row goes to its node in the conversation, where the node is edited: this
     // filter draws each entry and edits none (the prototype's `openDecItem`).
@@ -769,7 +765,7 @@ export function DecisionsFilterBody({
     // and the focus are read over the whole of it.
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className={`${pageColumn} mt-3.5 mb-[120px] flex min-w-0 flex-col max-[761px]:mt-2.5`}
       data-decisions-body=""
       onBlur={releaseFocus}
       // A focus on a refused read's Retry is off every row, as one on the foot's control is.
@@ -779,7 +775,9 @@ export function DecisionsFilterBody({
       // A press in the list, whose focus a row takes once the press is over (`press`).
       onMouseDown={press.onMouseDown}
       ref={body}
+      {...contentColumn("decisions")}
     >
+      <ViewSignalHead preset="decisions" />
       {/* Each line, as the page's one line for a failed read draws it, in the order above. The
           lines stand over the tree and never in it: a tree holds rows and groups of rows alone.
           A refused read's line stands in place of the entries the read would give: the tree is
@@ -797,6 +795,9 @@ export function DecisionsFilterBody({
           retrying={line.retrying}
         />
       ))}
+      {unreadable.length === 0 && out.length > 0 ? (
+        <ViewLoadingLine names={out.map((read) => VIEW_LOADING_LINES.decisions[read])} />
+      ) : null}
       {/* The foot's rows stand after its control, outside this element, and are this tree's
           all the same (`aria-owns`), so the page holds one tree. The element itself takes the
           focus only to pass it on (`passFocus`), and only from a script: a press on it outside
@@ -892,10 +893,16 @@ export function DecisionsFilterBody({
               {...pageChrome}
             >
               <FoldMark open={footShown} />{" "}
-              <span data-decisions-count="" {...authorText}>
-                {parts.agents.length}
-              </span>{" "}
-              {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
+              {/* The count and label share an inline formatting context so their space remains
+                  when touch styles make this button flex. */}
+              <span>
+                <span data-decisions-count="" {...authorText}>
+                  {parts.agents.length}
+                </span>{" "}
+                {parts.agents.length === 1
+                  ? DECISIONS_WORDS.agents_one
+                  : DECISIONS_WORDS.agents_many}
+              </span>
             </button>
           </div>
           {footShown ? (
@@ -917,13 +924,14 @@ export function DecisionsFilterBody({
           reads that say which questions and decisions there are hold their answers
           (`decisions-entries.ts`), a list with nothing in it may be one whose entries have not
           arrived, or whose read was refused and says so in its own line, so no line says the
-          issue holds nothing, as the outline draws none then (`slots/body.tsx`). */}
+          issue holds nothing, as the outline draws none then (`slots/body.tsx`). The line is in
+          the page's muted grey, as the Spec view's is (part N's R13). */}
       {readsHeld &&
       parts.open_questions.length === 0 &&
       parts.review.length === 0 &&
       parts.yours.length === 0 &&
       parts.agents.length === 0 ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p className={`py-1 text-sm ${pageMutedText}`} {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}

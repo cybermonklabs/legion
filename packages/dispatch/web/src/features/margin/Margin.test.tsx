@@ -1260,6 +1260,8 @@ test("the composer's kind switch retypes its mark through the document and sends
       : { markId: `${markId}-${kind}`, placement: null, quote: "selected" }
   );
   const createAsk = spyOn(api, "createAsk").mockResolvedValue(undefined as never);
+  // A question that lands reads the issue's asks again (`held-sends.ts`' `refreshAfter`).
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const view = renderMarginWithBridge(fake.bridge);
 
   try {
@@ -1304,6 +1306,7 @@ test("the composer's kind switch retypes its mark through the document and sends
   } finally {
     view.unmount();
     createAsk.mockRestore();
+    listIssueAsks.mockRestore();
   }
 });
 

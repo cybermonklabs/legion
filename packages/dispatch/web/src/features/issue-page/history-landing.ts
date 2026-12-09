@@ -1,17 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
-import { whoAmIQuery } from "../../api/queries";
 import { placeInView } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH } from "../refs/reference-target";
 import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
 import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
 import { scrollingAncestor } from "./scroll-box";
+import { useWhoIsReading } from "./useIssueTree";
 
 /** The event the history's heading raises, bubbling, once a following of `/activity`
  *  (`useFollowing`) has brought it to the top of Details' view. That scroll is the landing that
@@ -262,9 +260,9 @@ export function useHistoryLanding({
   const landingAtMount = useRef(landing);
   const endsAtMount = landing === landingAtMount.current && landing?.opensDetails !== true;
   const landingFrom = useRef<LandingSight | undefined>(undefined);
-  // The reader, whose own new turn a landing goes to, as the outline reads them: read only while
-  // a landing waits, and answered by the shell's own read of them.
-  const signedIn = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH, enabled: landing !== undefined });
+  // The reader, whose own new turn a landing goes to, as the outline reads them: the page's one
+  // read of who is reading, which the shell's own read of them answers.
+  const signedIn = useWhoIsReading();
   const reader = signedIn.data?.login;
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;

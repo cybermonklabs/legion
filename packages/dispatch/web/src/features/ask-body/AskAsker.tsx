@@ -5,6 +5,7 @@ import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -16,6 +17,7 @@ import {
 import { AskRecipients } from "../inbox/AskRecipients";
 import { useAgentText } from "../refs/AgentName";
 import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
+import type { AskPalette } from "./ask-text";
 
 /**
  * Each colour the asker's elements draw inside `NoTooltips`, the new issue page's: the asker's
@@ -39,18 +41,24 @@ const ON_PAGE = {
  */
 export function AskAsker({
   ask,
+  freshness,
   label,
   onOpenChange,
   open,
+  palette,
   thread,
 }: {
   /** The ask the body draws (`AskAnswerForm.displayedAsk`). */
   ask: Ask;
+  /** How the host keeps identity and recipient reads fresh, else the app's defaults. */
+  freshness?: EventFreshness;
   /** Pre-rendered asker name from `AskHeader` (`CardAskHeader`'s `control`), wrapped directly in
    *  the trigger button so the header keeps its own baseline, clamp and `data-ask-asker-name`. */
   label: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
+  /** The routing list's palette, as the ask body draws its other children. */
+  palette?: AskPalette;
   /** The ask's thread read, which names whom the answer reaches. */
   thread: AskRead | undefined;
 }): ReactNode {
@@ -101,7 +109,9 @@ export function AskAsker({
         askId={ask.id}
         claimant={thread?.claimant ?? null}
         followers={thread?.followers ?? []}
+        freshness={freshness}
         owner={ask}
+        palette={palette}
         route={thread?.route ?? null}
         routeHolder={thread?.route_holder ?? null}
         routeStatus={thread?.route_status ?? null}

@@ -15,10 +15,16 @@ import type {
   Comment,
   Decision,
   DecisionKeep,
+  IssueAskRow,
   IssueDecisions,
 } from "../../../api/types";
-import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
-import { pageInkText } from "../../../theme/shell-classes";
+import {
+  pageFocusedRow,
+  pageOwnWordsRule,
+  pageStateText,
+  textMutedOnCanvas,
+} from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -475,6 +481,14 @@ function rowOf(view: RenderResult, id: string): HTMLElement {
   return row;
 }
 
+function expectWaitingFootRow(view: RenderResult, id: string): void {
+  const row = rowOf(view, id);
+  expect(words(row.querySelector("[data-node-margin] [data-node-state]"))).toBe(
+    NODE_STATE_WORDS.decision.waiting_review
+  );
+  expect(row.querySelectorAll("button[data-row-action]").length).toBe(0);
+}
+
 /** The id of each row one part draws, in the order it draws them. */
 function rowsOfPart(view: RenderResult, part: string): string[] {
   return [
@@ -517,7 +531,7 @@ beforeAll(async () => {
 });
 
 // R2, c-decisions: four parts under their own headings and in this order: the open questions,
-// the decisions waiting for review, the reader's own decisions newest first, and the folded
+// the decisions waiting for review, the reader's own decisions newest first, and the unfolded
 // foot. No other sentence stands over them or between them (R22).
 test("the four parts are drawn under their headings, in order, and no sentence explains them", async () => {
   const user = userEvent.setup();
@@ -552,14 +566,15 @@ test("the four parts are drawn under their headings, in order, and no sentence e
       part: "yours",
       rows: [D("kept"), "a-answered", "a-declined"],
     },
-    // Folded at the foot: its heading says how many it holds, and none is drawn.
+    // Unfolded at the foot: its heading says how many it holds, and its rows are drawn.
     {
       count: "2",
       heading: `2 ${DECISIONS_WORDS.agents_many}`,
       part: "agents",
-      rows: [],
+      rows: [D("minor"), D("replaced")],
     },
   ]);
+  expectWaitingFootRow(view, D("minor"));
 
   // The headings are the whole of what the page says of the parts: outside the rows, the body
   // writes nothing else of its own, and no paragraph stands over or between them.
@@ -626,21 +641,33 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   expect(rowOf(view, D("first")).querySelector("[data-node-body]")).toBeNull();
   expect(view.getByTestId("where").textContent).toBe(`/issues/${KEY}/conversation#b-kept`);
 
-  // The foot unfolds from its own control, which is a plain button in the tab order, and
-  // folds again. Its rows stand after it and are the tree's own.
+  // The foot folds from its own control, which is a plain button in the tab order, and
+  // unfolds again. Its rows stand after it and are the tree's own.
   const foot = view.getByRole("button", FOOT_CONTROL);
   // The mark before the count is a shape hidden from assistive technology, not text: the
   // page's typeface keeps neither triangle. Its path is what says whether the foot is open.
   const mark = () =>
     foot.querySelector('svg[aria-hidden="true"] path')?.getAttribute("d") ?? "no mark";
+  const unfolded = mark();
+  expect(unfolded).not.toBe("no mark");
+  expect(foot.textContent).not.toMatch(/[▾▸]/u);
+  expect(foot.getAttribute("aria-expanded")).toBe("true");
+  expect(foot.hasAttribute("tabindex")).toBe(false);
+  const initialFootRows = view.container.querySelector(
+    '[data-decisions-part="agents"] [role="group"]'
+  );
+  expect(tree.getAttribute("aria-owns")).toBe(initialFootRows?.id ?? "no group");
+  expect(initialFootRows?.getAttribute("aria-labelledby")).toBe(foot.id);
+  await user.click(foot);
+  expect(rowsOfPart(view, "agents")).toEqual([]);
+  expect(foot.getAttribute("aria-expanded")).toBe("false");
+  expect(tree.hasAttribute("aria-owns")).toBe(false);
   const folded = mark();
   expect(folded).not.toBe("no mark");
-  expect(foot.textContent).not.toMatch(/[▾▸]/u);
-  expect(foot.getAttribute("aria-expanded")).toBe("false");
-  expect(foot.hasAttribute("tabindex")).toBe(false);
-  expect(tree.hasAttribute("aria-owns")).toBe(false);
+  expect(folded).not.toBe(unfolded);
   await user.click(foot);
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+  expectWaitingFootRow(view, D("minor"));
   expect(foot.getAttribute("aria-expanded")).toBe("true");
   expect(words(foot)).toBe(`2 ${DECISIONS_WORDS.agents_many}`);
   expect(mark()).not.toBe("no mark");
@@ -649,9 +676,7 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   const footRows = view.container.querySelector('[data-decisions-part="agents"] [role="group"]');
   expect(tree.getAttribute("aria-owns")).toBe(footRows?.id ?? "no group");
   expect(footRows?.getAttribute("aria-labelledby")).toBe(foot.id);
-  await user.click(foot);
-  expect(rowsOfPart(view, "agents")).toEqual([]);
-  expect(mark()).toBe(folded);
+  expect(mark()).toBe(unfolded);
 
   // Tab from the row the reader stands on goes to the foot's control, which is inside the
   // list: the row is drawn as focused no more, its body closed and its card plain.
@@ -666,7 +691,7 @@ test("the four parts are drawn under their headings, in order, and no sentence e
 });
 
 /** An issue whose only decision is an agent's that no statement rests on: the list draws its
- *  foot and no row. */
+ *  foot with that decision unfolded. */
 const FOOT_ONLY = { children: [decisionNode("minor")], made: [decision("minor")] };
 
 /** The foot's control, or null where the list draws no foot. */
@@ -678,6 +703,22 @@ function footControlOf(drawn: RenderResult): HTMLElement | null {
 test("the foot's heading agrees with how many decisions it holds", () => {
   const view = renderBody(FOOT_ONLY);
   expect(words(footControlOf(view))).toBe(`1 ${DECISIONS_WORDS.agents_one}`);
+  expect(rowsOfPart(view, "agents")).toEqual([D("minor")]);
+  expectWaitingFootRow(view, D("minor"));
+});
+
+// Part N's R13: the page draws only its own colours, so the line that says the issue holds no
+// ask and no decision is in the page's muted grey, as the Spec view's is, and not in today's
+// slate.
+test("the line for an issue that holds no ask and no decision is in the page's muted grey", () => {
+  const view = renderBody({ children: [statement("s1")] });
+  try {
+    const line = view.getByText(EMPTY_LINE);
+    expect(line).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(line).not.toHaveClass(today);
+  } finally {
+    view.unmount();
+  }
 });
 
 // R2: a part that holds nothing is not drawn, and an issue that holds no ask and no decision
@@ -804,7 +845,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     refusedAsks.mockRestore();
   }
 
-  // A list that holds only the foot, with the asks read refused before it first answers. A
+  // A list that holds only the folded foot, with the asks read refused before it first answers. A
   // question or the asks' Retry may yet come, so the foot's control takes no focus until that
   // read has answered: the tree's focus, which `t d` gives it from outside the view before the
   // refusal comes back, goes to the Retry once its line is drawn, and a page opened on the list
@@ -821,6 +862,8 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
   try {
     const early = renderBody({ ...FOOT_ONLY, asks: null }, {}, { stage: true });
     expect(footControlOf(early)).not.toBeNull();
+    expectWaitingFootRow(early, D("minor"));
+    await user.click(footControlOf(early) as HTMLElement);
     const tree = early.getByRole("tree", { name: CONTROL_LABELS.tree });
     await act(async () => chordFocus(tree));
     expect(document.activeElement).toBe(tree);
@@ -833,6 +876,9 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
 
     asksRead.mockRejectedValue(new Error("refused"));
     const opened = renderBody({ ...FOOT_ONLY, asks: null }, {}, { stage: true });
+    expectWaitingFootRow(opened, D("minor"));
+    await user.click(footControlOf(opened) as HTMLElement);
+    await act(async () => chordFocus(opened.getByRole("tree", { name: CONTROL_LABELS.tree })));
     await waitFor(() => expect(document.activeElement).toBe(retryOf(opened, "asks")));
     await retryRefusedAgain(opened, "asks", (run) => asksRead.mockReturnValue(run), user);
 
@@ -848,6 +894,9 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
 
     asksRead.mockRejectedValue(new Error("refused"));
     const answered = renderBody({ ...FOOT_ONLY, asks: null }, {}, { stage: true });
+    expectWaitingFootRow(answered, D("minor"));
+    await user.click(footControlOf(answered) as HTMLElement);
+    await act(async () => chordFocus(answered.getByRole("tree", { name: CONTROL_LABELS.tree })));
     await waitFor(() => expect(document.activeElement).toBe(retryOf(answered, "asks")));
     const answer = Promise.withResolvers<never[]>();
     asksRead.mockReturnValue(answer.promise);
@@ -976,6 +1025,119 @@ test("a read refused after the tree took the focus gives that focus to its Retry
   }
 });
 
+const LOADING_DECISIONS = "Loading the decisions and the questions…";
+
+function decisionsLoading(view: RenderResult): string | null {
+  return words(view.container.querySelector('[data-decisions-body] > [role="status"]'));
+}
+
+function holdDecisionReads() {
+  const decisions = Promise.withResolvers<IssueDecisions>();
+  const asks = Promise.withResolvers<IssueAskRow[]>();
+  const decisionsRead = spyOn(api, "getIssueDecisions").mockReturnValue(decisions.promise);
+  const asksRead = spyOn(api, "listIssueAsks").mockReturnValue(asks.promise);
+  const view = renderBody({ asks: null, children: [], made: null }, {}, { stage: true });
+  return {
+    asks,
+    decisions,
+    decisionsRead,
+    view,
+    close: () => {
+      view.unmount();
+      view.client.clear();
+      asksRead.mockRestore();
+      decisionsRead.mockRestore();
+    },
+  };
+}
+
+test("while its reads are out the view draws the loading line that names what it waits for", () => {
+  const { close, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    expect(view.queryByText(EMPTY_LINE)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("the loading line gives way to the view when the reads answer", async () => {
+  const { asks, close, decisions, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    decisions.resolve(decisionsRead([]));
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    expect(decisionsLoading(view)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("a failed read draws its line with Retry, not the loading line", async () => {
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    decisions.reject(new Error("refused"));
+    await view.findByText(STATE_LINES.issue_decisions_unreadable);
+    const retry = view.getByRole("button", { name: "Retry" });
+    const next = Promise.withResolvers<IssueDecisions>();
+    requestDecisions.mockReturnValue(next.promise);
+    await userEvent.click(retry);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(retry);
+    expect(decisionsLoading(view)).toBeNull();
+    next.resolve(decisionsRead([]));
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    // No element the page draws holds role="status"; the case's own probe of the address is an
+    // `<output>`, whose implicit role is status too.
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("the line names each read still out", async () => {
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
+  try {
+    decisions.resolve(decisionsRead([]));
+    await waitFor(() => expect(decisionsLoading(view)).toBe("Loading the questions…"));
+    const refresh = Promise.withResolvers<IssueDecisions>();
+    requestDecisions.mockReturnValue(refresh.promise);
+    await act(async () => {
+      void view.client.invalidateQueries({ queryKey: ["decisions", KEY] });
+    });
+    expect(requestDecisions).toHaveBeenCalledTimes(2);
+    expect(decisionsLoading(view)).toBe("Loading the questions…");
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    expect(decisionsLoading(view)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
+test("a refetch of a drawn view draws no loading line", async () => {
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
+  try {
+    expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
+    decisions.resolve(decisionsRead([]));
+    asks.resolve([]);
+    const empty = await view.findByText(EMPTY_LINE);
+    const refresh = Promise.withResolvers<IssueDecisions>();
+    requestDecisions.mockReturnValue(refresh.promise);
+    await act(async () => {
+      void view.client.invalidateQueries({ queryKey: ["decisions", KEY] });
+    });
+    expect(requestDecisions).toHaveBeenCalledTimes(2);
+    expect(view.getByText(EMPTY_LINE)).toBe(empty);
+    expect(decisionsLoading(view)).toBeNull();
+  } finally {
+    close();
+  }
+});
+
 // A refused read's line says the read's failure again only for a new one. A run of the read that
 // ends with none - cancelled, or paused while the browser is offline - leaves the read refused
 // and its line drawn, and the line drew its alert afresh all the same, as though the run had been
@@ -1030,10 +1192,8 @@ test("a refused read's run that ends with no new refusal draws no new alert, and
 // R2: wherever a decision is drawn, one waiting for a person's review reads "Waiting for
 // review", one a person kept "Kept by" with their name, and a replaced one "Replaced", each by
 // a word and a shape (R6).
-test("a decision reads how it stands in the three states the page names", async () => {
-  const user = userEvent.setup();
+test("a decision reads how it stands in the three states the page names", () => {
   const view = renderBody(wholeIssue());
-  await user.click(view.getByRole("button", FOOT_CONTROL));
 
   const state = (id: string) => {
     const row = rowOf(view, id);
@@ -1078,6 +1238,7 @@ test("a decision reads how it stands in the three states the page names", async 
     colour: "quiet",
     word: NODE_STATE_WORDS.decision.waiting_review,
   });
+  expectWaitingFootRow(view, D("minor"));
   // The one word the model holds for an agent's doubt, on the decision it marks.
   expect(words(rowOf(view, D("second")).querySelector("[data-node-unsure]"))).toBe(
     CONTROL_LABELS.unsure
@@ -1089,9 +1250,7 @@ test("a decision reads how it stands in the three states the page names", async 
 // other row of the filter draws either: not the reader's own decisions, not a question, and
 // not a decision no statement rests on, whether or not it waits.
 test("Keep and Change are drawn on the review list's rows and on no other", async () => {
-  const user = userEvent.setup();
   const view = renderBody(wholeIssue());
-  await user.click(view.getByRole("button", FOOT_CONTROL));
 
   const controls = (id: string) =>
     [...rowOf(view, id).querySelectorAll("button[data-row-action]")].map((button) => [
@@ -1108,6 +1267,7 @@ test("Keep and Change are drawn on the review list's rows and on no other", asyn
   for (const id of [D("kept"), D("minor"), D("replaced"), "q-open", "a-answered", "a-declined"]) {
     expect(controls(id)).toEqual([]);
   }
+  expectWaitingFootRow(view, D("minor"));
   // Nor does the focus draw them on a row that is no entry of the list.
   await act(async () => rowOf(view, D("minor")).focus());
   expect(controls(D("minor"))).toEqual([]);
@@ -1211,6 +1371,8 @@ test("a decision that leaves the review list by no act of the reader keeps the f
   // The reader is on the decision, and a decisions read says it was replaced, which puts it in
   // the folded foot.
   const replaced = renderBody(whole);
+  expectWaitingFootRow(replaced, D("minor"));
+  await act(async () => replaced.getByRole("button", FOOT_CONTROL).click());
   await act(async () => rowOf(replaced, D("second")).focus());
   await act(async () =>
     replaced.client.setQueryData(
@@ -1293,8 +1455,8 @@ test("an entry that moves to another part by no act of the reader keeps the focu
   answered.unmount();
 
   const tied = renderBody(whole);
-  await act(async () => tied.getByRole("button", FOOT_CONTROL).click());
   await waitFor(() => expect(rowsOfPart(tied, "agents")).toContain(D("minor")));
+  expectWaitingFootRow(tied, D("minor"));
   await act(async () => rowOf(tied, D("minor")).focus());
   expect(focusedRow(tied)).toBe(D("minor"));
   await act(async () =>
@@ -1584,10 +1746,8 @@ test("a declined ask's note is drawn from the reading the asks read sends", asyn
 
 // c-decisions: "The decision that shaped three requirements is one entry with one node id, and
 // it reaches all three. Each entry links to the node that holds it."
-test("a decision reaches each statement it shaped, and every entry links to its node", async () => {
-  const user = userEvent.setup();
+test("a decision reaches each statement it shaped, and every entry links to its node", () => {
   const view = renderBody(wholeIssue());
-  await user.click(view.getByRole("button", FOOT_CONTROL));
 
   expect(view.container.querySelectorAll(`[data-node-id="${D("second")}"]`).length).toBe(1);
   const informs = rowOf(view, D("second")).querySelector("[data-decision-informs]");
@@ -1607,6 +1767,7 @@ test("a decision reaches each statement it shaped, and every entry links to its 
   ]);
   // A decision tied to nothing names nothing.
   expect(rowOf(view, D("minor")).querySelector("[data-decision-informs]")).toBeNull();
+  expectWaitingFootRow(view, D("minor"));
 
   const link = (id: string) => {
     const found = rowOf(view, id).querySelector("a[data-entry-link]");
@@ -1809,7 +1970,10 @@ test("the outline's keys move through the parts and work a row's controls", asyn
     await waitFor(() => expect(kept).toHaveBeenCalled());
     expect(kept.mock.calls[0]?.[1]).toBe("first");
 
-    // The key that cycles how much is drawn unfolds the foot, and folds it again.
+    expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    expectWaitingFootRow(view, D("minor"));
+    // The key that cycles how much is drawn opens every body, then returns the view to how it
+    // opens, the foot unfolded.
     await user.keyboard("z");
     expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
     await user.keyboard("{End}");
@@ -1817,7 +1981,8 @@ test("the outline's keys move through the parts and work a row's controls", asyn
     await user.keyboard("{Home}");
     expect(focusedRow(view)).toBe("q-open");
     await user.keyboard("z");
-    expect(rowsOfPart(view, "agents")).toEqual([]);
+    expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    expectWaitingFootRow(view, D("minor"));
 
     // Enter on a row goes to its node in the conversation.
     await user.keyboard("{Enter}");
@@ -1825,13 +1990,15 @@ test("the outline's keys move through the parts and work a row's controls", asyn
       expect(view.getByTestId("where").textContent).toBe(`/issues/${KEY}/asks/q-open`)
     );
 
-    // A fold with the focus on one of the foot's rows puts it on the foot's control, which
-    // stays, rather than dropping it to the page with the row.
+    // A second press with the focus on one of the foot's rows leaves the row drawn and the
+    // focus on it.
     await user.keyboard("z");
+    expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    expectWaitingFootRow(view, D("minor"));
     await act(async () => rowOf(view, D("minor")).focus());
     await user.keyboard("z");
-    expect(rowsOfPart(view, "agents")).toEqual([]);
-    expect(document.activeElement).toBe(footControlOf(view));
+    expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    expect(document.activeElement).toBe(rowOf(view, D("minor")));
 
     // Let close on a row pinned open, pressed while another row has the focus, leaves the focus
     // where it is: the press moves none, so the body it closes takes none to the page.
@@ -1880,10 +2047,14 @@ test("the page's ask and the address put the focus on an entry, unfolding the fo
   view.again({ request: { focusBranch: false, id: D("first"), seq: 1 } });
   expect(focusedRow(view)).toBe("q-open");
 
+  expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+  expectWaitingFootRow(view, D("minor"));
+  await act(async () => view.getByRole("button", FOOT_CONTROL).click());
   expect(rowsOfPart(view, "agents")).toEqual([]);
   view.again({ reveal: D("replaced") });
   await waitFor(() => expect(focusedRow(view)).toBe(D("replaced")));
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+  expectWaitingFootRow(view, D("minor"));
 });
 
 // R1, R6: an address that names a node that is neither a question nor a decision, a comment
@@ -2100,27 +2271,39 @@ test("a body drawn again does not act on a request the page already took", async
   expect(document.activeElement).toBe(elsewhere);
 });
 
-// R4, R6: a list that holds only the foot draws no row, so it has no tab stop to take the
-// focus. A page opened on it with nothing focused gives the focus to the foot's control, and
-// so does a focus on the tree, which is where `t d` puts it when the tree holds no tab stop
-// (`useIssueKeymap.ts`): the tree element keeps no focus while the list draws a row or the
-// foot. The foot leaving the page with the focus on its control leaves that focus in the list.
-test("a list that holds only the foot gives the focus to the foot's control", async () => {
+// R4, R6: an unfolded foot gives its first row the list's tab stop. Once folded, it draws no
+// row, so the tree gives its focus to the control (`useIssueKeymap.ts`'s `t d` path). The foot
+// leaving the page with the focus on its control leaves that focus in the list.
+test("a list that holds only the foot focuses its first row, and its control once folded", async () => {
   const user = userEvent.setup();
   expect(document.activeElement).toBe(document.body);
-  const view = renderBody(FOOT_ONLY);
+  const view = renderBody(FOOT_ONLY, {}, { stage: true });
+  expect(rowsOfPart(view, "agents")).toEqual([D("minor")]);
+  expectWaitingFootRow(view, D("minor"));
+  expect(
+    [...view.container.querySelectorAll('[tabindex="0"]')].map((row) =>
+      row.getAttribute("data-node-id")
+    )
+  ).toEqual([D("minor")]);
+  await waitFor(() => expect(focusedRow(view)).toBe(D("minor")));
+  await act(async () => chordFocus(view.getByRole("tree", { name: CONTROL_LABELS.tree })));
+  expect(focusedRow(view)).toBe(D("minor"));
+  await user.click(footControlOf(view) as HTMLElement);
+  expect(rowsOfPart(view, "agents")).toEqual([]);
   await waitFor(() => expect(document.activeElement).toBe(footControlOf(view)));
 
-  (document.activeElement as HTMLElement).blur();
+  await act(async () => (document.activeElement as HTMLElement).blur());
   expect(footControlOf(view)).not.toHaveFocus();
   await act(async () => view.getByRole("tree", { name: CONTROL_LABELS.tree }).focus());
   expect(document.activeElement).toBe(footControlOf(view));
   view.unmount();
 
-  // The tree is built read by read (`useIssueTree.ts`): a list that holds only the foot until
-  // the asks read answers gives the focus to the foot's control, and once the question's row
-  // is drawn the focus goes to it, where the stage would have put it.
+  // While the foot is folded it has no tab-stop row; a question arriving later takes the focus
+  // the body placed on its control, where the stage would have put it.
   const early = renderBody(FOOT_ONLY);
+  expectWaitingFootRow(early, D("minor"));
+  await user.click(footControlOf(early) as HTMLElement);
+  await act(async () => chordFocus(early.getByRole("tree", { name: CONTROL_LABELS.tree })));
   await waitFor(() => expect(document.activeElement).toBe(footControlOf(early)));
   early.again({ children: [openAsk("q-open"), decisionNode("minor")] });
   await waitFor(() => expect(focusedRow(early)).toBe("q-open"));
@@ -2129,11 +2312,14 @@ test("a list that holds only the foot gives the focus to the foot's control", as
   // A read ties the foot's one decision to a statement, which takes it up to the review list,
   // and the foot leaves the page with the focus on its control. The focus goes to the
   // decision's row there, never to the page's body, whether the reader put it on the control,
-  // by Tab, or the body did, on a page opened here.
+  // by Tab, or the body did, when the tree gave it the focus with the foot folded.
   const tieable = { children: [statement("s1"), decisionNode("minor")], made: [decision("minor")] };
   const tied = decisionsRead([decision("minor", { links: [shaped(specRef("s1"))] })]);
   for (const placed of ["the reader", "the body"] as const) {
     const left = renderBody(tieable);
+    expectWaitingFootRow(left, D("minor"));
+    await user.click(footControlOf(left) as HTMLElement);
+    await act(async () => chordFocus(left.getByRole("tree", { name: CONTROL_LABELS.tree })));
     await waitFor(() => expect(document.activeElement).toBe(footControlOf(left)));
     if (placed === "the reader") {
       await act(async () => (document.activeElement as HTMLElement).blur());
@@ -2152,26 +2338,36 @@ test("a list that holds only the foot gives the focus to the foot's control", as
   // A reader who presses the control keeps the focus on it, though the foot's rows it unfolds
   // are drawn.
   const pressed = renderBody(FOOT_ONLY);
+  expectWaitingFootRow(pressed, D("minor"));
+  await user.click(footControlOf(pressed) as HTMLElement);
+  expect(rowsOfPart(pressed, "agents")).toEqual([]);
   await waitFor(() => expect(document.activeElement).toBe(footControlOf(pressed)));
   await user.click(footControlOf(pressed) as HTMLElement);
   expect(rowsOfPart(pressed, "agents")).toEqual([D("minor")]);
+  expectWaitingFootRow(pressed, D("minor"));
   expect(document.activeElement).toBe(footControlOf(pressed));
 });
 
-// The app focuses its main element at each page change but the first (`app.tsx`), so a page
-// opened on a list that holds only the foot by a link inside the app - from another issue, the
-// Inbox or a board - finds the focus on what holds the list. Nobody put it there, as nobody puts
-// it on the page itself, so the foot's control takes it, here once the decisions read answers
-// after the page mounted. The body is drawn in the stage, as the page draws a view.
-test("a list that holds only the foot, opened by a link inside the app, gives its control the focus once the reads answer", async () => {
+// The app focuses its main element at each page change but the first (`app.tsx`). The stage
+// gives that opening focus to the unfolded foot's row even before the decisions read answers.
+// Once folded, the control waits for that read before taking a focus held by the main element:
+// the answer could still bring another row.
+test("a list that holds only the foot focuses its row before the reads answer, and its folded control after", async () => {
   const answer = Promise.withResolvers<IssueDecisions>();
+  const user = userEvent.setup();
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise);
   try {
     const view = renderBody({ ...FOOT_ONLY, made: null }, {}, { main: true, stage: true });
-    // The foot is drawn from the tree, but until the read answers a row may yet come, so its
-    // control takes no focus.
+    expect(rowsOfPart(view, "agents")).toEqual([D("minor")]);
+    expect(footControlOf(view)).toHaveAttribute("aria-expanded", "true");
     await act(() => Promise.resolve());
     expect(footControlOf(view)).not.toBeNull();
+    await waitFor(() => expect(focusedRow(view)).toBe(D("minor")));
+    await act(() => nextFrame());
+    expect(focusedRow(view)).toBe(D("minor"));
+    await user.click(footControlOf(view) as HTMLElement);
+    expect(rowsOfPart(view, "agents")).toEqual([]);
+    await act(async () => view.getByRole("main").focus());
     expect(document.activeElement).toBe(view.getByRole("main"));
     await act(async () => answer.resolve(decisionsRead(FOOT_ONLY.made)));
     await waitFor(() =>
@@ -2180,22 +2376,40 @@ test("a list that holds only the foot, opened by a link inside the app, gives it
         "the reads answered after the page mounted, and the focus stayed on the app's main element"
       ).toBe(footControlOf(view))
     );
+    await user.click(footControlOf(view) as HTMLElement);
+    expectWaitingFootRow(view, D("minor"));
     view.unmount();
   } finally {
     getIssueDecisions.mockRestore();
   }
 });
 
-// The same with the reads cached, as on Back to the page's address: the body places the focus in
-// the commit the page mounts in, and the app then moves it to its main element, since React runs
-// a child's effects before its parent's. The control takes it back in the next frame.
+// With the reads cached, the stage takes the opening focus back from the app's main element
+// onto the unfolded foot's row. After a fold the body takes a loose focus onto the control; it
+// too takes it back if the app puts it on main after the body places it.
 test("a list that holds only the foot, opened by a link inside the app with its reads cached, takes back the focus the app puts on its main element", async () => {
+  const user = userEvent.setup();
   (document.activeElement as HTMLElement | null)?.blur();
   const view = renderBody(FOOT_ONLY, {}, { main: true, stage: true });
   expect(
     document.activeElement,
     "the app's main element did not take the focus after the body placed it"
   ).toBe(view.getByRole("main"));
+  expectWaitingFootRow(view, D("minor"));
+  await act(() => nextFrame());
+  expect(focusedRow(view)).toBe(D("minor"));
+  await user.click(footControlOf(view) as HTMLElement);
+  expect(rowsOfPart(view, "agents")).toEqual([]);
+  await act(async () => view.getByRole("main").focus());
+  view.again({});
+  expect(document.activeElement).toBe(footControlOf(view));
+  await act(async () => view.getByRole("main").focus());
+  await waitFor(() =>
+    expect(
+      document.activeElement,
+      "after the fold, the focus stayed on the app's main element"
+    ).toBe(footControlOf(view))
+  );
   await act(() => nextFrame());
   expect(
     document.activeElement,
@@ -2442,8 +2656,8 @@ test("Left on a row of the foot goes up to the foot's control", async () => {
       );
     });
   const control = footControlOf(view) as HTMLElement;
-  await act(async () => control.click());
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+  expectWaitingFootRow(view, D("minor"));
   const foot = rowOf(view, D("replaced"));
   expect(foot).toHaveAttribute("aria-level", "2");
   await act(async () => foot.focus());
@@ -2623,10 +2837,10 @@ test("the body draws the entries the filter's view left", async () => {
 // R2: the filter is drawn at every width. Nothing the body draws is taken off the page at a
 // width: no element of it carries a class that hides it, at any breakpoint. What each width
 // lays out is the browser's to say (c-decisions at 1440 px and at 390 px).
-test("nothing the body draws is hidden at a width", async () => {
-  const user = userEvent.setup();
+test("nothing the body draws is hidden at a width", () => {
   const view = renderBody(wholeIssue());
-  await user.click(view.getByRole("button", FOOT_CONTROL));
+  expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+  expectWaitingFootRow(view, D("minor"));
 
   const hiding = /(^|\s)(\S+:)?(hidden|invisible|sr-only)(\s|$)/;
   expect(

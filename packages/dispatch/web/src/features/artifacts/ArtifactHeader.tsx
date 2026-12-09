@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { Artifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
+import { usePageWords } from "../../components/tooltips";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -73,8 +74,10 @@ export function versionsNewestFirst(versions: readonly Version[] | null): Versio
 
 export function ArtifactHeader({
   artifact,
+  byline,
   children,
   highlight,
+  documentActions = false,
   isClosed = false,
   onShowDiffChange,
   showDiff = false,
@@ -83,6 +86,15 @@ export function ArtifactHeader({
   version,
 }: {
   artifact: Artifact;
+  /** A line drawn under the name: the new issue page's opened document says which version it
+   *  shows, who wrote it and when (part N's R2). None by default, which is today's header. */
+  byline?: ReactNode;
+  /** Draw Correct title and Remove where no toolbar is given. With a toolbar the header draws
+   *  them beside the document's version controls, as it always has. The new issue page gives its
+   *  opened document's header none, since it draws the version controls beside its views
+   *  (`features/issue-page/VersionControl.tsx`), and asks for these two alone (part N's R2). Off
+   *  by default, which is today's header. */
+  documentActions?: boolean;
   children: ReactNode;
   highlight: boolean;
   isClosed?: boolean;
@@ -94,6 +106,7 @@ export function ArtifactHeader({
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
   const navigate = useAddressNavigate();
+  const page = usePageWords();
   const versions = versionsNewestFirst(toolbar?.versions ?? artifact.versions);
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   // The list's value for the version shown: `""` is the current document, as the route says.
@@ -182,11 +195,15 @@ export function ArtifactHeader({
               button (44 px, 32 px from `md`) is taller than one `text-lg` line (28 px), so a
               negative margin of half the difference centres its icon on that first line. */}
           <div className="flex min-w-0 items-start gap-1">
-            <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
+            <h2
+              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              {...page?.authorText}
+            >
               {artifact.name}
             </h2>
             <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
           </div>
+          {byline}
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
               {/* Keyed by the document, as the correction and the removal below are: the chip
@@ -313,6 +330,38 @@ export function ArtifactHeader({
                 </div>
               </div>
             )}
+          </div>
+        ) : null}
+        {documentActions && toolbar === undefined ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            {!correctionIsOffered(artifact) ? null : (
+              // Keyed as the toolbar's own Correct title is, and for the same reasons.
+              <CorrectTitle
+                artifact={artifact}
+                key={`correction:${artifact.id}`}
+                refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
+              />
+            )}
+            {/* jscpd:ignore-start: the new page's Remove, kept beside the toolbar's (R12) */}
+            {issueKey === null || !removalIsOffered(artifact) ? null : (
+              // Keyed by the document, and its way back taken only while the route is still the
+              // removed document's (`drawn`), as the toolbar's own Remove does.
+              <RemoveDocument
+                artifact={artifact}
+                key={artifact.id}
+                onRemoved={(removed) => {
+                  // The address stays on the document the issue no longer holds, so the page
+                  // says it is gone.
+                  if (drawn.current === removed.id) {
+                    navigate(
+                      buildIssuePath({ key: issueKey, kind: "artifact", slug: removed.slug })
+                    );
+                  }
+                }}
+                refusal={isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
+              />
+            )}
+            {/* jscpd:ignore-end */}
           </div>
         ) : null}
       </header>

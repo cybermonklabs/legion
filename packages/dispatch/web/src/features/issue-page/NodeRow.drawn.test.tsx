@@ -15,6 +15,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -25,6 +26,7 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
@@ -51,6 +53,7 @@ import {
   shaped,
 } from "./decisions-filter/decisions-fixtures";
 import { FIRST_LINE_LIMIT } from "./first-line";
+import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import {
   buildIssueTree,
   type IssueTreeReads,
@@ -61,6 +64,7 @@ import {
 import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
+import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import * as nodeRowChip from "./node-row-chip";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
@@ -514,6 +518,7 @@ test("a deleted comment's row draws the deleted line, its actor named as the pag
         expect(line?.textContent?.slice(0, opening.length), where).toBe(opening);
         expect(line?.textContent?.length ?? 0, where).toBeGreaterThan(opening.length);
         expect(line?.className, where).toContain("italic");
+        expect(line?.className, where).toContain(pageMutedText);
         expect(words?.textContent, where).not.toContain("session:");
         expect(words?.textContent, where).not.toContain(DELETED_AT);
       } finally {
@@ -2378,6 +2383,15 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   ]) {
     queryClient.setQueryData(key, []);
   }
+  // The tree's reads the page's view signals are counted from (`ViewSignalsProvider`), answered
+  // empty.
+  const tree = [
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+  ];
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -2398,6 +2412,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     });
   } finally {
     view.unmount();
+    for (const read of tree) read.mockRestore();
   }
 });
 
@@ -3563,6 +3578,191 @@ test("a focused row under the view row that stays is placed the step it is given
   } finally {
     scrollBy.mockRestore();
     document.documentElement.style.removeProperty("scroll-padding-top");
+  }
+});
+
+/** A focused row at `top`, placed by the page's rule and then by `step`, the placing step of a
+ *  view of its own. */
+function FocusedRowPlacedBy({
+  step,
+  top,
+}: {
+  step: (element: HTMLElement) => void;
+  top: number;
+}): ReactNode {
+  const row = useRef<HTMLDivElement | null>(null);
+  useRowOnScreen(row, true, undefined, true, step);
+  return (
+    <div
+      data-placed=""
+      ref={(element) => {
+        row.current = element;
+        if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, top, 320, 24);
+      }}
+    />
+  );
+}
+
+// Decision 373: a view whose own sticky heads stand under the band places its focused rows below
+// them by a step of its own, which the page's one rule runs on the row after it has placed it, as
+// the row takes the focus and again each time it grows: no second observer of the row's size
+// and no second tracking of its presses (the Spec view's `useOnScreenUnderHeads`).
+test("a row under its heads is placed on screen by the shared placing step", () => {
+  document.documentElement.style.setProperty("scroll-padding-top", "44px");
+  const sizes = installResizeObserver();
+  const placed: string[] = [];
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {
+    placed.push("below what stays");
+  });
+  try {
+    const view = render(
+      <FocusedRowPlacedBy
+        step={(element) => placed.push(`step on ${element.hasAttribute("data-placed")}`)}
+        top={10}
+      />
+    );
+    expect(placed, "as the row took the focus").toEqual(["below what stays", "step on true"]);
+    expect(sizes.live(), "the observers of the row's size").toBe(1);
+    placed.length = 0;
+    sizes.resize();
+    expect(placed, "as the row grew").toEqual(["below what stays", "step on true"]);
+    view.unmount();
+  } finally {
+    scrollBy.mockRestore();
+    sizes.restore();
+    document.documentElement.style.removeProperty("scroll-padding-top");
+  }
+});
+
+/** Where the browser lays one part of `TallFocusedRow` out: its top and its height, in px. */
+type Laid = readonly [top: number, height: number];
+
+/** A focused row taller than the room, placed by the hook every row of the outline places itself
+ *  with, and what such a row draws: a link in its words, a control in its editor's box, its line
+ *  of acts with a control of the line's own, and under the line a link, as a phone draws the
+ *  line of the tag, the author and the time there. Each is laid out where `laid` says, and the
+ *  control in the editor's box where the link in the words is. */
+function TallFocusedRow({
+  laid,
+}: {
+  laid: Readonly<Record<"acts" | "row" | "under" | "words", Laid>>;
+}): ReactNode {
+  const row = useRef<HTMLDivElement | null>(null);
+  const press = useRowOnScreen(row, true);
+  const at =
+    ([top, height]: Laid) =>
+    (element: HTMLElement | null) => {
+      if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, top, 320, height);
+    };
+  return (
+    <div
+      data-part="row"
+      onPointerDown={press}
+      ref={(element) => {
+        row.current = element;
+        at(laid.row)(element);
+      }}
+      role="treeitem"
+      tabIndex={-1}
+    >
+      <a data-part="words" href="https://example.com/notes" ref={at(laid.words)}>
+        the notes
+      </a>
+      <div {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}>
+        <button data-part="editor" ref={at(laid.words)} type="button">
+          Bold
+        </button>
+      </div>
+      <p data-row-acts="" ref={at(laid.acts)}>
+        <button data-part="acts" ref={at(laid.acts)} type="button">
+          {CONTROL_LABELS.copy_reference}
+        </button>
+      </p>
+      <a data-part="under" href="https://example.com/child" ref={at(laid.under)}>
+        CORE-2
+      </a>
+    </div>
+  );
+}
+
+// R25, WCAG 2.2's 2.4.11: a focused row taller than the room stands with its start at the band
+// and its end under the box at the foot, and holds its line of acts above the box, over its own
+// words. The browser scrolls a focused control only into the window, where the line or the box
+// still covers it. So a control of the row that takes the keyboard focus is scrolled until it
+// ends 8 px above the held line, or above the box alone where the row draws it after the line,
+// and never further than leaves its start below what stays at the top of the screen. happy-dom
+// lays nothing out, so each part stands where the case says: a band of 51 px, a box at the foot
+// of 56 px, and a line of acts of 36 px held at the box's top.
+test("a control that takes the keyboard focus under the held line of acts or the box at the foot is scrolled clear of them", async () => {
+  const user = userEvent.setup();
+  const root = document.documentElement;
+  root.style.setProperty("scroll-padding-top", "51px");
+  root.style.setProperty(FOOT_HEIGHT_PROPERTY, "56px");
+  const sizes = installResizeObserver();
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const floor = window.innerHeight - 56;
+  const draw = (words: Laid) =>
+    render(
+      <TallFocusedRow
+        laid={{
+          acts: [floor - 36, 36],
+          row: [59, floor + 120 - 59],
+          under: [floor + 40, 16],
+          words,
+        }}
+      />
+    );
+  /** What the page was scrolled by as `part` of `view` took the focus. */
+  const scrolledFor = (view: RenderResult, part: string): unknown[][] => {
+    scrollBy.mockClear();
+    act(() => view.container.querySelector<HTMLElement>(`[data-part="${part}"]`)?.focus());
+    return scrollBy.mock.calls;
+  };
+  try {
+    // The link's last 30 px stand under the held line, which starts 36 px above the box.
+    const covered = draw([floor - 30, 24]);
+    expect(scrolledFor(covered, "words"), "a link under the held line").toEqual([[0, 30 + 8]]);
+    expect(scrolledFor(covered, "acts"), "a control of the held line itself").toEqual([]);
+    expect(scrolledFor(covered, "under"), "a link after the line, under the box").toEqual([
+      [0, 56 + 8],
+    ]);
+    expect(scrolledFor(covered, "editor"), "a control in the row's editor box").toEqual([]);
+    expect(scrolledFor(covered, "row"), "the row itself").toEqual([]);
+
+    // The row is placed again as it grows, with its start back at the band's 51 px plus 8: the
+    // link that holds the focus is brought clear of the line once more.
+    act(() => covered.container.querySelector<HTMLElement>('[data-part="words"]')?.focus());
+    scrollBy.mockClear();
+    sizes.resize();
+    const placedAgain: unknown[][] = scrollBy.mock.calls;
+    expect(placedAgain, "the row placed again as it grew").toEqual([
+      [0, 59 - 8],
+      [0, 30 + 8],
+    ]);
+
+    // A press inside the row is held: a scroll would move what the pointer went down on.
+    const row = covered.container.querySelector<HTMLElement>('[data-part="row"]');
+    if (row === null) throw new Error("the row is not drawn");
+    await user.pointer({ keys: "[MouseLeft>]", target: row });
+    expect(scrolledFor(covered, "words"), "while a press is held").toEqual([]);
+    await user.pointer({ keys: "[/MouseLeft]" });
+    covered.unmount();
+
+    // A link that ends where the held line starts is clear of it already.
+    const clear = draw([floor - 60, 24]);
+    expect(scrolledFor(clear, "words"), "a link above the held line").toEqual([]);
+    clear.unmount();
+
+    // A block that starts 9 px below the band and ends under the box is taller than the room:
+    // it is scrolled to the band and no further.
+    const tall = draw([60, floor + 100 - 60]);
+    expect(scrolledFor(tall, "words"), "a block taller than the room").toEqual([[0, 9]]);
+    tall.unmount();
+  } finally {
+    scrollBy.mockRestore();
+    sizes.restore();
+    root.style.removeProperty(FOOT_HEIGHT_PROPERTY);
+    root.style.removeProperty("scroll-padding-top");
   }
 });
 

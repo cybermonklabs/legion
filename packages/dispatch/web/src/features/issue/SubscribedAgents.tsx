@@ -15,6 +15,8 @@ import { UnsubscribeDialog } from "./UnsubscribeDialog";
 const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
 const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed disabled:cursor-not-allowed disabled:opacity-50`;
 
+export { PAGE_SESSION_CHIP, PAGE_SESSION_REMOVE };
+
 export interface SubscribedAgentsProps {
   onUnsubscribe: (sessionId: string) => void;
   /** The issue key, or `<project>/<slug>` for a project document — named in the confirm

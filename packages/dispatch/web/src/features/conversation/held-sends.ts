@@ -170,7 +170,7 @@ function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
 ): Promise<void> | void {
-  const { anchor, owner } = request;
+  const { anchor, kind, owner, replyTo } = request;
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
@@ -186,6 +186,8 @@ function refreshAfter(
         ["issue", owner.issueKey],
         ["issue-messages", owner.issueKey]
       );
+      // A question writes an open ask, and a reply under one updates that ask's thread.
+      if (kind === "ask" || replyTo?.parentKind === "ask") keys.push(["asks", owner.issueKey]);
     } else {
       keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
     }

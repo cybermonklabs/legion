@@ -56,7 +56,8 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
-import { pageFocusedRow } from "../../theme/classes";
+import { pageFocusedRow, textMutedOnCanvas } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -1452,7 +1453,9 @@ test("Home from a chip of the first row brings the row back on screen after the 
   // off: 400 px above the window's top. Every other box, and that one before, is empty.
   let scrolledOff = false;
   const off = { bottom: -360, top: -400 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  // On Element, which owns the method, as every box spy of this file is: a spy on HTMLElement
+  // leaves an own property behind once restored, which hides every later spy on Element.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return scrolledOff && this.matches('[data-node-row][data-node-id="comment-1"]')
@@ -2337,7 +2340,7 @@ test("the row the reader is editing in places nothing of its own as it grows", a
   // The statement's row 100 px down and 40 px tall, whole on the screen, until it grows to three
   // windows' height, its foot far below the window's.
   let grown = false;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return this.matches("[data-node-row]") && this.dataset.nodeId === "spec#b-r1"
@@ -2620,7 +2623,7 @@ function pageAroundEditingRow(layout: RowLayout): EditingPage {
     const cap = Number.parseFloat(box.style.maxHeight);
     return new DOMRect(0, layout.stands, 800, Number.isNaN(cap) ? layout.drawn : cap);
   };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     const held = this.matches("[data-node-row]")
@@ -6104,7 +6107,7 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
   let tall = 2 * window.innerHeight;
   // The row given the tall box: the row `.` zooms into, then the row `,` takes the focus to.
   let tallRow = "comment-1";
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     if (this.matches("p") && this.querySelector("[data-crumb]") !== null) {
@@ -6227,7 +6230,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
   // The one row given a box: how tall it is, and where it stands down the page. Every other row
   // is given none, which reads as whole on screen.
   let given = { height: 40, id: "comment-2", top: 300 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return this.matches("[data-node-row]") && this.dataset.nodeId === given.id
@@ -6311,7 +6314,7 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
   // Where each row given a box stands down the page, 40 px tall; a row given none reads as whole
   // on screen.
   let tops: Readonly<Record<string, number>> = {};
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     const top = this.matches("[data-node-row]") ? tops[this.dataset.nodeId ?? ""] : undefined;
@@ -6367,7 +6370,7 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
   // until a press has started. Every other element is given no box, which reads as whole on
   // screen.
   let top: number | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     const row = this.closest<HTMLElement>("[data-node-row]");
@@ -6464,7 +6467,7 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
   // undefined until a press has started. Every other element is given no box, which reads as
   // whole on screen.
   let placed: { readonly id: string; readonly top: number } | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     const row = this.closest<HTMLElement>("[data-node-row]");
@@ -6607,7 +6610,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
   // The second row 300 px down and whole on screen, until the bodies drawn above it push it below
   // the window's foot.
   let top = 300;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return this.matches("[data-node-row]") && this.dataset.nodeId === "comment-2"
@@ -7081,6 +7084,30 @@ test("the page's first focus waits for the reads and lands once, on the first ro
   } finally {
     document.removeEventListener("focusin", note);
   }
+});
+
+// Until every read the rows come from has answered, a row may still be on its way, and a reader
+// or a browser row that reads the rows then reads a tree still being filled. The tree says so as
+// ARIA's `aria-busy` means it, so assistive technology and a test wait for that mark rather than
+// for a time, and it drops the mark once the reads have settled.
+test("the tree reads busy while a read its rows come from is out, and not once they settle", () => {
+  setViewport(1440);
+  const root = node({
+    children: [node({ id: "comment-1", text: "The first words.", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const view = renderTree(root, { readsHeld: false, readsSettled: false });
+  expect(
+    view.getByRole("tree", { name: CONTROL_LABELS.tree }),
+    "the tree does not read busy while a read its rows come from is out"
+  ).toHaveAttribute("aria-busy", "true");
+  view.settle(root);
+  expect(
+    view.getByRole("tree", { name: CONTROL_LABELS.tree }),
+    "the tree still reads busy once every read its rows come from has answered"
+  ).not.toHaveAttribute("aria-busy");
+  view.unmount();
 });
 
 // A read after the page opened on its first row can draw that row's node under a parent that
@@ -7885,7 +7912,7 @@ test("the first row the page opens on scrolls nothing, and the first j places th
   // box is empty.
   const tall = 2 * window.innerHeight;
   const second = { bottom: 100 + tall + 40, top: 100 + tall };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     const id = this.matches("[data-node-row]") ? this.dataset.nodeId : undefined;
@@ -9520,6 +9547,37 @@ test("a tree given no empty line draws none for an issue that holds nothing", ()
   ).toBeNull();
 });
 
+// Part N's R13: the page draws only its own colours, so the line that says the issue holds
+// nothing and the crumbs of a zoom are in the page's muted grey, as the Spec view's own empty line
+// is, and not in today's slate.
+test("the empty line and the zoom's crumbs are in the page's muted grey", async () => {
+  setViewport(1440);
+  const empty = renderTree(node({ id: KEY, type: "issue" }), { emptyLine: "Nothing here." });
+  try {
+    const line = empty.getByText("Nothing here.");
+    expect(line).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(line).not.toHaveClass(today);
+  } finally {
+    empty.unmount();
+  }
+  setViewport(390);
+  const user = userEvent.setup();
+  const view = renderTree(twoCommentsTree());
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    await user.keyboard(".");
+    const crumbs = await waitFor(() => {
+      const line = view.container.querySelector(`[data-crumb="${KEY}"]`)?.closest("p");
+      if (line === null || line === undefined) throw new Error("the zoom drew no crumbs");
+      return line;
+    });
+    expect(crumbs).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(crumbs).not.toHaveClass(today);
+  } finally {
+    view.unmount();
+  }
+});
+
 // The page's stage mounts the outline's slot again on every press of a view, and under the app's
 // `staleTime` a read is stale 30 s after it answered (`main.tsx`). The reads the outline waits on
 // before it says the issue holds nothing are kept fresh by events, as the tree's own reads are
@@ -10023,8 +10081,8 @@ test("an item's failure drawn after the reader pressed a key leaves the focus wh
 // and Tab from a row of the outline, the page's last tab stop, which a browser run measured on
 // a missing comment's address (the line took the focus in all 7 of 7 tries where Tab left it on
 // the body). The line takes the focus after an act only where the focus was on the body's box as
-// what it replaces left the page, and the focus leaving that box - from the row the page opened
-// on, by Tab or a press elsewhere - clears that mark.
+// what it replaces left the page, and the focus leaving that box - from a row of the outline the
+// reader pressed, by Tab or a press elsewhere - clears that mark.
 test("an item's failure drawn after the reader left the focus on the page's body leaves it there", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -10045,7 +10103,12 @@ test("an item's failure drawn after the reader left the focus on the page's body
     [
       "Tab from a row of the outline, the last tab stop",
       async (container: HTMLElement) => {
-        await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+        const first = await waitFor(() => {
+          const [row] = rowsFor(container, "head-a");
+          if (row === undefined) throw new Error("the outline drew no row of head-a");
+          return row;
+        });
+        await user.click(first);
         await user.keyboard("{Tab}");
       },
     ],
@@ -10079,10 +10142,16 @@ test("an item's failure drawn after the reader left the focus on the page's body
   }
 });
 
-/** Moves the focus by a key from the row the page opens on, `head-a`, to the next row of the
- *  outline drawn in `container`: an act of the reader's, which leaves the focus on the outline. */
+/** Presses the outline's first row, `head-a`, drawn in `container` - the page opens on no row
+ *  while an address that names a node has not landed (decision 413) - and moves the focus from it
+ *  by a key to the next row: acts of the reader's, which leave the focus on the outline. */
 async function moveOnFromFirstRow(user: UserEvent, container: HTMLElement): Promise<void> {
-  await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+  const first = await waitFor(() => {
+    const [row] = rowsFor(container, "head-a");
+    if (row === undefined) throw new Error("the outline drew no row of head-a");
+    return row;
+  });
+  await user.click(first);
   await user.keyboard("j");
   await waitFor(() => expect(focusedRow(container)).not.toBe("head-a"));
   expect(focusedRow(container), "j left the focus on no row").toBeDefined();
@@ -10244,7 +10313,12 @@ test("a line drawn after the focus left a portal inside the outline's box for a 
     );
     const { container } = body.view;
     await waitFor(() => expect(read).toHaveBeenCalledWith(GONE_COMMENT));
-    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+    const first = await waitFor(() => {
+      const [row] = rowsFor(container, "head-a");
+      if (row === undefined) throw new Error("the outline drew no row of head-a");
+      return row;
+    });
+    await user.click(first);
     const box = container.querySelector<HTMLElement>("[data-issue-body]");
     if (box === null) throw new Error("the body's box is not drawn");
     await act(async () => box.append(stage));
@@ -13350,7 +13424,7 @@ test("a comment's row drawn after the reader acted since following its address m
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const comments = spyOn(api, "listComments");
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return this.matches('[data-node-row][data-node-id="reply-b"]')
@@ -13505,6 +13579,8 @@ test("a failed read of an id written short, of an ask and of a message draws a R
 test("under a view whose slot is not filled, the view's own address and an address of it that opens a document draw the view, not the body", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The documents' blocks the page's view signals are counted from (`ViewSignalsProvider`).
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const issue = issueDetails();
   const specSlug = primarySpec(issue)?.slug;
   // The addresses read here that open a document, across every view.
@@ -13539,6 +13615,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
     expect(opening, "no view's address read here opens a document").not.toEqual([]);
   } finally {
     names.mockRestore();
+    blocks.mockRestore();
   }
 });
 
@@ -13549,6 +13626,8 @@ test("under a view whose slot is not filled, the view's own address and an addre
 test("a block of the spec on the Spec view's address draws the Spec view and no body while its slot is not filled", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The documents' blocks the page's view signals are counted from (`ViewSignalsProvider`).
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   try {
     const body = renderStage(`/issues/${KEY}/spec#b-r1`, "spec", false, issueDetails());
     await nextFrame();
@@ -13563,5 +13642,6 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     body.view.unmount();
   } finally {
     names.mockRestore();
+    blocks.mockRestore();
   }
 });

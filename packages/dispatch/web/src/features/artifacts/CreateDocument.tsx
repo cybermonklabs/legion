@@ -81,11 +81,14 @@ interface DocumentCreate {
  */
 function useDocumentCreate({
   documents,
+  fileHolds = "An artifact",
   owner,
   refusal,
   refusalShownBy,
 }: {
   readonly documents: readonly Artifact[];
+  /** The words that open the refusal of a title a file, not a document, holds. */
+  readonly fileHolds?: string;
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
@@ -134,7 +137,7 @@ function useDocumentCreate({
   // does not make, so it says what pressing Create again does instead.
   const problem =
     takenBy !== undefined
-      ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
+      ? `${takenBy.kind === "doc" ? "A document" : fileHolds} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
       : create.isError
         ? create.error instanceof SendStoppedError
           ? stoppedCreate(create.variables ?? "")
@@ -236,4 +239,44 @@ export function CreateDocument({
       {NEW_DOCUMENT_LABEL}
     </RefusableButton>
   );
+}
+
+/** One control's making of a document: whether its form is open, the press that opens it, and
+ *  the strip the form is drawn in. The new issue page's Documents' list holds one behind its own
+ *  New document control, which the form takes the place of while it is open
+ *  (`features/issue-page/DocumentsList.tsx`). */
+export interface DocumentCreation {
+  /** Whether the form is open. */
+  readonly open: boolean;
+  /** Opens the form, forgetting what the last press answered. */
+  readonly start: () => void;
+  /** The strip: `idle` while the form is closed, the form while it is open, and in both what
+   *  the last write said where it landed with no answer. */
+  readonly strip: (idle: ReactNode) => ReactNode;
+}
+
+/**
+ * `useDocumentCreate` for a control that opens the form from elsewhere (part N's R2), with the new
+ * page's words for a title a file holds. Its Cancel is `useDocumentCreate`'s, which waits while a
+ * create is out.
+ */
+export function useCreateDocument({
+  documents,
+  owner,
+  refusal = null,
+  refusalShownBy,
+}: {
+  readonly documents: readonly Artifact[];
+  readonly owner: DocumentOwner;
+  readonly refusal?: string | null;
+  readonly refusalShownBy?: string;
+}): DocumentCreation {
+  const create = useDocumentCreate({
+    documents,
+    fileHolds: "A file",
+    owner,
+    refusal,
+    refusalShownBy,
+  });
+  return { open: create.open, start: create.start, strip: (idle) => create.form(idle) };
 }

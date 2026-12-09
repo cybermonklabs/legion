@@ -13,6 +13,7 @@ import type {
 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -89,6 +90,10 @@ export interface AskCardProps {
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
    *  decision block - so the Inbox, its drawer and the Answers page start no unread-set reads. */
   markRead?: boolean;
+  /** How the card keeps its reads of who is reading and of the thread's read set fresh, where the
+   *  host keeps them fresh by events (the new issue page's opened document, `EVENT_FRESH`); by
+   *  default, the app's. */
+  freshness?: EventFreshness;
   /** The ids of the ask's replies the reader has not read, from a host that holds the fact
    *  itself: the Inbox, whose row carries the thread's read mark. Without it the card reads the
    *  set from the mark it makes under `markRead`, and a card that does neither folds by count
@@ -140,6 +145,7 @@ export function AskCard({
   mode = "answer",
   takeInitialChangeFocus,
   markRead = false,
+  freshness,
   unread,
   currentReplyId,
   threadOn,
@@ -148,6 +154,7 @@ export function AskCard({
     answer,
     ask,
     createReply: reply,
+    freshness,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
@@ -170,6 +177,7 @@ export function AskCard({
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const tooltips = useTooltips();
+  const palette = tooltips ? "main" : "page";
   const urgency = askUrgency(displayedAsk.urgency);
   // In a phone's reading view the card starts its question 8 px under its top edge, under the
   // view's strip.
@@ -196,6 +204,7 @@ export function AskCard({
   // what its host passes, and folds by count alone where the host passes none.
   const threadRead = useMarkThreadRead({
     enabled: markRead,
+    freshness,
     newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
@@ -206,7 +215,7 @@ export function AskCard({
   // The one order every thread reads in, the reader's own (`threads/thread-order.ts`): it places
   // the replies, this card's options and answer box, and the thread's reply composer. Where the
   // box goes is the layout's own rule, which this card reads rather than works out again.
-  const [threadOrder] = useThreadOrder();
+  const [threadOrder] = useThreadOrder(freshness);
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
@@ -216,10 +225,12 @@ export function AskCard({
           count={referencedByCount}
           expanded={referencesOpen}
           onToggle={() => setReferencesOpen((open) => !open)}
+          palette={palette}
         />
         {referencesOpen ? (
           <ReferencedBy
             className="mt-2"
+            palette={palette}
             reference={buildDispatchReference(reference)}
             toggle={{ id: referencesPanelId }}
           />
@@ -266,6 +277,7 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
         owner={askOwner}
+        palette={palette}
         quote={threadQuote}
         thread={threadQuery}
         unread={unreadReplies}
@@ -280,6 +292,7 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
         owner={askOwner}
+        palette={palette}
         quote={threadQuote}
         thread={threadQuery}
         threadOn={threadOn}
@@ -297,10 +310,12 @@ export function AskCard({
       documentLink={documentLink}
       form={form}
       frame={frame}
+      freshness={freshness}
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
+      palette={palette}
       quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
@@ -333,7 +348,12 @@ export function AskCard({
       {readNotice}
       {/* A rewrite is an edit of the ask, which its badge already marks. */}
       {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        <AskEditHistory
+          ask={displayedAsk}
+          edits={edits}
+          palette={palette}
+          renderText={markdownText}
+        />
       )}
       {referencedByNode}
     </Fragment>

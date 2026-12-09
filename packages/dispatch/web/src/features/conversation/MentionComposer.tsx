@@ -243,12 +243,23 @@ function ComposerDiscardQuestion({
 function ComposerSendHint({
   footId,
   footTone,
+  offScreen,
   submitReason,
 }: {
   readonly footId: string;
   readonly footTone: string;
+  /** Clips the line off screen as `sr-only` clips it, where Send still names it as its
+   *  description: a composer that `reasonOnPress` asks for, before the reader presses Send. */
+  readonly offScreen?: boolean;
   readonly submitReason: string | undefined;
 }): ReactNode {
+  if (offScreen) {
+    return (
+      <p className={`text-xs ${footTone} sr-only`} id={footId}>
+        {submitReason}
+      </p>
+    );
+  }
   return (
     <p className={`text-xs ${footTone}`} id={footId}>
       {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
@@ -749,6 +760,12 @@ interface MentionComposerProps {
    *  composer's muted lines draw in (`TONES`): `main`'s, unless the host hands the new issue
    *  page's, as Dashboard's thread items there do (dispatch://INFRA-3940 R13). */
   readonly palette?: keyof typeof TONES;
+  /** Draws Send's reason in the plain look only once the reader presses Send - a press of it, or
+   *  a submit of the form, as Ctrl/Cmd+Enter is. Until then the line under Send (`footId`) is
+   *  clipped off screen as `sr-only` clips it, and Send names it as its description; after the
+   *  press the line draws the reason until the reason changes or goes (`pressed`), as the issue
+   *  page's own look (`outline`) draws each reason but the two it says from the load on. */
+  readonly reasonOnPress?: boolean;
   readonly replyTo?: ReplyTarget | null;
   /** The post `replyTo` quotes, as the host's read of it stands now (`ReplyParent`), whose
    *  deletion and edit the quote marks. `replyTo` is a copy taken when Reply was pressed, which a
@@ -811,6 +828,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  reasonOnPress = false,
   replyParent,
   replyTo = null,
   saveEdit,
@@ -1245,10 +1263,15 @@ export function MentionComposer({
   const outlineReason = resolveOutlineReason(outlined, deletedReply, elsewhereReason);
   const { pressedReason, pressedReasonId, refusedPress } = usePressedReason(
     { anchor, edit: edit ?? outline?.editing, owner, replyTo, statement },
+    reasonOnPress,
     outlined,
     submitReason,
     outlineReason
   );
+  // With `reasonOnPress`, the plain look's line under Send (`footId`) is clipped off screen while
+  // Send refuses and the reader has not pressed it: Send names that line as its description all
+  // the while, and a press (`refusedPress`) draws it.
+  const footOffScreen = reasonOnPress && submitReason !== undefined && pressedReason === undefined;
   const { heldFieldset, landed } = createHeldSend({
     clearDraft,
     inline,
@@ -1527,10 +1550,12 @@ export function MentionComposer({
           compact={compact}
           controls={controls}
           docked={docked}
+          footOffScreen={footOffScreen}
           inline={inline}
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
           pills={pills}
+          refusedPress={refusedPress}
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
@@ -2014,10 +2039,12 @@ function ComposerControls({
   compact,
   controls,
   docked,
+  footOffScreen,
   inline,
   kindSwitch,
   optionLabelFields,
   pills,
+  refusedPress,
   replacement,
   replacementField,
   replyQuote,
@@ -2035,10 +2062,12 @@ function ComposerControls({
   readonly compact: boolean;
   readonly controls: SharedControls;
   readonly docked: boolean;
+  readonly footOffScreen: boolean;
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
+  readonly refusedPress: () => void;
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactElement | false;
@@ -2149,9 +2178,11 @@ function ComposerControls({
           <ComposerSendHint
             footId={controls.footId}
             footTone={tones.foot}
+            offScreen={footOffScreen}
             submitReason={submitReason}
           />
         }
+        onRefusedPress={refusedPress}
         pills={pills}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}

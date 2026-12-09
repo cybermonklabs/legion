@@ -35,6 +35,7 @@ import type {
 } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { copyText } from "../../lib/clipboard";
 import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
@@ -239,6 +240,10 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  /** How the document's reads of who is reading, the issue's decisions and an open question's
+   *  thread are kept fresh: by events where the host says so (the new issue page's opened
+   *  document, `EVENT_FRESH`), else by the app's defaults. */
+  freshness?: EventFreshness;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
@@ -249,6 +254,12 @@ export interface ProofDocumentProps {
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
   onAskAnswered?: AskAnswered;
+  /** Called each time the document's landing on the block a `#b-` address names
+   *  (`followBlockHash`) has scrolled to that block and pulsed it, with the editor and the
+   *  block's whole id. The landing moves no focus, which is what a link into a document wants on a
+   *  document's own page; a host that wants the focus on the block as well - the new issue page's
+   *  opened document (part N's R6) - moves it here. */
+  onBlockLanded?(handle: EditorHandle, blockId: string): void;
   /** Called with the editor's view as the document constructs it, before its build draws a
    *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
    *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
@@ -358,12 +369,14 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  freshness,
   highlight,
   highlightTerm = "",
   insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
+  onBlockLanded,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
@@ -412,6 +425,9 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  // The host's focus on the block a landing reached, read through a ref for the same reason.
+  const onBlockLandedRef = useRef(onBlockLanded);
+  onBlockLandedRef.current = onBlockLanded;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   // Whoever waits for this browser's edits of this document to reach the server
@@ -574,6 +590,32 @@ export function ProofDocument({
     )
   );
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  // Whether the document is drawn: set as it is drawn and cleared as it goes, as `ArtifactHeader`'s
+  // `drawn` is, so a name whose read is in only after the reader left (`nameOnceRead`) reads it.
+  const drawn = useRef(false);
+  useEffect(() => {
+    drawn.current = true;
+    return () => {
+      drawn.current = false;
+    };
+  }, []);
+  /**
+   * Inside `NoTooltips`, the new issue page's opened document (decisions 223, 245 and 362), what a
+   * named version does once its write lands, in place of closing the dialog at once: it reads the
+   * document's record again, whose versions then list the one just made, and closes the dialog
+   * once that read is in, so the dialog's close gives the focus back to its opener, "Name
+   * version", once and never sooner. `onSuccess` returns this, so the write stays pending until
+   * then: Save and the text box stay busy, and a press in between sends nothing. The version
+   * just made opens as it does on today's page, as the dialog closes. A read that is in once the
+   * document is no longer drawn closes nothing and opens nothing: the reader has left the
+   * document, and the version's address would take them back to it.
+   */
+  const nameOnceRead = async (created: Version | null): Promise<void> => {
+    await queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
+    if (!drawn.current) return;
+    setIsNameDialogOpen(false);
+    if (created !== null) onVersionChange(created.number);
+  };
   // Naming a version is the name dialog's form, which shows a refusal itself; a rebuild shows
   // its own beside its button.
   const nameVersion = useKeyedWrite({
@@ -585,6 +627,7 @@ export function ProofDocument({
     onSuccess: (created) => {
       // Made either way, so the dialog closes and a second press names nothing twice; with no
       // answer to give, the store has read the document again.
+      if (!tooltips) return nameOnceRead(created);
       setIsNameDialogOpen(false);
       if (created === null) return;
       // Over any read of the document still out: asked before the version was made, it would
@@ -631,6 +674,7 @@ export function ProofDocument({
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
+    freshness,
     issueKey: owner.kind === "issue" ? owner.key : "",
     shownVersion: versions[0]?.number,
   });
@@ -740,6 +784,7 @@ export function ProofDocument({
           window.history.replaceState(null, "", linkHash);
         }
         handle.focusBlock(whole);
+        onBlockLandedRef.current?.(handle, whole);
       };
       // The re-run lands only while the hash still names this block.
       focusInEditor(focusLinked, () => {
@@ -1529,6 +1574,7 @@ export function ProofDocument({
           return (
             <AskBlockCard
               ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+              freshness={freshness}
               host={host}
               inBody={false}
               key={host.key}
@@ -1615,6 +1661,7 @@ export function ProofDocument({
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
             definePlace={definePlace}
+            freshness={freshness}
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}

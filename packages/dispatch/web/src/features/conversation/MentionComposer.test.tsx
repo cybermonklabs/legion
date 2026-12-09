@@ -15,6 +15,7 @@ import { type ComponentProps, createRef, type ReactNode, useState } from "react"
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { drawnOnScreen } from "../../__tests__/drawn-on-screen";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -70,6 +71,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
+import { COMPOSER_WORDS } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -162,6 +164,8 @@ interface ComposerOptions {
   /** Draws the composer as the issue page's box, in that host's words (`OutlineLook`). */
   outline?: OutlineLook;
   owner?: ComposerOwner;
+  /** Draws Send's reason only once the reader presses Send (`reasonOnPress`). */
+  reasonOnPress?: boolean;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   /** The host's copy of the post `replyTo` answers, as its read holds it now. */
   replyParent?: ReplyParent;
@@ -205,6 +209,7 @@ function renderComposer(options: ComposerOptions = {}) {
         onSent={props.onSent ?? (() => {})}
         outline={props.outline}
         owner={props.owner ?? { issueKey: "CORE-1", kind: "issue" }}
+        reasonOnPress={props.reasonOnPress}
         replyParent={props.replyParent}
         replyTo={
           props.replyTo === null
@@ -1357,6 +1362,62 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
   } finally {
     view.unmount();
     createMessage.mockRestore();
+  }
+});
+
+// A composer that draws Send's reason only at the press (`reasonOnPress`) holds it as Send's
+// description from the load on and draws it nowhere: a press of Send draws it on the line under
+// the box, which Send still names, and that line no longer says it once the reason goes.
+test("a composer that draws Send's reason at the press draws it only once Send is pressed", async () => {
+  const user = userEvent.setup();
+  const reason = COMPOSER_WORDS.refusals.empty;
+  const { view } = renderComposer({ reasonOnPress: true });
+
+  try {
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveAccessibleDescription(reason);
+    expect(screen.queryAllByText(reason).filter(drawnOnScreen)).toHaveLength(0);
+
+    await user.click(send);
+    const drawn = screen.getAllByText(reason).filter(drawnOnScreen);
+    expect(drawn).toHaveLength(1);
+    const line = drawn[0];
+    expect(line).toBeInTheDocument();
+    expect(line).toBeVisible();
+    expect(send).toHaveAccessibleDescription(reason);
+
+    await user.type(screen.getByLabelText("Comment"), "a");
+    expect(line).not.toHaveTextContent(reason);
+    expect(screen.queryAllByText(reason).filter(drawnOnScreen)).toHaveLength(0);
+
+    // The draft emptied again refuses with no press made, and Ctrl+Enter in the box, a submit of
+    // the form, is a press as Send's is.
+    await user.keyboard("{Backspace}");
+    expect(screen.queryAllByText(reason).filter(drawnOnScreen)).toHaveLength(0);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    const again = screen.getAllByText(reason).filter(drawnOnScreen);
+    expect(again).toHaveLength(1);
+    expect(again[0]).toBe(line);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Without it, the line under Send says the reason from the load on, and Send names that line.
+test("a composer draws Send's reason under Send from the load on", () => {
+  const reason = COMPOSER_WORDS.refusals.empty;
+  const { view } = renderComposer();
+
+  try {
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveAccessibleDescription(reason);
+    const drawn = screen.getAllByText(reason).filter(drawnOnScreen);
+    expect(drawn).toHaveLength(1);
+    expect(send.getAttribute("aria-describedby")).toBe(drawn[0]?.id ?? null);
+  } finally {
+    view.unmount();
   }
 });
 

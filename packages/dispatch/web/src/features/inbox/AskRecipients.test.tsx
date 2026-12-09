@@ -9,7 +9,10 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import { pageMutedText, textMutedOnSurface } from "../../theme/shell-classes";
+import { PAGE_SESSION_CHIP, PAGE_SESSION_REMOVE } from "../issue/SubscribedAgents";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
@@ -60,6 +63,47 @@ test("AskRecipients names the count in its heading and lists every session at on
     view.unmount();
     listAgents.mockRestore();
     getIssueSubscribers.mockRestore();
+  }
+});
+
+// Part N's R13: the routing list keeps today's colours unless its host hands the page's palette.
+test("AskRecipients draws its Reaches heading and every open-list part in today's colours, and the page's only where the new page asks", async () => {
+  for (const page of [false, true]) {
+    const drawn = await renderRecipients({
+      props: {
+        claimant: "claimant-1",
+        followers: [followers[0] as AskFollower],
+        ...(page ? { palette: "page" } : {}),
+      },
+      subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      const heading = within(section).getByRole("heading", { name: "Reaches 3" });
+      const lineClass = page ? pageMutedText : textMutedOnSurface;
+      const chipClass = page ? PAGE_SESSION_CHIP : sessionChipClassName;
+      const removeClass = page ? PAGE_SESSION_REMOVE : sessionRemoveButtonClassName;
+      expect(heading.className).toBe(`text-xs font-semibold tracking-wide uppercase ${lineClass}`);
+      const followerList = within(section).getByRole("list", { name: "Followers" });
+      const issueList = within(section).getByRole("list", { name: "Via claim or route" });
+      const subscriberList = within(section).getByRole("list", {
+        name: "Via issue subscription",
+      });
+      for (const list of [followerList, issueList, subscriberList]) {
+        expect(within(list).getByRole("listitem").className).toBe(chipClass);
+      }
+      expect(within(followerList).getByRole("button", { name: "Unfollow" }).className).toBe(
+        removeClass
+      );
+      expect(within(subscriberList).getByRole("button", { name: "Unsubscribe" }).className).toBe(
+        removeClass
+      );
+      expect(subscriberList.previousElementSibling?.className).toBe(
+        `mt-1.5 text-xs italic ${lineClass}`
+      );
+    } finally {
+      drawn.unmount();
+    }
   }
 });
 

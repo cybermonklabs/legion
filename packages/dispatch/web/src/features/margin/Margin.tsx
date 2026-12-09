@@ -17,6 +17,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
+import { useFollowInPlaceInBox } from "./follow-in-place";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
@@ -358,12 +359,22 @@ function DetailsDrawer({
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        setOpenNow.current(false);
+        // Close after the click, never during its capture: a close committed now takes the
+        // panel and its link out of the page before React's own listener hears the click, so
+        // a router `<Link>` never runs and the browser loads the whole page at its `href`. A
+        // microtask queued here would still run before React's listener, since a browser runs
+        // the microtasks between two listeners of one press; a task runs after the whole click.
+        window.setTimeout(() => setOpenNow.current(false), 0);
       }
     };
     drawerBox.addEventListener("click", closeOnLink, true);
     return () => drawerBox.removeEventListener("click", closeOnLink, true);
   }, [isPhoneViewport, open]);
+  // Every plain HTML link inside Details (markdown in history turns, handoffs, facts, components,
+  // approvals, referenced-by excerpts, event lines, and document margin cards) is followed in the
+  // router by the one rule `RowText.tsx` uses, heard after React's root listener so router `<Link>`
+  // presses keep their own single navigation.
+  useFollowInPlaceInBox(box);
 
   return (
     <>
@@ -449,7 +460,7 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${pageLineBorder} ${focusVisibleRing}`}
       style={{ right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {

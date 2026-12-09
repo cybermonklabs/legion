@@ -10,13 +10,13 @@ import {
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { pageColumn } from "../../../theme/classes";
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
-import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import {
   type AddressFallback,
@@ -25,9 +25,11 @@ import {
   useAddressFallback,
   useAddressTarget,
 } from "../address-target";
+import { contentColumn } from "../content-column";
 import { useCurrentPoint } from "../current-point";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
+import { ItemMatches } from "../ItemMatches";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
@@ -86,6 +88,15 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     route,
     search,
   });
+  // An address that names a node, opening no document, moves the focus once (the parts'
+  // decision 413): onto its row (`IssueTree`), or onto the line drawn in the outline's place that
+  // the issue holds none of it (`useAddressFallback`), which waits for every read to hold. Until
+  // then the outline's opening, on a question that waits or on the first row, would move the
+  // focus first, so it waits too. Once the reads have settled with one refused, which holds
+  // nothing, the line is never drawn, and the outline opens by its own rule: on a question that
+  // waits, else on that read's Retry.
+  const openingWaits =
+    address.target !== undefined && address.document === undefined && (!readsSettled || readsHeld);
   const ancestor = fallback?.kind === "agents-only" ? fallback.ancestor : undefined;
   const ancestorNamed = useMemo(
     () => (ancestor === undefined ? undefined : namedBy(ancestor)),
@@ -124,15 +135,18 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
-      {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
-          column. On a phone 4 px from the left edge and 10 px from the right, as the
-          prototype's `#reading` is there, so the bullets keep the picture's place. Its
-          `data-issue-body` is the body's own mark, which tells it from a view drawn in its place
-          (`StageSlot`): a view draws a tree named as the outline is. */}
+      {/* The outline's measure: the width every view draws its content at (`pageColumn`). Beside
+          the Contents pane the column is narrower than that by the pane, and the outline takes
+          the whole of it, so its right edge stands where every view's does. On a phone 4 px from
+          the left edge and 10 px from the right, as the prototype's `#reading` is there, so the
+          bullets keep the picture's place. Its `data-issue-body` is the body's own mark, which
+          tells it from a view drawn in its place (`StageSlot`): a view draws a tree named as the
+          outline is. */}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        className={`${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`}
         data-issue-body=""
         ref={box}
+        {...contentColumn("conversation")}
       >
         {fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and
@@ -167,6 +181,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             isClosed={isClosed}
             {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
             onEditing={onEditing}
+            openingWaits={openingWaits}
             point={point}
             published={published}
             readsHeld={readsHeld}
@@ -319,7 +334,7 @@ function MatchList({
   const list = useFocusOnDraw<HTMLDivElement>(takesFocus);
   return (
     <div ref={list} tabIndex={-1}>
-      <ItemMatchList candidates={candidates} route={route} />
+      <ItemMatches candidates={candidates} route={route} />
     </div>
   );
 }

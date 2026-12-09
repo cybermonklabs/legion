@@ -77,7 +77,7 @@ function paragraphForm(stored: string): string {
 /**
  * The browser rows of the new issue page that read one of its views:
  * the Decisions view - the open questions, the decisions that wait for the reader's review with
- * Keep and Change, the reader's own decisions, and the agents' other decisions folded at the
+ * Keep and Change, the reader's own decisions, and the agents' other decisions unfolded at the
  * foot - read on the real stack. Each row turns the new page on for its reader through D's
  * `phase`, seeds what it reads with the seeds of `e2e/issue-layout-seed.ts` or the Decisions
  * view's own `e2e/issue-page-q.ts`, and reads the page through D's `e2e/issue-page.ts`, G's
@@ -129,7 +129,7 @@ const PAPER = "rgb(255, 255, 255)";
 // under an agent's decision. What waits on the conversion of issues: the unconverted issue,
 // `?view=decisions`, and "the page makes no request to /decisions".
 // SLOW(>=2s): the whole issue seeded with three more writes, the view loaded and read at two
-// widths with a focus and the foot's unfolding waited on each time, then the outline loaded.
+// widths with a focus and the foot's rows waited on each time, then the outline loaded.
 test("the Decisions filter draws its four parts and quotes the person's answer", async ({
   browser,
 }) => {
@@ -162,8 +162,8 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       // decisions waiting for review newest first - the two the seed wrote in one edit in the
       // order the outline draws them, the one under no question before the one that settles the
       // answered question - the reader's own decisions newest first - the one kept, the question
-      // declined, the two answered - and the foot, folded. This is the row's first reading, so a
-      // page whose view draws nothing fails here.
+      // declined, the two answered - and the foot, unfolded. This is the row's first reading, so
+      // a page whose view draws nothing fails here.
       await expect.poll(parts, { message: `the four parts ${at}` }).toEqual([
         { count: "1", heading: headings.open_questions, part: "open_questions", rows: [open] },
         { count: "3", heading: headings.review, part: "review", rows: [D(5), D(0), D(1)] },
@@ -173,7 +173,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
           part: "yours",
           rows: [D(4), seeded.declinedAskId, seeded.optionedAskId, seeded.answeredAskId],
         },
-        { count: "3", heading: headings.agents, part: "agents", rows: [] },
+        { count: "3", heading: headings.agents, part: "agents", rows: [D(2), D(3), D(6)] },
       ]);
       await expectIssuePageDrawn(page);
       // No other sentence stands over them or between them.
@@ -181,7 +181,9 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         await page.evaluate(() => {
           const body = document.querySelector("[data-decisions-body]")?.cloneNode(true);
           if (!(body instanceof Element)) return null;
-          for (const row of body.querySelectorAll("[data-node-row]")) row.remove();
+          for (const row of body.querySelectorAll("[data-node-row], [data-view-signal-head]")) {
+            row.remove();
+          }
           return {
             paragraphs: body.querySelectorAll("p").length,
             text: (body.textContent ?? "").replace(/\s+/gu, ""),
@@ -233,10 +235,9 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       expect(await nodeRow(page, D(1)).count(), `the settling decision's rows ${at}`).toBe(1);
 
       // The three states, as words: waiting for review, kept with the keeper's name, replaced.
-      await decisionsFoot(page).click();
       await expect
         .poll(async () => (await decisionsPartRows(page, "agents")).length, {
-          message: `the foot did not unfold ${at}`,
+          message: `the foot does not draw its three rows ${at}`,
         })
         .toBe(3);
       const rows = await drawnRows(page);
@@ -344,14 +345,19 @@ test("only a decision that changed a statement waits for review @phone", async (
           `${block} draws no Keep and Change ${at}`
         ).toHaveText([CONTROL_LABELS.keep_decision, CONTROL_LABELS.change_decision]);
       }
-      // The Decisions control's flag holds those two and neither other decision, where the
-      // controls stand apart (part D's view row, from 1280 px up).
-      if (size === DESKTOP) await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
+      // The Decisions header's flag holds those two and neither other decision.
+      await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
       // The other two are in the filter's foot, with no Keep and no Change.
       expect(
-        await decisionsPartRows(page, "agents"),
-        `the foot draws its rows unasked ${at}`
-      ).toEqual([]);
+        [...(await decisionsPartRows(page, "agents"))].sort(),
+        `the foot's rows drawn unasked ${at}`
+      ).toEqual([id(seeded.tiedToNote), id(seeded.untied)].sort());
+      await decisionsFoot(page).click();
+      await expect
+        .poll(() => decisionsPartRows(page, "agents"), {
+          message: `the foot did not fold ${at}`,
+        })
+        .toEqual([]);
       await decisionsFoot(page).click();
       await expect
         .poll(async () => [...(await decisionsPartRows(page, "agents"))].sort(), {
@@ -364,6 +370,16 @@ test("only a decision that changed a statement waits for review @phone", async (
           `${block} draws a Keep or a Change ${at}`
         ).toHaveCount(0);
       }
+      // The key that cycles how much is drawn returns the view to how it opens on its second
+      // press, with the foot unfolded (R26).
+      await focusRow(page, id(seeded.tiedNewer));
+      await page.keyboard.press("z");
+      await page.keyboard.press("z");
+      await expect
+        .poll(async () => [...(await decisionsPartRows(page, "agents"))].sort(), {
+          message: `the foot's rows after two presses of the cycle key ${at}`,
+        })
+        .toEqual([id(seeded.tiedToNote), id(seeded.untied)].sort());
       // No row's words draw the source they were written in: the seed writes each decision as
       // "Shapes dispatch://<key>/spec#b-…", and the excerpt of the statement it names opens with
       // its `:::requirement{#…}` fence, but a reference is drawn as plain words (the tester's
@@ -389,14 +405,13 @@ test("only a decision that changed a statement waits for review @phone", async (
         `${block} draws a Keep or a Change in the outline`
       ).toHaveCount(0);
     }
-    await expect(reviewFlag(page)).toHaveText("2");
   });
 });
 
 // The tester's F6, under R7 and R35: a Change sent on a decision is a comment anchored to the
 // decision's words. Once it is sent the decision says a change was asked for, leaves the review
 // list for the reader's own decisions, takes no Keep and no Change, and draws the change under
-// its words with a link to it; the Decisions control's flag drops by one. At 390 px a new load
+// its words with a link to it; the Decisions header's flag drops by one. At 390 px a new load
 // draws the decision the same way. An address that names the change opens the view on the
 // change's own row, first and in no part, with the focus on it. With no filter on the decision
 // says the same and the change hangs under it.
@@ -460,7 +475,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 
     // At 390 px, from a new load and with no second Change, the decision stands with the
     // reader's own, says so, takes no Keep and no Change, and draws the change under its words.
-    // The flag is not read here: the view row draws it from 1280 px up alone.
+    // The flag in the Decisions header reads one here too, as it does at every width.
     await page.setViewportSize(PHONE);
     await openPreset(page, seeded.key, "decisions");
     await expect
@@ -468,6 +483,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
         message: "the changed decision is not among the reader's own at 390 px",
       })
       .toEqual([changed]);
+    await expect(reviewFlag(page), "the flag did not move at 390 px").toHaveText("1");
     expect(rowOf(await drawnRows(page), changed), "the changed decision at 390 px").toMatchObject({
       state: "change_requested",
       stateWord: NODE_STATE_WORDS.decision.change_requested,
@@ -524,7 +540,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       });
     const outlined = await focusRow(page, changed);
     await expect(outlined.locator("button[data-row-action]")).toHaveCount(0);
-    await expect(reviewFlag(page)).toHaveText("1");
   });
 });
 
@@ -751,9 +766,10 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
 // seed writes into one question. A statement on an "informs" line is named within 32 characters
 // and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
 // question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list 960 px wide; at 390 px nothing is wider than the screen.
+// drawn whole, in a list 1328 px wide, the width inside the page's inset, which every view draws
+// its content at (R24); at 390 px nothing is wider than the screen.
 // SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
-// loaded and every row read off the page's layout at two widths, with the foot's unfolding and
+// loaded and every row read off the page's layout at two widths, with the foot's rows and
 // the cut waited on.
 test("under Decisions a row draws the outline's layout, short names and the six-line cut @phone", async ({
   browser,
@@ -777,15 +793,15 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       await expectIssuePageDrawn(page);
       // The seed's agents wrote two decisions that shape no statement and one that was
       // replaced, so the view draws its foot; its rows are rows of the view and read with the
-      // rest. The press takes the focus off every row, so no row's body is open below.
-      await decisionsFoot(page).click();
-      await expect(decisionsFoot(page), `${where} does not unfold its foot`).toHaveAttribute(
+      // rest. Focusing the control takes the focus off every row without folding the foot.
+      await decisionsFoot(page).focus();
+      await expect(decisionsFoot(page), `${where} does not start unfolded`).toHaveAttribute(
         "aria-expanded",
         "true"
       );
       await expect(
         decisionsBody(page).locator("[data-node-body]"),
-        `${where} keeps a row's body open after the foot's press`
+        `${where} keeps a row's body open with the focus on the foot's control`
       ).toHaveCount(0);
       // The two long questions are drawn, and the statements the decisions shaped are named by
       // their own words, which come with the coverage read.
@@ -860,8 +876,8 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         ).toMatchObject({ more: null, wordsHidden: 0 });
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
-          Math.abs(width - 960),
-          `${where}: the list is ${width} px wide, not 960`
+          Math.abs(width - 1328),
+          `${where}: the list is ${width} px wide, not 1328`
         ).toBeLessThanOrEqual(1);
       } else {
         const widths = await page.evaluate(() => ({

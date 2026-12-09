@@ -16,7 +16,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../../api/queries";
 import { Chip } from "../../../components/Chip";
-import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
@@ -41,9 +41,18 @@ import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { FailedRead, OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
+import {
+  CONTROL_LABELS,
+  PLAN_WORDS,
+  PRESET_NAMES,
+  STATE_LINES,
+  VIEW_LOADING_LINES,
+} from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { useOpeningFocus } from "../tree-focus";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
+import { ViewLoadingLine } from "../view-loading-line";
+import { ViewSignalHead } from "../view-signal-head";
 import {
   needsChip,
   type PlanBar,
@@ -139,6 +148,7 @@ export function PlanFilterBody({
   published,
   reads,
   root,
+  waitingFor = ["plan", "statements"],
   ...tree
 }: ComponentProps<typeof IssueTree> & {
   /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
@@ -161,6 +171,8 @@ export function PlanFilterBody({
   published: PublishedReferences;
   /** How the plan's and the spec's blocks reads stand, which the body draws its tasks after. */
   reads: PlanReads;
+  /** The plan and spec reads that have no answer yet, in that order. */
+  waitingFor?: readonly PlanRead[];
 }): ReactNode {
   // Which of the two the reader is looking at: the chart, which the filter opens on, or the
   // ordered steps.
@@ -268,11 +280,14 @@ export function PlanFilterBody({
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
+      <ViewSignalHead preset="plan" />
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
           the tree (`FailedReadLine`), each in an element that names its read. The stage the view
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and
           hands a focus on the empty tree to a Retry or to the rows once they come
           (`slots/stage.tsx`). */}
+      {/* jscpd:ignore-start: the plan's failed reads, drawn as the Verification filter's are;
+          R12 lets VerificationFilterBody.tsx change only by the lines it names */}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
@@ -283,6 +298,10 @@ export function PlanFilterBody({
           />
         </div>
       ))}
+      {/* jscpd:ignore-end */}
+      {reads.state === "waiting" ? (
+        <ViewLoadingLine names={waitingFor.map((read) => VIEW_LOADING_LINES.plan[read])} />
+      ) : null}
       {/* The one control: the chart of time, or the ordered steps. A plan with no task has
           nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
           and below, as the prototype's `.plan` is: the issue's column already stands 10 px
@@ -334,7 +353,8 @@ export function PlanFilterBody({
             tabIndex={-1}
           />
           {saysEmpty ? (
-            <p className={`py-1 text-sm ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>
+            // In the page's muted grey, as the outline's own empty line is (part N's R13).
+            <p className={`py-1 text-sm ${pageMutedText}`} id={emptyLineId} {...pageChrome}>
               {emptyLine}
             </p>
           ) : null}
@@ -914,10 +934,12 @@ function PlanChart({
       {/* Decoration over the rows: the words on each row say what a step needs. The lines of
           the step the reader is on are drawn heavier in the step's colour, as the prototype's
           are, and the rest in the quiet grey: the prototype's ink marks its longest path, which
-          today's model holds no sizes to find. */}
+          today's model holds no sizes to find. Each line names its own colour; the layer itself
+          is in the page's ink, since an `svg` computes the colour of its text, which it would
+          otherwise take from the app around the page (part N's R13). */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
+        className={`pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden ${pageInkText}`}
         data-plan-links=""
         height={links.height}
         width={links.width}
@@ -964,7 +986,9 @@ function CycleRow({
   task: TreeNode;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
-  const press = useRowOnScreen(ref, focused);
+  // Not placed while it holds the view's opening focus, so the view opens at the page's top.
+  const opening = useOpeningFocus(ref);
+  const press = useRowOnScreen(ref, focused, undefined, !opening);
   return (
     <div
       aria-level={1}
@@ -1065,7 +1089,9 @@ function BarRow({
   // How wide one unit of the chart is, as a percentage of its column.
   const unit = 100 / end;
   const ref = useRef<HTMLDivElement | null>(null);
-  const press = useRowOnScreen(ref, focused);
+  // Not placed while it holds the view's opening focus, so the view opens at the page's top.
+  const opening = useOpeningFocus(ref);
+  const press = useRowOnScreen(ref, focused, undefined, !opening);
   // The statements the task serves, each a chip: the parent the filter draws as no row, where it
   // is a statement, and each statement the task is also under. The parent is drawn as a chip
   // beside those, not as a row's text line, so it is named as they are and not through
