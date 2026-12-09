@@ -329,6 +329,7 @@ jobs:
         //packages/claude-envoy:verify_build
         //packages/claude-envoy:bun_test_build_inputs
         //.github/scripts:release_push_fold_check
+        //.github/scripts:ci_unit_results_test
         //scripts:bun_test_semantic_line_breaks_guides
         //scripts:typecheck_guide_layout
         //scripts/dispatch:lint

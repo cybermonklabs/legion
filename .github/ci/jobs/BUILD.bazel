@@ -73,6 +73,15 @@ filegroup(
 )
 
 filegroup(
+    name = "action_ci_unit_result",
+    srcs = [
+        "//.github/actions/ci-unit-result:all_files",
+        "//.github/scripts:ci_unit_results.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
+filegroup(
     name = "action_install_changie",
     srcs = [
         ":ci_tools",
@@ -780,6 +789,7 @@ job_steps_test(
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
@@ -885,6 +895,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",

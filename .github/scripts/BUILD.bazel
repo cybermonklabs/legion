@@ -358,6 +358,23 @@ harness_test(
     ],
 )
 
+# The stable-proof evaluator: a planned selected-leg set read from the selector's answer, Bazel's
+# own terminal evidence for each leg, and the native OpenAPI command's receipt. Fixture BEP files,
+# test.xml files and receipts stand in for a run's artifacts, so the cases need no Bazel or network.
+harness_test(
+    name = "ci_unit_results_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_unit_results_test",
+    ],
+    data = [
+        "ci_unit_results.py",
+        "ci_unit_results_test.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.
@@ -1220,6 +1237,7 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
@@ -1245,6 +1263,7 @@ exports_files(
         "ci_images.py",
         "ci_ok_classes.py",
         "ci_router_outputs.py",
+        "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",

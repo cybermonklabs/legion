@@ -1663,6 +1663,69 @@ The format, generated-code, OpenAPI, pmdoc and migration steps run under `envoy-
 The retired `envoy-go-build / envoy-go-build` name supplies no current proof.
 A `ci_check` that needs those steps waits for the matching stable aggregate in the completion pull request; it must not migrate to this change-dependent physical share.
 
+## The stable proof names and what each one covers
+
+A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
+Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
+Each job's display name is `unit <workflow>/<unit>`.
+The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
+Here `<workflow>/<unit>` names the proof subject, not necessarily a declared `BAZEL_UNIT`.
+
+OpenAPI has no Bazel unit.
+The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
+`.github/scripts/ci_unit_results.py` decides each result, and `.github/actions/ci-unit-result` runs it as a step of that job.
+Neither posts a check run: the job's own check is the result, in the suite of its own run.
+
+| Check | It passes only when | Source command or targets |
+| --- | --- | --- |
+| `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
+| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `envoy-infra-build/envoy-infra-build` of `ci-job-envoy-infra-go.yaml` |
+
+OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
+The producer's overall result is not native evidence.
+A later, unrelated check can fail without invalidating a completed OpenAPI command.
+Re-running only the OpenAPI consumer cannot use a receipt from an earlier attempt.
+The producer must execute again in the consumer's attempt.
+Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+
+A result has one of four states.
+`proven`: the job succeeds.
+`refused`: the job fails, naming why.
+
+Evidence that is missing, unsuccessful or truncated is refused.
+A selected leg that ended failed, cancelled or skipped cannot prove a Bazel unit.
+Neither can a selector that failed.
+A native receipt from another run or attempt is refused.
+So are unfinished commands and receipts whose commands do not together check both API versions.
+
+`absent`: the unit was not selected, or the selection omitted a required component target.
+The component job is skipped when its plan is absent.
+A skipped check carries no pass, and it fails nothing.
+
+A plan step reports `planned` or `absent` without judging execution.
+A failed selector, unreadable plan or repeated leg returns `refused` and fails the producer job.
+
+The planned legs come from the selector's answer (`bazel_units` and the files of `bazel-reached`), never from whichever legs finished.
+Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test` uploads: its `targets.txt`, the BEP file and each target's `test.xml`.
+A successful whole-unit leg with an empty `targets.txt` and no BEP contributes no targets.
+An empty non-whole leg, an empty leg with BEP, or a unit whose legs are all empty cannot prove a unit.
+A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
+`.github/actions/bazel-test` also produces `test-results.jsonl`, an optional provenance index for the evaluator.
+When present, the evaluator verifies its result IDs, statuses and executed-versus-reused provenance against the raw BEP.
+The component proof refuses `--test_filter`, `--test_arg=-test.run` and `--test_arg=-test.skip` because they omit assertions.
+It also refuses `PRODUCTION_RENDER_OUT` because that setting skips the golden comparison.
+
+Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>/<unit>` and `evaluate --unit <caller>/<unit>` interface.
+The composite action exposes it through `unit: <caller>/<unit>`.
+Provide the selector answer with `--changes` and `--reached`, execution artifacts with `--evidence`, and planned leg job results with `--outcomes`.
+This interface evaluates every selected leg without adding the named proofs' command or assertion requirements.
+It proves test units only: each nonempty leg must contain a successful Bazel `test` invocation, not a `build` invocation.
+The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
+Evaluate mode succeeds only for `proven`.
+
+What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
+A new test of the component's packages is outside the proof until its name is added to `COMPONENT_CASES`.
+
 ## The two-build job builds the previous release and runs both halves against
 
 The two-build job builds the previous release and runs both halves against it (the Go
