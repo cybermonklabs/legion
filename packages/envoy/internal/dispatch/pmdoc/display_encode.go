@@ -14,8 +14,9 @@ package pmdoc
 //
 // The core attribute declarations specify which defaults may be left out.
 // A field not marked for omission is written whole: a link's href has no
-// editor default, and a table cell's alignment defaults to "left" where
-// the markdown readers write null for an unaligned column.
+// editor default, and a table cell's alignment is written null for a column
+// aligned nowhere: that is the editor's own default, but a browser built
+// before it fills an absent alignment with "left".
 //
 // The encoding writes every attribute a typed block holds.
 // Its defaults are its own schema's, which the store can install over the built one while the
