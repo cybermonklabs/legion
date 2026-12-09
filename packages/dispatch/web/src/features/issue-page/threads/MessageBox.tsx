@@ -13,7 +13,11 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
-import { textareaListKey, textareaListNewline } from "../../conversation/textarea-list-tab";
+import {
+  textareaListInput,
+  textareaListKey,
+  textareaListNewline,
+} from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
 import { registeredAgent } from "../../refs/agent-registry";
@@ -115,9 +119,17 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
+  // Typing in a list (`textareaListInput`) reads the box's own `beforeinput`: React's
+  // `onBeforeInput` is the `textInput` event, which carries no input type.
   useEffect(() => {
     const node = field.current;
-    return () => cancelListTabExit(node);
+    if (node === null) return;
+    const listInput = (event: InputEvent) => textareaListInput(event, node);
+    node.addEventListener("beforeinput", listInput);
+    return () => {
+      node.removeEventListener("beforeinput", listInput);
+      cancelListTabExit(node);
+    };
   }, []);
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.

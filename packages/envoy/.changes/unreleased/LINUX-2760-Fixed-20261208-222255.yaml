@@ -59,6 +59,10 @@ body: |-
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, leave the caret at the start of the item's
   words, as a document does, also when the key moves nothing.
+  In a writing box, words typed right before the second marker of a line of two markers, such as
+  after the first `- ` of `- - Bravo`, go on the first item's own line, and the second marker
+  moves to a line of its own under them, after a blank line where Markdown would otherwise not
+  read it as an item, as in a document, where they went in front of the second marker.
   In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
   box's newline key does, and the check stays on the words it was on.
   In a document, Enter on an empty task at the end of a sublist now moves it out one level as an

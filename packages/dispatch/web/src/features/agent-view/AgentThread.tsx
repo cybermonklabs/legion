@@ -72,7 +72,11 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
-import { textareaListKey, textareaListNewline } from "../conversation/textarea-list-tab";
+import {
+  textareaListInput,
+  textareaListKey,
+  textareaListNewline,
+} from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
@@ -949,9 +953,17 @@ export function AgentThread({
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Typing in a list (`textareaListInput`) reads the box's own `beforeinput`: React's
+  // `onBeforeInput` is the `textInput` event, which carries no input type.
   useEffect(() => {
     const node = inputRef.current;
-    return () => cancelListTabExit(node);
+    if (node === null) return;
+    const listInput = (event: InputEvent) => textareaListInput(event, node);
+    node.addEventListener("beforeinput", listInput);
+    return () => {
+      node.removeEventListener("beforeinput", listInput);
+      cancelListTabExit(node);
+    };
   }, []);
   const [typing, setTyping] = useState(false);
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";

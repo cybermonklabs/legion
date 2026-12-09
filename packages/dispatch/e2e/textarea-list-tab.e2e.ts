@@ -631,6 +631,50 @@ for (const { after, at, before, blocks, items, path, rule, to, typed, word } of 
   });
 }
 
+// Words typed at the start of the outer item's words on a line of two markers, right before the
+// inner marker, go on the outer item's own line, and the inner marker moves to a line of its own
+// at the outer item's content column, as the document editor's outer item holds an empty
+// paragraph before its sublist. The first input there is one insertText with the new line and
+// indent, and the caret ends after the typed words; typed key by key, the characters after the
+// first are the browser's own typing, so one undo takes them back and the next the first, and one
+// insertText of the whole word is one step. The box keeps the focus.
+for (const typing of ["pressSequentially", "insertText"] as const) {
+  // SLOW(>=2s): Opens a real comment, types before the inner marker of a line of two markers, and undoes the typing.
+  test(`comment: words typed before the inner marker of a line of two markers go on the outer item's line: ${typing}`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    const before = "- Alpha\n- - Bravo";
+    await field.fill(before);
+    await expect(field).toHaveValue(before);
+    expect(gfmItems(before)).toEqual([
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+    ]);
+    await caret(field, "- Alpha\n- ".length);
+    await expectCaret(field, "- Alpha\n- ".length);
+    if (typing === "pressSequentially") await field.pressSequentially("Zed");
+    else await page.keyboard.insertText("Zed");
+    const typed = "- Alpha\n- Zed\n  - Bravo";
+    await expect(field).toHaveValue(typed);
+    await expectCaret(field, "- Alpha\n- Zed".length);
+    expect(gfmItems(typed)).toEqual([
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+    ]);
+    if (typing === "pressSequentially") {
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue("- Alpha\n- Z\n  - Bravo");
+    }
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+  });
+}
+
 // SLOW(>=2s): Opens a real spec and a real comment, presses Enter on the empty last task of a
 // sublist in each one, types the moved item's words, and compares the items GFM reads in the
 // Markdown the document stores and in the box's text. Markdown reads no empty task back as a
