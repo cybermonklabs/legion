@@ -1529,6 +1529,11 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 // copyOfTemplate creates name as a copy of template's files (strategy file_copy, as
 // testdb.DatabaseOn's empty databases are), drops it when the test ends, and returns its URL.
 // The create and the drop are timed as spans of t's.
+//
+// Diagnostic only (a branch that never merges): before dropping name, the cleanup reads what the
+// clone took in writes (testdb.ReadWrites) in both recorder modes on the same admin URL the drop
+// uses and attaches the attributes only where the drop span records. This census classifies tests,
+// not a timing cut: its reads add work and are no saving.
 func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	t.Helper()
 	create := testdbcost.Start(t, "create", "store.copyOfTemplate", testdbcost.String("database", "test"),
@@ -1536,6 +1541,17 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy", create)
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.copyOfTemplate", testdbcost.String("database", "test"), testdbcost.DB(name))
+		ctx := context.Background()
+		var writes []testdbcost.Attr
+		if conn, err := pgx.Connect(ctx, admin.String()); err != nil {
+			writes = []testdbcost.Attr{testdbcost.String("writes", "not read: connect to the admin database: "+err.Error())}
+		} else {
+			writes = testdb.ReadWrites(ctx, conn, databaseOn(admin, name), name)
+			conn.Close(ctx)
+		}
+		if drop != nil {
+			drop.Set(writes...)
+		}
 		adminExec(t, admin, "drop database if exists "+name+" with (force)", drop)
 		drop.End(nil)
 	})
