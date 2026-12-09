@@ -664,10 +664,10 @@ type approvalRequestInput struct {
 // shape (approvalRequestV2), all but the ask, which that route answers as an /api/v2 ask read on
 // the write's transaction (writtenAskV2).
 type approvalRequestResponse struct {
-	Ask        *shapedAsk           `json:"ask"`
-	ArtifactID string               `json:"artifact_id"`
-	Version    int                  `json:"version"`
-	Approval   artifactApprovalRead `json:"approval"`
+	Ask        *shapedAsk                     `json:"ask"`
+	ArtifactID string                         `json:"artifact_id"`
+	Version    int                            `json:"version"`
+	Approval   model.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage is one line per requirement of the spec with no check, as the approver reads
 	// them (coverage.go); never a missing plan task, even where the issue already has a plan,
 	// and empty for any document that is not an issue's spec. A gap refuses nothing: the

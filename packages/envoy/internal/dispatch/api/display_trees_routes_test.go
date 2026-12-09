@@ -24,12 +24,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -216,6 +218,7 @@ var storedTextRegistry = []storedTextField{
 	{model.AskAnswer{}, "Selected", treeSiblingList, nil, "every read that answers an ask's answer", nil},
 	{model.AskResolution{}, "Reason", treeSibling, nil, "every read that answers an ask's resolution", nil},
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
+	{rewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
 	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
 	{model.MyAnswerRow{}, "Question", treeSibling, nil, "the caller's answer history", nil},
 	// An item of a session's answers is an ask's answer, a comment's body, a message's body or a
@@ -886,6 +889,10 @@ const (
 	// An ask row read without its thread.
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
 		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
+	// The open questions of the /api/v1 decisions read.
+	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
+		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
+		"/api/v2's decisions read among them"
 	// A document row of a reference read.
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
@@ -968,6 +975,9 @@ var noTextAtPath = map[string]map[string]string{
 		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
 		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
 		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_questions.[].rewrite.original.body":                           noRewriteOnTheseAsks,
+		"open_questions.[].rewrite.original.options.[].description":         noRewriteOnTheseAsks,
+		"open_questions.[].rewrite.original.options.[].label":               noRewriteOnTheseAsks,
 		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
 		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
 		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
@@ -1481,9 +1491,11 @@ func (w *driveWorld) cut(t *testing.T) string {
 // touching none, a priority description edited once, a handoff body holding strings and a proof
 // list, a check result with an observed text, the replies that answer a block, the mentions the
 // reference reads answer, the spec's requirement at proposed, which the proposed read answers, the
-// two questions the related reads find, and the publication that carries a person's answer to a
-// session. Each write names its answer, so a seed that no longer
-// writes what it wrote fails here rather than leaving a path with no text.
+// two questions the related reads find, the publication that carries a person's answer to a
+// session, a person's Rewrite of four asks, whose original wording every ask read answers, and a
+// review of the spec, whose reason the issue, Inbox and replies reads answer in its approval gate.
+// Each write names its answer, so a seed that no longer writes what it wrote fails here rather
+// than leaving a path with no text.
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	t.Helper()
 	issue, notes := w.values["issue"], w.values["notes"]
@@ -1512,7 +1524,8 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
 		http.StatusOK)
 	editSpec(t, w.rig.handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": specAskBlock}})
-	w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
+	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
+	w.seedStoredTextRewrite(t, specAsk)
 
 	// A document review that asks for changes, with its reason, and the approval that follows it
 	// with a reason of its own.
@@ -1539,6 +1552,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			{"label": "No, move it", "description": "The cut moves to the **next** block."},
 		},
 	}, http.StatusOK)
+	w.seedStoredTextRewrite(t, ask)
 	answered := decodeBody[askRead](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
 	write("the answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
@@ -1621,6 +1635,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			{"label": "No, it does not", "description": "The **second** section is missing."},
 		},
 	}, http.StatusOK)
+	w.seedStoredTextRewrite(t, guideAsk.ID)
 	guideEdited := decodeBody[askRead](t, write("the guide's ask read before it is answered", http.MethodGet,
 		"/api/v1/asks/"+guideAsk.ID, nil, http.StatusOK))
 	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
@@ -1657,6 +1672,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			{"label": "A fresh one", "description": "A tree read at the `moment` of the read."},
 		},
 	}, http.StatusOK)
+	w.seedStoredTextRewrite(t, described.ID)
 
 	// An ask resolved with a reason, which every read that answers a resolution shows and which
 	// the read of one ask names beside the answered one: an ask is answered or resolved, never
@@ -1733,6 +1749,52 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 
 	w.seedRelatedQuestions(t, write)
 	w.publishPersonWords(t)
+
+	// The issue, Inbox and replies reads answer the primary document's gate approval.
+	// Review after the rewrites, so its reason belongs to the latest spec version.
+	write("the primary document's approval-gate reason", http.MethodPost,
+		"/api/v1/artifacts/"+w.values["spec"]+"/reviews",
+		map[string]any{"state": "changes_requested", "reason": "Read the **original wording** before approval."},
+		http.StatusCreated)
+}
+
+// seedStoredTextRewrite applies a person's Rewrite of ask id through the production writer, with
+// the model's answer given here rather than asked of a model. The ask's running row holds the
+// wording startAskRewrite keeps as the run's original (askWordingRead of the ask under its lock),
+// and applyAskRewrite is handed the wording runAskRewrite reads (reviewer.AskSubject), so the edit,
+// its original wording and their trees are the ones a Rewrite writes.
+func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
+	t.Helper()
+	ask, err := w.rig.served.loadAsk(t.Context(), w.raw.Pool, id)
+	if err != nil {
+		t.Fatalf("load the ask before its seeded rewrite: %v", err)
+	}
+	person := model.Actor{Kind: "user", ID: "alice"}
+	run := askRewriteRun{askID: id, run: uuid.NewString(), person: person}
+	original, err := encodeJSON(askWordingRead(ask))
+	if err != nil {
+		t.Fatal(err)
+	}
+	askedBy, err := encodeJSON(person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.raw.Pool.Exec(t.Context(), `
+		insert into ask_rewrites (ask_id, run, state, asked_by, original)
+		values ($1, $2, 'rewriting', $3, $4)`, id, run.run, askedBy, original); err != nil {
+		t.Fatalf("seed the ask's running rewrite: %v", err)
+	}
+	subject, err := reviewer.AskSubject(t.Context(), w.raw, id)
+	if err != nil {
+		t.Fatalf("read the ask as a rewrite reads it: %v", err)
+	}
+	rewritten := subject.Text
+	rewritten.Body += " Read the original wording."
+	refusal, err := w.rig.served.applyAskRewrite(t.Context(), run, subject.Text, rewritten,
+		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
+	if err != nil || refusal != "" {
+		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)
+	}
 }
 
 // agentFooter is the footer an agent appends to what it writes: an HTML comment, which a body

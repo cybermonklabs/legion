@@ -1869,6 +1869,13 @@ type ArtifactApproval struct {
 	DocumentsUnknown bool `json:"-"`
 }
 
+// ArtifactApprovalWithTree is an approval read with the display tree of its review's reason.
+// ArtifactApproval itself is also an event payload and must carry no tree field.
+type ArtifactApprovalWithTree struct {
+	ArtifactApproval
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
+}
+
 // ArtifactReviewEventPayload is the payload of artifact.approved and
 // artifact.changes_requested: the review pinned to its version, and the approval
 // ask it answered (nil when given from the document header with no request open at
@@ -3415,9 +3422,9 @@ type MyReplySession struct {
 // A primary-document-only gate has no step name. A missing document has null artifact_id
 // and approval.
 type ApprovalGateLine struct {
-	Step       string            `json:"step,omitempty"`
-	ArtifactID *string           `json:"artifact_id"`
-	Approval   *ArtifactApproval `json:"approval"`
+	Step       string                    `json:"step,omitempty"`
+	ArtifactID *string                   `json:"artifact_id"`
+	Approval   *ArtifactApprovalWithTree `json:"approval"`
 }
 
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a

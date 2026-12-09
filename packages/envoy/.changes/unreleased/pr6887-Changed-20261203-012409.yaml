@@ -8,6 +8,10 @@ body: |-
   read, a reply's first line, a search snippet and a related item's snippet. `GET
   /api/v1/issues/{key}/handoffs/bodies` counts each entry's trees inside its one-megabyte bound
   and answers the first id asked whole, its body and its trees alike, whatever their size.
+  The original question and options of a rewritten ask carry their display trees on every ask
+  read, in the answer of `POST /api/v1/asks/{id}/rewrites`, and in the `trees` map of the
+  `ask.rewriting` and `ask.rewrite_failed` events. The approval gates of the issue, Inbox and
+  replies reads carry the display tree of each review reason.
 
   Dispatch reads an issue key by one rule in every place that reads one. A value shaped like a
   key but not one, such as `CORE-0` or `ACME-007`, is now refused `400` where a read took it:

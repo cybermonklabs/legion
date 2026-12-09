@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,6 +135,20 @@ func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	collectTreeFields(t, marshalRead(t, asks[0]), eventPayloadPrefix, trees)
 	collectTreeFields(t, marshalRead(t, edits[0]), eventPayloadPrefix, trees)
 	requireTreesOfAskTexts(t, "the ask read shapes", trees)
+}
+
+// A rewrite's read shapes hold model.TextRewrite's and model.TextWording's members in their order,
+// and add the original question's tree alone: a member the model gains that a shape does not
+// would vanish from every ask read and from the Rewrite route's answer.
+func TestTheRewriteReadShapesHoldEveryMemberOfTheirModels(t *testing.T) {
+	t.Parallel()
+	if got, want := jsonFieldNames(reflect.TypeOf(askRewriteRead{})), jsonFieldNames(reflect.TypeOf(model.TextRewrite{})); !slices.Equal(got, want) {
+		t.Errorf("askRewriteRead's members are %q, want model.TextRewrite's %q", got, want)
+	}
+	want := append(jsonFieldNames(reflect.TypeOf(model.TextWording{})), "body_tree")
+	if got := jsonFieldNames(reflect.TypeOf(rewriteWordingRead{})); !slices.Equal(got, want) {
+		t.Errorf("rewriteWordingRead's members are %q, want model.TextWording's and its tree, %q", got, want)
+	}
 }
 
 // requireTreesOfAskTexts states that trees holds the tree of every text askTextsByPath names,

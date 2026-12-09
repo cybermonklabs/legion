@@ -175,12 +175,77 @@ type askEditRead struct {
 	Previous askEditPreviousRead `json:"previous"`
 }
 
-// shapedAsk is an ask as the dashboard reads it: the ask, with the trees of its question, of
-// each option, of its answer's text and of its resolution's reason. It is not called askRead,
+// rewriteWordingRead is model.TextWording as a read shows a rewrite's original wording: the same
+// members in the same order, with the trees of its question and options. The tree stands here
+// rather than on model.TextWording because ask.rewriting and ask.rewrite_failed carry that wording
+// in their payloads, and no payload gains a tree field.
+type rewriteWordingRead struct {
+	Title    string            `json:"title,omitempty"`
+	Body     string            `json:"body"`
+	Options  []askOptionRead   `json:"options,omitempty"`
+	Multiple bool              `json:"multiple,omitempty"`
+	BodyTree model.DisplayTree `json:"body_tree,omitempty"`
+}
+
+func (w *rewriteWordingRead) treeField(text texttrees.AskText) *model.DisplayTree {
+	return askWordingTreeField(&w.BodyTree, w.Options, text)
+}
+
+// askRewriteRead is model.TextRewrite as a read and the Rewrite route's answer show it: the same
+// members in the same order, its original wording read as rewriteWordingRead.
+type askRewriteRead struct {
+	State    string             `json:"state"`
+	By       string             `json:"by"`
+	At       time.Time          `json:"at"`
+	Original rewriteWordingRead `json:"original"`
+	Reason   string             `json:"reason,omitempty"`
+}
+
+// askRewriteReadOf is rewrite in its read shape, with no tree registered: register gives it its
+// trees.
+func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
+	original := rewrite.Original
+	return askRewriteRead{
+		State: rewrite.State, By: rewrite.By, At: rewrite.At, Reason: rewrite.Reason,
+		Original: rewriteWordingRead{
+			Title: original.Title, Body: original.Body,
+			Options: askOptionReads(original.Options), Multiple: original.Multiple,
+		},
+	}
+}
+
+// register registers the original question and each original option with reader. read must
+// stand where it will still stand when reader resolves, for the reason displayTreeReader.text
+// gives.
+func (read *askRewriteRead) register(reader *displayTreeReader) {
+	if reader == nil {
+		return
+	}
+	options := make([]model.AskOption, len(read.Original.Options))
+	for index := range read.Original.Options {
+		options[index] = read.Original.Options[index].AskOption
+	}
+	registerAskTexts(reader, texttrees.AskContent{Question: read.Original.Body, Options: options}, read.Original.treeField)
+}
+
+// newAskRewriteRead is rewrite in its read shape with its texts registered with reader, and nil
+// where no rewrite touched the ask.
+func newAskRewriteRead(rewrite *model.TextRewrite, reader *displayTreeReader) *askRewriteRead {
+	if rewrite == nil {
+		return nil
+	}
+	read := askRewriteReadOf(*rewrite)
+	read.register(reader)
+	return &read
+}
+
+// shapedAsk is an ask as the dashboard reads it: the ask, with the trees of its question,
+// options, answer, resolution and the original wording of a rewrite. It is not called askRead,
 // which is main's own name for the body GET /api/v1/asks/{id} answers (asks.go), exactly as
 // shapedMessage is not called messageRead.
 type shapedAsk struct {
 	model.Ask
+	Rewrite      *askRewriteRead              `json:"rewrite,omitempty"`
 	QuestionTree model.DisplayTree            `json:"question_tree,omitempty"`
 	Options      []askOptionRead              `json:"options"`
 	Answer       *model.AskAnswerWithTree     `json:"answer"`
@@ -201,6 +266,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	if a.Ask.Resolution != nil {
 		a.Resolution = &model.AskResolutionWithTree{AskResolution: *a.Ask.Resolution}
 	}
+	a.Rewrite = newAskRewriteRead(a.Ask.Rewrite, reader)
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
 }
@@ -333,10 +399,16 @@ func askEditReads(edits []model.AskEdit, reader *displayTreeReader) []askEditRea
 // treeField is the field of this previous content that carries the tree of text, and nil for a
 // text an edit never carried away: the answer and the resolution are the ask's own.
 func (p *askEditPreviousRead) treeField(text texttrees.AskText) *model.DisplayTree {
+	return askWordingTreeField(&p.QuestionTree, p.Options, text)
+}
+
+// askWordingTreeField is the field of an earlier wording that carries the tree of text: the
+// question's or an option's, and nil for an answer or a resolution, which no wording holds.
+func askWordingTreeField(question *model.DisplayTree, options []askOptionRead, text texttrees.AskText) *model.DisplayTree {
 	if text.Field == texttrees.AskQuestionText {
-		return &p.QuestionTree
+		return question
 	}
-	return askOptionTreeField(p.Options, text)
+	return askOptionTreeField(options, text)
 }
 
 // replyBlockRead is the block a reply answers, with the tree of the excerpt it stored.
@@ -454,19 +526,11 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeRead
 	return reads
 }
 
-// artifactApprovalRead is a document's approval with the tree of the reason its latest review
-// gave. The tree stands here rather than on model.ArtifactApproval because that approval is part
-// of the artifact an event payload carries, and no payload gains a tree field.
-type artifactApprovalRead struct {
-	model.ArtifactApproval
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
-}
-
 // artifactRead is a document as the dashboard reads it: the document, with its approval carrying
 // the tree of that approval's reason.
 type artifactRead struct {
 	model.Artifact
-	Approval *artifactApprovalRead `json:"approval,omitempty"`
+	Approval *model.ArtifactApprovalWithTree `json:"approval,omitempty"`
 }
 
 // shape rebuilds the shadowing approval from the document it stands in front of and registers
@@ -474,17 +538,16 @@ type artifactRead struct {
 // attachApprovals, which every read of a document goes through, request or not: only a reader is
 // shown the reason, and only one that asked for the trees.
 func (a *artifactRead) shape(reader *displayTreeReader) {
-	a.Approval = nil
-	if approval := a.Artifact.Approval; approval != nil {
-		a.Approval = &artifactApprovalRead{ArtifactApproval: *approval}
-		reader.textOf(&a.Approval.ReasonTree, approval.Reason)
+	a.Approval = artifactApprovalWithTree(a.Artifact.Approval)
+	if a.Approval != nil {
+		reader.textOf(&a.Approval.ReasonTree, a.Approval.Reason)
 	}
 }
 
 // newArtifactApprovalRead is one approval shaped for a response of its own: the answer of the
 // call that wrote it, which reads its reason where it stands (shapeBuilt).
-func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) artifactApprovalRead {
-	read := artifactApprovalRead{ArtifactApproval: approval}
+func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) model.ArtifactApprovalWithTree {
+	read := model.ArtifactApprovalWithTree{ArtifactApproval: approval}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		reader.textOf(&read.ReasonTree, approval.Reason)
 	})
@@ -1071,6 +1134,15 @@ func askAnswerWithTree(answer *model.AskAnswer) *model.AskAnswerWithTree {
 		return nil
 	}
 	return &model.AskAnswerWithTree{AskAnswer: *answer}
+}
+
+// artifactApprovalWithTree is a document's approval in its read shape with no tree registered,
+// and nil where the document has none.
+func artifactApprovalWithTree(approval *model.ArtifactApproval) *model.ArtifactApprovalWithTree {
+	if approval == nil {
+		return nil
+	}
+	return &model.ArtifactApprovalWithTree{ArtifactApproval: *approval}
 }
 
 // newAskResolutionWithTree is why an ask no longer needs an answer, with the tree of that

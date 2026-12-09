@@ -794,9 +794,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			sessions = append(sessions, row.Session.ID)
 		}
 	}
+	var gates map[string][]model.ApprovalGateLine
 	if len(issueKeys) != 0 || len(sessions) != 0 {
 		var batch pgx.Batch
-		gates := queueApprovalGates(ctx, &batch, issueKeys)
+		gates = queueApprovalGates(ctx, &batch, issueKeys)
 		titles := delivery.QueueSessionTitles(&batch, sessions)
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return model.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
@@ -815,6 +816,13 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
+	// The rows of one issue share its gate, so each gate's reasons are registered once; the rows
+	// hold the same approvals, which resolve fills.
+	reader := s.readDisplayTrees(ctx, read.trees)
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
+	reader.resolve()
 	// Each row's subject and the first line of the reply under it carry the reading of their own
 	// line, for the caller that asked for the trees. The Inbox draws both through the one
 	// renderer every body is drawn with (web/src/features/inbox/ThreadTitle.tsx), so the reading

@@ -250,6 +250,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The rows of one issue share its gate, so each gate's reasons are registered once.
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
 	gated := 0
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {

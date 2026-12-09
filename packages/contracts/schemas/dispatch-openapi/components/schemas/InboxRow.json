@@ -175,7 +175,7 @@
       "type": "integer"
     },
     "rewrite": {
-      "$ref": "#/components/schemas/TextRewrite"
+      "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
     "snoozed_until": {
       "type": [

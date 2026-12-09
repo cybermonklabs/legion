@@ -780,6 +780,7 @@ describe("every committed recording answers the display tree of every stored tex
       "SessionAnswerAsk.question",
       "TextAsk.answer",
       "TextAsk.selected",
+      "TextWordingWithTrees.body",
       "WriteSuggestion.snippet",
     ]);
   });

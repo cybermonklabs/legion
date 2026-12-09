@@ -225,7 +225,7 @@ type artifactV2 struct {
 	LatestVersionSize *int       `json:"latest_version_size"`
 	VersionCount      int        `json:"version_count"`
 	// Approval is a document's approval as of its latest version; absent for a file or an image.
-	Approval *artifactApprovalRead `json:"approval,omitempty"`
+	Approval *model.ArtifactApprovalWithTree `json:"approval,omitempty"`
 	// Markdown, Token and Version are a document's canonical markdown, its whole-document token
 	// and the version that markdown is, with include=text (documentText): the newest version whose
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
@@ -277,9 +277,7 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 			row.LatestVersion, row.LatestVersionAt, row.LatestVersionSize = &version.Number, &version.CreatedAt, version.Size
 		}
 	}
-	if artifact.Approval != nil {
-		row.Approval = &artifactApprovalRead{ArtifactApproval: *artifact.Approval}
-	}
+	row.Approval = artifactApprovalWithTree(artifact.Approval)
 	return row
 }
 
@@ -596,10 +594,10 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 type approvalRequestV2 struct {
 	// Ask is the request's ask, null where nothing is asked: every document it names is approved
 	// at its current version already.
-	Ask        *askWriteV2          `json:"ask"`
-	ArtifactID string               `json:"artifact_id"`
-	Version    int                  `json:"version"`
-	Approval   artifactApprovalRead `json:"approval"`
+	Ask        *askWriteV2                    `json:"ask"`
+	ArtifactID string                         `json:"artifact_id"`
+	Version    int                            `json:"version"`
+	Approval   model.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage and CoverageUnread are approvalRequestResponse's.
 	Coverage       []string `json:"coverage"`
 	CoverageUnread bool     `json:"coverage_unread,omitempty"`

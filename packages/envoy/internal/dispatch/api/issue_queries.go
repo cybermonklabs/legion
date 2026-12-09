@@ -1773,6 +1773,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	// texts and the attachment's reason are one query of the stored trees, and what it did not
 	// hold is stored on a goroutine of its own, beside the rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
+	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReads(parts.artifacts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {

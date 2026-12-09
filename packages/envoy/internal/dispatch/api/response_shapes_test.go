@@ -75,12 +75,12 @@ func TestResponseShapes(t *testing.T) {
 	// approvalRequestResponseBefore is POST /api/v1/artifacts/{id}/approval-requests's own
 	// handler struct, kept here as the field order the named type must marshal in.
 	type approvalRequestResponseBefore struct {
-		Ask            *shapedAsk           `json:"ask"`
-		ArtifactID     string               `json:"artifact_id"`
-		Version        int                  `json:"version"`
-		Approval       artifactApprovalRead `json:"approval"`
-		Coverage       []string             `json:"coverage"`
-		CoverageUnread bool                 `json:"coverage_unread,omitempty"`
+		Ask            *shapedAsk                     `json:"ask"`
+		ArtifactID     string                         `json:"artifact_id"`
+		Version        int                            `json:"version"`
+		Approval       model.ArtifactApprovalWithTree `json:"approval"`
+		Coverage       []string                       `json:"coverage"`
+		CoverageUnread bool                           `json:"coverage_unread,omitempty"`
 	}
 
 	for _, shape := range []struct {
@@ -193,7 +193,7 @@ func TestResponseShapes(t *testing.T) {
 		},
 		{
 			name:  "ApprovalGateLine (primary document alone)",
-			named: model.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &approval},
+			named: model.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &model.ArtifactApprovalWithTree{ArtifactApproval: approval}},
 			before: struct {
 				ArtifactID string                 `json:"artifact_id"`
 				Approval   model.ArtifactApproval `json:"approval"`
@@ -208,13 +208,13 @@ func TestResponseShapes(t *testing.T) {
 			name: "approvalRequestResponse",
 			named: approvalRequestResponse{
 				Ask: &shapedAskRow, ArtifactID: "art-1", Version: 7,
-				Approval:       artifactApprovalRead{ArtifactApproval: approval},
+				Approval:       model.ArtifactApprovalWithTree{ArtifactApproval: approval},
 				Coverage:       []string{"a requirement with no check"},
 				CoverageUnread: true,
 			},
 			before: approvalRequestResponseBefore{
 				Ask: &shapedAskRow, ArtifactID: "art-1", Version: 7,
-				Approval:       artifactApprovalRead{ArtifactApproval: approval},
+				Approval:       model.ArtifactApprovalWithTree{ArtifactApproval: approval},
 				Coverage:       []string{"a requirement with no check"},
 				CoverageUnread: true,
 			},

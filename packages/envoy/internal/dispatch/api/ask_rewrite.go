@@ -57,11 +57,12 @@ const sideQuestionPoll = 250 * time.Millisecond
 var reviewerActor = model.Actor{Kind: "system", ID: "dispatch-reviewer"}
 
 // askRewriteAnswer is what POST /asks/{id}/rewrites answers: the ask, whether this request started
-// a rewrite or found one running, and the ask's rewrite as a read now carries it.
+// a rewrite or found one running, and the ask's rewrite as a read now carries it, with the trees
+// of its original wording for a caller that sent `Dispatch-Trees: 1`.
 type askRewriteAnswer struct {
-	AskID   string            `json:"ask_id"`
-	Started bool              `json:"started"`
-	Rewrite model.TextRewrite `json:"rewrite"`
+	AskID   string         `json:"ask_id"`
+	Started bool           `json:"started"`
+	Rewrite askRewriteRead `json:"rewrite"`
 }
 
 // askRewriteRun is one run of a person's Rewrite: the ask, the run's id, which the ask's
@@ -105,6 +106,9 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The answer carries the original wording the request has just read, so its trees are read
+	// where it stands, as every write's own answer is (shapeBuilt).
+	shapeBuilt(wantsDisplayTrees(r), answer.Rewrite.register)
 	WriteJSON(w, http.StatusAccepted, answer)
 }
 
@@ -174,7 +178,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound())).Scan(&startedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
-		return askRewriteAnswer{AskID: ask.ID, Rewrite: running}, project, true, err
+		return askRewriteAnswer{AskID: ask.ID, Rewrite: askRewriteReadOf(running)}, project, true, err
 	}
 	if err != nil {
 		return askRewriteAnswer{}, project, true, err
@@ -190,7 +194,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	}
 	s.publish(ctx, event)
 	s.detached.goDetached(func() { s.runAskRewrite(s.postContext(), run) })
-	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
+	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: askRewriteReadOf(rewrite)}, project, true, nil
 }
 
 // postContext is the context a Rewrite's run and a request's own record of it run on: the

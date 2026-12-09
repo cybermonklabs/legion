@@ -67,7 +67,7 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	line := func(id string) model.ApprovalGateLine {
 		for index := range artifacts {
 			if artifacts[index].ID == id {
-				return model.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: artifacts[index].Approval}
+				return model.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: artifactApprovalWithTree(artifacts[index].Approval)}
 			}
 		}
 		return model.ApprovalGateLine{}
@@ -159,7 +159,7 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 			}
 			line := model.ApprovalGateLine{ArtifactID: id}
 			if latest != nil {
-				line.Approval = applyApprovals(*id, *latest, retired, facts)
+				line.Approval = artifactApprovalWithTree(applyApprovals(*id, *latest, retired, facts))
 			}
 			if primary {
 				input.documents.primary = line
@@ -183,6 +183,19 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 func approvalGateAtTheCut(ctx context.Context, gate []model.ApprovalGateLine, place string) {
 	at := elementsOf(place + "/approval_gate")
 	for index, line := range gate {
-		approvalAtTheCut(ctx, line.Approval, at(index))
+		if line.Approval != nil {
+			approvalAtTheCut(ctx, &line.Approval.ArtifactApproval, at(index))
+		}
+	}
+}
+
+// registerApprovalGateTrees registers the reason of each approval of gate with reader. The rows of
+// one issue share its gate and the approvals it points at, so a page registers each gate once and
+// resolve fills every row.
+func registerApprovalGateTrees(reader *displayTreeReader, gate []model.ApprovalGateLine) {
+	for _, line := range gate {
+		if line.Approval != nil {
+			reader.textOf(&line.Approval.ReasonTree, line.Approval.Reason)
+		}
 	}
 }
