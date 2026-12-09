@@ -6,8 +6,6 @@
 
 package api
 
-//ci:builds packages/envoy ./internal/dispatch/... ./cmd/dispatch ./internal/dispatch/api/testdata/writeguards buildCopyLockGraph reads Go export data for the server and guard fixtures
-
 import (
 	"bytes"
 	"encoding/json"
@@ -29,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // lockEffect is a lock a function's own statements, or the functions it calls, take in the
@@ -315,7 +315,11 @@ func copyLockGraph(t *testing.T) *lockGraph {
 // buildCopyLockGraph reads the packages from its own go list and the files on disk, which
 // `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
 func buildCopyLockGraph() (*lockGraph, error) {
-	root, err := filepath.Abs("../../..")
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(filepath.Join(dir, "../../.."))
 	if err != nil {
 		return nil, err
 	}

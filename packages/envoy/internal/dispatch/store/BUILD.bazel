@@ -77,6 +77,12 @@ go_library(
     ],
 )
 
+# The bookkeeping guard needs both Dispatch source trees. Run it only in
+# store_source_guards_test, which declares those data, not in a plain store_test run.
+SOURCE_GUARDS = [
+    "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
+]
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
@@ -233,10 +239,11 @@ go_test(
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
     ],
-    # The race legs' second group, and every test no group names (test_groups.bzl).
+    # The race legs' second group, and every test no group names (test_groups.bzl) but the
+    # source guard (SOURCE_GUARDS, run by text-checks).
     args = [
         "-test.skip",
-        anchored(GROUPS[0]),
+        anchored(GROUPS[0] + SOURCE_GUARDS),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
@@ -301,6 +308,23 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+)
+
+# The store's static source guard (text-checks, ci-job-text-checks.yaml), in a //go:build !race
+# file. Carrying the Dispatch source trees here alone keeps unrelated edits under
+# internal/dispatch/ and cmd/dispatch/ off envoy-go-race's store legs.
+# keep
+go_test_part(
+    name = "store_source_guards_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(SOURCE_GUARDS),
+    ],
+    data = [
+        "//packages/envoy/cmd/dispatch:tree",
+        "//packages/envoy/internal/dispatch:tree",
     ],
 )
 
