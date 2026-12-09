@@ -44,6 +44,7 @@ go_test(
         "board_rules_test.go",
         "client_test.go",
         "crowded_test.go",
+        "forced_order_quiet_test.go",
         "golden_state_test.go",
         "hold_takeover_test.go",
         "intake_starting_point_test.go",
@@ -68,6 +69,8 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
     embed = [":legion"],
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
@@ -84,5 +87,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )

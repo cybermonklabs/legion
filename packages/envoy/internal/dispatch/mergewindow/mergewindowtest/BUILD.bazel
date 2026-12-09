@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
