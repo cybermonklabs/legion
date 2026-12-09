@@ -1412,8 +1412,8 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 
 // buildSearchMeaningBody emits the selected meaning arms. keywordLegs must use the same
 // project scope, date window and kinds so the fused result observes the same filters.
-// Each window probes its owner's primary key through a lateral LIMIT 1. Inlining q
-// can otherwise make the planner compare every owner with every window, repeatedly
+// Window-owner joins inside the candidate limit probe a primary key through a lateral LIMIT 1.
+// Inlining q can otherwise make the planner compare every owner with every window, repeatedly
 // parsing the UUID in the join filter. The key is unique, so this changes no rows;
 // owner filters still run before the candidate limit.
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
