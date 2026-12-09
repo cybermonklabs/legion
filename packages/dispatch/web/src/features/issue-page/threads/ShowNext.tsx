@@ -11,8 +11,8 @@ import { DASHBOARD_WORDS } from "../page-words";
  * (`DASHBOARD_WORDS`), and it draws nothing once no row is left. Paging is no fold: the rows it
  * shows stay drawn.
  *
- * A press asks the view for the next 20 rows, and the view reads a route's next page only then
- * (R3, R15). While those rows wait on a read the control reads busy, and a press then asks for
+ * A press asks the view for the next 20 rows, and the view reads a route's next page only then.
+ * While those rows wait on a read the control reads busy, and a press then asks for
  * no further page (`ThreadLists.showNext`). The control is never disabled, so the focus stays on it.
  */
 export function ShowNext({

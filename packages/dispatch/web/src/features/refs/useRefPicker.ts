@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import { drawsFailure, drawsLoading } from "../../api/read-failure";
-import { openInteractiveScope, readerOf } from "../../api/read-purpose";
+import { readerOf, requestQueryRead } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
@@ -15,6 +15,7 @@ import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useAgentText } from "./AgentName";
+import { agentsQuery } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -471,12 +472,23 @@ export function useRefPicker({
     architectureQuery(componentProject).queryKey
   );
   // A typed key opens no scope of a person's read (`read-purpose.ts`). The picker's rows wait on
-  // its lists. So the picker opens a scope in the commit that starts reading them, before their
-  // reads start.
+  // its lists. So the picker asks for each list it starts reading, by its key, in the commit that
+  // starts reading them and before their observers enable them (`requestQueryRead`): each list is
+  // the person's read, and one a background read of the same list has left out - the shell's
+  // registry poll, another control's people, collaborators or components - goes at once as theirs.
   const queryClient = useQueryClient();
   useLayoutEffect(() => {
-    if (readsParties || readsComponents) openInteractiveScope(queryClient);
-  }, [queryClient, readsComponents, readsParties]);
+    if (readsParties) {
+      requestQueryRead(queryClient, agentsQuery().queryKey);
+      requestQueryRead(queryClient, usersQuery().queryKey);
+    }
+    if (readsCollaborators) {
+      requestQueryRead(queryClient, issueCollaboratorsQuery(issueKey).queryKey);
+    }
+    if (readsComponents) {
+      requestQueryRead(queryClient, architectureQuery(componentProject).queryKey);
+    }
+  }, [componentProject, issueKey, queryClient, readsCollaborators, readsComponents, readsParties]);
   // The rows whose source is a list rather than the query: the parties, the people and the
   // components, built once per answer and filtered below. A keystroke changes the query alone,
   // so it re-runs no sort of the live registry and no date of a row it already has.

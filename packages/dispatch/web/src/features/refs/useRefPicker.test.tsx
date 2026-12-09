@@ -9,9 +9,15 @@ import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../__tests__/shared-api";
-import { AGENT_LIST_REFILLING, ApiError, createApiClient } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  ApiError,
+  createApiClient,
+  type ReadAdmission,
+} from "../../api/client";
+import { issueCollaboratorsQuery, issueCoverageQuery, usersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { watchReadGestures } from "../../api/read-purpose";
+import { readInBackground, watchReadGestures } from "../../api/read-purpose";
 import type {
   Agent,
   ArchitectureTree,
@@ -23,6 +29,7 @@ import type {
   SearchResult,
 } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
+import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -37,6 +44,7 @@ import {
   type RefPickerRow,
 } from "./ref-picker";
 import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
+import { architectureQuery } from "./reference-target";
 import { buildDispatchReference, nodeRouteFromHref } from "./routes";
 import { useRefPicker } from "./useRefPicker";
 
@@ -383,6 +391,107 @@ test("a picker a typed trigger opens reads its lists as the person's", async () 
     client.clear();
   }
 });
+
+/** Each list a picker reads, by the path it is read at, and a background read of it as another
+ *  reader of the page starts one: the shell's registry poll, or another control's read of the
+ *  people, the issue's collaborators or the project's components. */
+const PICKER_LISTS = {
+  agents: {
+    path: "/api/v1/agents",
+    start: (client: QueryClient) => client.prefetchQuery(agentsQuery()),
+  },
+  architecture: {
+    path: "/api/v1/projects/CORE/architecture",
+    start: (client: QueryClient) => client.prefetchQuery(architectureQuery("CORE")),
+  },
+  collaborators: {
+    path: "/api/v1/issues/CORE-1/collaborators",
+    start: (client: QueryClient) => client.prefetchQuery(issueCollaboratorsQuery("CORE-1")),
+  },
+  users: {
+    path: "/api/v1/users",
+    start: (client: QueryClient) => client.prefetchQuery(usersQuery()),
+  },
+} as const;
+
+// A list the picker reads can have a background read already out as a typed trigger opens it,
+// waiting for a start the budget never hands out. The trigger opens no scope of a person's read,
+// and the picker's own observer of the list, there before the trigger enabled it, joins that read
+// without promoting it. So the picker asks for each list it starts reading by its key: the read
+// already out goes once, as the person's, beside the lists read fresh, and the page's own
+// unrelated read still waits.
+for (const [list, trigger] of [
+  ["agents", "@"],
+  ["users", "@"],
+  ["collaborators", "@"],
+  ["architecture", `${BRACKETS}r`],
+] as const) {
+  test(`read ownership: a picker a typed trigger opens sends the ${list} read already out once, as the person's, while admission stays shut`, async () => {
+    // Each read the picker sends, as `<purpose> <path>`, with no answer.
+    const sent: string[] = [];
+    let claims = 0;
+    const admission: ReadAdmission = {
+      admit: ({ signal }) => {
+        claims += 1;
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        (input, init) => {
+          sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${String(input)}`);
+          const { promise, reject } = Promise.withResolvers<Response>();
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return promise;
+        },
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Host issueKey="CORE-1" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const comment = await field();
+      const asked = claims + 2;
+      act(() => {
+        readInBackground(client, () => {
+          void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+          void PICKER_LISTS[list].start(client);
+        });
+      });
+      await waitFor(() => expect(claims).toBe(asked));
+      expect(sent).toEqual([]);
+
+      act(() => comment.focus());
+      await userEvent.setup().keyboard(trigger);
+      const lists: readonly (keyof typeof PICKER_LISTS)[] =
+        trigger === "@"
+          ? ["agents", "collaborators", "users"]
+          : ["agents", "architecture", "collaborators", "users"];
+      const asPerson = lists.map((each) => `interactive ${PICKER_LISTS[each].path}`).sort();
+      await waitFor(() =>
+        expect([...sent].sort(), `the ${list} read already out was not sent`).toEqual(asPerson)
+      );
+      expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+}
 
 // The roles a picker offers are the known ones (`role-holders.ts`): a role a session the
 // registry lists holds, live or unresponsive, and a role the issue's collaborators record whose

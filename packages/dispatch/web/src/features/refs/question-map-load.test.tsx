@@ -4,19 +4,32 @@ import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../__tests__/shared-api";
+import { createApiClient, type ReadAdmission } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { issueCoverageQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
   trackQueryFetches,
 } from "../../api/query-refresh";
-import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../../api/types";
+import { READ_SCOPE_QUIET_MS, readInBackground } from "../../api/read-purpose";
+import type {
+  AskRead,
+  DispatchEvent,
+  EventType,
+  IssueReferenceSummary,
+  ReferenceQuestions,
+} from "../../api/types";
+import { DraftPills, useDraftPills } from "../conversation/draft-pills";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import type { TextSource } from "./text-references";
+import { SEARCH_DEBOUNCE_MS } from "./useRefPicker";
 
 /**
  * What one event costs a page in question-map requests. The page draws 50 texts through
@@ -479,5 +492,122 @@ test("a text that mounts again over a held map reads none", async () => {
     expectCalls(page, []);
   } finally {
     page.close();
+  }
+});
+
+/** A composer's pills under `draft`, written on CORE-1, whose `#id`s its spec declares
+ *  (`draftSource`). */
+function DraftOnTheSpec({ draft }: { draft: string }): ReactNode {
+  return <DraftPills pills={useDraftPills(draft, { needsSpecOf: "CORE-1" })} />;
+}
+
+// A draft that settles on a new `#id` keeps the question map it read the `#id` before against,
+// so no new observer brings the map to the scope the settled draft opens. A background refresh of
+// that map - a version of the spec that declares the new question - can be waiting then for a
+// start the budget never hands out. The settled draft asks for the reads it resolves through by
+// their keys, so the map's refresh goes at once as the person's and the new `#id` gets its pill,
+// while the page's own unrelated read still waits.
+test("read ownership: a draft settling on a new #id sends its kept question map's refresh as the person's while admission stays shut", async () => {
+  const summary: IssueReferenceSummary = {
+    documents: [
+      { id: "spec-1", kind: "doc", latest_version: 1, name: "spec.md", primary: true, slug: "spec" },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "todo",
+    title: "The host",
+  };
+  const q1 = { ask: "ask-1", block_id: "q1", reference: "dispatch://CORE-1/ask/ask-1" };
+  const q2 = { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" };
+  let map: ReferenceQuestions = { document: "spec-1", questions: [q1] };
+  // Each request the pills send, by its path and the read it names.
+  const sent: { path: string; read: string | null }[] = [];
+  let claims = 0;
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      claims += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (input, init) => {
+        const url = new URL(String(input), "https://dispatch.test");
+        const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+        sent.push({ path: url.pathname, read });
+        if (url.pathname === "/api/v1/issues/CORE-1/summary") return Response.json(summary);
+        if (
+          url.pathname === "/api/v1/references/questions" &&
+          url.searchParams.get("kind") === "artifact" &&
+          url.searchParams.get("id") === "spec-1"
+        ) {
+          return Response.json(map);
+        }
+        const named = [q1, q2].find(({ ask }) => url.pathname === `/api/v1/asks/${ask}`);
+        if (named !== undefined) {
+          const ask = answeredAsk({ answer: null, block_id: named.block_id, id: named.ask });
+          return Response.json(thread({ ...ask, state: "open" }));
+        }
+        return Response.json({ code: "NOT_FOUND", error: url.pathname }, { status: 404 });
+      },
+      undefined,
+      undefined,
+      "initial",
+      admission
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  const page = (draft: string) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+        <DraftOnTheSpec draft={draft} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(page(""));
+  const pills = () =>
+    [...view.container.querySelectorAll('section[aria-label="References"] a')].map((pill) =>
+      pill.getAttribute("href")
+    );
+  const mapReads = () => sent.filter(({ path }) => path === "/api/v1/references/questions");
+  try {
+    view.rerender(page("See #q1 here."));
+    await tick(SEARCH_DEBOUNCE_MS);
+    await tick(200, 10);
+    expect(pills()).toEqual(["/issues/CORE-1/asks/ask-1"]);
+    expect(mapReads()).toEqual([{ path: "/api/v1/references/questions", read: "interactive" }]);
+    // The scope the settled draft opened, closed by its quiet wait.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    sent.length = 0;
+
+    map = { document: "spec-1", questions: [q1, q2] };
+    const asked = claims + 2;
+    act(() => {
+      readInBackground(client, () => {
+        void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+        void client.invalidateQueries({
+          exact: true,
+          queryKey: ["references", "questions", "artifact", "spec-1"],
+        });
+      });
+    });
+    await onRealTurns(() => claims === asked, "the background reads waiting for a start");
+    expect(sent).toEqual([]);
+
+    view.rerender(page("See #q2 here."));
+    await tick(SEARCH_DEBOUNCE_MS);
+    await tick(200, 10);
+    expect(mapReads(), "the kept map's refresh was not sent as the person's").toEqual([
+      { path: "/api/v1/references/questions", read: "interactive" },
+    ]);
+    expect(pills()).toEqual(["/issues/CORE-1/asks/ask-2"]);
+    expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+      "fetching"
+    );
+  } finally {
+    act(() => view.unmount());
+    client.clear();
   }
 });

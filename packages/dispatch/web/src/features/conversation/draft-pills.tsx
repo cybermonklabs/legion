@@ -106,14 +106,21 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
     source !== undefined && "needsSpecOf" in source && writesQuestion
       ? source.needsSpecOf
       : undefined;
+  // A read the draft resolves through and kept from the text before - the spec's summary, a
+  // question map a new `#id` is read against, the summary of a key it still names - keeps its
+  // observer, which joins a background refresh of the read already out without promoting it. Each
+  // settled draft is a reach for those reads, so each promotes such a refresh by its key
+  // (`usePromotedOnReach`); a read new to this draft mounts inside its scope and is the person's.
   const issueSummary = useReferenceQuery(
-    specOf === undefined ? undefined : issueSummaryQuery(specOf)
+    specOf === undefined ? undefined : issueSummaryQuery(specOf),
+    written
   );
   const { reading } = useTextReferences(
     text,
     source !== undefined && "needsSpecOf" in source
       ? textSourceOf("artifact", summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
-      : source
+      : source,
+    written
   );
   // The issue the draft is written on, which every pill's reference is read against.
   const issue =

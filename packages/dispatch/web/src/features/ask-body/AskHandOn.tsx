@@ -1,4 +1,11 @@
-import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useState } from "react";
 
 import { askThreadQuery, inboxQuery, issueAsksQuery, usersQuery } from "../../api/queries";
@@ -55,35 +62,40 @@ function askCardReadKeys(client: QueryClient, ask: Ask): QueryKey[] {
   return keys;
 }
 
+/** Whether the exact cached source `query` leaves an opening uncertain now: a read of it is out,
+ *  or a refresh of it is owed that no fetch has paid yet (`isInvalidated`) while something renders
+ *  it (`isActive`), such as one the refresh scheduler holds back for its interval. A source that
+ *  nothing renders draws none of the card, so a refresh owed to it, which waits for something to
+ *  render it again, says nothing about whom the card shows the ask waiting on. */
+function sourceUncertain(query: Query | undefined): boolean {
+  return (
+    query !== undefined &&
+    (query.state.fetchStatus !== "idle" || (query.state.isInvalidated && query.isActive()))
+  );
+}
+
 /** Promotes existing exact ask-source fetches and returns this opening's uncertainty check.
- * A source is uncertain at opening or at the pick where a read of it is out, or where a refresh
- * of it is owed (`isInvalidated`) that no fetch has paid yet, such as one the refresh scheduler
- * holds back for its interval.
+ * A source is uncertain at opening or at the pick where it is uncertain (`sourceUncertain`).
  * Query identity and success counts also catch a later answer before its observer renders,
  * including a replaced query whose count restarted. No clock comparison is needed. */
 export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolean {
   const cache = client.getQueryCache();
   let uncertain = false;
   const sources = askCardReadKeys(client, ask).map((queryKey) => {
-    const query = cache.find({ exact: true, queryKey });
-    if (query !== undefined && (query.state.fetchStatus !== "idle" || query.state.isInvalidated)) {
-      uncertain = true;
-    }
+    const query = cache.get(hashKey(queryKey));
+    if (sourceUncertain(query)) uncertain = true;
     promoteFetchOutOf(client, queryKey);
     return { dataUpdateCount: query?.state.dataUpdateCount, query, queryKey };
   });
   return () => {
     for (const source of sources) {
-      const query = cache.find({ exact: true, queryKey: source.queryKey });
+      const query = cache.get(hashKey(source.queryKey));
       if (query !== source.query || query?.state.dataUpdateCount !== source.dataUpdateCount) {
         uncertain = true;
       }
     }
     for (const key of askCardReadKeys(client, ask)) {
-      const state = client.getQueryState(key);
-      if (state !== undefined && (state.fetchStatus !== "idle" || state.isInvalidated)) {
-        uncertain = true;
-      }
+      if (sourceUncertain(cache.get(hashKey(key)))) uncertain = true;
       promoteFetchOutOf(client, key);
     }
     return uncertain;
@@ -99,8 +111,8 @@ export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolea
  * The badge shows the server's `waiting_on_person`: the explicit recipient, issue assignee, or project default.
  * `MultiSelect` opens its people list, and typing narrows it.
  * Picking somebody else hands the ask on in one step.
- * Picking the marked person writes nothing when the sources are unchanged since opening and no ask read was out, and no refresh of one was owed unfetched, at opening or at the pick.
- * An unanswered read, an owed refresh not yet fetched, or a source answer or replacement during the opening permits an explicit same-person hand-on, even before the card renders the answer.
+ * Picking the marked person writes nothing when the sources are unchanged since opening and no ask read was out, and no refresh of a source something renders was owed unfetched, at opening or at the pick.
+ * An unanswered read, an owed refresh not yet fetched of a source something renders, or a source answer or replacement during the opening permits an explicit same-person hand-on, even before the card renders the answer.
  * Closing ends that opening's uncertainty; the next opening judges the sources afresh.
  * `usersQuery` reads everyone who has signed in when the reader first reaches for the control and keeps them for the session.
  * The Inbox row's `issue.assignee` is offered first, since handing the ask back empties its stored target and lets it follow the issue.

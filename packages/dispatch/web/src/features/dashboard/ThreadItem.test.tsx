@@ -4,9 +4,19 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
+import { plannerAgent } from "../../__tests__/search-fixture";
 import { api } from "../../__tests__/shared-api";
+import { userOnFakeClock } from "../../__tests__/user";
+import { createApiClient, type ReadAdmission } from "../../api/client";
+import { issueCoverageQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import {
+  openInteractiveScope,
+  READ_SCOPE_QUIET_MS,
+  readInBackground,
+} from "../../api/read-purpose";
 import type {
   AskRead,
   AskWithTrees,
@@ -85,10 +95,13 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
   });
 }
 
-/** Draws `thread`'s item; `kept` is a reply the reader typed in the thread's reply box and never
- *  sent, which the box kept under the thread's send key. */
-function draw(thread: MyReplyRow, kept?: SentDraft) {
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+/** Draws `thread`'s item on `client`; `kept` is a reply the reader typed in the thread's reply box
+ *  and never sent, which the box kept under the thread's send key. */
+function draw(
+  thread: MyReplyRow,
+  kept?: SentDraft,
+  client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   // The agents list as the shell's poll leaves it in the cache, read a while ago, and the shell's
   // poller (`app.tsx`), which reads it again as soon as anything drawn asks for live agents: the
   // names a thread draws come from the cache, and nothing on the item reads it again until the
@@ -286,3 +299,146 @@ test("the agents read a hover over the reply control enables is the person's", a
     view.unmount();
   }
 });
+
+// A background read of the agents list can be out as the reader reaches the reply control: the
+// shell's poll, or a refresh of the read an earlier reach enabled. With a budget that hands out no
+// start it would wait as long as the page lives. A pointer that comes to rest on the control and
+// a focus no press made open no scope of a person's read, so each reach asks for the read itself:
+// it goes once, as the person's, the mentions offer what it answers, and the page's own unrelated
+// read still waits.
+for (const reach of ["first", "later"] as const) {
+  test(`read ownership: the ${reach} reach of the reply control sends the agents read already out once, as the person's, while admission stays shut`, async () => {
+    await onFakeClock(async () => {
+      const read: CommentRead = {
+        comment: comment("c-queued", "Root words.", BEFORE, PLANNER),
+        replies: [comment("c-queued-1", "A write to answer.", AFTER, PLANNER)],
+      };
+      // Each request the item sends, by its path and the read it names. The agents list answers
+      // only once the row says.
+      const sent: { path: string; read: string | null }[] = [];
+      const agentsAnswers: ((answer: Response) => void)[] = [];
+      let claims = 0;
+      const admission: ReadAdmission = {
+        admit: ({ signal }) => {
+          claims += 1;
+          const { promise, reject } = Promise.withResolvers<never>();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return promise;
+        },
+      };
+      const client = new DispatchQueryClient({
+        api: createApiClient(
+          async (input, init) => {
+            const path = String(input);
+            sent.push({ path, read: new Headers(init?.headers).get("Dispatch-Web-Read") });
+            if (path === "/api/v1/agents") {
+              const answer = Promise.withResolvers<Response>();
+              agentsAnswers.push(answer.resolve);
+              return answer.promise;
+            }
+            if (path === "/api/v1/comments/c-queued") return Response.json(read);
+            if (path === "/api/v1/whoami") {
+              return Response.json({ kind: "user", login: READER, scopes: ["person"] });
+            }
+            if (path === "/api/v1/users") return Response.json({ users: [] });
+            if (path === `/api/v1/issues/${KEY}/collaborators`) {
+              return Response.json({
+                agents: [],
+                issue_key: KEY,
+                legion_registry: "ok",
+                people: [],
+              });
+            }
+            return Response.json(
+              { code: "NOT_FOUND", error: `no route for ${path}` },
+              { status: 404 }
+            );
+          },
+          undefined,
+          undefined,
+          "initial",
+          admission
+        ),
+        defaultOptions: { queries: { retry: false } },
+      });
+      const agentReads = () => sent.filter(({ path }) => path === "/api/v1/agents");
+      const user = userOnFakeClock();
+      // The item's own reads go as the person's, so the shut budget below holds back nothing it
+      // draws.
+      openInteractiveScope(client);
+      const view = draw(row("comment", "c-queued"), undefined, client);
+      const replyBox = () => screen.queryByRole("textbox", { name: "Reply" });
+      try {
+        await onRealTurns(() => replyBox() !== null, "the reply box drawn");
+        // That scope, closed by its quiet wait.
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        const box = replyBox() as HTMLElement;
+        expect(agentReads()).toEqual([]);
+        if (reach === "later") {
+          // The first reach enables the list's read, which answers and stays enabled.
+          await user.hover(box);
+          await tick(0);
+          expect(agentReads()).toEqual([{ path: "/api/v1/agents", read: "interactive" }]);
+          await act(async () => {
+            agentsAnswers[0]?.(Response.json([]));
+          });
+          await onRealTurns(
+            () => client.getQueryState(agentsQuery().queryKey)?.fetchStatus === "idle",
+            "the first reach's agents read answered"
+          );
+          await user.unhover(box);
+          await tick(READ_SCOPE_QUIET_MS * 2);
+          agentsAnswers.length = 0;
+        }
+        sent.length = 0;
+        const asked = claims + 2;
+        act(() => {
+          readInBackground(client, () => {
+            void client.prefetchQuery(issueCoverageQuery("ACME-2"));
+            // The shell's poll of the list nothing enabled yet, or an event's refresh of the read
+            // the earlier reach enabled.
+            if (reach === "first") void client.prefetchQuery(agentsQuery());
+            else void client.invalidateQueries({ exact: true, queryKey: agentsQuery().queryKey });
+          });
+        });
+        await onRealTurns(() => claims === asked, "the background reads waiting for a start");
+        expect(sent).toEqual([]);
+
+        if (reach === "first") await user.hover(box);
+        else act(() => box.focus());
+        await tick(0);
+        expect(agentReads(), "the reach sent no agents read as the person's").toEqual([
+          { path: "/api/v1/agents", read: "interactive" },
+        ]);
+
+        // The mentions offer what that read answers. The read is still out as `@` opens them, so
+        // the picker's own refresh of the list joins it.
+        act(() => box.focus());
+        await user.keyboard("@");
+        await act(async () => {
+          agentsAnswers[0]?.(Response.json([plannerAgent()]));
+        });
+        await onRealTurns(
+          () =>
+            screen
+              .queryAllByRole("option")
+              .some((option) => option.textContent?.includes("Planner") === true),
+          "the mentions offering the agent the read answered"
+        );
+        expect(agentReads(), "the agents list was read more than once").toEqual([
+          { path: "/api/v1/agents", read: "interactive" },
+        ]);
+        expect(sent.some(({ path }) => path.endsWith("/coverage"))).toBe(false);
+        expect(client.getQueryState(issueCoverageQuery("ACME-2").queryKey)?.fetchStatus).toBe(
+          "fetching"
+        );
+      } finally {
+        await act(async () => {
+          for (const answer of agentsAnswers) answer(Response.json([]));
+          view.unmount();
+          client.clear();
+        });
+      }
+    });
+  });
+}

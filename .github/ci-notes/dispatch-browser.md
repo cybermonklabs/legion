@@ -1302,7 +1302,6 @@ The sum therefore counts one browser-step limit and four 120-second artifact att
 
 The job's arithmetic is `360 + 4*120 + 454 + 7 + 62 = 1363 seconds`.
 That is 22 minutes 43 seconds, rounded up to 23 minutes.
-These limits replace the provisional 9-minute browser-step and 26-minute job limits that stood before run 48281005114.
 The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988 and 48281005114, and the actions:
 `.github/actions/bazel-test/action.yml` and `.github/actions/setup-bazel/action.yml`.
 The job derivation retains the maximum for each unbudgeted step and counts only its executable path.

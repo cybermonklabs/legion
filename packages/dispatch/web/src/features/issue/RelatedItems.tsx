@@ -1,9 +1,9 @@
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { standsFailed } from "../../api/read-failure";
-import { openInteractiveScope, readerOf } from "../../api/read-purpose";
+import { readerOf, requestQueryRead } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -22,16 +22,21 @@ import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
  * The check's answer for the title in the box, and whether that answer is still out. The query
  * key holds the title it answers, so react-query aborts a superseded check's request (its
  * `signal`) and an answer to an older title can never be stored under the key this title makes.
- * Typing opens no scope of a person's read (`read-purpose.ts`), so the debounce opens one as it
- * settles the title, before the update that asks for it: the check answers the person typing.
+ * Typing opens no scope of a person's read (`read-purpose.ts`), so the debounce asks for the
+ * check of the title it settles, under the project the dialog holds as it ends, before the update
+ * that enables it (`requestQueryRead`): the check answers the person typing. A title typed away
+ * from and back to before the debounce settles another keeps its check mounted, so the debounce
+ * also promotes a background refresh of that check already out.
  */
 function useRelatedItems(project: string, title: string) {
   const queryClient = useQueryClient();
   const trimmed = title.trim();
   const [debounced, setDebounced] = useState("");
+  const currentProject = useRef(project);
+  currentProject.current = project;
   useEffect(() => {
     const timeout = window.setTimeout(() => {
-      openInteractiveScope(queryClient);
+      requestQueryRead(queryClient, ["related", currentProject.current, trimmed]);
       setDebounced(trimmed);
     }, RELATED_DEBOUNCE_MS);
     return () => window.clearTimeout(timeout);

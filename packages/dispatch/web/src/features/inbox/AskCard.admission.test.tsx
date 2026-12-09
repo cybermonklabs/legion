@@ -944,3 +944,133 @@ for (const owed of ["present as the picker opens", "arriving after the picker op
     });
   });
 }
+
+// The issue's open asks are a source of the ask too, which Dashboard's waiting list reads and
+// nothing on this page renders. An invalidation refetches only what is rendered, so that cached
+// source stays invalidated, with no read out and no new answer, until a list of it mounts again.
+// Its owed refresh says nothing about whom the card shows the ask waiting on: a pick of the
+// person the card shows writes nothing.
+test("read ownership: a pick of the person shown writes nothing while a refresh is owed to an ask source nothing renders", async () => {
+  await onFakeClock(async () => {
+    const shared = new IDBFactory();
+    const tab = openTab(shared);
+    const ownerKey = ["asks", "CORE-1", "thread"];
+    const unrenderedKey = ["asks", "CORE-1", "open"];
+    const ownerPath = "/api/v1/issues/CORE-1/asks?state=all&thread=1";
+    const marked = answeredAsk({
+      answer: null,
+      asked_of: "bob",
+      state: "open",
+      waiting_on_person: "bob",
+    });
+    const row = { ...marked, thread: thread(marked, []) };
+    const sent: { method: string; path: string; read: string | null; body: unknown }[] = [];
+    const unmatched: string[] = [];
+    const transport = createApiClient(
+      async (input, init) => {
+        const path = String(input);
+        const method = init?.method ?? "GET";
+        sent.push({
+          body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+          method,
+          path,
+          read: new Headers(init?.headers).get("Dispatch-Web-Read"),
+        });
+        if (path === ownerPath) return Response.json([row]);
+        if (path === "/api/v1/issues/CORE-1/subscribers") return Response.json([]);
+        if (path === "/api/v1/issues/CORE-1/coverage") return Response.json({});
+        if (path === "/api/v1/agents") return Response.json([]);
+        if (path === "/api/v1/asks/ask-1") return Response.json(thread(marked, []));
+        if (method === "PUT" && path === "/api/v1/asks/ask-1/asked-of") {
+          return Response.json(marked);
+        }
+        unmatched.push(`${method} ${path}`);
+        return noRoute(method, path);
+      },
+      undefined,
+      undefined,
+      "initial",
+      tab.admission
+    );
+    const client = new DispatchQueryClient({
+      api: transport,
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+      },
+    });
+    client.setQueryData(ownerKey, [row]);
+    client.setQueryData(unrenderedKey, [marked]);
+    client.setQueryData(usersQuery().queryKey, [{ login: "alice" }, { login: "bob" }]);
+    client.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+    const handAskTo = answerAskHandOns().mockImplementation((id, input, bounds) =>
+      transport.send(askHandOnRequest(id, input.asked_of), bounds)
+    );
+    const ownerRead = queryOptions({
+      queryKey: ownerKey,
+      queryFn: (context) => readerOf(context).listIssueAskThreads("CORE-1", "all"),
+    });
+    function OwnerCard() {
+      const source = useQuery(ownerRead);
+      const ask = source.data?.[0];
+      return ask === undefined ? null : <AskCard ask={ask} initialThread={thread(ask, [])} />;
+    }
+    // The card's own reads go as the person's, so the shut budget below holds back nothing the
+    // card draws.
+    openInteractiveScope(client);
+    const { view } = renderCard(<OwnerCard />, client);
+    const user = userOnFakeClock();
+    const page = within(document.body);
+    const unrendered = () => client.getQueryCache().find({ exact: true, queryKey: unrenderedKey });
+    try {
+      await onRealTurns(() => client.isFetching() === 0, "the card's reads settled");
+      await budgetOf(shared, 0);
+      sent.length = 0;
+      act(() => {
+        readInBackground(client, () => {
+          void client.invalidateQueries({ exact: true, queryKey: unrenderedKey });
+        });
+      });
+      expect(unrendered()?.isActive()).toBe(false);
+      expect(unrendered()?.state).toMatchObject({ fetchStatus: "idle", isInvalidated: true });
+
+      await user.click(within(view.container).getByRole("button", { name: "More actions" }));
+      await user.click(page.getByRole("menuitem", { name: /^Hand this question to/ }));
+      const picker = page.getByRole("dialog", { name: "Hand this question to" });
+      const bob = within(picker).getByRole("button", { name: /^bob/ });
+      expect(within(bob).getByRole("img", { name: "Asked of now" })).toBeInTheDocument();
+      await user.click(bob);
+      let turns = 0;
+      await onRealTurns(
+        () =>
+          sent.some(({ method }) => method === "PUT") ||
+          (turns > 20 && client.isMutating() === 0),
+        "the pick of the person shown settled",
+        {
+          each: () => {
+            turns += 1;
+          },
+        }
+      );
+      expect(
+        sent.filter(({ method }) => method === "PUT"),
+        "a refresh owed to a source nothing renders sent a hand-on of the person shown"
+      ).toEqual([]);
+      expect(handAskTo).not.toHaveBeenCalled();
+      expect(unrendered()?.isActive()).toBe(false);
+      expect(unrendered()?.state).toMatchObject({ fetchStatus: "idle", isInvalidated: true });
+      expect(unmatched).toEqual([]);
+    } finally {
+      await act(async () => {
+        view.unmount();
+        client.clear();
+        await turn();
+      });
+      handAskTo.mockRestore();
+    }
+  });
+});

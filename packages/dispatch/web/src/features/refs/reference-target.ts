@@ -10,13 +10,14 @@ import {
   type UseQueryResult,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { createContext, useContext, useLayoutEffect, useRef } from "react";
 
 import { ApiError, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
-import { readerOf } from "../../api/read-purpose";
+import { openInteractiveScope, promoteFetchOutOf, readerOf } from "../../api/read-purpose";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -211,6 +212,45 @@ export const REFERENCE_READ = {
 } as const;
 
 /**
+ * A person's reach for what a hover card draws: the target `RefPreviewHost` mints for each hover
+ * and each keyboard focus that opens a card, which a reposition keeps, and which `PreviewCard`
+ * provides to everything under it. A card the keyboard opens over one already open - on the
+ * anchor the pointer just left, or on another block of the same document - keeps the references
+ * it has drawn mounted, and a mounted observer joins a background fetch of its read already out
+ * without promoting it (`read-purpose.ts`), so each read below promotes it once the card it is
+ * drawn in is reached again (`usePromotedOnReach`). Undefined outside a card, where no read
+ * changes what it does.
+ */
+export const ReadReach = createContext<object | undefined>(undefined);
+
+/**
+ * Promotes the fetch out of each of `queries` - the exact reads the calling component selects
+ * now, never a disabled one - as a person's read when `reach` changes while it is mounted: it
+ * opens a person's scope, then promotes each read by its key (`promoteFetchOutOf`). A component
+ * that mounts under a reach promotes nothing for it, since a new observer inside the scope that
+ * reach opened promotes its own query's fetch out already; and a refresh that starts later under
+ * the same reach stays the background read it is. `reach` is read for its identity alone: it goes
+ * into no query's options, no cache entry and no request.
+ */
+export function usePromotedOnReach(
+  reach: object | undefined,
+  queries: readonly { readonly queryKey: QueryKey }[]
+): void {
+  const client = useQueryClient();
+  const seen = useRef(reach);
+  // The reads of this render, which the reach's effect reads: it runs on a change of reach alone.
+  const selected = useRef(queries);
+  selected.current = queries;
+  useLayoutEffect(() => {
+    if (seen.current === reach) return;
+    seen.current = reach;
+    if (reach === undefined || selected.current.length === 0) return;
+    openInteractiveScope(client);
+    for (const { queryKey } of selected.current) promoteFetchOutOf(client, queryKey);
+  }, [client, reach]);
+}
+
+/**
  * One read a drawn reference makes, or none: `options` while the reference has what the read
  * needs, undefined until then. TanStack reads `retryOnMount` only where an observer subscribes
  * with its read enabled; an observer whose read is enabled later, or whose key changes - a
@@ -220,17 +260,22 @@ export const REFERENCE_READ = {
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
  * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Undefined while there is no read.
+ * mount. Undefined while there is no read. The read is promoted on a change of `reach`, the
+ * caller's own reach where it names one, else the card's it is drawn in (`ReadReach`,
+ * `usePromotedOnReach`).
  */
 export function useReferenceQuery<
   TQueryFnData,
   TData = TQueryFnData,
   TQueryKey extends QueryKey = QueryKey,
 >(
-  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
+  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined,
+  reach?: object
 ): UseQueryResult<TData, Error> | undefined {
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
     options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
+  const card = useContext(ReadReach);
+  usePromotedOnReach(reach ?? card, queries);
   const [result] = useQueries({ queries });
   return result as UseQueryResult<TData, Error> | undefined;
 }
@@ -372,20 +417,24 @@ export const questionsQuery = (source: TextSource | undefined) =>
  * bound to the document shares that one read, and an event that changes the map costs one read
  * for the document rather than one for each source (`questionMapTargets` in
  * `api/event-refresh.ts`). It answers the document's map once that read has answered, and the
- * source's until then. Both are reads a drawn reference makes (`useReferenceQuery`).
+ * source's until then. Both are reads a drawn reference makes (`useReferenceQuery`), promoted on
+ * a change of `reach` as it says.
  */
 export function useQuestionMap(
   source: TextSource | undefined,
-  enabled: boolean
+  enabled: boolean,
+  reach?: object
 ): ReferenceQuestions | undefined {
   const sourceRead = useReferenceQuery(
-    enabled && source !== undefined ? questionsQuery(source) : undefined
+    enabled && source !== undefined ? questionsQuery(source) : undefined,
+    reach
   );
   const document = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
   const documentRead = useReferenceQuery(
     document === undefined
       ? undefined
-      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
+      : questionsQuery({ id: document, issue: undefined, kind: "artifact" }),
+    reach
   );
   return documentRead?.data ?? sourceRead?.data;
 }
@@ -637,18 +686,17 @@ export interface WholeRouteRead {
  * The read itself is returned beside it, for the surfaces that show an ambiguous prefix's
  * matches (`ArtifactDocument`, `useItemLanding`); a caller that wants the route alone reads
  * `.route`. `observer` is the caller's own options for that read: a drawn reference passes
- * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults.
+ * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Inside a hover card the read
+ * is promoted when the card is reached again (`ReadReach`).
  */
 export function useWholeRouteRead(
   route: DispatchReferenceRoute | undefined,
   observer: Partial<typeof REFERENCE_READ> = {}
 ): WholeRouteRead {
   const prefix = route === undefined ? undefined : prefixReference(route);
-  const resolution = useQuery({
-    ...referencesQuery(prefix),
-    ...observer,
-    enabled: prefix !== undefined,
-  });
+  const prefixRead = { ...referencesQuery(prefix), ...observer, enabled: prefix !== undefined };
+  const resolution = useQuery(prefixRead);
+  usePromotedOnReach(useContext(ReadReach), prefix === undefined ? [] : [prefixRead]);
   return {
     prefix,
     resolution,
@@ -896,7 +944,8 @@ export function useReferenceData(
 /** The document a block reference names, as the hover card shows it: the spec or the issue
  *  document from the issue's summary, or the project document's summary. Undefined until read, and
  *  for a route that names no block of a document: a block of a comment or message names its item,
- *  never a document, so it reads no summary. */
+ *  never a document, so it reads no summary. The summary it reads is promoted when the card is
+ *  reached again (`ReadReach`). */
 export function useBlockDocument(
   route: DispatchReferenceRoute | undefined
 ): ReferenceArtifact | undefined {
@@ -907,16 +956,22 @@ export function useBlockDocument(
   const project = named?.kind === "document" ? named : undefined;
   const issueKey =
     named !== undefined && named.kind !== "document" && "key" in named ? named.key : undefined;
-  const issue = useQuery({
+  const issueRead = {
     ...issueSummaryQuery(issueKey),
     ...REFERENCE_READ,
     enabled: issueKey !== undefined,
-  });
-  const projectDocument = useQuery({
+  };
+  const issue = useQuery(issueRead);
+  const projectRead = {
     ...documentSummaryQuery(project?.project, project?.slug),
     ...REFERENCE_READ,
     enabled: project !== undefined,
-  });
+  };
+  const projectDocument = useQuery(projectRead);
+  usePromotedOnReach(useContext(ReadReach), [
+    ...(issueKey === undefined ? [] : [issueRead]),
+    ...(project === undefined ? [] : [projectRead]),
+  ]);
   switch (named?.kind) {
     case "document":
       return projectDocument.data;
@@ -1327,14 +1382,17 @@ export function needsSpecSlug(
  *  A block of an issue's spec pinned to a version opens that version under the spec's own slug,
  *  so its path reads the issue's summary (the query an issue reference's title and the block's
  *  card already share); until it is read it is the live spec at the block. No other reference's
- *  path reads anything. */
+ *  path reads anything. That summary is promoted when the card it is drawn in is reached again
+ *  (`ReadReach`). */
 export function useReferenceHref(route: DispatchReferenceRoute | undefined): string | undefined {
   const specKey = route !== undefined && needsSpecSlug(route) ? route.key : undefined;
-  const issue = useQuery({
+  const summaryRead = {
     ...issueSummaryQuery(specKey),
     ...REFERENCE_READ,
     enabled: specKey !== undefined,
-  });
+  };
+  const issue = useQuery(summaryRead);
+  usePromotedOnReach(useContext(ReadReach), specKey === undefined ? [] : [summaryRead]);
   return route === undefined ? undefined : referenceHref(route, summarySpec(issue.data)?.slug);
 }
 

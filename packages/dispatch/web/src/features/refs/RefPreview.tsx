@@ -1,6 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../api/issue-cache";
@@ -35,7 +42,9 @@ import {
   blockTextTree,
   prefetchReference,
   REFERENCE_READ,
+  ReadReach,
   useBlockDocument,
+  usePromotedOnReach,
   useReferenceData,
   useReferenceHref,
   useReferenceQuery,
@@ -55,6 +64,9 @@ import { WorkspaceLink } from "./WorkspaceLink";
  * `data-dispatch-ref` — see `referenceTriggerProps`. */
 const TRIGGER_SELECTOR = "[data-dispatch-ref],[data-dispatch-href]";
 
+/** What a hover or a keyboard focus opened a card for. `hoverStart` and `focus` mint one for each
+ *  reach and `reposition` keeps it, so the card's reads tell a person's reach again from a move
+ *  of the page by its identity (`ReadReach`). */
 interface PreviewTarget {
   readonly anchor: HTMLElement;
   readonly route: DispatchReferenceRoute;
@@ -408,14 +420,13 @@ function Body({
  *  has already asked both reads (`prefetchReference`), so the card's own mount asks neither
  *  again where Dispatch answered the target does not exist (`REFERENCE_READ`): a hover over a
  *  missing target costs one read. The spec's text waits on the issue's read, so it is a read
- *  made after the card mounted (`useReferenceQuery`). */
+ *  made after the card mounted (`useReferenceQuery`). Both are promoted when the card is reached
+ *  again (`ReadReach`). */
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
-    ...REFERENCE_READ,
-    enabled: key !== undefined,
-  });
+  const issueRead = { ...issueQuery(key), ...REFERENCE_READ, enabled: key !== undefined };
+  const { data: issue } = useQuery(issueRead);
+  usePromotedOnReach(useContext(ReadReach), key === undefined ? [] : [issueRead]);
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
@@ -735,16 +746,21 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
       {/* The card is one link to the target it previews, so nothing drawn inside it is a link
           of its own: that would be a second tab stop inside a tooltip, and a click that
           followed two links at once. A target with no page of this dashboard - a person, whom
-          nothing shows (R5) - is previewed with no link at all. */}
-      <ReferenceHostIs host="control">
-        {href === undefined ? (
-          <PreviewContent route={target.route} />
-        ) : (
-          <WorkspaceLink className="block" tabIndex={-1} to={href}>
+          nothing shows (R5) - is previewed with no link at all. What the card draws takes the
+          target it was opened for as its reach (`ReadReach`), so a hover or a keyboard focus
+          that replaces the target of a card left mounted promotes the reads the card keeps;
+          the host's prefetch of the target promotes the target's own reads. */}
+      <ReadReach.Provider value={target}>
+        <ReferenceHostIs host="control">
+          {href === undefined ? (
             <PreviewContent route={target.route} />
-          </WorkspaceLink>
-        )}
-      </ReferenceHostIs>
+          ) : (
+            <WorkspaceLink className="block" tabIndex={-1} to={href}>
+              <PreviewContent route={target.route} />
+            </WorkspaceLink>
+          )}
+        </ReferenceHostIs>
+      </ReadReach.Provider>
     </div>
   );
 }

@@ -33,7 +33,15 @@ body: |-
   Opening an ask card's actions or hand-on picker promotes its queued ask-source reads.
   A fast pick of the shown person sends the usual hand-on write while that opening cannot trust the shown value.
   A settled same-person pick still sends nothing, and a pending same-person write is not repeated.
+  A refresh owed to an ask source that nothing renders does not unsettle the opening, so that pick
+  sends nothing either.
   Unrelated background reads remain within the shared budget.
+
+  Each reach of a reply box's mention list, a draft's settled pills, the related-items check of a
+  settled title, a reference picker's lists and each tier of a settled search promote a queued
+  background read of the exact key they ask for, and no other.
+  A keyboard focus that opens a hover card over one already open promotes the reads the card keeps
+  drawn; an automatic refresh under the same card stays a background read.
 time: 2026-12-05T13:45:00Z
 custom:
     Issue: pr7269

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http } from "msw";
@@ -7,14 +7,17 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { onRealTurns, tick } from "../../__tests__/fake-clock";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError } from "../../api/client";
+import { ApiError, createApiClient, type ReadAdmission } from "../../api/client";
+import { issueCoverageQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { READ_SCOPE_QUIET_MS, readInBackground } from "../../api/read-purpose";
 import type {
   AskRead,
   BlockPin,
@@ -23,11 +26,13 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
+import { blockQuery, commentQuery } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import { shortForm } from "./routes";
 
@@ -90,12 +95,16 @@ const issues: Record<string, IssueDetails> = {
   "CORE-2": issue("CORE-2", "Second target"),
 };
 
-function Harness({ children }: { children?: ReactNode }): ReactNode {
+function Harness({
+  children,
+  client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+}: {
+  children?: ReactNode;
+  client?: QueryClient;
+}): ReactNode {
   return (
     <MemoryRouter>
-      <QueryClientProvider
-        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
+      <QueryClientProvider client={client}>
         <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
           first
         </Link>
@@ -1860,5 +1869,348 @@ test("a reference to a block a standing post never held reads as the words writt
     expect(drawn.view.container.textContent).toContain("See the second step first.");
   } finally {
     drawn.restore();
+  }
+});
+
+/** A client whose every background read waits for a start the budget never hands out, and what
+ *  it was asked: how many starts, and each request sent, by its path with its query and the read
+ *  it names. */
+interface HeldReads {
+  readonly claims: () => number;
+  readonly client: DispatchQueryClient;
+  readonly sent: { path: string; read: string | null }[];
+}
+
+/** `HeldReads` over a transport that answers what `answer` gives for a request's address, and a
+ *  404 where it gives nothing. */
+function heldReads(answer: (url: URL) => unknown): HeldReads {
+  const sent: HeldReads["sent"] = [];
+  let claims = 0;
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      claims += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (input, init) => {
+        const url = new URL(String(input), "https://dispatch.test");
+        const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+        sent.push({ path: `${url.pathname}${url.search}`, read });
+        const body = answer(url);
+        return body === undefined
+          ? Response.json({ code: "NOT_FOUND", error: url.pathname }, { status: 404 })
+          : Response.json(body);
+      },
+      undefined,
+      undefined,
+      "initial",
+      admission
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  return { claims: () => claims, client, sent };
+}
+
+/** CORE-2's summary, which a link to the issue in a card's body reads. */
+const CORE_2_SUMMARY: IssueReferenceSummary = {
+  documents: [],
+  key: "CORE-2",
+  project: "CORE",
+  status: "in_progress",
+  title: "Second target",
+};
+
+/** Comment `comment-1`'s body, which names CORE-2 by its address, and comment `comment-2`'s,
+ *  which names nothing. */
+const NAMES_CORE_2 = "Blocked on dispatch://CORE-2 today.";
+const NAMES_NOTHING = "Looks good.";
+
+/** The reads of a page of the two comments and CORE-2. */
+function commentsAndCore2(url: URL): unknown {
+  if (url.pathname === "/api/v1/comments/comment-1") return commentRead({ body: NAMES_CORE_2 });
+  if (url.pathname === "/api/v1/comments/comment-2") {
+    return commentRead({ body: NAMES_NOTHING, id: "comment-2" });
+  }
+  if (url.pathname === "/api/v1/issues/CORE-2/summary") return CORE_2_SUMMARY;
+  return undefined;
+}
+
+/** Queues, as a page's own background reads, a refresh of CORE-2's summary and an unrelated
+ *  read, and waits until both wait for a start. */
+async function queueCore2Refresh(held: HeldReads): Promise<void> {
+  const asked = held.claims() + 2;
+  act(() => {
+    readInBackground(held.client, () => {
+      void held.client.prefetchQuery(issueCoverageQuery("CORE-9"));
+      void held.client.invalidateQueries({ exact: true, queryKey: ["issue-summary", "CORE-2"] });
+    });
+  });
+  await onRealTurns(() => held.claims() === asked, "the background reads waiting for a start");
+}
+
+// A card open on a comment draws what the comment's body cites: here an issue by its address,
+// whose link reads the issue's summary, a read no text of the body makes. The pointer leaves the
+// anchor and the keyboard focuses it before the card closes, which is a reach of a card the page
+// keeps mounted, with everything drawn in it. A background refresh of that summary, waiting for
+// a start the budget never hands out, goes once, as the person's, without the card being drawn
+// again, and the page's own unrelated read still waits.
+test("read ownership: a keyboard focus on the anchor the pointer just left sends the card's label refresh already out once as the person's", async () => {
+  const held = heldReads(commentsAndCore2);
+  jest.useFakeTimers();
+  const view = render(
+    <Harness client={held.client}>
+      <Link to="/" {...referenceTriggerProps({ id: "comment-1", key: "CORE-1", kind: "comment" })}>
+        the comment
+      </Link>
+    </Harness>
+  );
+  const summaryReads = () =>
+    held.sent.filter(({ path }) => path === "/api/v1/issues/CORE-2/summary");
+  try {
+    const anchor = screen.getByRole("link", { name: "the comment" });
+    // The hover card opens on a pointer, and only a real pointer event starts its open delay.
+    fireEvent.pointerOver(anchor, { pointerType: "mouse" });
+    await tick(REF_PREVIEW_OPEN_DELAY_MS);
+    await tick(200, 10);
+    const card = screen.getByRole("tooltip");
+    expect(card).toHaveTextContent("Blocked on");
+    expect(summaryReads()).toEqual([{ path: "/api/v1/issues/CORE-2/summary", read: "interactive" }]);
+    const cited = card.querySelector("[data-dispatch-ref]");
+    expect(cited).not.toBeNull();
+    // The scope the card's opening opened, closed by its quiet wait.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    held.sent.length = 0;
+    await queueCore2Refresh(held);
+
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
+    fireEvent.pointerOut(anchor, { pointerType: "mouse", relatedTarget: document.body });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_CLOSE_DELAY_MS - 50);
+      anchor.focus();
+    });
+    await tick(0);
+    expect(summaryReads(), "the reach sent no label refresh as the person's").toEqual([
+      { path: "/api/v1/issues/CORE-2/summary", read: "interactive" },
+    ]);
+    await tick(200, 10);
+    expect(screen.getByRole("tooltip")).toBe(card);
+    expect(card.querySelector("[data-dispatch-ref]")).toBe(cited);
+    expect(summaryReads()).toHaveLength(1);
+    expect(held.sent.some(({ path }) => path.endsWith("/coverage"))).toBe(false);
+    expect(held.client.getQueryState(issueCoverageQuery("CORE-9").queryKey)?.fetchStatus).toBe(
+      "fetching"
+    );
+  } finally {
+    view.unmount();
+    held.client.clear();
+  }
+});
+
+/** The graph read of block `id` of CORE-1's spec, which holds `text` now. */
+function specBlockRead(id: string, text: string): GraphReferences {
+  const read = pinnedRead({ state: "unchanged", text: "unused" });
+  return {
+    ...read,
+    node: {
+      ...read.node,
+      block_id: id,
+      id: `CORE-1/spec#${id}`,
+      pin: undefined,
+      ref: `dispatch://CORE-1/spec#b-${id}`,
+      text,
+    },
+  };
+}
+
+// A card open on a block of the spec draws the block's text, whose `#q1` resolves against the
+// spec's question map. The keyboard then focuses another block of the same spec, already read,
+// whose text writes `#q2`: the card stays mounted, and its body reads the same map, whose
+// observer stays. A background refresh of that map, which declares `q2`, waits for a start the
+// budget never hands out. It goes once, as the person's, `#q2` reads as its question, the card is
+// not drawn again, and the page's own unrelated read still waits.
+test("read ownership: a keyboard focus on another block of the card's document sends the kept question map's refresh once as the person's", async () => {
+  const q1 = { ask: "ask-1", block_id: "q1", reference: "dispatch://CORE-1/ask/ask-1" };
+  const q2 = { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" };
+  let questions = [q1];
+  const held = heldReads((url) => {
+    const to = url.searchParams.get("to");
+    if (url.pathname === "/api/v1/references" && to === "dispatch://CORE-1/spec#b-p1") {
+      return specBlockRead("p1", "Ship it once #q1 is settled.");
+    }
+    if (url.pathname === "/api/v1/issues/CORE-1/summary") return summaryWithSpec();
+    if (
+      url.pathname === "/api/v1/references/questions" &&
+      url.searchParams.get("kind") === "artifact" &&
+      url.searchParams.get("id") === "spec"
+    ) {
+      return { document: "spec", questions };
+    }
+    if (url.pathname === "/api/v1/asks/ask-1") return thread(answeredAsk({ id: "ask-1" }));
+    if (url.pathname === "/api/v1/asks/ask-2") {
+      return thread(answeredAsk({ block_id: "q2", id: "ask-2", question: "Which colour?" }));
+    }
+    return undefined;
+  });
+  const second = { block: { id: "p2" }, key: "CORE-1", kind: "spec" } as const;
+  held.client.setQueryData(
+    blockQuery("dispatch://CORE-1/spec#b-p2").queryKey,
+    specBlockRead("p2", "Ship it once #q2 is settled.")
+  );
+  jest.useFakeTimers();
+  const view = render(
+    <Harness client={held.client}>
+      <Link to="/" {...referenceTriggerProps({ block: { id: "p1" }, key: "CORE-1", kind: "spec" })}>
+        the block
+      </Link>
+      <Link to="/" {...referenceTriggerProps(second)}>
+        the next block
+      </Link>
+    </Harness>
+  );
+  const mapReads = () =>
+    held.sent.filter(({ path }) => path.startsWith("/api/v1/references/questions?"));
+  try {
+    fireEvent.pointerOver(screen.getByRole("link", { name: "the block" }), {
+      pointerType: "mouse",
+    });
+    await tick(REF_PREVIEW_OPEN_DELAY_MS);
+    await tick(200, 10);
+    const card = screen.getByRole("tooltip");
+    expect(card).toHaveTextContent("CORE-1 · Design.md");
+    expect(card).toHaveTextContent("Which release path?");
+    expect(mapReads().map(({ read }) => read)).toEqual(["interactive"]);
+    // The scope the card's opening opened, closed by its quiet wait.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    held.sent.length = 0;
+    questions = [q1, q2];
+    const asked = held.claims() + 2;
+    act(() => {
+      readInBackground(held.client, () => {
+        void held.client.prefetchQuery(issueCoverageQuery("CORE-9"));
+        void held.client.invalidateQueries({
+          exact: true,
+          queryKey: ["references", "questions", "artifact", "spec"],
+        });
+      });
+    });
+    await onRealTurns(() => held.claims() === asked, "the background reads waiting for a start");
+
+    act(() => {
+      screen.getByRole("link", { name: "the next block" }).focus();
+    });
+    await tick(0);
+    expect(
+      mapReads().map(({ read }) => read),
+      "the reach sent no question map refresh as the person's"
+    ).toEqual(["interactive"]);
+    await tick(200, 10);
+    expect(screen.getByRole("tooltip")).toBe(card);
+    expect(card).toHaveTextContent("Which colour?");
+    expect(mapReads()).toHaveLength(1);
+    expect(held.sent.some(({ path }) => path.endsWith("/coverage"))).toBe(false);
+    expect(held.client.getQueryState(issueCoverageQuery("CORE-9").queryKey)?.fetchStatus).toBe(
+      "fetching"
+    );
+  } finally {
+    view.unmount();
+    held.client.clear();
+  }
+});
+
+// The keyboard moves an open comment's card to another comment whose body names nothing. The
+// body the card kept still draws the first comment's reference until the paint of the new body
+// takes its place, and that reference is no read of the card the person reached now: a
+// background refresh of its summary stays the page's own read, and is not sent.
+test("read ownership: a reference the card's earlier body drew promotes nothing when the keyboard moves the card to a body that names it not", async () => {
+  const held = heldReads(commentsAndCore2);
+  held.client.setQueryData(
+    commentQuery("comment-2").queryKey,
+    commentRead({ body: NAMES_NOTHING, id: "comment-2" })
+  );
+  jest.useFakeTimers();
+  const view = render(
+    <Harness client={held.client}>
+      <Link to="/" {...referenceTriggerProps({ id: "comment-1", key: "CORE-1", kind: "comment" })}>
+        the comment
+      </Link>
+      <Link to="/" {...referenceTriggerProps({ id: "comment-2", key: "CORE-1", kind: "comment" })}>
+        the next comment
+      </Link>
+    </Harness>
+  );
+  const summary = () => held.client.getQueryState(["issue-summary", "CORE-2"]);
+  try {
+    fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
+      pointerType: "mouse",
+    });
+    await tick(REF_PREVIEW_OPEN_DELAY_MS);
+    await tick(200, 10);
+    const card = screen.getByRole("tooltip");
+    expect(card).toHaveTextContent("Blocked on");
+    expect(summary()?.status).toBe("success");
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    held.sent.length = 0;
+    await queueCore2Refresh(held);
+
+    act(() => {
+      screen.getByRole("link", { name: "the next comment" }).focus();
+    });
+    await tick(200, 10);
+    expect(screen.getByRole("tooltip")).toBe(card);
+    expect(card).toHaveTextContent(NAMES_NOTHING);
+    expect(
+      held.sent.filter(({ path }) => path === "/api/v1/issues/CORE-2/summary"),
+      "the reach promoted a read only the card's earlier body drew"
+    ).toEqual([]);
+    expect(summary()?.fetchStatus).toBe("fetching");
+  } finally {
+    view.unmount();
+    held.client.clear();
+  }
+});
+
+// A card a keyboard focus opened stays on its target while the page moves under it (`reposition`)
+// and while its reads are refreshed: no person reached it again, so a background refresh of what
+// its body draws stays the page's own read, and is not sent.
+test("read ownership: a refresh of a card's label under the same open card stays the page's own read", async () => {
+  const held = heldReads(commentsAndCore2);
+  jest.useFakeTimers();
+  const view = render(
+    <Harness client={held.client}>
+      <Link to="/" {...referenceTriggerProps({ id: "comment-1", key: "CORE-1", kind: "comment" })}>
+        the comment
+      </Link>
+    </Harness>
+  );
+  const summary = () => held.client.getQueryState(["issue-summary", "CORE-2"]);
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the comment" }).focus();
+    });
+    await tick(200, 10);
+    const card = screen.getByRole("tooltip");
+    expect(card).toHaveTextContent("Blocked on");
+    expect(summary()?.status).toBe("success");
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    held.sent.length = 0;
+    await queueCore2Refresh(held);
+
+    // Focus that scrolls the anchor into view fires a scroll: the card follows its anchor.
+    // user-event has no scroll form.
+    fireEvent.scroll(document);
+    await tick(200, 10);
+    expect(screen.getByRole("tooltip")).toBe(card);
+    expect(
+      held.sent.filter(({ path }) => path === "/api/v1/issues/CORE-2/summary"),
+      "a refresh under the same open card was sent as the person's"
+    ).toEqual([]);
+    expect(summary()?.fetchStatus).toBe("fetching");
+  } finally {
+    view.unmount();
+    held.client.clear();
   }
 });

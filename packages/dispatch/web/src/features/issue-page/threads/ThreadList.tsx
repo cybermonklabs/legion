@@ -208,7 +208,7 @@ function failedRoute(route: RouteRead): FailedRead[] {
  * A choice that merges routes - All and Mine over the three routes, Agents over its one
  * (R3 to R5) - by `mergeThreads`, `shown` rows of it asked for. Once a press asks for rows past
  * the pages drawn, the view reads the next page of each route the merge names (`refill`), and
- * the rows wait for those reads, so the next 20 are drawn whole (R3). A route with a read out
+ * the rows wait for those reads, so the next 20 are drawn whole. A route with a read out
  * reads its next page once that read has landed. That read can be a refresh an event sent, a
  * background read that waits for the browser's budget of background starts, so the rows the
  * press asked for would wait for that budget. So the view promotes it (`RouteRead.promote`), and

@@ -47,6 +47,7 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { ReadReach } from "./reference-target";
 import { buildDispatchReference } from "./routes";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
@@ -56,6 +57,14 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+
+/** The input a set of outlets was painted from: the body's source, the reading Go made of it and
+ *  what the link pass linked in it by (`ReferenceLinking`). */
+interface OutletInput {
+  readonly markdown: string;
+  readonly references: ReferenceLinking;
+  readonly tree: DisplayTree | undefined;
+}
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -599,6 +608,14 @@ class PreservingPaintRunner {
  * linked. It stays pending if a newer frame is owed; otherwise the source is the final fallback.
  * A frame whose answer is still owed leaves either paint running. Repainting the same source
  * normally takes one task, but still waits its turn if a preserving paint is running.
+ *
+ * Each outlet - a reference's `RefLink`, a picture's `DispatchPicture`, a decision card - reads
+ * its reads for a reach (`ReadReach`): the hover card's the body is drawn in, which promotes what
+ * a mounted outlet reads where a person reaches the card again. The outlets of an earlier source
+ * stay drawn until the paint of this one publishes its own, so only outlets painted from the
+ * source, the tree and the link facts of this render take the reach of this render; outlets of an
+ * earlier one keep the reach they were last given, and promote nothing for a card that now shows
+ * a body that need not name them. A change of reach alone paints nothing.
  */
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
@@ -621,9 +638,26 @@ export function useRenderedMarkdown(
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const reach = useContext(ReadReach);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  /** The input the outlets drawn now were painted from, set as they are published (`setAnchors`),
+   *  whose state change draws them; none before a paint. A ref, so that a paint that publishes no
+   *  outlet renders nothing more. */
+  const outletsFrom = useRef<OutletInput | undefined>(undefined);
+  /** The reach the outlets were last given. */
+  const outletReach = useRef(reach);
+  const drawnFrom = outletsFrom.current;
+  if (
+    drawnFrom === undefined ||
+    (drawnFrom.markdown === markdown &&
+      drawnFrom.tree === tree &&
+      drawnFrom.references === references)
+  ) {
+    outletReach.current = reach;
+  }
+  const outletsReach = outletReach.current;
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   /** The last complete formatted source in the element. */
@@ -691,8 +725,11 @@ export function useRenderedMarkdown(
     /** Whether a frame newer than this render's source is still owed, which is what leaves the
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
+    /** What this render paints from, which every outlet it publishes was painted from. */
+    const input: OutletInput = { markdown, references, tree };
 
     function setAnchors(anchors: PortalAnchors): void {
+      outletsFrom.current = input;
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
     }
@@ -939,22 +976,26 @@ export function useRenderedMarkdown(
       ...referenceAnchors.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
-            <RefLink
-              address={address}
-              anchor={anchor}
-              marked={marked}
-              reads={reads}
-              route={route}
-              text={text}
-              wordsKept={wordsKept}
-            />,
+            <ReadReach.Provider value={outletsReach}>
+              <RefLink
+                address={address}
+                anchor={anchor}
+                marked={marked}
+                reads={reads}
+                route={route}
+                text={text}
+                wordsKept={wordsKept}
+              />
+            </ReadReach.Provider>,
             host,
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(
-          <DispatchPicture caption={caption} route={route} variant={pictures} />,
+          <ReadReach.Provider value={outletsReach}>
+            <DispatchPicture caption={caption} route={route} variant={pictures} />
+          </ReadReach.Provider>,
           anchor,
           preserving ? `picture-${portalKey(anchor)}` : key
         )
@@ -962,7 +1003,12 @@ export function useRenderedMarkdown(
       ...(Card === undefined
         ? []
         : askHosts.map((host) => (
-            <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
+            <ReadReach.Provider
+              key={`ask-${preserving ? portalKey(host.header) : host.key}`}
+              value={outletsReach}
+            >
+              <Card host={host} />
+            </ReadReach.Provider>
           ))),
     ],
   };
