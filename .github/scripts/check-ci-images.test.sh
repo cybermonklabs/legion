@@ -1293,8 +1293,9 @@ cat > "$image_row/workflow_step.py" <<'PY'
 """Extract the real image-workflow steps and bind each case's inputs and outputs.
 
 The context file holds tab-separated context paths and values, with later entries winning.
-Expressions use the repository's evaluator with only image-job contexts, the case's explicit
-cancellation state and fromJSON added. Command files and rendered scripts belong to each case.
+Expressions use the repository's evaluator and its supported contexts. Every case sets fixture
+cancellation to false. The subclass preserves JSON decoding errors for admission.
+Command files and rendered scripts belong to each case.
 """
 
 import json
@@ -1308,22 +1309,13 @@ import ci_router_outputs as expressions
 # step, which reports the row's digest when decide published nothing.
 STEPS = (("prepare", "row"), ("prepare", "decide"), ("publish", "record"))
 REFUSED = ("shell", "if", "working-directory", "continue-on-error")
-IMAGE_CONTEXT = re.compile(r"needs\.(?:prepare|build)\.(?:result|outputs\.[\w-]+)", re.IGNORECASE)
 # The status functions GitHub reads in a job's `if:`. One that calls none holds an implied
 # success(): the job runs only when every job it needs succeeded, which `admission` applies.
 STATUS_FUNCTION = re.compile(r"\b(?:success|always|failure|cancelled)\s*\(", re.IGNORECASE)
 
 
 class ImageEvaluator(expressions.Evaluator):
-    """Reuse the tokenizer and operators, adding only the image workflow's missing inputs."""
-
-    def primary(self):
-        if self.at < len(self.items):
-            kind, name = self.items[self.at]
-            if kind == "name" and IMAGE_CONTEXT.fullmatch(name):
-                self.take()
-                return self.lookup(name)
-        return super().primary()
+    """Reuse the tokenizer and operators with fixture cancellation and JSON decoding."""
 
     def call(self, function):
         if function.lower() == "cancelled":
