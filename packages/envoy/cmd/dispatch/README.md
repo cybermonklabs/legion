@@ -3773,24 +3773,29 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 - `20261203222830_owner_lookups_item_index` replaces the owner lookups of `20261129182417` that read one ask's, comment's or message's events by the id in their payload, so that each names the item's id and its types alone in a subquery of its own and tests the cut, the edit and delete types, the order and the limit outside it: the item's own index (`events_ask_state`, `events_comment_state`, `events_message_state`, `events_ask_follower`) serves each at every cut, where a test of the cut beside the id could be read through `events_created_at`, and a post's first edit after the cut through `events_post_text_changes`; each keeps its signature and its answers.
   It makes four owner lookups: three for reads at a past time, and `dispatch_ask_opened_event_ids` for a read at the present.
   The first two receive the id of a row their statement read under row security.
-  `dispatch_ask_events_at` answers an ask's state events at a cut (`asof.AskEventsAtCut`).
-  An ask's edits and answers, the asks' opening events, a copied ask's history and a session's answers read them at a cut.
-  `dispatch_comment_unchanged_after` tests whether a comment's state events all began at or before the cut and one creates it (`asof.CommentCreatedAndUnchanged`).
-  The meaning search's comment arm calls it for each tested window's comment.
-  The ask and message arms instead build item maps once from each post's present row and its version at the cut (`searchAsOfPostWindows`).
+
+  - `dispatch_ask_events_at` answers an ask's state events at a cut (`asof.AskEventsAtCut`).
+    An ask's edits and answers, the asks' opening events, a copied ask's history and a session's answers read them at a cut.
+
+  - `dispatch_comment_unchanged_after` tests whether a comment's state events all began at or before the cut and one creates it (`asof.CommentCreatedAndUnchanged`).
+    The meaning search's comment arm calls it for each tested window's comment.
+    The ask and message arms instead build item maps once from each post's present row and its version at the cut (`searchAsOfPostWindows`).
+
+  - The third, `dispatch_text_version_later_at`, answers a later version at a cut of an item whose keyword version a search read under row security.
+    It receives that version's kind, id and `event_seq` (`store.TextVersions.Holds`).
+    The keyword search calls it for each version its words match.
+    The policy on `search_text_versions` reads `project_key`, which `search_text_versions_item_start` does not hold.
+    The request role's test reads the primary key and each later version's row, where the function reads that index alone.
+    The search reads one bit, whether a later version exists, which may come from a project the viewer does not see.
+    That bit only removes the older version, as for a viewer who sees every project, and reveals nothing of the later version.
+
+  - The fourth, `dispatch_ask_opened_event_ids`, answers the lowest id of each ask's events of the types `events_ask_payload_id` holds.
+    That is the ask's opening event, given the ids of asks a present read selected under row security (`events.OpenedEventIDs`).
+    Every read of an ask calls it, including the Inbox and the issue read.
+    Even with every project public, the request role keeps no index condition for the payload's `->>` and reads every event of those types.
+    The function reads that index keyed by the ids, never `events_ask_state`.
+
   `create function` and `create or replace function` write the catalog alone.
-  The third, `dispatch_text_version_later_at`, answers a later version at a cut of an item whose keyword version a search read under row security.
-  It receives that version's kind, id and `event_seq` (`store.TextVersions.Holds`).
-  The keyword search calls it for each version its words match.
-  The policy on `search_text_versions` reads `project_key`, which `search_text_versions_item_start` does not hold.
-  The request role's test reads the primary key and each later version's row, where the function reads that index alone.
-  The search reads one bit, whether a later version exists, which may come from a project the viewer does not see.
-  That bit only removes the older version, as for a viewer who sees every project, and reveals nothing of the later version.
-  The fourth, `dispatch_ask_opened_event_ids`, answers the lowest id of each ask's events of the types `events_ask_payload_id` holds.
-  That is the ask's opening event, given the ids of asks a present read selected under row security (`events.OpenedEventIDs`).
-  Every read of an ask calls it, including the Inbox and the issue read.
-  Even with every project public, the request role keeps no index condition for the payload's `->>` and reads every event of those types.
-  The function reads that index keyed by the ids, never `events_ask_state`.
   It also replaces `dispatch_issue_state_at`, `dispatch_issue_changed_at` and `dispatch_artifact_renamed_after`, the lookups of `20261129182417` that a keyword search at a cut calls for each issue and document it reads, with their bodies unchanged, and every function it makes or replaces sets `plan_cache_mode = force_generic_plan` beside its `search_path`: its body is planned once in a session, for no argument's value, and that plan serves every later call, where under the default setting PostgreSQL plans a SQL function's body again for each call's values, for each of a session's first five calls at the least, and each such plan reads the metapage of each btree index of `events` that has no root page yet and, for a cut past the newest value of the statistics of `created_at`, the end of `events_created_at`; each lookup's generic plan reads the item's own index.
   It replaces `dispatch_text_version_matches` of `20261129015910` too, the versions a search at a cut matches by its words alone (`api`'s `searchAsOfWordsMatched`), with its body unchanged and the same setting: its generic plan reads `search_text_versions_search` by the words, where a plan made for the words' value can read the whole table for words common in it.
 
