@@ -6,6 +6,7 @@
     "paths": {
       "@legion/contracts": ["../../../contracts/src/index.ts"],
       "@legion/envoy-client/broker-credential": ["../../../envoy-client/src/broker-credential.ts"],
+      "@legion/envoy-client/shell-quote": ["../../../envoy-client/src/shell-quote.ts"],
       "@legion/test-fixtures/bounded-run": ["../../../test-fixtures/src/bounded-run.ts"],
       "@legion/test-fixtures/host-tools": ["../../../test-fixtures/src/host-tools.ts"],
       "@legion/test-fixtures/refused-port": ["../../../test-fixtures/src/refused-port.ts"],

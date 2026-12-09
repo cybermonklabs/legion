@@ -60,7 +60,8 @@ _DISPATCH_ACCEPTANCE_PROBE_DATA = [
 ]
 
 # edgeFixtures starts the edge host in its own Bun process; its source and control server are
-# runtime inputs even to a test that imports the edge's types alone.
+# runtime inputs even to a test that imports the edge's types alone. The fixtures quote each path
+# they write into a script with @legion/envoy-client/shell-quote.
 _DISPATCH_ACCEPTANCE_EDGE_DATA = _DISPATCH_ACCEPTANCE_DATA + [
     "//packages/dispatch:e2e/acceptance/fake-host-server.ts",
     "//packages/dispatch:e2e/acceptance/host-fixtures.ts",
@@ -68,6 +69,7 @@ _DISPATCH_ACCEPTANCE_EDGE_DATA = _DISPATCH_ACCEPTANCE_DATA + [
     "//packages/dispatch:e2e/acceptance/outside-edge-refusals-fixtures.ts",
     "//packages/dispatch:e2e/acceptance/outside-edge-refusals.md",
     "//packages/dispatch:e2e/acceptance/outside-edge-refusals.sh",
+    "//packages/envoy-client:shell_quote",
 ]
 
 _DISPATCH_ACCEPTANCE_PRODUCTION_DATA = _DISPATCH_ACCEPTANCE_DATA + [
@@ -120,6 +122,8 @@ bun_script_test(
         "-c",
         "'exec timeout --signal=KILL 360s bun test --randomize --timeout 60000 ./outside-agent-acceptance.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
     ],
+    # The tailnet stand-ins quote each path they write into a script with
+    # @legion/envoy-client/shell-quote.
     data = _DISPATCH_ACCEPTANCE_AGENT_DATA + [
         "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-after.txt",
         "//packages/dispatch:e2e/acceptance/fixtures/peer-pane-before.txt",
@@ -129,6 +133,7 @@ bun_script_test(
         "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
+        "//packages/envoy-client:shell_quote",
     ],
     directory = "packages/dispatch/e2e/acceptance",
 )

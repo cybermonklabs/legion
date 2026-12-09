@@ -275,6 +275,17 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What a package that imports @legion/envoy-client/shell-quote alone reads: that module, which
+# imports nothing, and the manifest whose exports map names it.
+filegroup(
+    name = "shell_quote",
+    srcs = [
+        "package.json",
+        "src/shell-quote.ts",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
 # packages import, beside the sources and @legion/test-fixtures, which they import.
 filegroup(
