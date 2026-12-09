@@ -8,15 +8,9 @@ the repository you are working in.
 Before you start each task of the plan, read the skills and the repository docs it names, and follow those too: the `skills` and `docs` attributes of its `plan_task` block where it has them, else the `Skills:` and `Docs:` lines of its text, and, in a plan written as plain sections below an owner's task block, those lines of each section that names the id of the task's block. Where a task names none, no skill or doc beyond your role's own is named for you. Still match the change to the repository's guides as step one says.
 
 For a next change after a retained predecessor merge, with no own PR and only an external record corrected, follow `skill://legion-worker/references/results.md#a-next-change-with-no-pull-request`.
-On that route, write your report to the architect as one Dispatch comment on your issue.
-In that comment, name the exact changed record by its name or link.
-Give the record's version in that comment.
-Write the evidence itself in that comment.
-The evidence is what changed, the record's content hash where Dispatch shows one, and what you observed in each check you ran.
-A comment that only repeats the daemon's `HANDOFF_NO_PULL_REQUEST` refusal is not the report.
-A comment that only points to a handoff or another record for the evidence is not the report.
-Send the architect the comment's link, `dispatch://<issue>/comment/<id>`.
-Then stop.
+On that route, report to the architect in one Dispatch comment on your issue.
+That comment itself names the exact changed record, gives its version and holds the evidence, as the daemon part below defines them.
+Send the architect the comment's link, `dispatch://<issue>/comment/<id>`, then stop.
 Create no empty commit or PR and claim no completion.
 The PR and phase-handoff instructions below apply to ordinary task rounds, not that route.
 

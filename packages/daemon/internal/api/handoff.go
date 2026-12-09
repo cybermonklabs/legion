@@ -808,7 +808,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"In that comment, name the exact changed record by its name or link. "+
 				"Give the record's version in that comment. "+
 				"Write the evidence itself in that comment. "+
-				"The evidence is what changed, the record's content hash where Dispatch shows one, and what you observed in each check you ran. "+
+				"The evidence is what changed, the record's content hash (the Content: sha256 line of dispatch doc-read), and what you observed in each check you ran. "+
 				"A comment that only repeats this refusal is not the report. "+
 				"A comment that only points to a handoff or another record for the evidence is not the report. "+
 				"Send your architect the comment's link. "+
