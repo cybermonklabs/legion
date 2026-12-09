@@ -1574,6 +1574,7 @@ go_test(
         "search_keywords_only_test.go",
         "search_kind_test.go",
         "search_meaning_bound_test.go",
+        "search_meaning_orphan_test.go",
         "search_meaning_plan_scale_test.go",
         "search_meaning_test.go",
         "search_meaning_walk_test.go",

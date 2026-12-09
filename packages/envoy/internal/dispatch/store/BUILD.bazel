@@ -127,6 +127,7 @@ go_test(
         "lock_discipline_test.go",
         "machine_login_revocations_sendable_test.go",
         "machine_login_revocations_test.go",
+        "meaning_indexes_memory_test.go",
         "meaning_indexes_test.go",
         "merge_window_passes_watched_at_migration_test.go",
         "migrate_approval_documents_test.go",

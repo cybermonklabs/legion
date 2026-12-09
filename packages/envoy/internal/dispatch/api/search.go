@@ -1485,10 +1485,13 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 // inside the walk the planner priced the ordered walk as reading the whole graph and sorted every
 // document window instead: on a corpus whose statistics are production's shape it hash-joined the
 // windows to artifacts and sorted them (TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics).
-// Above the limit a join is a filter too: a window whose artifact is not a document of a project
-// with a searchable version, or is gone, takes a place in the walk's pool that the join then
-// drops. Visibility stays below the limit, read through the artifact's ref_key
-// (searchMeaningWindowDocumentRef), so a document the acting person may not see takes no place.
+// Below the limit one probe of the window's artifact by its key holds each window to an artifact
+// of kind `doc` the acting person may see (searchMeaningWindowDocumentVisible), so a window of a
+// removed document, which its removal leaves standing, or of a hidden one takes no place in the
+// pool. Above the limit the joins are a filter still: a document of no project or with no
+// searchable version (document_search) takes a place that the join then drops. The comment arm
+// needs no such probe: no path deletes a comment row, and a comment's delete drops its windows in
+// its own transaction (searchMeaningCommentArm).
 // q's three filters stand above the limit too, which is why a request naming one runs the joined
 // statement (meaningStatementFor).
 func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
@@ -1496,7 +1499,7 @@ func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, se
 		return searchMeaningBinaryCandidates("meaning_document", `e.id as window_id, e.covers, `+windowOwnerUUID+` as artifact_id`, `
     from embeddings e
    where e.kind = 'document_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("p.key")+`
-     and `+refs.VisibleKind("artifact", searchMeaningWindowDocumentRef, searchParam(seen)),
+     and `+searchMeaningWindowDocumentVisible(seen),
 			store.MeaningGraphPool, searchWindowCandidates, "$9::vector") + `meaning_document as (
   select distinct on (a.id) 'document' as kind, 'meaning' as list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          meaning_document_candidates.window_id, meaning_document_candidates.covers,
@@ -1524,9 +1527,18 @@ func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, se
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window)) + searchMeaningDocumentProjection
 }
 
-// searchMeaningWindowDocumentRef is the ref_key of the artifact a document window belongs to,
-// the address its visibility is read by (refs.VisibleKind), read from the window row alone.
-var searchMeaningWindowDocumentRef = `(select window_owner.ref_key from artifacts window_owner where window_owner.id = ` + windowOwnerUUID + `)`
+// searchMeaningWindowDocumentVisible is the test a binary document walk holds each window to below
+// its limit, read from the window row alone by one probe of artifacts by its key: the window's
+// owner is a `doc` artifact the acting person may see (refs.VisibleKind over its ref_key). A
+// window whose artifact is gone, or is no document, finds no row, so the test is null and the
+// window takes no place in the walk's pool, which the joins above the limit would otherwise drop
+// it from after it had taken one: refs.VisibleKind answers visible for a node the store holds no
+// row of, so the visibility test alone keeps such a window
+// (TestABinaryDocumentWalkKeepsNoPlaceForAWindowOfNoDocument).
+func searchMeaningWindowDocumentVisible(seen int) string {
+	return `(select ` + refs.VisibleKind("artifact", "window_owner.ref_key", searchParam(seen)) + `
+          from artifacts window_owner where window_owner.id = ` + windowOwnerUUID + ` and window_owner.kind = 'doc')`
+}
 
 // searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
 // reach when near-duplicate vectors or filters exhaust the graph before its limit. Count the
