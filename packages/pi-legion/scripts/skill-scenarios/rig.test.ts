@@ -151,17 +151,13 @@ const callerPath = process.env.PATH ?? "";
  * config in its own ~/.config/mise. make_omp_home keeps the operator's mise data directory and
  * XDG_CONFIG_HOME for the processes it starts for the same reason, and base_env passes
  * MISE_DATA_DIR to every agent. XDG_CONFIG_HOME itself is not passed, so no other tool's
- * configuration of the caller's reaches a child, whether the caller sets it or not. MISE_NO_ENV=1
- * keeps the caller's config's [env] out as well: a shim runs its tool with that env over the one
- * it was given (src/cli/exec.rs:374-441 in mise 2026.10.11), and with it mise picks the tool
- * version and loads no config env (src/config/mod.rs:1554-1557). A Bun process started under that
- * HOME keeps no transpiler cache there (`bunCacheOff`). */
+ * configuration of the caller's reaches a child, whether the caller sets it or not. A Bun process
+ * started under that HOME keeps no transpiler cache there (`bunCacheOff`). */
 const childEnv = {
   ...bunCacheOff,
   PATH: callerPath,
   HOME: operatorHome,
   ...callerMiseEnvironment(miseState),
-  MISE_NO_ENV: "1",
 };
 /** Runs ARGV within WAIT's bound (spawnWithin), in childCwd, with childEnv and ENV over it. It is
  * the one place this file gives a child childEnv with childCwd, so a child that gets the test's

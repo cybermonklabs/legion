@@ -1,11 +1,11 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { pythonInterpreter, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 
@@ -139,15 +139,12 @@ let proxyPort = 0;
 let origin = "";
 /** A home for every child this file starts, so none of them reads the caller's. */
 const childHome = temporaryDirectory("round-robin-proxy-home");
-/** One link, `python3`, to python3 itself, first on the PATH of each run-server.sh run below:
+/** A directory first on the PATH of each run-server.sh run below, where the row that has
+ *  run-server.sh hold its port links `python3` to the interpreter itself (`pythonInterpreter`):
  *  run-server.sh starts held-port.py with the python3 on PATH, and a mise shim there would read
  *  `childHome` for its config, refuse the caller's mise config above the checkout as untrusted
- *  or find no version, and exit 1 before the server starts (`hostTool`). */
+ *  or find no version, and exit 1 before the server starts. */
 const realPython = temporaryDirectory("round-robin-proxy-python");
-const python3 = hostTool("python3");
-beforeAll(() => {
-  if (python3 !== null) symlinkSync(python3, join(realPython, "python3"));
-});
 
 afterAll(() => {
   a.server.stop(true);
@@ -666,8 +663,8 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         // and names its port. A previous release adopts it (legion-envoy-v20.1.0 and later), so a
         // two-build run holds B's port like A's and sets none.
         const { DISPATCH_E2E_PORT: _, ...portless } = environment;
-        if (python3 === null)
-          throw new Error("this host has no python3 on PATH that is no mise shim");
+        requireHostTools("python3");
+        symlinkSync(pythonInterpreter(), join(realPython, "python3"));
         const held = await run(["bash", runServer], portless);
         expect(held.code, held.stderr).toBe(0);
         const port = /DISPATCH_PORT=([1-9][0-9]*) /.exec(held.stdout)?.[1];

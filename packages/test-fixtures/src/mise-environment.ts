@@ -2,12 +2,13 @@ import { cpSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-/** The mise variables `callerMiseEnvironment` gives a child: the three directories always, and
- *  each of the others only when the caller names it. */
+/** The mise variables `callerMiseEnvironment` gives a child: the three directories and
+ *  MISE_NO_ENV always, and each of the others only when the caller names it. */
 type CallerMiseEnvironment = {
   MISE_DATA_DIR: string;
   MISE_CONFIG_DIR: string;
   MISE_STATE_DIR: string;
+  MISE_NO_ENV: "1";
   MISE_GLOBAL_CONFIG_FILE?: string;
   MISE_SYSTEM_CONFIG_DIR?: string;
   MISE_SYSTEM_CONFIG_FILE?: string;
@@ -60,9 +61,8 @@ type CallerMiseEnvironment = {
  * the same `stateDir` in the hook that stages the child's HOME.
  *
  * The caller's config carries its `[env]` too, which a shim applies over the child's own
- * variables (src/cli/exec.rs:374-441). Nothing here stops that, so a child that must keep its own
- * values sets MISE_NO_ENV=1 beside these: mise then picks the tool version and loads no config env
- * (src/config/mod.rs:1554-1557).
+ * variables (src/cli/exec.rs:374-441). So MISE_NO_ENV is 1: mise then picks the tool version and
+ * loads no config env (src/config/mod.rs:1554-1557), and the child keeps the values it is given.
  */
 export function callerMiseEnvironment(stateDir: string): CallerMiseEnvironment {
   const env = process.env;
@@ -87,6 +87,7 @@ export function callerMiseEnvironment(stateDir: string): CallerMiseEnvironment {
     MISE_DATA_DIR: value("MISE_DATA_DIR") ?? under(dataHome, "mise"),
     MISE_CONFIG_DIR: value("MISE_CONFIG_DIR") ?? under(configHome, "mise"),
     MISE_STATE_DIR: stateDir,
+    MISE_NO_ENV: "1",
     ...(globalConfigFile === undefined ? {} : { MISE_GLOBAL_CONFIG_FILE: globalConfigFile }),
     ...(systemConfigDir === undefined ? {} : { MISE_SYSTEM_CONFIG_DIR: systemConfigDir }),
     ...(systemConfigFile === undefined ? {} : { MISE_SYSTEM_CONFIG_FILE: systemConfigFile }),

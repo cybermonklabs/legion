@@ -91,11 +91,15 @@ real_bin_path() {
 # what the caller runs on that release, and the refusal of any other release names it. The first
 # `bun` on PATH can be a version manager's shim, which runs a Bun only where it finds its own
 # configuration: mise's says "No version is set for shim: bun" under a HOME whose ~/.config/mise
-# names no version. So a caller asks once, here, and starts the binary this prints, never `bun` by
-# name. One `bun -e` prints the release (Bun.version, which packages/claude-envoy/scripts/build.ts
-# holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is
-# part of neither. Its stderr goes to a scratch file under $work, and a bun that cannot run is
-# refused with those words of the same run, never read as a Bun of no release.
+# names no version. So a caller asks once, here, and starts the binary this prints by its path.
+# The Claude Code backend proof starts `bun` by name in two places: check_github_apps
+# (lib/github-apps.sh, through read_app_logins), whose tests stand a `bun` of their own in by that
+# name, and the reading of its step records (read_step_models), under a PATH whose first `bun` is
+# the real binary (real_bin_path). One `bun -e` prints the release (Bun.version, which
+# packages/claude-envoy/scripts/build.ts holds to the pin too) and the path on stdout, and only
+# stdout is read, so a warning on stderr is part of neither. Its stderr goes to a scratch file
+# under $work, and a bun that cannot run is refused with those words of the same run, never read
+# as a Bun of no release.
 pinned_bun() {
   local pin found err said lines version path
   [ -f "$root/.bun-version" ] || fail "$root holds no .bun-version, which names the Bun release to run on"
