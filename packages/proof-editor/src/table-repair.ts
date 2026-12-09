@@ -142,8 +142,13 @@ export const tableRepairPlugin = $prose(() => {
     state: {
       init: () => false,
       apply(tr, pending) {
-        if (tr.docChanged && !tr.getMeta("appendedTransaction")) {
-          // This change redraws the view from Yjs, and may pop the item or clear the Redo stack.
+        // Once UndoManager has pushed the step's item, the next change ends the step unless a
+        // plugin appended it: neither that change's own write nor the repair a peer's change
+        // brings then folds into this Undo's or Redo's item, and the next Undo or Redo can
+        // register a step of its own. A change dispatched inside the Undo's or Redo's own redraw,
+        // such as the id Milkdown's heading-id plugin gives a heading whose words it changed,
+        // comes before that push, so it keeps the step for the item the push gives it.
+        if (tr.docChanged && !tr.getMeta("appendedTransaction") && undoStep?.item) {
           undoStep = undefined;
         }
         return tr.getMeta(repairKey) ?? pending;

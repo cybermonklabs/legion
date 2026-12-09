@@ -35,6 +35,12 @@
  * paused row: prosemirror-history keeps its Redo only while no other editor writes, and the other
  * editor here writes back the cells' `alignment`, which it reads as `null` where the Yjs document
  * stores none and this editor reads Milkdown's default, `"left"`.
+ *
+ * One more paused row puts a heading above the table, and its one Undo step holds words typed
+ * into the heading as well as the paste. The heading's id is written apart from that step, so the
+ * Undo gives the heading back its words with the id of the words typed, and Milkdown's heading-id
+ * plugin sets the id again in a change of its own inside the Undo's redraw, before Yjs has pushed
+ * the item the deferred write folds into.
  */
 
 import { expect, test } from "bun:test";
@@ -47,7 +53,7 @@ import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey, withMarksEditor } from "./marks-editor";
+import { pressKey, typeText, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   pasteHtml,
@@ -580,3 +586,52 @@ for (const table of PASTED_TABLES) {
     });
   }
 }
+
+/** The heading above the table in the row below, and the words the reader types at its end in
+ *  the Undo step that also holds her paste into the table. */
+const HEADING = "Pasted below";
+const HEADING_WORDS = " today";
+
+test("a table with short rows under a heading, typed into and then pasted into in one shared Undo step, with a pause between the Undo and the Redo: one Undo takes out the words and the paste, and one Redo gives back both", async () => {
+  const [table] = PASTED_TABLES;
+  const clipboard = await theClipboard();
+  await withTwoEditors(
+    "",
+    async ({ alice, aliceDoc, bob, bobDoc, bobHandle, sync }) => {
+      const blocks = (view: EditorView, ydoc: Y.Doc) => cellsAndText(blocksHeld(view, ydoc)).editor;
+      // The other editor loads the document, so that Alice's history holds her words and her
+      // paste alone.
+      bobHandle.setMarkdown(`## ${HEADING}\n\n${table.markdown}`);
+      sync();
+      expect(
+        tablesOf(alice.state.doc).map((rows) => rows.map((cells) => cells.length)),
+        "the load did not leave the table's short rows as written"
+      ).toEqual([table.loaded]);
+      alice.dom.focus();
+      placeCaret(alice, endOfText(alice.state.doc, HEADING));
+      typeText(alice, HEADING_WORDS);
+      placeCaret(alice, endOfText(alice.state.doc, table.caret));
+      withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
+      sync();
+      const written = [`heading:${HEADING}${HEADING_WORDS}`, table.pasted];
+      expect(blocks(alice, aliceDoc), "the words and the paste").toEqual(written);
+      expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
+      sync();
+      const undone = [`heading:${HEADING}`, table.undone];
+      expect(blocks(alice, aliceDoc), "one Undo of the words and the paste").toEqual(undone);
+      // A microtask turn runs the editor's deferred write of its repair to the Yjs document, and
+      // the end of the task runs anything that write queued in turn.
+      await Promise.resolve();
+      await endOfTask();
+      sync();
+      expect(
+        blocks(bob, bobDoc),
+        "what the other editor reads from the Yjs document after the pause"
+      ).toEqual(undone);
+      expect(pressKey(alice, "Mod-Shift-z").defaultPrevented, "the Redo was not taken").toBe(true);
+      sync();
+      expect(blocks(alice, aliceDoc), "one Redo after the Undo").toEqual(written);
+    },
+    { ...SHARED_UNDO, blockSchema: serverBlockSchema }
+  );
+});
