@@ -4212,9 +4212,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
 		// the retro's, is delivered, its row id its delivery's, and a delivery with no phase is held
 		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
-		// whatever the issue's phase.
+		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
+		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
-		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, payload) {
+		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, task) {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
 			// Which entry the claim is recorded as given here is the entry of the task it is
@@ -4477,10 +4478,14 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 // (supervise.Delivery.NewsOnly) the phase's task: a retry of a failed claim that holds only that is
 // given its own task, which takes the news task's place where the retry carries an entry, and so
 // the news with it (supervise's Machine.supersedes), and otherwise waits behind the news task until
-// a turn has taken it.
-func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool {
+// a turn has taken it. A newer entry's start of another plan task in the same run is not held
+// back either (supervise.Delivery.SupersededByPlanTask): it must reach Machine.queue so the claim
+// holds that start instead of the removed task. start is the delivery the outbox already built,
+// the same one it gives StartedBy and hands the machine below.
+func keepsStartTask(held supervise.Claim, start *supervise.RequestDeliver) bool {
 	pending := held.Pending
-	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
+	return pending != nil && start != nil && start.Phase != "" &&
+		pending.StillWorked(start.Generation, start.Phase, held.State) && !pending.SupersededByPlanTask(*start)
 }
 
 // claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role

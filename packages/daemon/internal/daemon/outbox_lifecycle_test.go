@@ -1190,6 +1190,67 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 	}
 }
 
+// A failed or retired claim can keep the task of a plan task a later version removed, in the
+// phase and run the start of the replacing plan task names: an owner stopped t-pr-b while its
+// worker held t-pr-b's resume task, which carries no entry, and a later version gave t-mechanism
+// in t-pr-b's place. The start of t-mechanism's step, at a higher entry of that run, is no second
+// prompt for the kept work, so the retry relaunches the claim and delivers the start's own task,
+// which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
+// t-mechanism's start, and nothing of t-pr-b's.
+//
+// The fault it catches is the start held back because the claim keeps a task of the start's
+// phase and run (keepsStartTask) though that task names another plan task: the relaunch then sends
+// the removed task's text.
+func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			kept := supervise.Delivery{ID: "kept-task", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-pr-b.",
+				PlanTask: "t-pr-b", Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now(), Interrupted: true}
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleImplementer, State: state, Generation: 3, GivenEntry: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+				Pending: &kept}, "")
+			if err != nil {
+				t.Fatalf("create the %s implementer: %v", state, err)
+			}
+			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
+				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
+			row.ID = 93
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{},
+				project: "legion", stateDir: t.TempDir(),
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				},
+				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+			}
+
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("start the %s claim: %v", state, err)
+			}
+			machine.Wait()
+
+			got := machine.Claim()
+			if got.State != supervise.StateLaunching || len(rt.CallsOf("Resume")) != 1 {
+				t.Fatalf("the %s claim after the start = %s after %d resumes, want its session relaunched once", state, got.State, len(rt.CallsOf("Resume")))
+			}
+			if got.Pending == nil || got.Pending.ID != "outbox:93" || got.Pending.PlanTask != replacing.PlanTask ||
+				got.Pending.Task != replacing.Task || got.Pending.Entry != replacing.Entry || got.GivenEntry != replacing.Entry {
+				t.Fatalf("the %s claim holds %+v given entry %d, want t-mechanism's start outbox:93 of entry %d in place of t-pr-b's kept task",
+					state, got.Pending, got.GivenEntry, replacing.Entry)
+			}
+		})
+	}
+}
+
 // An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
 // the issue in the phase it stood in. The operator's resume then must not send the run that is
 // over's task into the new run: it is dropped (phaseHolds compares the run), and the new run's

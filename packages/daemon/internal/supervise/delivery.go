@@ -157,9 +157,10 @@ type Delivery struct {
 	// PlanTask is the id of the plan task whose step this task starts, or whose retro beside the
 	// merge it is, from the start row that queued it (RequestDeliver.PlanTask,
 	// record.SuperviseRequest.PlanTask). The send-time read of a held task's text reads its own task
-	// by it (Deps.TaskText), so no word of the task's text is read for which task it is. A task of a
-	// run with no plan rows, a retro after a close, an operator's own, the daemon's own and one an
-	// earlier release queued carry none.
+	// by it (Deps.TaskText), so no word of the task's text is read for which task it is, and a
+	// phase worker's untaken task gives way to the start of a step of another plan task of its run
+	// by it (SupersededByPlanTask). A task of a run with no plan rows, a retro after a close, an
+	// operator's own, the daemon's own and one an earlier release queued carry none.
 	PlanTask    string
 	Phase       phase.Phase
 	QueuedAt    time.Time
@@ -414,13 +415,15 @@ func (d Delivery) StillWorked(generation uint64, p phase.Phase, state ClaimState
 // nothing here, and so is a task of no entry: a wake's task (workflow's wakeRow), which is the
 // sentence that says why the pod came back and is no entry's work, and every task a daemon
 // delivered before it numbered entries. A newer task is refused behind such a task while it is
-// untaken, as behind any untaken task, and it is sent first (queue). Three tasks are the
+// untaken, as behind any untaken task, and it is sent first (queue). Four tasks are the
 // exceptions, each replaced by another rule than this one. The two a newer task replaces whatever
 // they carry (replaceable): the task a provider error took back while the ladder's wait stands for
 // it, and the daemon's own delivery of a relaunch's record while no prompt of it waits on a result.
-// And a task of news of the approved design alone (NewsOnly), which carries no entry: the task of
+// A task of news of the approved design alone (NewsOnly), which carries no entry: the task of
 // any entry takes its place, for every role (Machine.supersedes, whose first rule that is), since
-// the start of an entry carries that same news itself.
+// the start of an entry carries that same news itself. And a phase worker's task of another plan
+// task of the same run at a lower entry, one of no entry among them, whose place the start of an
+// entry of the plan task the claim works now takes (SupersededByPlanTask).
 //
 // It is the one statement of this comparison, and two readers make it: the claim's machine,
 // before it puts a newer task in the place of the one the claim holds unconfirmed
@@ -435,6 +438,21 @@ func (d Delivery) SupersededBy(generation uint64, entry int64) bool {
 		return false
 	}
 	return d.Generation < generation || (d.Generation == generation && d.Entry < entry)
+}
+
+// SupersededByPlanTask is whether request, the start of a phase worker's step, takes d's place in
+// the claim's hands: both name a phase, both name a plan task and request's is another one, both
+// are of one run, and d's entry is below request's, a resume task's entry 0 among them. A version
+// that replaces a stopped plan task can leave the issue in d's phase and run, where the phase
+// fence keeps such a resume (Deps.PhaseHolds), so d is work the claim runs no more. A start of
+// the same plan task, of another run or of no higher entry leaves d where it is. It is the one
+// statement of this comparison, and two readers make it: the claim's machine, before it queues
+// request in d's place (Machine.supersedes, which also asks that request's entry was not given
+// and that nothing of d is in the agent's hands), and the daemon's start, before it holds its own
+// task back because the claim still works d (internal/daemon's keepsStartTask).
+func (d Delivery) SupersededByPlanTask(request RequestDeliver) bool {
+	return d.Phase != "" && request.Phase != "" && d.PlanTask != "" && request.PlanTask != "" && d.PlanTask != request.PlanTask &&
+		d.Generation != 0 && d.Generation == request.Generation && d.Entry < request.Entry
 }
 
 // sentences is which of the claim's two untold records a prompt carries the sentence of: the
@@ -649,10 +667,12 @@ func pendingID(p *Delivery) string {
 // A request a pending task refuses sends that task first (sendPending), so a task held back
 // because its root had no architect to hear it never wedges the claim. A start that carries a
 // newer entry's task supersedes a held task that carries an entry of its own, of an earlier run
-// or of a lower entry of the same run (supersedes), which is retired unsent. Every other start
-// behind an untaken held task is refused, retries on its backoff and sends the held task first: a
-// start of no entry, a resend of the held task's own entry, and any start behind a held task of
-// no entry, a wake's among them (workflow's wakeRow). That refusal is over once the architect's
+// or of a lower entry of the same run (supersedes), which is retired unsent. A phase worker's
+// start of a step supersedes the same way a held task of another plan task of its run at a lower
+// entry, one of no entry among them (the fifth case below). Every other start behind an
+// untaken held task is refused, retries on its backoff and sends the held task first: a start of
+// no entry, a resend of the held task's own entry, and any other start behind a held task of no
+// entry, a wake's among them (workflow's wakeRow). That refusal is over once the architect's
 // turn on the held task has ended and the delivery retired.
 //
 // A pending delivery whose task the worker has already taken refuses nothing: the turn took it
@@ -699,7 +719,7 @@ func pendingID(p *Delivery) string {
 // ErrDeliveryPending and retried once the repair at the head of a later decision has made that
 // retirement.
 //
-// Four live untaken deliveries are also not refused. Two of them are replaceable. One is the task
+// Five live untaken deliveries are also not refused. Two of them are replaceable. One is the task
 // a provider error took back, while the
 // ladder's wait stands for it and nothing works it. The next step of the ladder can be ten minutes
 // away and a run of errors has no end of its own, so a refusal would keep every newer task of the
@@ -735,13 +755,13 @@ func pendingID(p *Delivery) string {
 // TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne pins for a phase worker's claim;
 // the daemon's TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask (its case "another run")
 // starts with no entry, so supersedes answers false before it reads the role and that test pins
-// nothing of the scope. Which of a phase worker's two tasks goes first is that worker's model of
-// its phase entries, and dispatch://INFRA-2614 changes the architect's rule, not that model. Nor
-// does the rule reach a root architect's task of no entry. A wake's task (workflow's wakeRow) is
-// one: it says why the architect's pod came back, which no entry's task says, so a newer entry's
-// task is refused behind it and the wake's task is sent first, as it was before
-// dispatch://INFRA-2614 (TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne), and the
-// entry's task is sent once the wake's turn has ended
+// nothing of the scope. Which of a phase worker's two tasks of one plan task goes first is that
+// worker's model of its phase entries, and dispatch://INFRA-2614 changes the architect's rule,
+// not that model. Nor does the rule reach a root architect's task of no entry. A wake's task
+// (workflow's wakeRow) is one: it says why the architect's pod came back, which no entry's task
+// says, so a newer entry's task is refused behind it and the wake's task is sent first, as it was
+// before dispatch://INFRA-2614 (TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne), and
+// the entry's task is sent once the wake's turn has ended
 // (TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds).
 //
 // The fourth, for every role, is a task of news of the approved design alone (Delivery.NewsOnly)
@@ -753,6 +773,15 @@ func pendingID(p *Delivery) string {
 // agent's hands, and the worker is sent its entry's work, with the news, first and in one turn,
 // rather than a turn of news and then, after the start's backoff, the work it is owed. A start of
 // no entry carries no news, so it is refused behind such a task as behind any untaken task.
+//
+// The fifth is a phase worker's task of another plan task of the same run at a lower entry
+// (Delivery.SupersededByPlanTask). A version that replaces a stopped task can leave the issue in
+// the same phase and run. The phase fence then keeps a held resume, which carries no entry,
+// although its plan task is gone. The newer entry's start takes its place while nothing of the
+// held task is in the agent's hands. StartedBy skips sending the old task first, so the next
+// ready sends the replacing task's start rather than the removed task's work. The daemon's start
+// asks the same question before it holds its task back for a failed or retired claim's kept task
+// (internal/daemon's keepsStartTask).
 //
 // What the older task named of a person's decisions is not lost with it: its retirement releases
 // them (the claim store's releaseKeptDecisions), so they are the tree's again, and the catch-up of
@@ -865,14 +894,18 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 				m.log.Info("supervise: a newer task replaces the one a provider error took back",
 					"owed", owed, "attempt", attempt, "delivery", id)
 			case m.supersedes(*pending, request):
-				// supersedes decided which of its two rules holds; the line names that one.
+				// supersedes decided which of its three rules holds; the line names that one.
 				why := "supervise: the root architect's unconfirmed task of an earlier run or entry is superseded by the newer entry's task, which takes its place"
-				if pending.NewsOnly {
+				switch {
+				case pending.NewsOnly:
 					why = "supervise: the untaken task of news alone gives way to the newer entry's task, which carries that news itself"
+				case pending.SupersededByPlanTask(request):
+					why = "supervise: the untaken task of a plan task whose step the claim runs no more gives way to the newer entry's start of another plan task, which takes its place"
 				}
 				m.log.Info(why,
 					"superseded", pending.ID, "supersededGeneration", pending.Generation, "supersededEntry", pending.Entry,
-					"delivery", id, "generation", request.Generation, "entry", request.Entry)
+					"supersededTask", pending.PlanTask, "delivery", id, "generation", request.Generation, "entry", request.Entry,
+					"task", request.PlanTask)
 				if err := m.dropPending(ctx); err != nil {
 					return err
 				}
@@ -952,7 +985,7 @@ func (m *Machine) given(request RequestDeliver) bool {
 }
 
 // supersedes is whether request's task takes the place of p, the task the claim holds pending and
-// has not confirmed, by one of two rules. Each asks first that request carries an entry
+// has not confirmed, by one of three rules. Each asks first that request carries an entry
 // (RequestDeliver.Entry) and is no work the claim was given already (given, which queues nothing
 // and so takes nobody's place).
 //
@@ -969,7 +1002,11 @@ func (m *Machine) given(request RequestDeliver) bool {
 // first, as behind any untaken task, and the reconcile tells p's news where no later start of an
 // entry does.
 //
-// The second is the rule only a tree's root architect is held to (queue): request carries a run,
+// The second holds for a phase worker: request starts another plan task in p's run at a higher
+// entry (Delivery.SupersededByPlanTask). This includes a held resume with no entry that the phase
+// fence keeps after its plan task was replaced (queue's fifth case).
+//
+// The third is the rule only a tree's root architect is held to (queue): request carries a run,
 // is no resend of an entry (RequestDeliver.ResendEntry), and p is a task of a run that is either
 // earlier than request's or the same run at a lower entry (Delivery.SupersededBy). A task of no
 // run, an operator's own and the daemon's delivery of a relaunch's record among them, is never
@@ -999,7 +1036,7 @@ func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
 	if request.Entry <= 0 || m.given(request) {
 		return false
 	}
-	if p.NewsOnly {
+	if p.NewsOnly || p.SupersededByPlanTask(request) {
 		return true
 	}
 	if !m.claim.treeRoot() || request.ResendEntry || request.Generation == 0 {
