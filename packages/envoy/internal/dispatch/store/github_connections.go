@@ -73,30 +73,32 @@ func scanGitHubConnection(row pgx.Row, principal auth.Principal, extra ...any) (
 	return c, err
 }
 
-// Disconnect ends the connection of principal, the caller's own verified principal, and answers
-// the connection as it stands after the end. It sets the state to unlinked, removes both sealed
+// Unlink ends the connection of principal, the caller's own verified principal, and answers the
+// connection as it stands after the end. It sets the state to unlinked, removes both sealed
 // tokens, the GitHub identity and the token expiries, and moves the connection generation, so no
 // proof, refresh or callback made under the earlier generation stands. It also deletes the reader
 // proofs of principal and every link flow of principal still pending or completing
 // (github_pending_links), so a completion that exchanged its code meanwhile links nothing
 // (CompleteLink). It changes no row of another principal. A connection that is already unlinked,
 // or a principal with no row, keeps its connection row as it is; its link flows end all the same.
-func (s *GitHubConnections) Disconnect(ctx context.Context, principal auth.Principal) (GitHubConnection, error) {
-	return s.Unlink(ctx, principal, nil)
-}
-
-// Unlink is Disconnect, and then, where provider is given, the revocation at GitHub of the access
-// token the ended connection held (GitHubProvider.Revoke): that token alone, never the App's
-// whole grant for the user. It revokes after the transaction commits, so GitHub's answer holds no
-// database connection. A revocation that fails, and a token no signing key of the set opens any
-// more, are logged without the token and change nothing of the answer: the connection is ended in
-// Dispatch either way.
+//
+// Where provider is given, it then revokes at GitHub the access token the ended connection held
+// (GitHubProvider.Revoke): that token alone, never the App's whole grant for the user. It revokes
+// after the transaction commits, so GitHub's answer holds no database connection. A revocation
+// that fails, and a token no signing key of the set opens any more, are logged without the token
+// and change nothing of the answer: the connection is ended in Dispatch either way.
 func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal, provider GitHubProvider) (GitHubConnection, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return GitHubConnection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// The link flows go before the connection row, in the order CompleteLink takes the two (its
+	// pending row, then the connection row): two transactions that lock them in opposite orders
+	// could each hold the row the other waits for, and deadlock.
+	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+		return GitHubConnection{}, fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
+	}
 	var sealed *string
 	var githubUserID *int64
 	err = tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
@@ -114,9 +116,6 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 	// A separate statement sees proofs a publisher committed before the update obtained its lock.
 	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
-		return GitHubConnection{}, fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return GitHubConnection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
@@ -152,6 +151,17 @@ func (s *GitHubConnections) revokeToken(ctx context.Context, provider GitHubProv
 // prevent a delimiter inside an issuer or subject from making another pair's binding.
 func githubConnectionOwner(key githubauthority.ReaderKey) string {
 	return strconv.Itoa(len(key.Issuer)) + ":" + key.Issuer + strconv.Itoa(len(key.Subject)) + ":" + key.Subject + ":" + strconv.FormatInt(key.GitHubUserID, 10)
+}
+
+// sealTokens is tokens sealed for owner: the access token, and the refresh token where GitHub
+// issued one, else nil, which the database keeps as no refresh token.
+func (s *GitHubConnections) sealTokens(owner string, tokens githuboauth.Tokens) (string, *string) {
+	access := s.seal.seal(owner, githubAccessToken, tokens.AccessToken)
+	if tokens.RefreshToken == "" {
+		return access, nil
+	}
+	refresh := s.seal.seal(owner, githubRefreshToken, tokens.RefreshToken)
+	return access, &refresh
 }
 
 // AccessToken opens only the current connected token of c. A changed or expired connection opens none.

@@ -74,16 +74,7 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	}
 	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
-	var cookies []*http.Cookie
-	session, principal := auth.IssuePrincipalSession(linkEmail, linkGeneration, linkRun, testSigningKey, true)
-	for _, header := range []string{session, principal} {
-		cookie, err := http.ParseSetCookie(header)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cookies = append(cookies, cookie)
-	}
-	return handler, cookies
+	return handler, signedInAt(t, linkGeneration)
 }
 
 // startLink answers method at the link start from handler for a browser holding cookies, from

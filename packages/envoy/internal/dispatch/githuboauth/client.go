@@ -179,9 +179,9 @@ func parseTokens(status int, body []byte) (Tokens, error) {
 	}, nil
 }
 
-// errorCode is code as an error message may quote it: GitHub's OAuth error codes are short words
-// of lowercase letters and underscores, and anything else is cut to its first 40 bytes of such
-// characters, so an answer cannot put arbitrary text into a log line.
+// errorCode is code as an error message may quote it: its ASCII letters, digits and underscores
+// alone, cut to the first 40 of them, so an answer cannot put arbitrary text into a log line.
+// GitHub's OAuth error codes, short words of lowercase letters and underscores, pass whole.
 func errorCode(code string) string {
 	kept := strings.Map(func(r rune) rune {
 		if r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
@@ -239,10 +239,7 @@ func parseUser(status int, body []byte) (User, error) {
 // App's whole grant for the user (DELETE /applications/{client_id}/grant), which would end every
 // other token of that user too. GitHub answers 204 when it revoked the token.
 func (c *Client) Revoke(ctx context.Context, accessToken string) error {
-	body, err := json.Marshal(map[string]string{"access_token": accessToken})
-	if err != nil {
-		return fmt.Errorf("encode GitHub's revocation: %w", err)
-	}
+	body, _ := json.Marshal(map[string]string{"access_token": accessToken})
 	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.apiBase+"/applications/"+url.PathEscape(c.clientID)+"/token", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build GitHub's revocation: %w", err)

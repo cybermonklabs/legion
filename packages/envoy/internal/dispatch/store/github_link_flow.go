@@ -52,7 +52,7 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2
-		and created_at <= clock_timestamp() - ($3::double precision) * interval '1 second'`,
+		and created_at <= clock_timestamp() - make_interval(secs => $3)`,
 		principal.Issuer, principal.Subject, lifetime.Seconds()); err != nil {
 		return fmt.Errorf("delete the principal's lapsed GitHub link flows: %w", err)
 	}
@@ -75,7 +75,7 @@ func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string,
 	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
 	err := s.pool.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
 		where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
-		and created_at > clock_timestamp() - ($5::double precision) * interval '1 second'
+		and created_at > clock_timestamp() - make_interval(secs => $5)
 		returning connection_generation, consumed_at`,
 		nonce, person, principal.Issuer, principal.Subject, lifetime.Seconds()).Scan(&claim.ConnectionGeneration, &claim.ClaimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -94,29 +94,25 @@ func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string,
 // still the one the flow started from; the write moves that generation and the token generation
 // on, and clears any refresh claim, so no proof, refresh or completion of the generation before
 // it stands. Where the row is gone or the generation moved, nothing is written
-// (ErrGitHubLinkEnded), and the tokens are the caller's to revoke.
-func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkClaim, user githuboauth.User, tokens githuboauth.Tokens) (GitHubConnection, error) {
+// (ErrGitHubLinkEnded). It answers nil once the write commits and reads nothing after it, so no
+// later failure can make the caller revoke tokens the connection holds; on an error the tokens are
+// the caller's to revoke. A caller reads the connection it wrote with Get.
+func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkClaim, user githuboauth.User, tokens githuboauth.Tokens) error {
 	key := githubauthority.ReaderKey{Issuer: claim.Principal.Issuer, Subject: claim.Principal.Subject, GitHubUserID: user.ID}
-	owner := githubConnectionOwner(key)
-	access := s.seal.seal(owner, githubAccessToken, tokens.AccessToken)
-	var refresh *string
-	if tokens.RefreshToken != "" {
-		sealed := s.seal.seal(owner, githubRefreshToken, tokens.RefreshToken)
-		refresh = &sealed
-	}
+	access, refresh := s.sealTokens(githubConnectionOwner(key), tokens)
 	accessExpires, refreshExpires := expiresAfter(claim.ClaimedAt, tokens.AccessExpiresIn), expiresAfter(claim.ClaimedAt, tokens.RefreshExpiresIn)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return GitHubConnection{}, fmt.Errorf("begin the GitHub link completion: %w", err)
+		return fmt.Errorf("begin the GitHub link completion: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	taken, err := tx.Exec(ctx, `delete from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 and consumed_at is not null`,
 		claim.Nonce, key.Issuer, key.Subject)
 	if err != nil {
-		return GitHubConnection{}, fmt.Errorf("end the GitHub link flow: %w", err)
+		return fmt.Errorf("end the GitHub link flow: %w", err)
 	}
 	if taken.RowsAffected() == 0 {
-		return GitHubConnection{}, ErrGitHubLinkEnded
+		return ErrGitHubLinkEnded
 	}
 	args := []any{key.Issuer, key.Subject, user.ID, user.Login, access, refresh, accessExpires, refreshExpires}
 	statement := `update github_connections set state = 'connected', github_user_id = $3, github_login = $4,
@@ -136,15 +132,15 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	}
 	written, err := tx.Exec(ctx, statement, args...)
 	if err != nil {
-		return GitHubConnection{}, fmt.Errorf("write the GitHub connection: %w", err)
+		return fmt.Errorf("write the GitHub connection: %w", err)
 	}
 	if written.RowsAffected() == 0 {
-		return GitHubConnection{}, ErrGitHubLinkEnded
+		return ErrGitHubLinkEnded
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return GitHubConnection{}, fmt.Errorf("commit the GitHub link completion: %w", err)
+		return fmt.Errorf("commit the GitHub link completion: %w", err)
 	}
-	return s.Get(ctx, claim.Principal)
+	return nil
 }
 
 // expiresAfter is lifetime after from, or nil, which the database keeps as no expiry, for a

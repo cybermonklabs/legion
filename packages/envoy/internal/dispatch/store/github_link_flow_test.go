@@ -44,7 +44,10 @@ func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) 
 		t.Errorf("a second completion of the flow: %v, want ErrGitHubLinkNotPending", err)
 	}
 	user := githuboauth.User{ID: 7100001, Login: "octo-alice"}
-	linked, err := connections.CompleteLink(t.Context(), claim, user, githuboauth.Tokens{AccessToken: "throwaway_access_not_a_secret"})
+	if err := connections.CompleteLink(t.Context(), claim, user, githuboauth.Tokens{AccessToken: "throwaway_access_not_a_secret"}); err != nil {
+		t.Fatalf("the completion: %v", err)
+	}
+	linked, err := connections.Get(t.Context(), alice)
 	if err != nil || linked.State != "connected" || linked.GitHubUserID != user.ID || linked.Login != user.Login ||
 		linked.ConnectionGeneration != 1 || !linked.AccessExpiresAt.IsZero() || !linked.RefreshExpiresAt.IsZero() {
 		t.Fatalf("the completion wrote %+v, %v", linked, err)
@@ -100,10 +103,10 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 
 	// A never-linked principal's unlink moves no connection, and still ends the flow in flight.
 	held := take("held")
-	if ended, err := connections.Disconnect(t.Context(), alice); err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != 0 {
+	if ended, err := connections.Unlink(t.Context(), alice, nil); err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != 0 {
 		t.Fatalf("the unlink: %+v, %v", ended, err)
 	}
-	if _, err := connections.CompleteLink(t.Context(), held, user, tokens); !errors.Is(err, ErrGitHubLinkEnded) {
+	if err := connections.CompleteLink(t.Context(), held, user, tokens); !errors.Is(err, ErrGitHubLinkEnded) {
 		t.Fatalf("a completion after the unlink: %v, want ErrGitHubLinkEnded", err)
 	}
 	if after, err := connections.Get(t.Context(), alice); err != nil || after.State != "unlinked" {
@@ -111,7 +114,10 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	}
 
 	first := take("first")
-	linked, err := connections.CompleteLink(t.Context(), first, user, tokens)
+	if err := connections.CompleteLink(t.Context(), first, user, tokens); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := connections.Get(t.Context(), alice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +130,7 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 		t.Fatalf("the relink started from generation %d, want 1", relink.ConnectionGeneration)
 	}
 	githubAuthorityExec(t, database, `update github_connections set connection_generation = connection_generation + 1 where subject = 'alice'`)
-	if _, err := connections.CompleteLink(t.Context(), relink, user, tokens); !errors.Is(err, ErrGitHubLinkEnded) {
+	if err := connections.CompleteLink(t.Context(), relink, user, tokens); !errors.Is(err, ErrGitHubLinkEnded) {
 		t.Fatalf("a completion whose generation moved: %v, want ErrGitHubLinkEnded", err)
 	}
 	if after, err := connections.Get(t.Context(), alice); err != nil || after.ConnectionGeneration != 2 || after.TokenGeneration != linked.TokenGeneration {

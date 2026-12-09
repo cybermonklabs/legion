@@ -174,7 +174,7 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 		done <- next
 	}()
 	<-provider.arrived
-	ended, err := connections.Disconnect(t.Context(), auth.Principal{Issuer: c.Issuer, Subject: c.Subject})
+	ended, err := connections.Unlink(t.Context(), auth.Principal{Issuer: c.Issuer, Subject: c.Subject}, nil)
 	if err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != c.ConnectionGeneration+1 {
 		t.Fatalf("the unlink under the held refresh: %+v, %v", ended, err)
 	}

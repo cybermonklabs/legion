@@ -8243,7 +8243,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Complete the link the browser started at this origin.
   The request must come from the same origin: from another origin it is `403 ORIGIN_REFUSED` (`enforceCookieOrigin`), and an `Authorization` header does not skip that check.
-  Every answer clears the `dispatch_github_link` cookie, and sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+  Every answer of the route clears the `dispatch_github_link` cookie, and sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; the origin guard's `403 ORIGIN_REFUSED` never reaches the route.
   Before anything reaches GitHub it proves, in order: the request's verified browser principal; the code and the state; the flow cookie and the state, each verifying for its own purpose, not lapsed, naming one nonce and this origin; the same person, principal and session generation that started the flow (the flow cookie, and the state's digest); and the flow's pending row, which it takes in one statement (`consumed_at`).
   Only then does it exchange the code at `<DISPATCH_GITHUB_WEB_ORIGIN>/login/oauth/access_token` with the App's client ID and secret, the flow's PKCE verifier and `DISPATCH_GITHUB_LINK_CALLBACK_URL` as `redirect_uri`, and read the numeric GitHub account the token acts for at `<DISPATCH_GITHUB_API_BASE>/user`; a login or an id the request names is never read.
   It then writes the sealed connection, `connected`, with the account's id and login and both tokens and their expiries, and moves the connection generation, only while the pending row still stands and the principal's connection generation is the one the flow started from.
@@ -8992,7 +8992,9 @@ Each item below names a path with its method and identity, then its purpose.
   The v1 DELETE remains idempotent without a request key, as other v1 DELETE routes do.
   The GET route's identity refusals also apply here.
   The browser's unsafe request passes the router's same-origin guard.
-  This write does not call GitHub's token-revocation endpoint.
+  Where the server has the GitHub OAuth client (the App's client ID and `DISPATCH_GITHUB_LINK_CLIENT_SECRET`), after the commit it revokes that connection's access token alone at GitHub (`DELETE /applications/{client_id}/token`), never the App's whole grant for the user.
+  A revocation that fails is logged and changes nothing of the answer.
+  The write also ends the principal's link flows in progress (`github_pending_links`), an already unlinked connection's among them, so a completion that exchanged its code meanwhile links nothing.
 
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 

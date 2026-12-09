@@ -135,7 +135,7 @@ func (o hostOrigins) callbackURL(req *http.Request) string {
 // own Host made the origin. The GitHub link's callback relays a code only to such an origin
 // (authGitHubCallback).
 func (o hostOrigins) serves(origin string) bool {
-	if origin == "" || o.canonical == "" {
+	if o.canonical == "" {
 		return false
 	}
 	return origin == o.canonical || slices.ContainsFunc(o.served, func(served tableOrigin) bool { return served.origin == origin })

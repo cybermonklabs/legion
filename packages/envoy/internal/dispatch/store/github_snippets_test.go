@@ -85,7 +85,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		return value
 	}
 	bob := snapshot("bob")
-	ended, err := connections.Disconnect(t.Context(), principal)
+	ended, err := connections.Unlink(t.Context(), principal, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		t.Fatalf("disconnect retained tokens or proof: %v %v", clean, err)
 	}
 	alice := snapshot("alice")
-	again, err := connections.Disconnect(t.Context(), principal)
+	again, err := connections.Unlink(t.Context(), principal, nil)
 	if err != nil || again.ConnectionGeneration != ended.ConnectionGeneration || snapshot("alice") != alice {
 		t.Fatalf("second disconnect changed the ended connection: %+v %v", again, err)
 	}

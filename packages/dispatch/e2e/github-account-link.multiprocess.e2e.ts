@@ -12,7 +12,7 @@
  *  flow cookie, the PKCE verifier, the same verified person and session generation before the
  *  code is exchanged (e2e/github-account.ts, `settleCallback`). */
 import { randomBytes } from "node:crypto";
-import type { BrowserContext, Cookie, Page, Route } from "@playwright/test";
+import type { BrowserContext, Cookie, Page } from "@playwright/test";
 
 import { createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
 import {
@@ -164,11 +164,11 @@ async function holdCallback(page: Page): Promise<string> {
   const seen: string[] = [];
   const authorize = (url: URL) => url.pathname === "/login/oauth/authorize";
   const callback = (url: URL) => url.pathname === "/auth/github/callback";
-  await page.route(callback, async (route: Route) => {
+  await page.route(callback, async (route) => {
     seen.push(route.request().url());
     await route.abort();
   });
-  await page.route(authorize, async (route: Route) => {
+  await page.route(authorize, async (route) => {
     const request = route.request();
     if (request.method() !== "POST") {
       await route.fallback();

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -157,6 +158,24 @@ func githubLinkBinding(principal auth.Principal, generation *int64) string {
 	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
+// verifyGitHubLinkState returns the link state signed carries when its MAC verifies under any key
+// of keys for githubLinkStatePurpose, it names a nonce and it has not lapsed at now.
+func verifyGitHubLinkState(keys auth.SigningKeys, signed string, now time.Time) (githubLinkState, bool) {
+	var state githubLinkState
+	if !openValue(keys, githubLinkStateFormat, githubLinkStatePurpose, signed, &state) || state.Nonce == "" || now.Unix() >= state.Exp {
+		return githubLinkState{}, false
+	}
+	return state, true
+}
+
+// setNoStoreNoReferrer sets Cache-Control: no-store and Referrer-Policy: no-referrer on header, so
+// no cache keeps the link's answer it heads and no request that answer leads to names its address:
+// the start's redirect, the callback, the relay and the completion carry both.
+func setNoStoreNoReferrer(header http.Header) {
+	header.Set("Cache-Control", "no-store")
+	header.Set("Referrer-Policy", "no-referrer")
+}
+
 // authGitHubStart starts linking the browser's person's GitHub account: a same-origin POST, which
 // the origin guard holds to the request's own origin (enforceCookieOrigin), so a cross-site start
 // is 403 ORIGIN_REFUSED there and starts nothing, and a GET is no route. It reads the request's
@@ -250,8 +269,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		"code_challenge_method": {"S256"},
 	}
 	http.SetCookie(w, githubLinkCookieFor(flow, githubLinkMaxAge, !r.ctx.InsecureCookie))
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	setNoStoreNoReferrer(w.Header())
 	slog.Info("dispatch: GitHub account link started", "email", email, "origin", origin)
 	http.Redirect(w, req, link.WebOrigin+"/login/oauth/authorize?"+authorize.Encode(), http.StatusSeeOther)
 }
@@ -269,8 +287,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 // verify, has lapsed or names an origin the server does not serve is 400
 // GITHUB_LINK_STATE_INVALID; neither relays anything.
 func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	setNoStoreNoReferrer(w.Header())
 	code, signed, err := auth.ParseCallback(req)
 	if err != nil {
 		var refused *auth.CallbackError
@@ -281,9 +298,8 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusBadRequest, "GitHub link callback: "+err.Error(), codeGitHubLinkParamsInvalid)
 		return
 	}
-	var state githubLinkState
-	if !openValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, signed, &state) ||
-		state.Nonce == "" || state.Binding == "" || r.now().Unix() >= state.Exp || !r.ctx.hosts.serves(state.Origin) {
+	state, ok := verifyGitHubLinkState(r.ctx.SigningKey, signed, r.now())
+	if !ok || state.Binding == "" || !r.ctx.hosts.serves(state.Origin) {
 		writeCodeError(w, http.StatusBadRequest, "invalid or expired GitHub link state; start again in Settings", codeGitHubLinkStateInvalid)
 		return
 	}
@@ -345,15 +361,15 @@ var githubLinkRelayPolicy = pageReportPolicy(inlineScriptSources([]byte(githubLi
 func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 	setPageHeaders(w.Header(), githubLinkRelayPolicy, framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	_, _ = w.Write([]byte(githubLinkRelayPage))
+	setNoStoreNoReferrer(w.Header())
+	_, _ = io.WriteString(w, githubLinkRelayPage)
 }
 
 // authGitHubComplete completes a link: the relay document's same-origin POST of the code and the
 // state, at the origin the link started at, which the origin guard holds to that origin with an
-// Authorization header or without one (enforceCookieOrigin). It always clears the flow cookie, so
-// a flow completes or fails once in its browser. In order, it proves:
+// Authorization header or without one (enforceCookieOrigin). Every answer of the route clears the
+// flow cookie, so a flow completes or fails once in its browser; the origin guard's 403
+// ORIGIN_REFUSED never reaches the route. In order, it proves:
 //
 //   - the request's verified browser principal, as the start reads it (browserPrincipal): 403
 //     BROWSER_SIGN_IN_REQUIRED for an Authorization header or a person with no verified
@@ -382,13 +398,12 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 // follows to Settings. Every answer sends Cache-Control: no-store and Referrer-Policy:
 // no-referrer, and none carries a token.
 func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	setNoStoreNoReferrer(w.Header())
+	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
 	}
-	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	connections, client := r.ctx.apiDeps.GitHubConnections, r.ctx.apiDeps.GitHubOAuth
 	if connections == nil || client == nil || r.ctx.GitHubLink.CallbackURL == "" {
 		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server", codeGitHubLinkUnconfigured)
@@ -449,7 +464,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeGitHubLinkFailure(w, email, "read the account at /user", err)
 		return
 	}
-	if _, err := connections.CompleteLink(work, claim, user, tokens); err != nil {
+	if err := connections.CompleteLink(work, claim, user, tokens); err != nil {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		if errors.Is(err, store.ErrGitHubLinkEnded) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
@@ -468,16 +483,15 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 // one nonce, and both name the origin req came to (hostOrigins.publicOrigin): the browser started
 // that very flow at this address.
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, githubLinkState, bool) {
+	now := r.now()
 	var flow githubLinkFlow
-	var state githubLinkState
 	cookie, err := req.Cookie(githubLinkCookie)
-	if err != nil || !openValue(r.ctx.SigningKey, githubLinkFlowFormat, githubLinkFlowPurpose, cookie.Value, &flow) ||
-		!openValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, signed, &state) {
+	if err != nil || !openValue(r.ctx.SigningKey, githubLinkFlowFormat, githubLinkFlowPurpose, cookie.Value, &flow) {
 		return githubLinkFlow{}, githubLinkState{}, false
 	}
-	now := r.now().Unix()
+	state, ok := verifyGitHubLinkState(r.ctx.SigningKey, signed, now)
 	origin := r.ctx.hosts.publicOrigin(req)
-	if flow.Nonce == "" || flow.Verifier == "" || now >= flow.Exp || now >= state.Exp ||
+	if !ok || flow.Nonce == "" || flow.Verifier == "" || now.Unix() >= flow.Exp ||
 		subtle.ConstantTimeCompare([]byte(state.Nonce), []byte(flow.Nonce)) != 1 ||
 		origin == "" || state.Origin != origin || flow.Origin != origin {
 		return githubLinkFlow{}, githubLinkState{}, false

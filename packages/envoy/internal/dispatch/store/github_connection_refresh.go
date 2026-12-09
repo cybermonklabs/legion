@@ -36,8 +36,8 @@ const (
 // on its own claim, so an unlink or a revocation meanwhile defeats it:
 //
 //   - a new pair is sealed and written under the next token generation, its lifetimes counted from
-//     the claim's time; where the connection moved meanwhile, the new access token is revoked at
-//     GitHub instead, and nothing is written;
+//     the database's time of the claim (the claimed connection's Now); where the connection moved
+//     meanwhile, the new access token is revoked at GitHub instead, and nothing is written;
 //   - GitHub's refusal of the refresh token (githuboauth.ErrRefused), and an outcome Dispatch
 //     cannot know (an answer cut off or not given, which may have spent the token), make the
 //     connection reconnect_required with no token, so no proof is made with it and the person
@@ -56,19 +56,17 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 	for {
 		claimant := uuid.NewString()
 		var sealed *string
-		var refreshExpires *time.Time
-		var claimedAt time.Time
 		claimed, err := scanGitHubConnection(s.pool.QueryRow(ctx, `update github_connections
-			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + ($7::double precision) * interval '1 second'
+			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
 			where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
 			and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
-			returning `+githubConnectionColumns+`, refresh_token, refresh_expires_at, clock_timestamp()`,
+			returning `+githubConnectionColumns+`, refresh_token`,
 			c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, githubRefreshLease.Seconds()),
-			principal, &sealed, &refreshExpires, &claimedAt)
+			principal, &sealed)
 		if err != nil {
 			return c, fmt.Errorf("claim the GitHub connection's refresh: %w", err)
 		}
-		if claimedAt.IsZero() {
+		if claimed.Now.IsZero() {
 			// Another process holds the claim, or the connection moved: read its outcome.
 			next, held, err := s.awaitRefresh(ctx, c)
 			if err != nil || !held {
@@ -76,7 +74,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 			}
 			continue
 		}
-		if sealed == nil || refreshExpires != nil && !claimedAt.Before(*refreshExpires) {
+		if sealed == nil || !claimed.RefreshExpiresAt.IsZero() && !claimed.Now.Before(claimed.RefreshExpiresAt) {
 			return s.endRefresh(ctx, claimed, claimant, errors.New("the GitHub connection holds no refresh token that has not expired"))
 		}
 		token, err := s.seal.open(githubConnectionOwner(c.ReaderKey), githubRefreshToken, *sealed)
@@ -90,7 +88,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 		case err != nil:
 			return s.endRefresh(ctx, claimed, claimant, err)
 		}
-		return s.commitRefresh(ctx, claimed, claimant, claimedAt, tokens, provider)
+		return s.commitRefresh(ctx, claimed, claimant, tokens, provider)
 	}
 }
 
@@ -116,8 +114,7 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 		if err != nil {
 			return c, false, fmt.Errorf("read the GitHub connection another process refreshes: %w", err)
 		}
-		if next.State != "connected" || next.ReaderKey != c.ReaderKey ||
-			next.ConnectionGeneration != c.ConnectionGeneration || next.TokenGeneration != c.TokenGeneration {
+		if next.State != "connected" || next.ReaderKey != c.ReaderKey {
 			return next, false, nil
 		}
 		if !claimHeld {
@@ -127,17 +124,13 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 	}
 }
 
-// commitRefresh writes tokens, the pair GitHub rotated for claimed under claimant's claim made at
-// claimedAt, under the next token generation, where claimed's generations and the claim still
-// stand; where they do not, it revokes the new access token, which nothing will hold.
-func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubConnection, claimant string, claimedAt time.Time, tokens githuboauth.Tokens, provider GitHubProvider) (GitHubConnection, error) {
-	owner := githubConnectionOwner(claimed.ReaderKey)
-	access := s.seal.seal(owner, githubAccessToken, tokens.AccessToken)
-	var refresh *string
-	if tokens.RefreshToken != "" {
-		sealed := s.seal.seal(owner, githubRefreshToken, tokens.RefreshToken)
-		refresh = &sealed
-	}
+// commitRefresh writes tokens, the pair GitHub rotated for claimed under claimant's claim, under
+// the next token generation, each lifetime counted from claimed.Now, the database's time of the
+// claim, where claimed's generations and the claim still stand; where they do not, it revokes the
+// new access token, which nothing will hold.
+func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubConnection, claimant string, tokens githuboauth.Tokens, provider GitHubProvider) (GitHubConnection, error) {
+	access, refresh := s.sealTokens(githubConnectionOwner(claimed.ReaderKey), tokens)
+	principal := auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject}
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
 	defer cancel()
 	written, err := s.pool.Exec(record, `update github_connections set access_token = $6, refresh_token = $7,
@@ -146,7 +139,7 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 		where issuer = $1 and subject = $2 and connection_generation = $3 and token_generation = $4
 		and refresh_claimant = $5::uuid and state = 'connected'`,
 		claimed.Issuer, claimed.Subject, claimed.ConnectionGeneration, claimed.TokenGeneration, claimant,
-		access, refresh, expiresAfter(claimedAt, tokens.AccessExpiresIn), expiresAfter(claimedAt, tokens.RefreshExpiresIn))
+		access, refresh, expiresAfter(claimed.Now, tokens.AccessExpiresIn), expiresAfter(claimed.Now, tokens.RefreshExpiresIn))
 	if err != nil {
 		// GitHub spent the old refresh token and Dispatch could not keep the new one: the pair is
 		// lost to it either way.
@@ -154,9 +147,13 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 		return s.endRefresh(ctx, claimed, claimant, fmt.Errorf("record the refreshed GitHub token: %w", err))
 	}
 	if written.RowsAffected() == 0 {
+		// The read goes first: the revocation may take up to githuboauth.Timeout, which would
+		// leave the read none of record's deadline.
+		next, err := s.Get(record, principal)
 		s.revokeToken(ctx, provider, claimed.GitHubUserID, tokens.AccessToken, "a refreshed GitHub token whose connection ended meanwhile")
+		return next, err
 	}
-	return s.Get(record, auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject})
+	return s.Get(record, principal)
 }
 
 // endRefresh makes claimed reconnect_required with no token, where claimed's generations and
