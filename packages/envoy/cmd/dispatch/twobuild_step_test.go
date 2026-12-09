@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -192,10 +193,12 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 func candidateWithLaneMigration(t *testing.T, name, sql string) string {
 	t.Helper()
 	file := "20991231235959_twobuild_" + name + ".up.sql"
-	source, err := filepath.Abs(filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", file))
+	// The overlay key must name the checkout path that cmdtest's go build reads, not Bazel's runfiles cwd.
+	checkout, err := testcheckout.Find()
 	if err != nil {
 		t.Fatal(err)
 	}
+	source := filepath.Join(checkout, "..", "..", "internal", "dispatch", "store", "migrations", file)
 	dir := t.TempDir()
 	migration, overlay := filepath.Join(dir, file), filepath.Join(dir, "overlay.json")
 	if err := os.WriteFile(migration, []byte(sql+"\n"), 0o600); err != nil {
