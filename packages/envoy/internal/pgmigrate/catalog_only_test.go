@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -10,13 +11,16 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // catalogOnlyFixtureSQL is the database the census tests of this file judge their rows against,
 // <rows> rows in each of its three large tables. big is the table the forms change, big2 the
-// table they reference, and big3, which references big2, the table DROP TABLE drops. Autovacuum is
-// off on all three, so no vacuum holds a lock or reads a block while a row is measured. The types
+// table they reference, and big3, which references big2, the table DROP TABLE drops. big_words is
+// a GIN index on big, for the rows that alter an index's fastupdate, and big_pad a btree beside
+// it. Autovacuum is off on all three, so no vacuum holds a lock or reads a block while a row is
+// measured. The types
 // and the functions are the ones the rows resolve: an enum, a composite type made by CREATE TYPE …
 // AS, a range, a domain with a constraint and one without, a function of another schema, a
 // volatile cast to vol_target, and an enum named serial4, a name PostgreSQL does not look up for a
@@ -73,6 +77,7 @@ insert into big2 select g, repeat('x', 200) from generate_series(1, <rows>) g;
 insert into big (id, kind, pad, ref) select g, 'k', repeat('y', 200), g from generate_series(1, <rows>) g;
 insert into big3 select g, g, repeat('z', 200) from generate_series(1, <rows>) g;
 create index big_pad on big (pad);
+create index big_words on big using gin (to_tsvector('simple', pad));
 create function big_noop() returns trigger language plpgsql as $$ begin return null; end $$;
 create trigger big_noop after insert on big for each row execute function big_noop();
 create view big_view as select id, kind from big;
@@ -283,6 +288,13 @@ var admittedRows = []admittedRow{
 	// the exemption of the last migration, whose DROP DEFAULT needs no catalog read.
 	{"after a session set, an alter table of a table", []string{"set work_mem = '64MB'", "alter table big add column note text", "alter table big alter column flag drop default"}, "alter table"},
 	{"after a session set, a select from a view over a table", []string{"set work_mem = '64MB'", "select count(*) from big_view", "alter table big alter column flag drop default"}, "alter table"},
+
+	// An ALTER INDEX of a GIN index whose one subcommand sets fastupdate off writes the index's
+	// pg_class row alone (catalogOnlyAlterIndex), in any spelling PostgreSQL reads as off. The
+	// census sizes big, the table of big_words.
+	{"fastupdate off on a GIN index", []string{"alter index big_words set (fastupdate = off)"}, "alter index"},
+	{"fastupdate false on a GIN index named with its schema", []string{"alter index public.big_words set (fastupdate = false)"}, "alter index"},
+	{"fastupdate 0 on a GIN index after a set local lock_timeout", []string{"set local lock_timeout = '1s'; alter index big_words set (fastupdate = 0)"}, "set and alter index"},
 }
 
 // refusedRow is one census of TestCensusStillRefusesEveryFormThatReadsOrRewritesRows: the SQL of
@@ -380,6 +392,21 @@ var refusedRows = []refusedRow{
 	{name: "partition of", migrations: []string{paired("create table big_part partition of big for values in (1);")}},
 	{name: "materialized view", migrations: []string{paired("create materialized view mv as select id from big;")}},
 	{name: "update beside an admitted column", migrations: []string{"alter table big add column c bigint; update big set spare = 1;"}},
+
+	// ALTER INDEX is admitted in one form alone (catalogOnlyAlterIndex). fastupdate on, with no
+	// value and RESET are as catalog-only, and are refused because no migration turns the option
+	// on; another option would need an argument of its own; SET TABLESPACE copies the index's
+	// files; big_pad is a btree, which has no fastupdate. A migration's own SET of search_path
+	// takes its catalog reads away, and the read of the index's access method with them.
+	{name: "fastupdate on", migrations: []string{"alter index big_words set (fastupdate = on)"}},
+	{name: "fastupdate with no value", migrations: []string{"alter index big_words set (fastupdate)"}},
+	{name: "reset fastupdate", migrations: []string{"alter index big_words reset (fastupdate)"}},
+	{name: "another option of a GIN index", migrations: []string{"alter index big_words set (gin_pending_list_limit = 128)"}},
+	{name: "fastupdate off beside another option", migrations: []string{"alter index big_words set (fastupdate = off, gin_pending_list_limit = 128)"}},
+	{name: "fastupdate off on a btree", migrations: []string{"alter index big_pad set (fastupdate = off)"}},
+	{name: "set tablespace of a GIN index", migrations: []string{"alter index big_words set tablespace pg_default"}},
+	{name: "fastupdate off and set tablespace", migrations: []string{"alter index big_words set (fastupdate = off), set tablespace pg_default"}},
+	{name: "fastupdate off after its own set of search_path", migrations: []string{"set local search_path = public; alter index big_words set (fastupdate = off)"}},
 
 	// The plan's own rows. Under a search_path the migration sets, even text can resolve to a type
 	// of another schema, so without the catalog a text column is judged on size (D4).
@@ -800,9 +827,9 @@ func refusalSays(entry MigrationCensus, texts ...string) bool {
 // every migration, and the refusal on size names it. Each subtest enables an event trigger on one
 // tag alone, runs the census on a migration that holds a statement of that kind and an added
 // column of big, which makes the census size a table above the limit (a CREATE VIEW alone sizes
-// none), and drops the trigger again. The census reads the tags CREATE TABLE, CREATE VIEW and
-// DROP TABLE because it admits those kinds: a census that did not read them would keep the
-// exemption, and those three subtests would fail. CREATE EVENT TRIGGER needs a superuser, so the
+// none), and drops the trigger again. The census reads the tags CREATE TABLE, CREATE VIEW, DROP
+// TABLE and ALTER INDEX because it admits those kinds: a census that did not read them would keep
+// the exemption, and those four subtests would fail. CREATE EVENT TRIGGER needs a superuser, so the
 // test fails under any other login rather than skip, since a skipped run reports ok.
 func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 	t.Parallel()
@@ -817,6 +844,7 @@ func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 		{"CREATE INDEX", "create table et_idx (id int); create index on et_idx (id); " + addColumn},
 		{"CREATE VIEW", "create view et_view as select id from big; " + addColumn},
 		{"DROP TABLE", "drop table big3; " + addColumn},
+		{"ALTER INDEX", "alter index big_words set (fastupdate = off); " + addColumn},
 	} {
 		trigger := fmt.Sprintf("et_%d", i+1)
 		t.Run(row.tag, func(t *testing.T) {
@@ -833,6 +861,103 @@ func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 				t.Fatalf("exemption %q, refusals %q; want a refusal on size that names %s", entry.TableSizeExemption, entry.Refusals, trigger)
 			}
 		})
+	}
+}
+
+// fastupdateFixtureSQL is the database of TestTheCensusAdmitsFastupdateExactlyWherePostgresReadsItOff:
+// one table with a GIN index, autovacuum off on it, so that no autovacuum moves the index's
+// pending list between a write and the reading of it.
+const fastupdateFixtureSQL = `
+create table words (id int, words tsvector) with (autovacuum_enabled = off);
+create index words_gin on words using gin (words);
+`
+
+// fastupdateOptions are texts of the option list of ALTER INDEX … SET (…): spellings of fastupdate
+// that PostgreSQL reads as off, as a word, a quoted word, a reserved keyword, a string and a
+// number, in either case; spellings it reads as on; and spellings it refuses.
+var fastupdateOptions = []string{
+	"fastupdate = off", "fastupdate = OFF", `fastupdate = "Off"`, "fastupdate = 'off'", "fastupdate = of",
+	"fastupdate = f", "fastupdate = fal", "fastupdate = false", "fastupdate = FALSE", "fastupdate = 'False'",
+	"fastupdate = n", "fastupdate = no", "fastupdate = 'NO'", "fastupdate = 0", "fastupdate = 00", "fastupdate = -0", "fastupdate = '0'",
+	"fastupdate = on", "fastupdate = 'on'", "fastupdate = true", "fastupdate = t", "fastupdate = yes", "fastupdate = 1", "fastupdate",
+	"fastupdate = o", "fastupdate = ' off'", "fastupdate = 'offf'", "fastupdate = 'falsee'", "fastupdate = 'nö'", "fastupdate = 0.0",
+	"fastupdate = none", "fastupdate = off[]", `"FastUpdate" = off`, "x.fastupdate = off",
+}
+
+// The census admits ALTER INDEX … SET (fastupdate = …) exactly where PostgreSQL reads the value as
+// off. For each option text the test asks the classifier, as the census asks it, then in a
+// transaction it rolls back sets the option, inserts a row and reads how many pending pages
+// gin_clean_pending_list moves into the index: none where the index took the row in at once,
+// which is what fastupdate off does. A text PostgreSQL refuses is not off. The control is the
+// index's own default, fastupdate on, under which the same insert leaves a page pending, so a
+// reading of 0 is the option's doing; and at least one text must read as off, so the test cannot
+// pass by refusing every text. gin_clean_pending_list moves the list in place, which a rollback
+// does not undo, so each text starts from an empty list.
+func TestTheCensusAdmitsFastupdateExactlyWherePostgresReadsItOff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := fixtureDatabase(t, ctx, "pgmigrate_fastupdate", "fastupdate test", fastupdateFixtureSQL)
+	// pendingAfterAnInsert inserts a row in tx and answers the pending pages that
+	// gin_clean_pending_list then moves into the index.
+	pendingAfterAnInsert := func(t *testing.T, tx pgx.Tx) int {
+		t.Helper()
+		if _, err := tx.Exec(ctx, "insert into words values (1, 'alpha beta gamma')"); err != nil {
+			t.Fatalf("insert a row: %v", err)
+		}
+		var pages int
+		if err := tx.QueryRow(ctx, "select gin_clean_pending_list('words_gin')").Scan(&pages); err != nil {
+			t.Fatalf("empty the pending list: %v", err)
+		}
+		return pages
+	}
+	// readsOff sets option in a transaction it rolls back and says whether the index then takes a
+	// row in at once, false where PostgreSQL refuses the option.
+	readsOff := func(t *testing.T, option string) bool {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if option != "" {
+			var pgErr *pgconn.PgError
+			if _, err := tx.Exec(ctx, "alter index words_gin set ("+option+")"); errors.As(err, &pgErr) {
+				return false
+			} else if err != nil {
+				t.Fatalf("set %s: %v", option, err)
+			}
+		}
+		return pendingAfterAnInsert(t, tx) == 0
+	}
+	if readsOff(t, "") {
+		t.Fatal("with fastupdate at its default the insert left nothing pending, so a reading of 0 decides nothing")
+	}
+	var off int
+	for _, option := range fastupdateOptions {
+		t.Run(option, func(t *testing.T) {
+			sql := "alter index words_gin set (" + option + ")"
+			classify, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatalf("begin the classifier's transaction: %v", err)
+			}
+			classified, err := tableSizeExemption(ctx, classify, classify, sql)
+			if rollback := classify.Rollback(ctx); err == nil {
+				err = rollback
+			}
+			if err != nil {
+				t.Fatalf("classify: %v", err)
+			}
+			admitted, isOff := classified.exemption == "alter index", readsOff(t, option)
+			if isOff {
+				off++
+			}
+			if admitted != isOff {
+				t.Errorf("%s: the census admitted it: %v; PostgreSQL read fastupdate as off: %v", sql, admitted, isOff)
+			}
+		})
+	}
+	if off == 0 {
+		t.Fatal("PostgreSQL read no option text as off, so the test decided nothing")
 	}
 }
 

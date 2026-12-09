@@ -25,10 +25,11 @@ import (
 // are by statement shape, never by migration name: catalogOnlyStatements change only the catalog
 // or the transaction's own settings, or take a lock, and read no existing row, so their lock
 // window does not grow with the table. Where a shape alone does not show that (an added column's
-// type and default, the table a created index is built on), the census asks the catalog it reads
-// (tableSizeExemption). A marked single concurrent index build scans rows without holding off
-// ordinary writes. Enabled DDL event triggers, and an event trigger that an earlier pending
-// migration creates or alters, disable both exceptions because they run code of their own. A
+// type and default, the table a created index is built on, the access method of an altered index),
+// the census asks the catalog it reads (tableSizeExemption). A marked single concurrent index
+// build scans rows without holding off ordinary writes. Enabled DDL event triggers, and an event
+// trigger that an earlier pending migration creates or alters, disable both exceptions because
+// they run code of their own. A
 // table above the limit is also admitted, table by table, where every statement of the migration
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same

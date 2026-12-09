@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -50,6 +51,10 @@ import (
 //     (catalogReadsOff): such a setting can change what the migration's names resolve to, as
 //     search_path does, or how the server reads the text of a later migration;
 //   - alter table, of a table, with only the subcommands catalogOnlyAlterTable admits;
+//   - alter index, of a GIN index, whose one subcommand sets fastupdate off
+//     (catalogOnlyAlterIndex): it writes the index's pg_class row, reads and rewrites no row of
+//     the table or of the index, and takes ACCESS EXCLUSIVE on the index alone for the instant of
+//     that write;
 //   - rename column, of a table (catalogOnlyRename): it rewrites the column's pg_attribute row,
 //     and no row of the table stores a column's name;
 //   - create table, without INHERITS or PARTITION OF (catalogOnlyCreateTable): the new table
@@ -198,13 +203,17 @@ func (*classifier) catalogOnlyDrop(node *pg_query.Node) (string, error) {
 // rewrites it, and VALIDATE CONSTRAINT and a validated ADD CONSTRAINT scan it. Each admitted
 // subcommand still takes ACCESS EXCLUSIVE briefly, bounded by the runner's lock_timeout.
 //
-// The statement must alter a table (objtype OBJECT_TABLE). ALTER TYPE … ADD ATTRIBUTE and ALTER
-// FOREIGN TABLE parse as this node too, as do ALTER VIEW, ALTER MATERIALIZED VIEW (objtype
-// OBJECT_MATVIEW), ALTER INDEX and ALTER SEQUENCE. The census sizes neither a type nor a foreign
-// table, so admitting them serves nothing, and ALTER TYPE alters a type, which takes the catalog
-// reads away from every later migration (catalogReadsOff).
+// The statement must alter a table (objtype OBJECT_TABLE), or an index (objtype OBJECT_INDEX),
+// which catalogOnlyAlterIndex judges. ALTER TYPE … ADD ATTRIBUTE and ALTER FOREIGN TABLE parse as
+// this node too, as do ALTER VIEW, ALTER MATERIALIZED VIEW (objtype OBJECT_MATVIEW) and ALTER
+// SEQUENCE. The census sizes neither a type nor a foreign table, so admitting them serves nothing,
+// and ALTER TYPE alters a type, which takes the catalog reads away from every later migration
+// (catalogReadsOff).
 func (c *classifier) catalogOnlyAlterTable(node *pg_query.Node) (string, error) {
 	alter := node.GetAlterTableStmt()
+	if alter.GetObjtype() == pg_query.ObjectType_OBJECT_INDEX {
+		return c.catalogOnlyAlterIndex(alter)
+	}
 	if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE || len(alter.GetCmds()) == 0 {
 		return "", nil
 	}
@@ -231,6 +240,90 @@ func (c *classifier) catalogOnlyAlterTable(node *pg_query.Node) (string, error) 
 		}
 	}
 	return "alter table", nil
+}
+
+// catalogOnlyAlterIndex answers "alter index" for an ALTER INDEX whose one subcommand sets the one
+// storage option fastupdate to a value PostgreSQL reads as off (fastupdateOff), of an index whose
+// access method the catalog shows is GIN (Catalog read 8), and "" for every other ALTER INDEX.
+// PostgreSQL 18's ATExecSetRelOptions (tablecmds.c) checks the option against the index's access
+// method and updates the index's pg_class row, and nothing else: it reads and rewrites no row of
+// the table or of the index, and the entries the index holds, those of its pending list among
+// them, stay where they are. GIN declares fastupdate with AccessExclusiveLock (reloptions.c), and
+// ALTER INDEX takes that lock on the index alone, not on its table, for the instant of the catalog
+// write, its wait bounded by the runner's lock_timeout. Every statement that plans over the table
+// opens each of its indexes, so the table's reads and writes wait behind that lock all the same,
+// for a time that does not grow with the table.
+//
+// Every other form is refused, and each refusal says why it is there:
+//
+//   - another subcommand, or a second one: SET TABLESPACE copies the index's files, and ATTACH
+//     PARTITION, ALTER COLUMN … SET STATISTICS and the rest are not read;
+//   - another option, beside fastupdate or alone: gin_pending_list_limit, GIN's other option, and
+//     the options of other access methods would each need an argument of their own;
+//   - fastupdate on, fastupdate with no value, which PostgreSQL reads as on, and RESET
+//     (fastupdate), which gives it its default, on: each is as catalog-only as off, and each is
+//     left out for the one reason that no migration of this repository turns the option on;
+//   - an index of another access method: fastupdate is an option of GIN alone, which PostgreSQL
+//     refuses on any other, and an access method declares the lock each of its options takes, so
+//     the argument above is GIN's. The read resolves the index's name, so without the catalog
+//     (catalogReadsOff) every ALTER INDEX is judged on size.
+//
+// gin_clean_pending_list, which moves an index's pending list into the index, runs in a SELECT,
+// which is none of the kinds catalogOnlyStatements admits: the time it takes grows with the list.
+func (c *classifier) catalogOnlyAlterIndex(alter *pg_query.AlterTableStmt) (string, error) {
+	if len(alter.GetCmds()) != 1 {
+		return "", nil
+	}
+	cmd := alter.GetCmds()[0].GetAlterTableCmd()
+	options := cmd.GetDef().GetList().GetItems()
+	if cmd.GetSubtype() != pg_query.AlterTableType_AT_SetRelOptions || len(options) != 1 || !fastupdateOff(options[0].GetDefElem()) || c.catalog == nil {
+		return "", nil
+	}
+	var gin bool
+	if found, err := c.read(c.catalog, ginIndexQuery, rangeVarOf(alter.GetRelation()).sanitized(), &gin); err != nil || !found || !gin {
+		return "", err
+	}
+	return "alter index", nil
+}
+
+// fastupdateOff says whether option, an element of SET (…), sets fastupdate to a value PostgreSQL
+// reads as off. The name must be fastupdate as the parser gives it, since PostgreSQL's
+// parseRelOptions compares the name with its options' as written, and must carry no namespace,
+// which PostgreSQL refuses on an index's option. transformRelOptions (reloptions.c) makes a text
+// of the value with defGetString (define.c), which writes a String as its sval, an Integer as its
+// decimal digits, and a TypeName, the node the grammar gives for a word that is no reserved
+// keyword (off, no, "OFF"), as its name. A value of any other node is refused, and so is a
+// TypeName of more than one name part, or with array bounds or type modifiers, whose text holds
+// them too. PostgreSQL's parse_bool (bool.c) reads the text as false where, with its ASCII letters
+// folded to lower case, it is 0, of or off, or one letter or more of the start of false or of no.
+// It strips no white space, and it reads every other text as true or refuses it. With no value,
+// PostgreSQL reads the option as on.
+func fastupdateOff(option *pg_query.DefElem) bool {
+	if option.GetDefnamespace() != "" || option.GetDefname() != "fastupdate" || option.GetDefaction() != pg_query.DefElemAction_DEFELEM_UNSPEC {
+		return false
+	}
+	var text string
+	switch value := option.GetArg().GetNode().(type) {
+	case *pg_query.Node_String_:
+		text = value.String_.GetSval()
+	case *pg_query.Node_Integer:
+		text = strconv.Itoa(int(value.Integer.GetIval()))
+	case *pg_query.Node_TypeName:
+		name := value.TypeName
+		if !typeNameFields.admits(name.ProtoReflect()) || len(name.GetNames()) != 1 || len(name.GetTypmods()) != 0 || len(name.GetArrayBounds()) != 0 {
+			return false
+		}
+		text = name.GetNames()[0].GetString_().GetSval()
+	default:
+		return false
+	}
+	folded := strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, text)
+	return slices.Contains([]string{"0", "of", "off", "f", "fa", "fal", "fals", "false", "n", "no"}, folded)
 }
 
 // catalogOnlyColumn admits an added column, a ColumnDef node, that Postgres adds in the catalog
@@ -632,6 +725,9 @@ const (
 				cross join lateral regexp_matches(w.ev_action::text, ':funcid ([0-9]+)', 'g') f
 				where r.name = n.name and f[1]::oid in (select p.oid from pg_proc p where p.proname = 'set_config' and p.pronamespace = 'pg_catalog'::regnamespace))
 			from unnest($1::text[]) n(name)`
+	// ginIndexQuery, Catalog read 8, says whether an index's name resolves to a relation whose
+	// access method is GIN, which only an index can have.
+	ginIndexQuery = `select exists (select from pg_class c join pg_am a on a.oid = c.relam where c.oid = to_regclass($1) and a.amname = 'gin')`
 )
 
 // catalogType is what Catalog read 1 finds for a type name.
@@ -733,12 +829,13 @@ type classification struct {
 // c.catalog is the same transaction where Census gives the migration a catalog, and nil where it
 // does not.
 // The classifier reads it where a form needs it: an added column's type, its default's cast and
-// function, and whether the table a created index is built on is new. The first pass also reads
-// it, for each statement on the keep-on list, for whether a function, a table or a view it
-// creates has the name of a function or a type of pg_catalog, or of a cast's function
-// (keepsReadsOn), since the answer decides laterReadsOff. With a nil c.catalog, or where the
-// migration's own statements forbid the reads (catalogReadsOff), it reads nothing to admit a form,
-// and every added column and every created index is judged on size; the other kinds need no read.
+// function, whether the table a created index is built on is new, and whether an altered index is
+// GIN. The first pass also reads it, for each statement on the keep-on list, for whether a
+// function, a table or a view it creates has the name of a function or a type of pg_catalog, or
+// of a cast's function (keepsReadsOn), since the answer decides laterReadsOff. With a nil
+// c.catalog, or where the migration's own statements forbid the reads (catalogReadsOff), it reads
+// nothing to admit a form, and every added column, every created index and every altered index is
+// judged on size; the other kinds need no read.
 // An error Postgres raises for a read refuses the form it is for, and any other error is
 // returned. The census's transaction is repeatable-read and read-only, so every read sees the
 // catalog as it stands before any pending migration applies.
@@ -839,4 +936,4 @@ const ddlEventTriggersQuery = `
 	select coalesce(string_agg(evtname, ', ' order by evtname), '')
 	from pg_event_trigger
 	where evtenabled <> 'D' and evtevent in ('ddl_command_start', 'ddl_command_end', 'sql_drop')
-		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`
+		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'ALTER INDEX', 'CREATE INDEX', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`

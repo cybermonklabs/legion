@@ -1,0 +1,56 @@
+-- 20261209161923_document_search_fastupdate.up.sql — document_search_vector takes each
+-- document's entries into the index at its write, so no document save empties a pending list.
+--
+-- 20261101182447 created document_search_vector, the GIN index over document_search's vector,
+-- with GIN's default fastupdate on. Each version insert upserts its document's row of
+-- document_search (20261101182454's trigger), and with fastupdate on the upsert adds every lexeme
+-- of the document to the index's pending list. The insert that finds the list past
+-- gin_pending_list_limit (4 MB by default) then moves the whole list into the index itself, in
+-- the foreground, inside the transaction of the document save that made it. In production one
+-- document edit's version insert held its transaction 67 s, in I/O reads.
+--
+-- Measured on a fixture of production's shape (document_search 2.08 GB in all, the index 293 MB,
+-- 110,154 rows): 400 committed version inserts with the index as it is took a mean of 916 ms, a
+-- p99 of 2,806 ms and at most 7,658 ms, and the slowest was the insert that moved 502 pending
+-- pages into the index; the two inserts that moved a list took 4,604 ms on average. 400 inserts
+-- on other documents after fastupdate was set off took a mean of 404 ms, a p99 of 887 ms and at
+-- most 1,155 ms, and none of them moved a list.
+--
+-- fastupdate off makes each write put its own entries into the index itself, instead of batching
+-- them: a version insert pays for its own document's lexemes, never for the list that the writes
+-- before it left.
+--
+-- Setting the option stops entries being added to the list; it does not empty the list already
+-- there, and no insert empties it any more, since only an insert that batches its entries moves
+-- the list. The next vacuum of document_search empties it, and so does an autovacuum's ANALYZE of
+-- the table (PostgreSQL's ginvacuumcleanup): autovacuum's next pass of document_search, outside
+-- every request. Until then a search through document_search_vector reads that list beside the
+-- index, as every search has done before this migration, and the list no longer grows: at most
+-- gin_pending_list_limit, about 500 pages. The migration does not call gin_clean_pending_list, as
+-- 20261108015800 does for issues_search: the time that takes grows with the list it moves (the
+-- measurement above), so it would hold that time inside the migration's transaction, and the
+-- census does not admit it on a table above its limit.
+--
+-- The alter writes the index's pg_class row and takes ACCESS EXCLUSIVE on the index alone, no
+-- lock on document_search, for the instant that write takes, its wait bounded by the runner's
+-- lock_timeout. Every statement that plans over document_search opens each of its indexes, so
+-- while the alter waits for that lock and while it holds it, a search's read of the table and a
+-- version insert's upsert wait behind it. The runner first takes SHARE UPDATE EXCLUSIVE on the
+-- table (cmd/dispatch/README.md, "Database migrations"), so a routine autovacuum, which holds
+-- ROW EXCLUSIVE on each of the table's indexes for its whole run, is cancelled rather than waited
+-- for. The statement reads and rewrites no row of the table or of the index.
+--
+-- The release before this one reads and writes document_search as this one does, and the option
+-- changes only how a new entry enters the index, not what the index holds or answers, so both
+-- builds serve over it at once. Rolling back past it is an image rollback alone: the release
+-- before writes through the index as well.
+--
+-- document_search is above the census's 1 GiB table limit on a database of production's size
+-- (pgmigrate.CensusTableLimit). The census admits this statement all the same, as catalog-only
+-- work (pgmigrate catalogOnlyAlterIndex): an alter index, of an index the catalog shows is GIN,
+-- whose one subcommand sets fastupdate off, writes one catalog row and reads no row, so the time
+-- it holds its lock does not grow with the table.
+--
+-- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
+-- past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
+alter index document_search_vector set (fastupdate = off);

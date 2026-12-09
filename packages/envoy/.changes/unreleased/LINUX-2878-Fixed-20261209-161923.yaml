@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A document save no longer moves the whole pending list of the document search index into the
+  index inside its own transaction. Migration `20261209161923_document_search_fastupdate` sets
+  `fastupdate = off` on `document_search_vector`, so each version insert writes its document's
+  entries into the index itself. On a fixture of production's shape, 400 version inserts took at
+  most 7,658 ms with the index as it was, the slowest the one that moved 502 pending pages, and at
+  most 1,155 ms after the change. The list already pending stays until the next vacuum of
+  `document_search`. The pre-deploy census admits an `alter index` of a GIN index whose one
+  subcommand sets `fastupdate` off as catalog-only work, at any table size, and refuses every
+  other `alter index`; an enabled event trigger on `ALTER INDEX` takes that exemption away.
+time: 2026-12-09T16:19:23Z
+custom:
+    Issue: LINUX-2878

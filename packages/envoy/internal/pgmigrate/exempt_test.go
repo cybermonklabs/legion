@@ -28,8 +28,8 @@ create trigger artifact_versions_block_index_owed after insert on artifact_versi
 // table it does not create, or holds any statement outside the allowlist, is not exempt. A drop is
 // exempt only with RESTRICT, the default: what a cascade drops besides the object the statement
 // names is not in the statement, so the census cannot read it. The classifier reads no catalog
-// here, so every added column and every created index is judged on size; the forms whose answer
-// needs the catalog are tested against a database.
+// here, so every added column, every created index and every altered index is judged on size; the
+// forms whose answer needs the catalog are tested against a database.
 func TestTableSizeExemptionReadsStatementsAsPostgresParsesThem(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ sql, want string }{
@@ -66,17 +66,19 @@ func TestTableSizeExemptionReadsStatementsAsPostgresParsesThem(t *testing.T) {
 		"a dropped table":                                    {"drop table things;", "drop table"},
 		"a drop beside a created trigger":                    {"drop trigger t_old on things; create trigger t_owed after insert on things for each row execute function owe();", "drop trigger and create trigger"},
 
-		"a not-valid check":                         {"alter table things add constraint c check (kind <> '') not valid;", "alter table"},
-		"a dropped check":                           {"alter table things drop constraint things_kind_check;", "alter table"},
-		"a default set on a column":                 {"alter table things alter column kind set default 'x';", "alter table"},
-		"a validated check":                         {"alter table things add constraint c check (kind <> '');", ""},
-		"an altered column type":                    {"alter table things alter column kind type varchar;", ""},
-		"constraint validation":                     {"alter table things validate constraint c;", ""},
-		"a cascading constraint drop":               {"alter table things drop constraint c cascade;", ""},
-		"a check beside validation":                 {"alter table things add constraint c check (kind <> '') not valid, validate constraint c;", ""},
-		"an index":                                  {"create index things_kind on things (kind);", ""},
-		"an index concurrently":                     {"create index concurrently things_kind on things (kind)", ""},
-		"a trigger and an index":                    {"create trigger t after insert on things for each row execute function owe(); create index i on things (kind);", ""},
+		"a not-valid check":           {"alter table things add constraint c check (kind <> '') not valid;", "alter table"},
+		"a dropped check":             {"alter table things drop constraint things_kind_check;", "alter table"},
+		"a default set on a column":   {"alter table things alter column kind set default 'x';", "alter table"},
+		"a validated check":           {"alter table things add constraint c check (kind <> '');", ""},
+		"an altered column type":      {"alter table things alter column kind type varchar;", ""},
+		"constraint validation":       {"alter table things validate constraint c;", ""},
+		"a cascading constraint drop": {"alter table things drop constraint c cascade;", ""},
+		"a check beside validation":   {"alter table things add constraint c check (kind <> '') not valid, validate constraint c;", ""},
+		"an index":                    {"create index things_kind on things (kind);", ""},
+		"an index concurrently":       {"create index concurrently things_kind on things (kind)", ""},
+		"a trigger and an index":      {"create trigger t after insert on things for each row execute function owe(); create index i on things (kind);", ""},
+		// fastupdate off is admitted only on an index the catalog shows is GIN.
+		"a fastupdate off without the catalog":      {"alter index things_words set (fastupdate = off);", ""},
 		"a trigger only in a comment":               {"-- create trigger t after insert on things for each row execute function owe();\ncreate index i on things (kind);", ""},
 		"a trigger only in a block comment":         {"/* create trigger t after insert on things\n for each row execute function owe(); */ create index i on things (kind)", ""},
 		"a trigger only in a string literal":        {"update things set kind = 'create trigger t after insert on things for each row execute function owe()'", ""},

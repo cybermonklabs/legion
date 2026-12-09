@@ -5574,6 +5574,15 @@ The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:n
 Its census answers `0`.
 A failed concurrent build leaves an INVALID index of the name on `events`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot; while it is invalid, the pass reads every event of the issue as before, more slowly.
 
+Migration `20261209161923_document_search_fastupdate` sets `fastupdate = off` on `document_search_vector`, the GIN index over `document_search` (`20261101182447`).
+With GIN's default `fastupdate` on, each version insert's upsert of its document's row (`20261101182454`'s trigger) added every lexeme of the document to the index's pending list, and the insert that found the list past `gin_pending_list_limit` (4 MB) moved the whole list into the index in the foreground, inside the transaction of the document save that made it.
+On a fixture of production's shape (`document_search` 2.08 GB in all, the index 293 MB, 110,154 rows), 400 committed version inserts took a mean of 916 ms, a p99 of 2,806 ms and at most 7,658 ms, the slowest the insert that moved 502 pending pages into the index; with `fastupdate` off, 400 inserts on other documents took a mean of 404 ms, a p99 of 887 ms and at most 1,155 ms.
+Setting the option leaves the list already there, and no insert moves it any more: the next vacuum of `document_search`, or an autovacuum's `ANALYZE` of it, empties it, and until then a search through the index reads the list beside the index, as every search did before, a list that no longer grows.
+The migration does not call `gin_clean_pending_list`, as `20261108015800` does for `issues_search`: the time it takes grows with the list it moves.
+The alter takes `ACCESS EXCLUSIVE` on the index alone for the instant it writes the index's `pg_class` row, under the runner's `lock_timeout`, and every read and write of `document_search` waits behind it for that instant, since planning a statement opens each index of its table.
+The census admits it as catalog-only whatever the size of `document_search` (`catalogOnlyAlterIndex`, "Pre-deploy census" below), and its census answers `0`.
+The release before reads and writes the table as this one does, and the option changes only how a new entry enters the index, so the two builds serve over it at once, and rolling back past it is an image rollback alone.
+
 Migrations `20261124011835_embeddings_window_unembedded_since` and `20261124011836_embeddings_window_embedded_since` create `embeddings_window_unembedded_since` on `embeddings (kind, dead, pending_since)` and `embeddings_window_embedded_since` on `embeddings (kind, dead, model, pending_since)`, and `20261124011837_drop_embeddings_window_embedded` and `20261124011838_drop_embeddings_window_unembedded` drop `20261118011208`'s `embeddings_window_embedded` and `20261118011258`'s `embeddings_window_unembedded` behind them.
 The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
 it is the earliest `pending_since` of a window item neither current nor dead, which the route reads for each window kind as the first entry of `kind = k and not dead` in the unembedded half, and in the embedded half of `kind = k and not dead and model is null` and of `kind = k and not dead and model = m` for each model other than the identity's that the kind's counts name, one probe each, whatever the corpus holds.
@@ -5837,7 +5846,7 @@ It refuses:
     It tests a `not valid` constraint on no existing row, of the table or of the table a foreign key references.
     `set default` and `drop default` change only what later inserts write, `drop not null` checks no row, and `drop expression` keeps the values a stored generated column holds.
     The census admits no other subcommand: `set not null` scans the table for nulls, `alter column … type` rewrites it, and `validate constraint` and a validated `add constraint` scan it.
-    It does not admit `alter view`, `alter materialized view`, `alter index`, `alter sequence`, `alter foreign table` or `alter type … add attribute`, which Postgres parses as an `alter table` too.
+    It does not admit `alter view`, `alter materialized view`, `alter sequence`, `alter foreign table` or `alter type … add attribute`, which Postgres parses as an `alter table` too; `alter index`, which Postgres parses so as well, has an item of its own below.
     Each admitted subcommand still takes ACCESS EXCLUSIVE briefly under the runner's `lock_timeout`: the exemption removes a size refusal, not the lock bound.
 
   - `add column`, in such an `alter table`, of a column whose types and default the census admits (`catalogOnlyColumn`):
@@ -5892,6 +5901,14 @@ It refuses:
     The census admits `references`, with its `deferrable` and `initially` clauses, only on a column with no `default` clause at all, not even `default null`, since Postgres checks the key against every row when the column has one.
     The census admits no other column constraint and no explicit `null`: `check` scans the table, `unique` and `primary key` build an index over its rows, and an identity or a stored generated column rewrites it.
 
+  - `alter index`, of an index whose access method is GIN, when its one subcommand is `set (fastupdate = off)` (`catalogOnlyAlterIndex`), in any spelling Postgres reads as off: `0`, `of`, `off`, or one letter or more of the start of `false` or of `no`, in either case and quoted or not.
+    Postgres writes the index's `pg_class` row, and it reads and rewrites no row of the table or of the index; the entries of the index's pending list stay where they are, for the next vacuum of the table to move into the index.
+    It takes `ACCESS EXCLUSIVE` on the index alone for the instant of that write, under the runner's `lock_timeout`, and every read and write of the table waits behind it for that instant, since planning a statement opens each index of its table.
+    The census reads the catalog for the index's access method (below): `fastupdate` is an option of GIN alone, and an access method declares the lock each of its options takes.
+    It admits no other form of `alter index`: not `set (fastupdate = on)`, `set (fastupdate)` or `reset (fastupdate)`, which are as catalog-only and are left out because no migration of this repository turns the option on;
+    not another option, alone or beside `fastupdate`; not `set tablespace`, which copies the index's files; and not a second subcommand.
+    A `select gin_clean_pending_list(…)` is none of these kinds: the time it takes grows with the pending list it moves.
+
   - `rename column` (`alter table … rename column`), of a table:
     Postgres rewrites the column's `pg_attribute` row, and no row of the table holds a column's name.
     The census admits no other rename, a table, an index or a constraint rename among them.
@@ -5920,9 +5937,9 @@ It refuses:
     The lock lasts to the end of the migration, and the census must admit every other statement of the migration too, so the time the migration holds the lock does not grow with the table either.
     The runner's `lock_timeout` bounds its wait, as it bounds the wait of every statement.
 
-  The census reads the catalog of the database it judges, in its read-only transaction, for an added column's type, for the cast and the function of its default, and for whether the table of a created index is new.
+  The census reads the catalog of the database it judges, in its read-only transaction, for an added column's type, for the cast and the function of its default, for whether the table of a created index is new, and for the access method of an altered index.
   No other kind needs a catalog read to be admitted.
-  The census reads no catalog to admit a statement of the migrations below, so it admits none of their added columns, `text` included, and none of their created indexes:
+  The census reads no catalog to admit a statement of the migrations below, so it admits none of their added columns, `text` included, none of their created indexes and none of their altered indexes:
 
   - a migration that sets or resets any setting other than `lock_timeout` and `statement_timeout`, `set local` included, or runs `reset all`.
     A setting can make the migration's names resolve to other objects than the census's names do, as `search_path`, `role` and `session_authorization` can, since the default `search_path` starts with `"$user"`.
@@ -6007,7 +6024,7 @@ It refuses:
 
   A marked single non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` has a separate size exception: its scans do not hold off ordinary writes, not because the build is catalog-only.
   The census still reports its table size, skips counting rows above the limit, and checks its holders and census as usual.
-  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
+  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `ALTER INDEX`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
   A `rename column` fires its event triggers under the tag `ALTER TABLE`, and `lock table`, `set` and `reset` fire no event trigger.
   A trigger whose tags name none of those commands counts for nothing.
   The census reads those event triggers once for the whole database, so an enabled one that counts takes the exemption from every migration, a migration holding no drop included, which is the side that refuses rather than the side that applies.
