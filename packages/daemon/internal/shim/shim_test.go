@@ -141,6 +141,10 @@ func fakeOMP() int {
 		return 3
 	}
 
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Oh My Pi, ends on it unless FAKE_OMP_IGNORE_SIGTERM says.
+	signal.Reset(syscall.SIGTERM)
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGUSR1)
 	if os.Getenv("FAKE_OMP_IGNORE_SIGTERM") == "1" {
