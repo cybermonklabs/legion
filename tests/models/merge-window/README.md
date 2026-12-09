@@ -571,7 +571,7 @@ A class names a definition, a call path and a comparison, not a result: no repla
 
 `CarryQuestions` and `carryQuestions` in `carryproof.go` share the live evaluator's ordered, deduplicated carry-query selection, before memo lookup, including eligibility and each layer's own base.
 No registered model comparison checks that exact question set or its per-layer selection, so this planning boundary is outside the model.
-The public `mergewindowreplay` preparation and evaluation API reuses this planner and `ProveCarry`, but no registered model comparison calls that API.
+The public `mergewindowreplay` preparation and evaluation API reuses this planner, `ProveCarry` and `ConflictKeyOf`, but no registered model comparison calls that API.
 Its explicitly local Git executor and the conflict worker's direct batch and temporary read-only-origin APIs are also outside the model; their behavior tests do not establish model conformance or recorded-history coverage.
 
 | File | Function | Class | Where |
@@ -588,6 +588,7 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `ready.go` | `requiredChecksRefusal` | Modeled | `checksPassed` and `checkResult` over `REQUIRED`; `TestVerdictAgreesWithTheModel` |
 | `ready.go` | `normalizedLogin` | Replayed | `TestWindowCarryAgreesWithTheModel`, through `approvalRefusal`: `compareReadiness` requires refusal after the maker's review and readiness after an independent review; case and bot-suffix variants are not distinguished; the independent-read gate stays not bound ("Not bound") |
 | `ready.go` | `approvalRefusal` | Replayed | `TestWindowCarryAgreesWithTheModel`, through `approvalCoverage`: `compareReadiness` compares maker-only refusal and independent-review recovery in `resolvingMergeNeedsIndependentReview`; not bound ("Not bound") |
+| `window.go` | `ConflictKeyOf` | Replayed | `TestVerdictAgreesWithTheModel` and `TestStackJoinAgreesWithTheModel`, through `window.questions` (`Needed` and `Evaluate`): maps `(base, Question)` to `ConflictKey`; `Evaluator.ask` calls it too |
 | `window.go` | `answered` | Modeled | `judgeRun` (an answer in `conflicts`, or failed in `unreadConflicts`); the answer `change_conflicts_base` is a gap; `TestVerdictAgreesWithTheModel` |
 | `window.go` | `newWindow` | Modeled | `ctxWith` (`chainsOf`, `effectiveRanksWith`) and each request's `readiness`; `TestVerdictAgreesWithTheModel` through `Evaluate` and `Needed` |
 | `window.go` | `layersByHeadRef` | Modeled | `layerOn` (the one open request on a branch, none where two are); `TestVerdictAgreesWithTheModel` |
@@ -754,9 +755,9 @@ Its explicitly local Git executor and the conflict worker's direct batch and tem
 | `checkrun.go` | `window.headOfNumber` | Outside the model | rendered holder-layer text and `judgeHead`'s holder-layer deduplication; `codeView` compares distinct holder numbers, not layers or multiplicity (the holder-layer and rendered-text gaps) |
 | `checkrun.go` | `mergeGroupVerdict` | Outside the model | the `MergeGroup` success and its rendered text ("Not bound": merge-group check verdicts) |
 
-The table has 177 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 43 of `window.go`, 50 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 3 of `carryproof.go` and 20 of `checkrun.go`.
-`awk '/^func /{n++} END{print n}'` over those eleven files prints 177.
-Of the rows, 66 are Modeled, 28 Replayed and 83 Outside the model; none is left not classified.
+The table has 178 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 44 of `window.go`, 50 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 3 of `carryproof.go` and 20 of `checkrun.go`.
+`awk '/^func /{n++} END{print n}'` over those eleven files prints 178.
+Of the rows, 66 are Modeled, 29 Replayed and 83 Outside the model; none is left not classified.
 
 #### Delivery window functions the replays drive
 
