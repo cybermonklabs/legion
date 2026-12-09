@@ -682,7 +682,12 @@ async function seedAndOpen(driving: Driving): Promise<void> {
   const { browser, record, run } = driving;
   await createProject({ key: "WIT", name: "Witness" });
   const issue = await createIssue(
-    { project: "WIT", spec: record.fixture.markdown, title: `Witness ${run.case.id}` },
+    {
+      force: true,
+      project: "WIT",
+      spec: record.fixture.markdown,
+      title: `Witness ${run.case.id}`,
+    },
     { actor: witnessActor, as: "agent", process: "a" }
   );
   driving.artifactId = issue.primary_artifact_id;

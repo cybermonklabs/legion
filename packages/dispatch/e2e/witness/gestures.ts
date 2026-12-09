@@ -453,6 +453,7 @@ export async function prepareSteps(
       if (process === undefined) throw new Error(`the topology places no ${step.writer}`);
       const issue = await createIssue(
         {
+          force: true,
           project: "TRY",
           spec: fixture(witnessCase.seed).markdown,
           title: `Producer ${witnessCase.id} ${step.writer} ${producer}`,

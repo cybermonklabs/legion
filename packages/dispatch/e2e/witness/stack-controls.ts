@@ -62,7 +62,12 @@ export async function runStackControl(
   try {
     await createProject({ key: "CTRL", name: "Witness controls" });
     const issue = await createIssue(
-      { project: "CTRL", spec: fixture(control.seed).markdown, title: `Control ${control.id}` },
+      {
+        force: true,
+        project: "CTRL",
+        spec: fixture(control.seed).markdown,
+        title: `Control ${control.id}`,
+      },
       { as: "agent", process: "a" }
     );
     const artifactId = issue.primary_artifact_id;
