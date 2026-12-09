@@ -1149,9 +1149,11 @@ check_a4() {
 	assert "$([ "$gl_ok" = 0 ] && [ "$ex_ok" = 0 ] && [ "$me_rc" = 0 ] && [ -n "$me_code" ] && [ "$me_code" != 000 ] && [ "$me_code" != 200 ] && echo 0 || echo 1)" \
 		"a4 excluded requester changed between the result and use (while the release waits at its mint): the release is refused" "curl_exit=$me_rc status=$me_code"
 
-	# --- 2. Denied project, and an unread one. The request machine reads project access fresh at a
-	# decision (projectaccess.Fresh), so the stand's new answer reaches the result with no restart;
-	# a release reads it through a 30-second cache, which a broker of its own starts without. ---
+	# --- 2. Denied project, and an unread one. The judge's result reads project access fresh
+	# (projectaccess.Fresh), so the stand's new answer reaches the result with no restart; a create
+	# and a release read it through the broker's 30-second cache (projectaccess.CacheTTL), which
+	# also keeps what a fresh read answered. So each "at use" half starts a broker of its own, with
+	# an empty cache, once the stand's answer has changed. ---
 	local proj_store="${STACK_SECRETS_PREFIX}airlock-a4-proj" proj_public
 	proj_public="$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 proj","max-grant":"15m","dispatch-project":"A4PUB",proxy:"judged"}')"
 	ok=0
@@ -1170,10 +1172,17 @@ check_a4() {
 	cancel_pending
 	ok=0
 	step "a4: turn project A4PUB public at the Dispatch stand" dispatch_answers "$public_project" || ok=1
+	# The a4 broker read A4PUB private, afresh, for the held result just above, and keeps that
+	# answer for 30 seconds: a create on it now would be denied from its cache. A broker of its
+	# own reads the project public.
+	stop_control_brokers
+	start_gen_broker a4-proj-grant "${a4_broker_env[@]}"
 	model_answers "$always"
 	ask 10m "a4 project before use" "$s_proj"
-	local pu_id="$ASK_ID" pu_grant pu_before pu_after
+	local pu_id="$ASK_ID" pu_grant pu_before pu_after pu_state pu_detail
 	await_granted "$pu_id" 30
+	pu_state="${AWAIT_STATE:-$ASK_STATE}"
+	pu_detail="$(request_detail "$pu_id")"
 	pu_grant="$(request_grant "$pu_id")"
 	step "a4: release the grant of $s_proj" release "$pu_grant" "$s_proj" || ok=1
 	local pu_pw="$PROXY_PASSWORD" pu_ph="$PLACEHOLDER"
@@ -1184,7 +1193,7 @@ check_a4() {
 	start_gen_broker a4-proj-use "${a4_broker_env[@]}"
 	call_s "$pu_pw" "$pu_ph"
 	pu_after="$CALL_STATUS"
-	observe "a4 denied project at use: grant=$pu_grant proxy before=$pu_before after=$pu_after"
+	observe "a4 denied project at use: request=${pu_id:-none} exit=$ASK_STATUS state=$pu_state detail='$pu_detail' err='$ASK_ERR' grant=$pu_grant proxy before=$pu_before after=$pu_after"
 	assert "$([ "$ok" = 0 ] && [ "$pu_before" = 200 ] && { [ "$pu_after" = 403 ] || [ "$pu_after" = 407 ]; } && echo 0 || echo 1)" \
 		"a4 denied project changed between the result and use: the proxy refuses the grant it served before" "before=$pu_before after=$pu_after"
 	ok=0
@@ -1697,7 +1706,7 @@ check_a6() {
 	# 2. Build judge_keys from a tag/guidance instead of tier -> TestSettingsJudgeKeysComeFromTier fails AND live control broker leaks human key with guidance into judge_keys.
 	if run_control_test_and_assert a6-settings-not-tier internal/cipher/api/handlers_secrets.go \
 		'$n = s/if m\.Judge == nil \|\| secret\.Tier != policy\.TierJudge \{/if m.Judge == nil || secret.Guidance == "" {/g; die "readSettings tier seam != 1\n" unless $n == 1;' \
-		internal/cipher/api '^TestSettingsJudgeKeysComeFromTier$/^stale-tag$' 'settings = 200 .*SOURCE_KEY.*; want map\[\]' \
+		internal/cipher/api '^TestSettingsJudgeKeysComeFromTier$/^stale-tag$' 'judge_hold_test\.go:[0-9]+: settings = 200 .*"judge_keys":[{]"SOURCE_KEY":[{]"tier":"human"' \
 		"negative control (a6): building judge_keys from non-tier metadata fails TestSettingsJudgeKeysComeFromTier/stale-tag"; then
 		local stale_h="AIRLOCK_A6_HUMAN_GUIDED"
 		upsert_fake_secret "${STACK_SECRETS_PREFIX}airlock-a6-human-guided" \

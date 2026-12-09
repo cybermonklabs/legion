@@ -660,13 +660,20 @@ check_b3() {
 		internal/cipher/requests '^TestJudgeKeyDecisionsSurvivePartialHandover$' 'partial handover = |handover changed a completed key' \
 		"negative control (b3): handing over every key when one fails breaks TestJudgeKeyDecisionsSurvivePartialHandover"
 
-	# 2. Accept a verdict after handover -> TestALateVerdictAfterHandoverIsRejected fails.
+	# 2. Accept a verdict after handover -> TestALateVerdictAfterHandoverIsRejected fails. The copy
+	#    takes the late verdict where the head refuses it ErrTerminal; the test then fails on its
+	#    own assertion of that call, whether the call answered no error or the database's own key
+	#    constraints refused the write it made, or on the key and audit facts it changed.
+	local late_text='judge_key_decisions_test\.go:[0-9]+: late verdict = |late result changed authority or audit'
 	run_control_test_and_assert b3-late-verdict internal/cipher/requests/keyed_runtime.go \
 		'$n1 = s/k, err := pendingKey\(s, claim\.Name, "judge"\)/k, err := pendingKey(s, claim.Name, "judge"); if errors.Is(err, ErrTerminal) { k, err = pendingKey(s, claim.Name, "person") }/g;
 		 $n2 = s/and key_controller=\x27judge\x27 and judge_verdict is null/and judge_verdict is null/g;
 		 die "late-verdict seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' \
-		internal/cipher/requests '^TestALateVerdictAfterHandoverIsRejected$' 'late verdict = <nil>|late result changed authority or audit' \
+		internal/cipher/requests '^TestALateVerdictAfterHandoverIsRejected$' "$late_text" \
 		"negative control (b3): accepting a verdict after handover fails TestALateVerdictAfterHandoverIsRejected"
+	if [ -f "$CONTROL_LOG" ]; then
+		control "b3-late-verdict failed on: $(grep -oE 'judge_key_decisions_test\.go:[0-9]+: (late verdict = .{0,160}|late result changed authority or audit)' "$CONTROL_LOG" | sort -u | tr '\n' ' ')"
+	fi
 
 	# 3. List a request only by the record's one approver -> undecided key's person sees nothing in GET /v1/pending.
 	use_control_tree b3-record-approver-only
@@ -887,7 +894,7 @@ b4_final_grant_case() { # <ttl> <barrier> <clock file> <key dir> <group key> <fr
 		sleep 0.5
 		w=$((w + 1))
 	done
-	B4_FG_KEYS="$(psql_stack -c "select string_agg(name||'='||coalesce(key_result,''),',' order by name) from request_secrets where request_id='$B4_FG_ID'")"
+	B4_FG_KEYS="$(psql_stack -c "select string_agg(name||'='||coalesce(key_result,''),',' order by name collate \"C\") from request_secrets where request_id='$B4_FG_ID'")"
 	# Three sweeps (BROKER_SWEEP_SECONDS is 5) while the read is still stale.
 	sleep 15
 	B4_FG_HELD="$(psql_stack -c "select state||'/'||(select count(*) from grants where request_id=r.id) from requests r where id='$B4_FG_ID'")"
@@ -1125,7 +1132,9 @@ check_b4() {
 	#    stale group read: the request stays pending, and the broker's sweep checks it again and
 	#    grants it once the read is fresh. It runs on a broker of its own with the Directory stand
 	#    and its clock, while the stack's brokers are paused (b4_pause_stack_brokers).
-	local fg_clock="$WORK_DIR/b4-dir-clock" fg_group="b4-requesters@example.test" fg_key="AIRLOCK_B4_GROUP"
+	local fg_clock="$WORK_DIR/b4-dir-clock" fg_group="b4-requesters@example.test" fg_key="AIRLOCK_B4_GROUP" fg_want
+	# Both keys granted, in the order b4_final_grant_case reads them: by name, in C collation.
+	fg_want="$(printf '%s=granted\n' "$AIRLOCK_JUDGED_SECRET" "$fg_key" | LC_ALL=C sort | paste -sd, -)"
 	local fg_dir_env=(BROKER_DIRECTORY_URL="$AIRLOCK_DIRECTORY_URL"
 		BROKER_DIRECTORY_ACCOUNT="directory-reader@airlock-stack.iam.gserviceaccount.com"
 		BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE="$fg_clock")
@@ -1142,7 +1151,7 @@ check_b4() {
 	b4_final_grant_case 9m b4-fg "$fg_clock" "$fg_person" "$fg_key" 60 || fg_ok=1
 	step "b4: let the stack's brokers go on" b4_resume_stack_brokers || fg_ok=1
 	observe "b4 final grant check on a stale group read: request=$B4_FG_ID keys=[$B4_FG_KEYS] while stale=$B4_FG_HELD once fresh=$B4_FG_AFTER terminal events=$B4_FG_EVENTS"
-	assert "$([ "$fg_ok" = 0 ] && [ "$B4_FG_KEYS" = "$AIRLOCK_JUDGED_SECRET=granted,$fg_key=granted" ] && [ "$B4_FG_HELD" = pending/0 ] && echo 0 || echo 1)" \
+	assert "$([ "$fg_ok" = 0 ] && [ "$B4_FG_KEYS" = "$fg_want" ] && [ "$B4_FG_HELD" = pending/0 ] && echo 0 || echo 1)" \
 		"an all-granted request whose final grant check fails on a stale group read stays pending with no grant" \
 		"keys=[$B4_FG_KEYS] while stale=$B4_FG_HELD"
 	assert "$([ "$fg_ok" = 0 ] && [ "$B4_FG_HELD" = pending/0 ] && [ "$B4_FG_AFTER" = granted/1 ] && [ "$B4_FG_EVENTS" = 1 ] && echo 0 || echo 1)" \
@@ -1305,7 +1314,7 @@ check_b4() {
 		AGENT_SECRETS_KEY_DIR="$fg_person" cancel_pending
 		stop_control_brokers
 		control "b4 no-final-retry control: request=$B4_FG_ID keys=[$B4_FG_KEYS] while stale=$B4_FG_HELD 30s after fresh=$B4_FG_AFTER"
-		assert "$([ "$nr_ok" = 0 ] && [ "$B4_FG_KEYS" = "$AIRLOCK_JUDGED_SECRET=granted,$fg_key=granted" ] && [ "$B4_FG_HELD" = pending/0 ] && [ "$B4_FG_AFTER" = pending/0 ] && echo 0 || echo 1)" \
+		assert "$([ "$nr_ok" = 0 ] && [ "$B4_FG_KEYS" = "$fg_want" ] && [ "$B4_FG_HELD" = pending/0 ] && [ "$B4_FG_AFTER" = pending/0 ] && echo 0 || echo 1)" \
 			"negative control (b4): taking the sweep's retry of the final grant check out leaves the all-granted request pending after the read is fresh, so the check's sweep line would fail" \
 			"while stale=$B4_FG_HELD after fresh=$B4_FG_AFTER"
 	else
