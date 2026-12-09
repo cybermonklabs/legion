@@ -980,6 +980,49 @@ for (const { after, before, keys, paragraph, quote } of [
   });
 }
 
+for (const { before, last, word } of [
+  { before: "1. One\n\n   More of one\n2. Two", last: "Two", word: "One" },
+  { before: "- One\n\n  - Kid\n- Two", last: "Two", word: "One" },
+] as const) {
+  // SLOW(>=2s): Opens a real spec and a real comment, presses Enter at the end of One's words in
+  // each one and compares the items GFM reads in the box's text and in the Markdown the document
+  // stores. One's later content follows a blank line. The editor's Enter splits the item there, and
+  // the new item takes that content and keeps every later item; the box's newline key must do so
+  // too, keep the focus, and one undo takes back the key.
+  test(`comment: Enter at the end of an item whose later content follows a blank line splits it as the editor does: ${JSON.stringify(before)}`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: "Split an item before a blank line",
+    });
+    const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+    await openSpec(page, issue.key, last);
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "after", word);
+    const unsplit = gfmItems(await stored());
+    await page.keyboard.press("Enter");
+    let editorItems = unsplit;
+    await expect
+      .poll(async () => {
+        editorItems = gfmItems(await stored());
+        return editorItems;
+      })
+      .not.toEqual(unsplit);
+
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, before.indexOf("\n"));
+    await field.press("Enter");
+    expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+    await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
 // Outside a list, Tab moves from the note to Cancel.
 test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
