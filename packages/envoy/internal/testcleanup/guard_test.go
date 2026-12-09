@@ -18,12 +18,7 @@ import (
 // guarded are the directories, from the module root, whose Go files register every cleanup through
 // Add: the Dispatch API's tests, the document service's tests and the helpers they share. A cleanup
 // registered there with t.Cleanup is held by testing until the package's last parallel test ends,
-// with all it captured. In internal/dispatch/docs that took the race binary past the 8 GB
-// envoy-go-race-docs allows it; in internal/dispatch/api it kept every finished test's server, with
-// its route tables, route index and delivery attributor, and the race binary of envoy-go-race-api's
-// share 3 grew with them through the run (docs/testing.md, "A test in internal/dispatch/api,
-// internal/dispatch/docs or the daemon's internal/intake runs beside the others"). Each directory
-// is read with every directory below it.
+// with all it captured. Each directory is read with every directory below it.
 var guarded = []string{
 	"internal/dispatch/api",
 	"internal/dispatch/docs",

@@ -466,8 +466,6 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	return buildTestServer(t, options, cleanupsOf(t))
 }
 
-// cleanupsOf registers each cleanup it is handed on t through testcleanup.Add, for a helper that
-// takes the function its cleanups register through.
 func cleanupsOf(t testing.TB) func(func()) {
 	return func(f func()) { testcleanup.Add(t, f) }
 }

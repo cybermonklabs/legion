@@ -7,16 +7,8 @@ import (
 	"weak"
 )
 
-// A test's server stops being reachable once its test and that test's cleanups have run, also when
-// testing keeps the finished test. testing holds a finished parallel test's *T in its parent's list
-// of parallel subtests until the parent ends, the binary's root for a top-level test, so until the
-// package's last parallel test ends, and that *T still holds each closure its cleanups registered
-// (common.runCleanup shortens the slice and leaves the closure in its backing array). The server's
-// cleanups, registered with t.Cleanup, kept the server, with its route tables, route index and
-// delivery attributor, for the rest of the run; newRegisteredTestServer registers them through
-// testcleanup.Add, which drops each closure once it has run. Each lifecycle here is a parallel
-// test under a parent this test keeps to its end, and the count of the lifecycles' servers still
-// reachable after a collection stays at zero however many lifecycles have run.
+// testing keeps a finished parallel test's *T in its parent's list until the parent ends.
+// common.runCleanup shortens the cleanup slice without clearing its backing array.
 func TestAFinishedParallelTestsServerIsReleased(t *testing.T) {
 	// Not parallel: it calls runtime.GC, which the whole process shares, and counts what each
 	// collection leaves of the lifecycles' servers.
