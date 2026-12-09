@@ -243,8 +243,10 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 				t.Fatalf("the socket's edit is recorded as %+v, want the one author %+v the API write with the same token recorded", stored, written[0])
 			}
 			encoded, _ = graphstore.ActingCredential(stored[0]).([]byte)
-			var proved struct{ Kind, ID string }
-			if err := json.Unmarshal(encoded, &proved); err != nil || proved.Kind != "person" || proved.ID != brokerTestPerson {
+			var credential struct {
+				Author struct{ Kind, ID string } `json:"author"`
+			}
+			if err := json.Unmarshal(encoded, &credential); err != nil || credential.Author.Kind != "person" || credential.Author.ID != brokerTestPerson {
 				t.Fatalf("graphstore reads the socket's edit as authored by %s (%v), want the token's person %s", encoded, err, brokerTestPerson)
 			}
 		})
