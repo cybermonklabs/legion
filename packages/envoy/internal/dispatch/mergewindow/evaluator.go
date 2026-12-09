@@ -1584,9 +1584,9 @@ func (e *Evaluator) renew(p *publication) {
 // post makes one post of repository p within PostsPerMinute and PostsPerHour, or for the numbers
 // of a wait for the queue cap within CapWaitPostsPerMinute and CapWaitPostsPerHour. A refused
 // reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
-// posting (stop); any other failure leaves p incomplete and goes on. A new run it posts and records
+// posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
 // is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
-// at a head shows in the log.
+// at a head shows in the log even if recording the verdict fails.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	group := c.verdict.mergeGroup()
@@ -1668,6 +1668,9 @@ func (e *Evaluator) post(p *publication, c change) {
 		}
 		return
 	}
+	if c.create {
+		log.Info("dispatch: merge window: create a check run", "reason", c.reason, "check_run", id)
+	}
 	if err := confirmPublication(ctx, lease, reservation, repo, c.verdict, id, c.summary, at, c.create || c.row.confirmed); err != nil {
 		// This may be a response from a session whose gate a successor now owns.
 		// Record only this attempt's receipt, never its old verdict or completion.
@@ -1679,7 +1682,6 @@ func (e *Evaluator) post(p *publication, c change) {
 	log.Info("dispatch: merge window: posted the check run", "check_run_id", id)
 	if c.create {
 		p.cost.created++
-		log.Info("dispatch: merge window: create a check run", "head", c.verdict.Head, "reason", c.reason, "check_run", id)
 	} else {
 		p.cost.patched++
 	}
