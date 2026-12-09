@@ -242,7 +242,7 @@ export interface StackDatabase {
   readonly socketDirectory: string;
   /** The shape's template the stack's server holds, which the pool clones into `url`'s database
    *  before the stack's Dispatch starts: the binaries provider's, under a shape. */
-  readonly shape?: ShapeTemplate;
+  readonly shape?: ShapeTemplate | undefined;
   /** Stops the server. `keepLog` asks the image provider to print the container's whole log on
    *  stderr before the container goes, since it is the one record of what that server said: the
    *  pool asks for it for a run whose logs it keeps, a failed one, and for a start that failed or
