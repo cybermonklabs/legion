@@ -99,15 +99,14 @@ var leftServerNames = leftNames{client: "legion_client", lockedOut: "left_locked
 // (adminRO) and on a database no case writes (maintenance); of the client's login on names.database
 // and names.readOnly, and of names.lockedOut on names.database, directly; and of the PgBouncer
 // entries and admin console. log is the mounted jsonlog's host path, container the owned PostgreSQL
-// container's name, docker the executable's path, socketDir the host directory mounted at /server,
-// and image the pinned PostgreSQL image.
+// container's name, docker the executable's path, and socketDir the host directory mounted at /server.
 type leftServer struct {
-	names                               leftNames
-	admin, adminRO, maintenance         string
-	client, clientRO, lockedOut         string
-	pooled, pooled4, pooledRO, console  string
-	log                                 string
-	container, docker, socketDir, image string
+	names                              leftNames
+	admin, adminRO, maintenance        string
+	client, clientRO, lockedOut        string
+	pooled, pooled4, pooledRO, console string
+	log                                string
+	container, docker, socketDir       string
 }
 
 // postgresFixture pairs the expected server version with its pinned container image.
@@ -147,7 +146,7 @@ func startLeftServers(t *testing.T, docker string, fixture postgresFixture) left
 		names: names, admin: direct("postgres", names.database), adminRO: direct("postgres", names.readOnly),
 		maintenance: direct("postgres", "postgres"), client: direct(names.client, names.database),
 		clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
-		docker: docker, socketDir: dir, image: fixture.image,
+		docker: docker, socketDir: dir,
 		log: filepath.Join(dir, "log", "server.json"),
 	}
 	name := runContainer(t, docker, "legion-ompsessions-pg", "PostgreSQL "+fixture.version, nil, "--network", "none", "--cpus", "1",
