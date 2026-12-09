@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A token pasted into ENVOY_ACCOUNT_TOKEN_FILE in place of the file's path prints in neither of
@@ -27,7 +27,7 @@ func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(listener.Close)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(pasted),
 		envoy.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))}}
 

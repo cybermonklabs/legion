@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // restoreSession is the agent's session whose writes move the answered asks out of the specs.
@@ -157,7 +158,8 @@ func runRestoreExit(t *testing.T, ctx context.Context, databaseURL string, dry b
 	if dry {
 		args = append(args, "--dry-run")
 	}
-	var out, errOut bytes.Buffer
+	var out bytes.Buffer
+	var errOut logtest.Buffer
 	env := readSettings(func(name string) (string, bool) {
 		if name == "DATABASE_URL" {
 			return databaseURL, true

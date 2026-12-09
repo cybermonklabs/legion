@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestCommitsModeGzipped(t *testing.T) {
@@ -46,7 +47,8 @@ func TestCommitsModeGzipped(t *testing.T) {
 	questionsPath := writeQuestionsGzip(t, needed)
 	outPath := filepath.Join(t.TempDir(), "nested", "mwr-commits")
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr byteLog
 	log := slog.New(logging.NewCloudHandler(&stderr))
 	err := run(t.Context(), []string{
 		"commits",
@@ -113,7 +115,8 @@ func TestCommitsModePlain(t *testing.T) {
 	})
 	outPath := filepath.Join(t.TempDir(), "mwr-commits")
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr logtest.Buffer
 	log := slog.New(logging.NewCloudHandler(&stderr))
 	if err := run(t.Context(), []string{
 		"commits",
@@ -143,7 +146,8 @@ func TestCommitsHelp(t *testing.T) {
 	for _, flagArg := range []string{"-h", "--help"} {
 		t.Run(flagArg, func(t *testing.T) {
 			t.Parallel()
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 			if err := run(t.Context(), []string{"commits", flagArg}, log, &stdout); err != nil {
 				t.Fatalf("commits %s returned error: %v", flagArg, err)
@@ -180,7 +184,8 @@ func TestCommitsErrors(t *testing.T) {
 
 	t.Run("missing out", func(t *testing.T) {
 		t.Parallel()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 		err := run(t.Context(), []string{"commits", "--questions", questionsPath}, log, &stdout)
 		if err == nil {
@@ -241,7 +246,8 @@ func TestCommitsErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			outPath := filepath.Join(t.TempDir(), "should-not-exist")
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 			err := run(t.Context(), tc.args(outPath), log, &stdout)
 			if err == nil {

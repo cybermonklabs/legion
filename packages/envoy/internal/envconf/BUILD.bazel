@@ -13,6 +13,7 @@ go_test(
     srcs = ["envconf_test.go"],
     deps = [
         ":envconf",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/session",
     ],
 )

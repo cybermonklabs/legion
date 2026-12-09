@@ -221,6 +221,7 @@ go_test(
         "legion_daemon_contract_test.go",
         "legion_handoff_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "membership_held_test.go",
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",

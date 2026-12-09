@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"io"
 	"log/slog"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -130,7 +130,7 @@ func TestAMachineFileLockThatCannotBeOpenedNamesTheSetting(t *testing.T) {
 func TestTheIdentityKeyLogLineNamesNoPath(t *testing.T) {
 	const secret = "hunter2pw-home-J8d5"
 	home := filepath.Join(t.TempDir(), secret)
-	var out bytes.Buffer
+	var out logtest.Buffer
 	log := slog.New(slog.NewTextHandler(&out, nil))
 	cfg := identityHelperConfig(t, home)
 	if _, _, err := identityClient(cfg, log); err != nil {
@@ -161,7 +161,7 @@ func TestMigrateRecordsLogsNoPath(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte("[]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
+	var out markedLog
 	log := slog.New(slog.NewTextHandler(&out, nil))
 	migrateRecords(config{LegacyStatePath: legacy, StatePath: underAFile(t, filepath.Join(t.TempDir(), stateSecret), "sessions.json")}, log)
 	wantNamedNotPrinted(t, "the migration's line", out.String(),

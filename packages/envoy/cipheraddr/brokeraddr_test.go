@@ -1,7 +1,6 @@
 package cipheraddr_test
 
 import (
-	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -181,13 +181,13 @@ func TestTheZeroAddressPrintsEmpty(t *testing.T) {
 // as String does under both of slog's handlers, so a credentialed address logs as
 // redact.NotPrinted with no marker and a clean one logs as written.
 func TestASlogFieldPrintsTheAddressAsAMessageMay(t *testing.T) {
-	handlers := map[string]func(*bytes.Buffer) slog.Handler{
-		"text": func(out *bytes.Buffer) slog.Handler { return slog.NewTextHandler(out, nil) },
-		"json": func(out *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(out, nil) },
+	handlers := map[string]func(*logtest.Buffer) slog.Handler{
+		"text": func(out *logtest.Buffer) slog.Handler { return slog.NewTextHandler(out, nil) },
+		"json": func(out *logtest.Buffer) slog.Handler { return slog.NewJSONHandler(out, nil) },
 	}
 	for name, handler := range handlers {
 		for _, raw := range slices.Concat(credentialed, cleanAddresses) {
-			var out bytes.Buffer
+			var out logtest.Buffer
 			slog.New(handler(&out)).Info("traded this machine's identity", "broker", cipheraddr.New(raw))
 			line := out.String()
 			if m := leaked(line); m != "" {

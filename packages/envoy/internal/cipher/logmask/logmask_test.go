@@ -181,7 +181,7 @@ func lineOf(t *testing.T, handler slog.Handler, with func(slog.Handler) slog.Han
 // record, alone and through the mask, each on a buffer of its own.
 func brokerLines(t *testing.T, with func(slog.Handler) slog.Handler, message string, attrs ...any) (plain, masked string) {
 	t.Helper()
-	var alone, through bytes.Buffer
+	var alone, through logtest.Buffer
 	lineOf(t, logging.NewCloudHandler(&alone), with, message, attrs...)
 	lineOf(t, logging.NewCloudHandler(Writer(&through)), with, message, attrs...)
 	return alone.String(), through.String()
@@ -362,7 +362,7 @@ func TestSlogWritesEachRecordInOneWrite(t *testing.T) {
 		if err := check(halves.writes, records); err == nil {
 			t.Fatal("the check passed writes that each held half a record")
 		}
-		var out bytes.Buffer
+		var out logtest.Buffer
 		write(splitWriter{Writer(&out)})
 		for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
 			if line != NotJSON {
@@ -507,7 +507,7 @@ func TestTheMaskMasksEveryPlaceAPlaceholderReachesALine(t *testing.T) {
 	// a mask that read the value before handing it on would have read it once more itself.
 	t.Run("a LogValuer whose second answer differs from its first", func(t *testing.T) {
 		alone, through := 0, 0
-		var plain, masked bytes.Buffer
+		var plain, masked logtest.Buffer
 		lineOf(t, logging.NewCloudHandler(&plain), nil, "a line", "value", valuerOnce{&alone})
 		lineOf(t, logging.NewCloudHandler(Writer(&masked)), nil, "a line", "value", valuerOnce{&through})
 		if alone != 1 || through != 1 {
@@ -577,7 +577,7 @@ func TestTheMaskReadsTheLineAReplaceAttrWrote(t *testing.T) {
 		}
 		return a
 	}
-	var plain, masked bytes.Buffer
+	var plain, masked logtest.Buffer
 	slog.New(slog.NewJSONHandler(&plain, &slog.HandlerOptions{ReplaceAttr: decode})).Info("a line", "value", []byte("decoded "+held))
 	slog.New(slog.NewJSONHandler(Writer(&masked), &slog.HandlerOptions{ReplaceAttr: decode})).Info("a line", "value", []byte("decoded "+held))
 	if !strings.Contains(plain.String(), held) {
@@ -642,7 +642,7 @@ func FuzzTheMaskKeepsALineOneJSONObject(f *testing.F) {
 // placeholder and a line that held none comes out byte for byte; and a line that came in as none
 // is NotJSON. Its seeds run as rows of every go test.
 func FuzzTheMaskWritesEachLineAsOneJSONObject(f *testing.F) {
-	var line bytes.Buffer
+	var line logtest.Buffer
 	slog.New(logging.NewCloudHandler(&line)).Info("a line", "host", held+".example.net", "k", 1, "g", slog.GroupValue(slog.String("h", "v")))
 	for _, seed := range []string{
 		line.String(), strings.ReplaceAll(line.String(), held, "clean"), line.String() + line.String(),
@@ -886,7 +886,7 @@ func TestHidePeerBytesHidesFromTheFirstQuotationMark(t *testing.T) {
 // a library quotes from a peer goes first (LibraryLines), and through the broker's handler each
 // placeholder is masked.
 func TestStandardLogCutsSplitsAndMasksALibrarysLine(t *testing.T) {
-	var out bytes.Buffer
+	var out logtest.Buffer
 	library := log.New(StandardLog(slog.New(logging.NewCloudHandler(Writer(&out)))), "", 0)
 	long := held + " " + strings.Repeat("x", 300)
 	library.Print(long)
@@ -924,16 +924,17 @@ func BenchmarkWriter(b *testing.B) {
 		{"a call line with a \\u escape", "/v1/\x01things"},
 	} {
 		b.Run(c.name, func(b *testing.B) {
-			var line bytes.Buffer
+			var line logtest.Buffer
 			slog.New(logging.NewCloudHandler(&line)).Info("airlock proxy: a call to a bound host",
 				"answer_id", "01HZX3K5V7Q9T2M4N6P8R0S2U4", "method", "GET", "host", "api.example.com", "path", c.path,
 				"status", 200, "code", "HTTP_200", "grant", "g-7f3c9a1e", "enrollment", "e-5b2d", "session", "s-1a2b3c",
 				"runtime", "r-4d5e6f", "slot", "primary", "duration_ms", 143)
+			sample := []byte(line.String())
 			w := Writer(io.Discard)
 			b.SetBytes(int64(line.Len()))
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := w.Write(line.Bytes()); err != nil {
+				if _, err := w.Write(sample); err != nil {
 					b.Fatal(err)
 				}
 			}
