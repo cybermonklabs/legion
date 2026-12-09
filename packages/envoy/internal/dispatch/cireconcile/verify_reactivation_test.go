@@ -546,3 +546,41 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	// answer each read the whole head once; the first three read the named pull request.
 	h.requireProofReads(4, 3)
 }
+
+// An obsolete head under a TTL-old stop is taken up by the pass on the unrecorded heads' doubling
+// wait, not at every pass: in the hour beside a listener that marks records (MarkWindow), with a
+// pass each Interval and no webhook, the pass reads the closed head's runs and its named pull
+// request at its first take-up and then after each doubling wait, and the head stays stopped and
+// settles nothing. Only a refused clear lets the next pass read a head again
+// (TestARefusedClearIsReadAgainAtTheNextPass).
+func TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait(t *testing.T) {
+	t.Parallel()
+	h, settlements, _, _, stopped := stoppedProofHarness(t, true)
+	wholeBefore, namedBefore := h.github.countPath(checkRunsPath), h.github.countPath(namedPullPath)
+	start := h.ciClock.Now()
+	var takeUps []time.Duration
+	for at := time.Duration(0); at < MarkWindow; at += Interval {
+		h.advanceSummaryTo(start.Add(at))
+		whole := h.github.countPath(checkRunsPath)
+		h.pass()
+		if h.github.countPath(checkRunsPath) != whole {
+			takeUps = append(takeUps, at)
+		}
+	}
+	var want []time.Duration
+	for at, reads := time.Duration(0), 1; at < MarkWindow; at, reads = at+unrecordedRetryAfter(reads), reads+1 {
+		want = append(want, at)
+	}
+	if !reflect.DeepEqual(takeUps, want) {
+		t.Fatalf("passes each %s for %s took the closed stopped head up at %v, want %v", Interval, MarkWindow, takeUps, want)
+	}
+	whole, named := h.github.countPath(checkRunsPath)-wholeBefore, h.github.countPath(namedPullPath)-namedBefore
+	if whole != len(want) || named != len(want) {
+		t.Fatalf("the passes made %d whole reads and %d named-pull reads of the closed stopped head, want %d of each", whole, named, len(want))
+	}
+	after, _, _ := h.record()
+	if after.VerifyStopped != stopped.VerifyStopped || after.Claim != nil || len(h.lines(verifyReactivated)) != 0 {
+		t.Fatalf("the closed head left its stop: %+v", after)
+	}
+	h.noSettlement(settlements, "over the passes over a closed stopped head")
+}
