@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -2088,7 +2089,7 @@ var (
 )
 
 // readPodWorkspace is the read of the issue's workspace before one of round's replacements, with
-// R5's count (R7 of #5285): through the role of process, the claim whose process
+// R5's count (R7 of #5285): through the shim of process, by its token, the claim whose process
 // in the round's pod the pod is replaced through (runtime.WorkspaceWorkReader), and through the
 // pod's launcher where no role process runs in the pod, which process is then the zero
 // runtime.Known (runtime.PodWorkspaceReader, R6): by issue, at a launch, and through a claim whose
@@ -2129,7 +2130,7 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		}
 		read.role = claim.Role(slot)
 		read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
-			return reader.WorkspaceWork(limited, issue, read.role, heads)
+			return reader.WorkspaceWork(limited, issue, process.Claim, heads)
 		})
 		return read
 	}
@@ -4086,9 +4087,12 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // can run before the mark is written, and a second row of the round can run after it.
 //
 // So that one ask of a round is in flight per claim, a claim whose ask of this round still waits
-// in the outbox is skipped (store's QueuedUpdateAsks): one indexed read for the issue, made only
-// once some claim of the issue is to be asked. Its row either reaches the session and marks the
-// claim, or ends with nothing marked, and the sweep after that asks again. The cost of a ready
+// in the outbox is skipped (store's QueuedUpdateAsks, read by the claim each row is for): one
+// indexed read for the issue, made only once some claim of the issue is to be asked. Each row
+// names the claim it asks where that is not its role's own token (record.UpdateAsk.Claim,
+// intake.NamedClaim), so the outbox asks that claim and no other claim of its role. Its row either
+// reaches the session and marks the claim, or ends with nothing marked, and the sweep after that
+// asks again. The cost of a ready
 // claim whose session does not hold its topic is one row and one log line a sweep at most, for
 // as long as that lasts: until the round's bound, or, while a suspension that holds (the
 // operator's or the controller's) is over a claim of the round, which keeps the round open past
@@ -4159,14 +4163,15 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 		}
 		return
 	}
-	asking = slices.DeleteFunc(asking, func(c supervise.Claim) bool { return queued[c.Role] })
+	asking = slices.DeleteFunc(asking, queued.Of)
 	if len(asking) == 0 {
 		return
 	}
 	reasons := s.roundTerms(group, round)
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
-		rows[i] = record.UpdateAsk{Role: c.Role, Round: round, Pod: pod, Text: supervise.UpdateTask(c.Role, round, reasons, *bound)}
+		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod,
+			Text: supervise.UpdateTask(c.Role, round, reasons, *bound)}
 	}
 	written, err := s.plan.enqueue(ctx, issue, rows...)
 	if err != nil {

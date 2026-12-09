@@ -55,8 +55,9 @@ type settlementReconciliation struct {
 	// indexedAskBlocks are the blocks this settlement indexed or found indexed, whose author the
 	// room forgets as it commits (consumeAskAuthorsLocked) and whose durable author its transaction
 	// deletes (deleteSettledAskAuthors). A copy is neither: its author is kept for the ask it opens
-	// once its source is retracted. Nor is a new block a closed issue's settlement leaves with no
-	// row: its author is kept for the ask it opens once the issue reopens (reconcileAskBlocks).
+	// once its source is retracted. Nor is a new block a closed issue's or a retired document's
+	// settlement leaves with no row: its author is kept for the ask a later settlement opens
+	// (reconcileAskBlocks).
 	indexedAskBlocks []string
 	// invalid is the reason each ask whose block settlement could not read fails the strict read
 	// for (readAskBlockStrictly), by ask id, where the block has an ask row; readable is each ask
@@ -100,7 +101,7 @@ type settlementReconciliation struct {
 // kept for one release: roll-window-attributes
 type answerInStep struct {
 	node            *pmdoc.Node
-	found           pmdoc.Attrs
+	found           pmdoc.BlockValues
 	write, withheld func(*pmdoc.Node) bool
 	repair, event   int
 }
@@ -391,19 +392,18 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 	}, nil
 }
 
-// blockRepair is one attribute repair settlement made to the block of type blockType carrying
-// blockID in the tree it read, which set makes again on that block in the live document
-// (repairLive): a server-owned attribute of an ask, or the ci_check or ci_repo of a check that
-// breaks a rule (reconcileCICheckBlocks).
+// blockRepair repeats an attribute repair on the live block with blockID (repairLive): a
+// server-owned attribute of a waiting block, or ci_check or ci_repo on a check that breaks a rule.
 type blockRepair struct {
 	blockID   string
 	blockType string
+	waiting   bool
 	set       func(*pmdoc.Node) bool
 }
 
 // askRepair is the repair set makes to the ask block carrying blockID.
 func askRepair(blockID string, set func(*pmdoc.Node) bool) blockRepair {
-	return blockRepair{blockID: blockID, blockType: "ask", set: set}
+	return blockRepair{blockID: blockID, waiting: true, set: set}
 }
 
 // copiedBlock is one block settlement wrote a copy's attributes into: its id and its source.
@@ -462,7 +462,7 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 // goes with the roll window.
 func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID string, twoBuilds bool, ask model.Ask, copied string, event *model.Event) bool {
 	// kept for one release: roll-window-attributes
-	found := maps.Clone(node.Attrs)
+	found := maps.Clone(node.Attrs.Block)
 	// kept for one release: roll-window-attributes
 	repair, eventAt := len(r.repairs), len(r.events)
 	if event == nil {
@@ -482,22 +482,20 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 	return true
 }
 
-// wroteAnswerWords reports whether node, an ask block a write left, holds an answer's words
-// (answerWords) that found, its attributes before the write, did not: a selection or words found
-// held none of, or held another value of.
+// wroteAnswerWords reports whether the block holds a selection or answer text that
+// was absent or different before the write.
 //
 // kept for one release: roll-window-attributes
-func wroteAnswerWords(found pmdoc.Attrs, node *pmdoc.Node) bool {
-	for _, name := range answerWords {
-		value, held := node.Attrs[name]
-		if !held {
-			continue
-		}
-		if was, had := found[name]; !had || !sameAskAttribute(was, value) {
+func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
+	before, after := pmdoc.AskOfValues(&found), pmdoc.AskOf(node)
+	if selected, held := after.Selected(); held {
+		if was, had := before.Selected(); !had || !slices.Equal(was, selected) {
 			return true
 		}
 	}
-	return false
+	answer, held := after.Answer()
+	was, had := before.Answer()
+	return held && (!had || answer != was)
 }
 
 // withholdAnswersWithoutRoom keeps out of the document each answer this settlement wrote into its
@@ -530,7 +528,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	}
 	changes := make([]bool, len(r.inStep))
 	for index, answer := range r.inStep {
-		answer.node.Attrs = maps.Clone(answer.found)
+		answer.node.Attrs.Block = maps.Clone(answer.found)
 		changes[index] = answer.withheld(answer.node)
 	}
 	returned := make([]bool, len(r.inStep))
@@ -554,7 +552,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 		withheld++
 	}
 	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
-		"withheld", withheld, "answers", len(r.inStep), "reason", err)
+		"withheld", withheld, "answers", len(r.inStep), "reason", LoggedError(err))
 	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
 	r.events = withoutIndexes(r.events, droppedEvents)
 	r.inStep = nil
@@ -574,14 +572,14 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 	document, was := renderingOf(left), renderingOf(before)
 	for index, answer := range r.inStep {
 		withheld := *answer.node
-		withheld.Attrs = maps.Clone(answer.node.Attrs)
+		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
 		answer.write(answer.node)
 		grown, err := grownBy(document, &withheld, answer.node)
 		if err == nil {
 			err = weigh(was, grown)
 		}
 		if err != nil {
-			answer.node.Attrs = withheld.Attrs
+			answer.node.Attrs.Block = withheld.Attrs.Block
 			continue
 		}
 		document, returned[index] = grown, true
@@ -599,8 +597,8 @@ func (r *settlementReconciliation) changedTree() bool {
 // repairLive makes the reconciliation's repairs on live, the document as it stands when settlement
 // writes them, which a peer may have edited since settlement read the tree it reconciled, and
 // reports whether any changed it. A repair lands on the first block carrying its id - the holder
-// EnsureBlockIDs keeps the id for - while that block has the type the repair was made on: one
-// removed or retyped since takes none, and the settlement its removal scheduled reconciles it.
+// EnsureBlockIDs keeps the id for - while that block still matches the repair. One removed or
+// retyped away from the repair's target takes none, and the next settlement reconciles it.
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
@@ -608,7 +606,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	}
 	unfound := len(holders)
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if holder, wanted := holders[id]; id != "" && wanted && holder == nil {
 			holders[id] = node
 			unfound--
@@ -617,7 +615,15 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	})
 	changed := false
 	for _, repair := range r.repairs {
-		if holder := holders[repair.blockID]; holder != nil && holder.Type == repair.blockType && repair.set(holder) {
+		holder := holders[repair.blockID]
+		if holder == nil {
+			continue
+		}
+		matches := holder.Type == repair.blockType
+		if repair.waiting {
+			matches = pmdoc.TypeWaitsOnPerson(holder.Type)
+		}
+		if matches && repair.set(holder) {
 			changed = true
 		}
 	}
@@ -765,6 +771,17 @@ func closeWithdrawn(ask model.Ask) bool {
 // the block of an ask the close withdrew keeps the wording a person gave it while the issue was
 // closed, the row keeps the question it was asked, and the settlement after the reopen takes the
 // block's wording into the restored ask, as it takes an open ask's.
+//
+// A retired document (artifact_retirements, RetireDocument) takes the closed issue's branch for a
+// new block: no ask opens, the block is written as unindexedAskWrite writes it, and its author is
+// recorded in tx as above. Whether the document is retired is owner.Retired, read in the statement
+// after the settlement's owner lock (lockArtifactOwner), the lock the retirement takes, so a
+// retirement either committed before that read or commits after this settlement. A retired
+// document takes no new version (retiredWriteRefusal), and its settlement writes none of its block
+// rows: settlement stores the typing its room holds and writes no version of it (commitVersion),
+// and an ask opened from that typing would write the block_refs rows of the retired document all
+// the same, its block's shaped ties (writeOpenedAskTies). Every other branch reads a retired
+// document as it reads a live one.
 func (s *Service) reconcileAskBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -845,8 +862,9 @@ func (s *Service) reconcileAskBlocks(
 	// The sources, with the durable record read above, are what the version this settlement writes
 	// reads the authors of its decisions and readings from (typedSources).
 	reconciled := settlementReconciliation{sources: credit.askSources}
-	// unindexed are the authors of the new blocks a closed issue's settlement leaves with no row,
-	// where the durable record holds none yet, recorded once the blocks are reconciled.
+	// unindexed are the authors of the new blocks a closed issue's or a retired document's
+	// settlement leaves with no row, where the durable record holds none yet, recorded once the
+	// blocks are reconciled.
 	var unindexed map[string]model.Actor
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
@@ -923,11 +941,12 @@ func (s *Service) reconcileAskBlocks(
 			if !known {
 				continue
 			}
-			if issueClosed {
+			if issueClosed || owner.Retired {
 				// No ask on a closed issue: the block reads resolved, as the close left the
 				// issue's asks (unindexedAskWrite), and it keeps its author for the ask the
 				// reopen's settlement opens. An author the durable record holds already stays
-				// (askAuthorsStatement keeps it).
+				// (askAuthorsStatement keeps it). No ask on a retired document either: one opened
+				// here would write the retired document's block_refs rows (writeOpenedAskTies).
 				reconciled.repair(block.node, block.id, unindexedAskWrite(twoBuilds))
 				if _, stored := credit.askSources.recorded[block.id]; !stored {
 					if unindexed == nil {
@@ -1031,7 +1050,7 @@ func (s *Service) reconcileAskBlocks(
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
+					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true
@@ -1168,7 +1187,7 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 		if refusal != nil || walkErr != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		reason := check(node)
@@ -1185,7 +1204,7 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 			walkErr = err
 			return false
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); held[id] == value {
+		if held[node.ID()] == value {
 			return true
 		}
 		refusal = reason
@@ -1204,11 +1223,10 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 		if err != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		held[id], err = fingerprint(node)
+		held[node.ID()], err = fingerprint(node)
 		return true
 	})
 	return held, err
@@ -1227,22 +1245,21 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	typed := map[string]string{}
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
 		if node.Type == "decision" || node.Type == "reading" {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			typed[id] = node.Type
+			typed[node.ID()] = node.Type
 		}
 		return true
 	})
 	added := map[string]struct{}{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		switch node.Type {
-		case "ask":
+		id := node.ID()
+		switch {
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			if _, err := parseAskBlock(node); err == nil {
 				if _, kept := held[id]; !kept {
 					added[id] = struct{}{}
 				}
 			}
-		case "decision", "reading":
+		case node.Type == "decision" || node.Type == "reading":
 			if id != "" && typed[id] != node.Type {
 				added[id] = struct{}{}
 			}
@@ -1255,10 +1272,9 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if _, err := parseAskBlock(node); err == nil {
-				id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-				ids[id] = struct{}{}
+				ids[node.ID()] = struct{}{}
 			}
 		}
 		return true
@@ -1270,7 +1286,7 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		block, err := parseAskBlock(node)
@@ -1323,10 +1339,10 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 	seen := map[string]struct{}{}
 	var collectErr error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, duplicate := seen[id]; duplicate {
 			collectErr = fmt.Errorf("duplicate ask block id %q", id)
 			return false
@@ -1353,10 +1369,10 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		var reason error
 		if _, duplicate := seen[id]; duplicate {
 			reason = fmt.Errorf("duplicate ask block id %q", id)
@@ -1440,9 +1456,10 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // differ in their question alone. The ask-edit route reads a block leniently to repair it, since
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
-	blockID, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-	urgency, _ := node.Attrs["urgency"].(string)
-	multiple, _ := node.Attrs["multiple"].(bool)
+	blockID := node.ID()
+	view := pmdoc.AskOf(node)
+	urgency, _ := view.Urgency()
+	multiple, _ := view.Multiple()
 	if blockID == "" || urgency == "" {
 		return askBlock{}, fmt.Errorf("ask block is missing required attributes")
 	}
@@ -1471,7 +1488,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 		}
 	}
 	question := strings.TrimSpace(strings.Join(questionParts, "\n\n"))
-	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: urgency}, nil
+	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
 }
 
 // loadAskBlocks reads every ask anchored to a block of this document, as the transaction's queued
@@ -1664,10 +1681,11 @@ func stateBeforeRetraction(ctx context.Context, tx pgx.Tx, askID string) (model.
 }
 
 func setAskInvalidAttribute(node *pmdoc.Node, reason string) bool {
-	if current, present := node.Attrs["invalid"]; present && current == reason {
+	view := pmdoc.AskOf(node)
+	if current, present := view.Invalid(); present && current == reason {
 		return false
 	}
-	node.Attrs["invalid"] = reason
+	view.SetInvalid(reason)
 	return true
 }
 
@@ -1680,19 +1698,15 @@ func askInvalidAttribute(reason string) func(*pmdoc.Node) bool {
 // clearAskInvalidAttribute takes `invalid` off node, an ask block settlement reads again, and
 // reports whether it held one, so a repaired block shows no old reason (G1).
 func clearAskInvalidAttribute(node *pmdoc.Node) bool {
-	if _, present := node.Attrs["invalid"]; !present {
-		return false
-	}
-	delete(node.Attrs, "invalid")
-	return true
+	return pmdoc.AskOf(node).ClearInvalid()
 }
 
-// unindexedAskWrite is settlement's write to a readable ask block of a closed issue's document
-// that no row indexes: resolved while another build serves (resolveUnindexedAskBlock), and none
-// of the seven attributes a version can store once the fleet is one build, as the close's sweep
-// leaves such a block (unindexedAskResolution). The block reads, so it carries no `invalid`
-// either way. The one-build write is R10's and stays; the roll window's branch is
-// unindexedAskResolution's and goes with it.
+// unindexedAskWrite is settlement's write to a readable ask block of a closed issue's document,
+// or of a retired document, that no row indexes: resolved while another build serves
+// (resolveUnindexedAskBlock), and none of the seven attributes a version can store once the fleet
+// is one build, as the close's sweep leaves such a block (unindexedAskResolution). The block
+// reads, so it carries no `invalid` either way. The one-build write is R10's and stays; the roll
+// window's branch is unindexedAskResolution's and goes with it.
 func unindexedAskWrite(twoBuilds bool) func(*pmdoc.Node) bool {
 	resolve := unindexedAskResolution(twoBuilds)
 	return func(node *pmdoc.Node) bool {
