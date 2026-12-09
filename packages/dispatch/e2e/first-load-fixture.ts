@@ -19,7 +19,13 @@ import {
 import { connectedDot, paste, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { asPlanner, awaitBlockAsk, HEAD_SHA, recorderActor } from "./issue-layout-seed-support";
+import {
+  ARCHITECTURE_GITHUB,
+  asPlanner,
+  awaitBlockAsk,
+  HEAD_SHA,
+  recorderActor,
+} from "./issue-layout-seed-support";
 import { checkText, planTaskText, requirementText } from "./issue-layout-seed-text";
 import { marginShell, presetChooser, presetMenuItem, presetToggle } from "./issue-page";
 import { settledState } from "./settled";
@@ -100,6 +106,7 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
   if (repository === "")
     throw new Error("seedWholeIssue supplied no repository for its recorded results");
   await seedFakeGithub({
+    ...ARCHITECTURE_GITHUB,
     [repository]: {
       commit_pulls: { [HEAD_SHA]: [11] },
       contents: "read",

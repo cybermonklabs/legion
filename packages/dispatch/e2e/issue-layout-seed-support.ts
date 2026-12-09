@@ -82,6 +82,16 @@ const ARCHITECTURE_MODEL = {
 };
 const COMPONENT_IDS = ["panel", "tree"];
 
+/** The App's installation on the project's architecture source, serving its component model. A
+ *  seed of the fake GitHub replaces every repository it answers for, and the server imports the
+ *  source again on a timer of its own, so each seed after `seedProjectSurroundings` keeps this
+ *  one: left out, that import fails mid-test, and its failure's event has the page read the
+ *  project's architecture again. The same files keep the same commit, so keeping it changes
+ *  nothing the import reads. */
+export const ARCHITECTURE_GITHUB: Readonly<Parameters<typeof seedFakeGithub>[0]> = {
+  [ARCHITECTURE_REPO]: { contents: "read", files: ARCHITECTURE_MODEL, installation_id: 311 },
+};
+
 export async function pause(milliseconds: number): Promise<void> {
   const tick = Promise.withResolvers<void>();
   setTimeout(tick.resolve, milliseconds);
@@ -149,14 +159,15 @@ export async function awaitBlockAsk(issueKey: string, block: string): Promise<st
  *  against, whose title attributes it to `issueKey`. */
 async function seedProjectSurroundings(issueKey: string, repository: string): Promise<void> {
   await seedFakeGithub({
-    [ARCHITECTURE_REPO]: { contents: "read", files: ARCHITECTURE_MODEL, installation_id: 311 },
+    ...ARCHITECTURE_GITHUB,
     [repository]: {
       // `STRAY_SHA` is a commit the repository holds and neither a pull request nor the default
       // branch heads: while this repository is installed a result recorded at it reads `older`
-      // (`wantedState`), and once the App is installed on nothing, as `seedWholeIssue` leaves it,
-      // it reads `unmarked`, drawn `Cannot tell`. A commit the repository holds nowhere at all is
-      // refused `400 RESULT_COMMIT_UNKNOWN`, so it is named here. The merged pull request makes
-      // HEAD_SHA both the final head for before-merge checks and the merge after-merge checks hold.
+      // (`wantedState`), and once the App is installed on no repository but the architecture
+      // source, as `seedWholeIssue` leaves it, it reads `unmarked`, drawn `Cannot tell`. A commit
+      // the repository holds nowhere at all is refused `400 RESULT_COMMIT_UNKNOWN`, so it is
+      // named here. The merged pull request makes HEAD_SHA both the final head for before-merge
+      // checks and the merge after-merge checks hold.
       branch_commits: { main: [HEAD_SHA] },
       commit_pulls: { [HEAD_SHA]: [PULL_NUMBER] },
       commits: [STRAY_SHA],
@@ -208,10 +219,10 @@ export async function seedSessions(
  *  The last two are `after_merge` checks (`verificationDocument`), compared with the default
  *  branch, and the order of the writes is what seeds their states. The pass stands once a read
  *  with the App installed has named that branch and found its commit there, an answer the
- *  server keeps, so it stands with the App installed on nothing too. The result at a commit no
- *  branch holds is recorded after that read, since the server keeps an answer of "not there"
- *  as well: no read with the App installed compares it, and once the App is gone nothing can
- *  say where it stands. */
+ *  server keeps, so it stands with the App off the issue's repository too. The result at a
+ *  commit no branch holds is recorded after that read, since the server keeps an answer of "not
+ *  there" as well: no read with the App installed compares it, and once the App is off the
+ *  repository nothing can say where it stands. */
 async function recordSeededResults(
   issueKey: string,
   checks: number,

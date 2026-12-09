@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
+  ARCHITECTURE_GITHUB,
   asPlanner,
   awaitBlockAsk,
   awaitSeededCheckStates,
@@ -100,11 +101,11 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   resolves to a repository Dispatch can read, and is not known only when it cannot read one
  *   (`packages/envoy/internal/dispatch/api/results_comparison.go`'s `commitStands`, read
  *   2026-11-12). So `seedWholeIssue` records its results while the fake GitHub serves the
- *   repository and the pull request and then seeds the fake with no repository: the head results
- *   go on standing at that head, the reworded check's result speaks for words that have moved
- *   and reads `older`, and the one at a commit no pull request names is not known, so no pass of
- *   its check stands and the page draws the `unmarked` state of `NODE_STATE_WORDS.check` as
- *   `Cannot tell`.
+ *   repository and the pull request and then seeds the fake with no repository but the project's
+ *   architecture source: the head results go on standing at that head, the reworded check's
+ *   result speaks for words that have moved and reads `older`, and the one at a commit no pull
+ *   request names is not known, so no pass of its check stands and the page draws the `unmarked`
+ *   state of `NODE_STATE_WORDS.check` as `Cannot tell`.
  *   `seedRequestBaseline` keeps the repository installed, because its three GitHub reads are
  *   part of the measured baseline, so only four of the five states appear there.
  * - **The reply that answers a reply.** `threadHeadOf` in
@@ -230,9 +231,11 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
     seq: 1,
   });
 
-  // With the App installed on nothing, the result at a commit no pull request names is the one
-  // the page draws as `Cannot tell`: see this module's doc comment on the five result states.
-  await seedFakeGithub({});
+  // With the App installed on none of the issue's repositories, the result at a commit no pull
+  // request names is the one the page draws as `Cannot tell`: see this module's doc comment on the
+  // five result states. The project's architecture source stays installed, so the server's own
+  // import of it keeps succeeding.
+  await seedFakeGithub(ARCHITECTURE_GITHUB);
   await awaitSeededCheckStates(seeded.key, 6, false);
 
   return {
