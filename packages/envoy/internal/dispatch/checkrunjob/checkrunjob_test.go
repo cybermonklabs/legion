@@ -1,6 +1,6 @@
 package checkrunjob
 
-//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile and TestAStripOfEveryNameFailsTheAloneRow
+//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile, TestAStripOfEveryNameFailsTheAloneRow and TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/large-pr-lanes.yaml repositoryFile reads it under ../../../../.., the caller file of TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/ci.yaml repositoryFile reads it under ../../../../.., the workflow file of TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression
 //ci:builds packages/envoy/internal/dispatch/checkrunjob . TestCheckrunjobReachesNoStore go list -deps .
@@ -57,16 +57,17 @@ func repositoryFile(t *testing.T, path string) []byte {
 }
 
 // envoyGoJobs is the jobs of the repository's own .github/workflows/ci-job-envoy-go.yaml, read
-// from the repository root: its matrix job is named `envoy-go (leg ${{ matrix.leg }})`, and
-// `envoy-go (alone)` is one of its jobs with no matrix. It fails the test, naming the file, where
-// the file no longer holds what the rows lean on.
+// from the repository root: its one matrix job is named `envoy-go (leg ${{ matrix.leg }})`, and
+// `envoy-go (alone share)` is one of its jobs with no matrix. No matrix job named plainly or job
+// with no matrix named `envoy-go` may be present. It fails the test, naming the file, where the
+// file no longer holds what the rows lean on.
 func envoyGoJobs(t *testing.T) Jobs {
 	t.Helper()
 	const path = ".github/workflows/ci-job-envoy-go.yaml"
 	jobs := ReadJobs(repositoryFile(t, path))
 	if jobs.Problem != "" || !slices.Equal(jobs.MatrixExpressions, []string{"envoy-go (leg ${{ matrix.leg }})"}) || len(jobs.Matrix) != 0 ||
-		!slices.Contains(jobs.Plain, "envoy-go (alone)") || slices.Contains(jobs.Plain, "envoy-go") {
-		t.Fatalf("%s reads as %+v: want its one matrix job named envoy-go (leg ${{ matrix.leg }}), and envoy-go (alone) and no envoy-go among its jobs with no matrix", path, jobs)
+		!slices.Contains(jobs.Plain, "envoy-go (alone share)") || slices.Contains(jobs.Plain, "envoy-go") {
+		t.Fatalf("%s reads as %+v: want its one matrix job named envoy-go (leg ${{ matrix.leg }}), no matrix jobs named plainly, and envoy-go (alone share) and no envoy-go among its jobs with no matrix", path, jobs)
 	}
 	return jobs
 }
@@ -76,8 +77,8 @@ func envoyGoJobs(t *testing.T) Jobs {
 // `envoy-go` calls the file, and names in parentheses that no matrix job of the file makes.
 var envoyGoRows = []row{
 	{"envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
-	{"envoy-go / envoy-go (alone)", "envoy-go / envoy-go (alone)"},
-	{"envoy-go / envoy-go (natslive)", "envoy-go / envoy-go (natslive)"},
+	{"envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
+	{"envoy-go / envoy-go (natslive share)", "envoy-go / envoy-go (natslive share)"},
 	{"approval / envoy-go / envoy-go (leg 3)", "approval / envoy-go / envoy-go"},
 	{"envoy-go / envoy-go-race (leg 3)", ""},
 	{"envoy-go / lint (leg 3)", ""},
@@ -110,15 +111,15 @@ func stripEveryName(checkRun string, _ Jobs) (string, error) {
 }
 
 // The rows of TestJobOfReadsTheEnvoyGoFile tell R5's rule from a strip of every name's
-// parentheses: stripEveryName maps envoy-go / envoy-go (alone), a job with no matrix, to
+// parentheses: stripEveryName maps envoy-go / envoy-go (alone share), a job with no matrix, to
 // envoy-go / envoy-go, and the rows fail it there. Rows that it passed would not show that a job
 // with no matrix whose name ends in parentheses is its own job, which no leg of the matrix job
 // envoy-go (leg ${{ matrix.leg }}) can make.
 func TestAStripOfEveryNameFailsTheAloneRow(t *testing.T) {
 	t.Parallel()
 	wrong := mismatches(envoyGoRows, envoyGoJobs(t), stripEveryName)
-	if !slices.ContainsFunc(wrong, func(line string) bool { return strings.HasPrefix(line, `"envoy-go / envoy-go (alone)" `) }) {
-		t.Errorf("the rows pass a strip of every name at envoy-go / envoy-go (alone); it fails only %q", wrong)
+	if !slices.ContainsFunc(wrong, func(line string) bool { return strings.HasPrefix(line, `"envoy-go / envoy-go (alone share)" `) }) {
+		t.Errorf("the rows pass a strip of every name at envoy-go / envoy-go (alone share); it fails only %q", wrong)
 	}
 }
 
@@ -517,7 +518,7 @@ func TestJobOfCalledReadsLargePRLanes(t *testing.T) {
 	jobs := envoyGoJobs(t)
 	for _, r := range []row{
 		{"approval / envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
-		{"approval / envoy-go / envoy-go (alone)", "envoy-go / envoy-go (alone)"},
+		{"approval / envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
 		{"approval / envoy-go / lint (leg 3)", ""},
 		{"envoy-go / envoy-go (leg 3)", ""},
 		{"lead / envoy-go / envoy-go (leg 3)", ""},

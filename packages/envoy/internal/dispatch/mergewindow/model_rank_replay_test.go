@@ -605,7 +605,7 @@ func TestModelDecoderBoundaries(t *testing.T) {
 				m["wait"] = modelreplay.Record{"length": big.NewInt(1), "cap": big.NewInt(1), "above": big.NewInt(2)}
 			},
 			func(m modelMember) bool {
-				return m.kind == "waits-for-cap" && m.wait == mergewindow.CapWait{Length: 1, Cap: 1, Above: 2}
+				return m.kind == "waits-for-cap" && reflect.DeepEqual(m.wait, mergewindow.CapWait{Length: 1, Cap: 1, Above: 2})
 			},
 		},
 		"waits-for-layer": {

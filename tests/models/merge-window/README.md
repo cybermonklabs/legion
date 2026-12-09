@@ -466,6 +466,7 @@ Other synchronous callees are named at their observation and effect boundaries i
 - `PullRequestVerdict` / `Holder`: kind, request number, holder numbers, unread reasons, the cap's wait (`Wait`: the queue's length, its cap and how many wait above) and the lower layer waited for (`LowerLayer`) are represented.
   The kinds are `free`, `held`, `not-judged`, `queued`, `waits-for-cap`, `waits-for-layer` and `gives-way`.
   The layer a holder conflicts with is in the rule (`judgeRun` asks per layer) but not in the verdict record.
+  `CapWait.Taken`, `CapWait.Given` and `CapWait.Needed` supply the rendered cap-wait summary text; they have no model fields and `codeView` does not compare them.
   `PullRequestVerdict.Line`, including a held line's named layer and file list, and the head's titles and summaries have no model fields (`window.go`, `PullRequestVerdict`, `Holder`, `HeadVerdict`).
   The census names the limited comparisons of parsed title kinds, holder numbers and readiness text; it claims no comparison of full rendered text.
 
@@ -559,7 +560,9 @@ Events and the reconcile are coarser than the code in these ways. Each names the
 #### Production function census
 
 Each row is one `func` declaration of `rank.go`, `ready.go`, `window.go`, `evaluator.go`, `evaluator_state.go`, `queuecap.go`, `tail.go`, `snapshot.go`, `approvalcheck.go`, `carryproof.go` and `checkrun.go` in `packages/envoy/internal/dispatch/mergewindow`, in file order.
-Its class is one of three.
+The separate `mergewindow/cancel/` package implements `DISPATCH_MERGE_GROUP_CANCELS`, apart from the merge window: either feature runs without the other.
+It is excluded from this census.
+Each row's class is one of three.
 Modeled: a definition of `merge_window.qnt` states the same rule, and the replay named beside it compares the code with that definition.
 Replayed: no Quint definition states it, and a Go replay calls it, directly or through `Evaluate` or `Evaluator.Pass`, and compares a result that depends on it with the model.
 A call alone establishes no replayed decision: the last column names the compared result, and no row claims that a replay reaches every branch.
@@ -658,9 +661,12 @@ A class names a definition, a call path and a comparison, not a result: no repla
 | `evaluator.go` | `Evaluator.conflictMergeAccounts` | Replayed | `TestWindowCarryAgreesWithTheModel`: fake GitHub supplies the resolving merge's linked author and committer, and `compareReadiness` compares refusal of their review against recovery after another account's review; missing account links stay outside |
 | `evaluator.go` | `Evaluator.ask` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `compareSequencePosts` compares the kinds, holders and conclusions derived from the stand-in's successful worker answers; the code reuses successful and stale-stack answers at the same base (`Evaluator.memo`); `evaluationFacts` models failed-answer recovery, but no real-effect model replay exercises that retry ("Not bound") |
 | `evaluator.go` | `Evaluator.published` | Outside the model | `Snapshot.Published` ("The queue cap and the read gap") |
+| `evaluator.go` | `HeadVerdict.mergeGroup` | Outside the model | identifies merge-group verdicts for publication ordering and logging (the merge-group check verdict gap) |
+| `evaluator.go` | `publication.groupPosition` | Outside the model | caches each merge group's first positive queue position for publication ordering and logging |
 | `evaluator.go` | `failureFirst` | Outside the model | publication order |
 | `evaluator.go` | `falseFirst` | Outside the model | publication order |
 | `evaluator.go` | `planPosts` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `compareSequencePosts` compares each head's latest check conclusion, title kind and holders; `TestWindowCarryAgreesWithTheModel` also compares changed readiness text under an unchanged title; kept runs and failed publication observations stay gaps |
+| `evaluator.go` | `publication.logPlan` | Outside the model | logs computed verdicts and their publication plans before posting |
 | `evaluator.go` | `Evaluator.plan` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `compareSequencePosts` compares the latest check conclusions, title kinds and holders produced by its plan; unresolved publication observation stays outside ("Publication and pass records") |
 | `evaluator.go` | `comparePosts` | Outside the model | publication order |
 | `evaluator.go` | `installationOrder` | Outside the model | publication order |
@@ -724,8 +730,9 @@ A class names a definition, a call path and a comparison, not a result: no repla
 | `checkrun.go` | `clipTitle` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the holder names joined under the held prefix and `compareSequencePosts` compares them; clipping beyond `maxTitleBytes` stays outside (the rendered-text and truncation gaps) |
 | `checkrun.go` | `pullNames` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the `#N` holder names used by `headTitle`, and `compareSequencePosts` compares the numbers; other uses stay outside (the rendered-text gap) |
 | `checkrun.go` | `entriesText` | Outside the model | rendered queue-length and admission text (the rendered-text gap in "Record coverage and gaps") |
+| `checkrun.go` | `placesText` | Outside the model | rendered cap-wait places text (the rendered-text gap) |
 | `checkrun.go` | `aboveText` | Outside the model | rendered count above a cap wait (the rendered-text gap) |
-| `checkrun.go` | `capWaitText` | Outside the model | rendered cap-wait summary and admission reason (the rendered-text gap); the numerical verdict fields are compared separately |
+| `checkrun.go` | `capWaitText` | Outside the model | rendered cap-wait summary and admission reason (the rendered-text gap); only `Length`, `Cap` and `Above` are compared separately |
 | `checkrun.go` | `layerWaitText` | Outside the model | rendered lower-layer wait and admission reason (the rendered-text gap); the lower-layer verdict field is compared separately |
 | `checkrun.go` | `summary` | Replayed | `TestWindowCarryAgreesWithTheModel`: `lineBasis` finds each member's line in the assembled summary and `compareReadiness` compares its readiness basis; full text and truncation stay outside (the rendered-text gap) |
 | `checkrun.go` | `queueStaySummary` | Outside the model | rendered queue-stay explanation (the unread queue place and rendered-text gaps) |
@@ -740,9 +747,9 @@ A class names a definition, a call path and a comparison, not a result: no repla
 | `checkrun.go` | `window.headOfNumber` | Outside the model | rendered holder-layer text and `judgeHead`'s holder-layer deduplication; `codeView` compares distinct holder numbers, not layers or multiplicity (the holder-layer and rendered-text gaps) |
 | `checkrun.go` | `mergeGroupVerdict` | Outside the model | the `MergeGroup` success and its rendered text ("Not bound": merge-group check verdicts) |
 
-The table has 171 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 43 of `window.go`, 47 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 1 of `carryproof.go` and 19 of `checkrun.go`.
-`awk '/^func /{n++} END{print n}'` over those eleven files prints 171.
-Of the rows, 66 are Modeled, 28 Replayed and 77 Outside the model; none is left not classified.
+The table has 175 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 43 of `window.go`, 50 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 1 of `carryproof.go` and 20 of `checkrun.go`.
+`awk '/^func /{n++} END{print n}'` over those eleven files prints 175.
+Of the rows, 66 are Modeled, 28 Replayed and 81 Outside the model; none is left not classified.
 
 #### Delivery window functions the replays drive
 

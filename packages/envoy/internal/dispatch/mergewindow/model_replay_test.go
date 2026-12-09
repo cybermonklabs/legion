@@ -951,12 +951,12 @@ type memberView struct {
 
 func (a memberView) equal(b memberView) bool {
 	return a.kind == b.kind && slices.Equal(a.holders, b.holders) &&
-		slices.Equal(a.unread, b.unread) && a.wait == b.wait && a.lowerLayer == b.lowerLayer
+		slices.Equal(a.unread, b.unread) && reflect.DeepEqual(a.wait, b.wait) && a.lowerLayer == b.lowerLayer
 }
 
 func (a memberView) String() string {
 	s := fmt.Sprintf("%s, held by %v, unread %v", a.kind, a.holders, a.unread)
-	if a.wait != (mergewindow.CapWait{}) {
+	if !reflect.DeepEqual(a.wait, mergewindow.CapWait{}) {
 		s += fmt.Sprintf(", waiting on a queue of %d entries, its cap %d, with %d above", a.wait.Length, a.wait.Cap, a.wait.Above)
 	}
 	if a.lowerLayer != 0 {
@@ -981,7 +981,9 @@ func codeView(v mergewindow.PullRequestVerdict) (memberView, error) {
 	if !ok {
 		return memberView{}, fmt.Errorf("the code's verdict kind %d is no kind of the model", v.Kind)
 	}
-	view := memberView{kind: kind, wait: v.Wait, lowerLayer: v.LowerLayer}
+	// Taken, Given and Needed describe rendered summary text, which the model does not compare.
+	view := memberView{kind: kind, lowerLayer: v.LowerLayer,
+		wait: mergewindow.CapWait{Length: v.Wait.Length, Cap: v.Wait.Cap, Above: v.Wait.Above}}
 	for _, h := range v.Holders {
 		if !slices.Contains(view.holders, h.Number) {
 			view.holders = append(view.holders, h.Number)

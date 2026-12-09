@@ -344,14 +344,14 @@ func TestJudgeAppliesTheQueueCap(t *testing.T) {
 		title    string
 		wait     CapWait
 	}{
-		{"a cap of 1", 1, WaitsForCap, "Waiting for the queue cap: #2 waits for a place in a queue capped at 1", CapWait{Length: 0, Cap: 1, Above: 0}},
+		{"a cap of 1", 1, WaitsForCap, "Waiting for the queue cap: #2 waits for a place in a queue capped at 1", CapWait{Length: 0, Cap: 1, Above: 0, Given: 1, Needed: 1}},
 		{"no cap", 0, Free, freeTitle(2), CapWait{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := judged(t, in, row.queueCap, answerAll(in, row.queueCap, VerdictClean))
 			requireVerdict(t, e, 1, Free, freeTitle(1))
 			requireVerdict(t, e, 2, row.second, row.title)
-			if _, v := verdictOf(t, e, 2); v.Wait != row.wait || v.LowerLayer != 0 || v.Holders != nil {
+			if _, v := verdictOf(t, e, 2); !reflect.DeepEqual(v.Wait, row.wait) || v.LowerLayer != 0 || v.Holders != nil {
 				t.Fatalf("#2 waits on %+v for layer #%d, held by %+v; want %+v, no layer and no holder", v.Wait, v.LowerLayer, v.Holders, row.wait)
 			}
 			admitted := map[int]VerdictKind{}
