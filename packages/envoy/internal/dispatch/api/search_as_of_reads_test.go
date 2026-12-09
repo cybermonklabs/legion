@@ -963,8 +963,9 @@ func explainSearch(t *testing.T, database *store.Store, statement explaintest.St
 // runs, whose plans it does not decode, then countedRuns counted runs. It answers the whole plan
 // of the counted run whose root hit and read the fewest shared buffers, first on a tie. Multiple
 // counted runs must agree on their ordered nodes' plan and row work (countSpeedStatement), apart
-// from buffer counts and HeapFetches, which depends on the visibility map. A sole counted run
-// needs no node walk.
+// from buffer counts and HeapFetches, which depends on the visibility map; so that they are
+// planned from the same statistics, the transaction first holds the tables still
+// (explainHoldPlannerInputs). A sole counted run needs no node walk.
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) json.RawMessage {
 	t.Helper()
 	ctx := t.Context()
@@ -977,6 +978,9 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
+	}
+	if countedRuns > 1 {
+		explainHoldPlannerInputs(t, tx, what)
 	}
 	var chosen json.RawMessage
 	var work []explaintest.Node
@@ -1010,6 +1014,50 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 		}
 	}
 	return chosen
+}
+
+// explainHoldPlannerInputs takes SHARE UPDATE EXCLUSIVE, in tx and until it ends, on every table
+// of the database's own schemas that tx's role may update, so that no VACUUM or ANALYZE changes
+// what the planner reads between the runs explainSearchSamples compares.
+//
+// Each EXPLAIN plans its statement again, from the table's pg_class row and statistics as the
+// backend holds them: an index-only scan is costed by the share of the table's pages a VACUUM
+// last found all-visible (relallvisible, estimate_rel_size, plancat.c), and every other path by
+// the row counts and statistics an ANALYZE last wrote. An autovacuum worker that vacuums or
+// analyzes a table of the statement while the runs go on changes those inputs, and the next run
+// can take another plan (a sequential scan of search_text_versions becomes an index-only scan of
+// its search_text_versions_item_start once its pages are all-visible), which the agreement check
+// then fails. Autovacuum takes SHARE UPDATE EXCLUSIVE on the table it works on and skips a table
+// whose lock it cannot take at once (VACOPT_SKIP_LOCKED, table_recheck_autovac, autovacuum.c);
+// a VACUUM, ANALYZE or CREATE INDEX of another session waits until tx ends. Rows are read and
+// written as before, since ROW EXCLUSIVE does not conflict with the lock. The locks come before
+// the first run, and taking each reads the invalidation messages already sent, so a VACUUM that
+// ended just before is read by every run alike. A table that the role may not update stays
+// unlocked: LOCK refuses it, and it is no table of the Dispatch schema the statements read. The
+// lock leaves what is measured as each caller prepared it, its own VACUUM or ANALYZE included.
+func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := tx.Query(ctx, `
+		select c.oid::regclass::text
+		  from pg_class c
+		 where c.relkind = 'r' and c.relpersistence <> 't'
+		   and c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)
+		   and has_schema_privilege(c.relnamespace, 'USAGE') and has_table_privilege(c.oid, 'UPDATE')
+		 order by c.oid`)
+	if err != nil {
+		t.Fatalf("list the tables the transaction the %s is explained in holds still: %v", what, err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the tables the transaction the %s is explained in holds still: %v", what, err)
+	}
+	if len(tables) == 0 {
+		t.Fatalf("the transaction the %s is explained in may lock no table, so nothing holds its statistics still between the counted runs", what)
+	}
+	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share update exclusive mode"); err != nil {
+		t.Fatalf("hold the tables still for the counted runs of the %s: %v", what, err)
+	}
 }
 
 // cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning
