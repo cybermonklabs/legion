@@ -15,6 +15,12 @@ feed keep the issue, Inbox, documents, and sidebar current.
 
 An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down to the named row.
 
+Compact Inbox rows keep the start of a writer's name and omit its complete issue-key suffix when it cannot fit.
+The full name remains available to assistive technology and as a pointer tooltip.
+The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
+Avatar initials and their kind badge stay separate inside the row's lead.
+An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
+
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.
 

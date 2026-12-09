@@ -108,6 +108,7 @@ function PhoneRowFrame({
                 actor={author}
                 className="min-w-0 truncate text-sm font-semibold"
                 kind="static"
+                omitKeyWhenTight
                 oneLine
                 oneLineTitle
                 unnamedAs={ASK_CARD_WORDS.unnamed_agent}

@@ -81,14 +81,16 @@ const KIND_SQUARE = `grid size-5 shrink-0 place-items-center rounded-md border t
 /** Who wrote the row, at its start in the compact row beside the reading pane (spec R15; the
  *  panels design, 18.2): a 36 px tile with their initials, round for a person and square for a
  *  session, as a turn's avatar draws them (`conversation/Avatar.tsx`), and the row's kind as a
- *  20 px badge on its corner, in the kind's own square (`RowKindIcon`), inside the tile's box so
- *  nothing of the lead draws past it (the audit of boxes, the design's Part 5, 22.3). The tile
- *  is decoration: the row names who wrote on its line two, and the badge names the kind.
- *  `actor` is null where the reader wrote it, an answered ask's row in Done. */
+ *  20 px badge on the tile's bottom corner, in the kind's own square (`RowKindIcon`). The box
+ *  around the two is 36 px wide, as the tile is, and 52 px tall: the badge then sits on the
+ *  tile's corner with its top below the initials' own line box, so it covers no letter, and both
+ *  stand inside the row's lead at the row's 56 px (the audit of boxes, the design's Part 5,
+ *  22.3). The tile is decoration: the row names who wrote on its line two, and the badge names
+ *  the kind. `actor` is null where the reader wrote it, an answered ask's row in Done. */
 export function RowAvatar({ actor, type }: { actor: Actor | null; type: InboxRowType }): ReactNode {
   const text = useAgentText();
   return (
-    <span className="relative flex size-9 shrink-0" data-inbox-avatar="">
+    <span className="relative flex h-13 w-9 shrink-0" data-inbox-avatar="">
       <span
         aria-hidden="true"
         className={`grid size-9 place-items-center text-sm font-semibold ${
