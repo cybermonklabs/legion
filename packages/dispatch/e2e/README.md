@@ -830,14 +830,14 @@ one commit, checking the item identity used by the keeper; see the module doc of
 `issue-page-threads`'s stored-page-choice row removes New thread at the same Threads address
 when a second tab turns the new issue page off, then reads the body focus and scroll offsets;
 see the module doc of `web/src/components/focus-place.ts`.
-Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
-marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
-the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
-see the module doc of `web/src/components/focus-place.ts`.
 `agent-workspace`'s Jump to latest row presses Shift+S on the open column's focused Open to the
 side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
 row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
 module doc of `web/src/components/focus-place.ts`.
+Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
+marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
+the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
+see the module doc of `web/src/components/focus-place.ts`.
 `ask-card-quote`'s cached-read recovery rows hold a successful Retry after a background error while Quote reply waits for its field.
 The quote must enter the draft without taking outside focus or body focus after another session removes the reader's control.
 The rows use default browser scroll anchoring and require unchanged scroll offsets.
