@@ -297,6 +297,7 @@ func TestListenerConfigEnvRendersTheSenderMessageLimit(t *testing.T) {
 // every other listener renders what it always rendered. The name is written out here rather than
 // taken from bus, so a rename is seen in what the listener reads.
 func TestListenerConfigEnvRendersTheHostRoleLast(t *testing.T) {
+	t.Parallel()
 	base := []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222"}
 	for _, c := range []struct {
 		name string
@@ -319,6 +320,7 @@ func TestListenerConfigEnvRendersTheHostRoleLast(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := c.in.Env([]string{"nats://127.0.0.1:4222"})
 			require.NoError(t, err)
 			require.Equal(t, c.want, got)
