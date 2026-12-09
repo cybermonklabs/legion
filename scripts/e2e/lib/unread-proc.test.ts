@@ -39,8 +39,9 @@ afterEach(() => {
 });
 
 // The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
-// two taken from its script, and prints one line a walk: its name, its exit status, and the first
-// line it wrote on stderr. `fail` is a driver's, here
+// two (run_env_pids and stop_env_processes, the sweep its exit handlers run) taken from its script,
+// and prints one line a walk: its name, its exit status, and the last line it wrote on stderr.
+// `fail` is a driver's, here
 // one that prints and returns, so refuse_leftovers' report reaches the line. The two port walks ask
 // for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp and
 // each walk goes on to the processes it must read; a port nothing listens on ends them earlier, with
@@ -68,6 +69,7 @@ walk stop_marked_processes stop_marked_processes "$work"
 walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
+walk stop_env_processes stop_env_processes "$work/runs"
 walk refuse_leftovers refuse_leftovers legion-e2e-unread
 `;
 
@@ -111,6 +113,7 @@ perl.test(
       "listening_holders",
       "held_only_by",
       "run_env_pids",
+      "stop_env_processes",
       "refuse_leftovers",
     ]);
     for (const { name, status, said } of got) {
@@ -125,6 +128,9 @@ perl.test(
         /lists no process's fd directory/
       );
     }
+    expect(got.find((walk) => walk.name === "stop_env_processes")?.said).toMatch(
+      /stopped no process of the run under \S+, since none could be named/
+    );
   }
 );
 
@@ -187,7 +193,7 @@ walk stop_tree stop_tree 4242`,
     );
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
-    expect(got).toHaveLength(10);
+    expect(got).toHaveLength(11);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }

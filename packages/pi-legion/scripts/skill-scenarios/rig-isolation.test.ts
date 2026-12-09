@@ -87,6 +87,8 @@ stagings.push(() => {
   for (const lib of [
     "rig.sh",
     "process-tree.sh",
+    "subreaper.sh",
+    "subreaper.py",
     "loopback-dsn.sh",
     "loopback-dsn.py",
     "port-file.sh",

@@ -112,6 +112,10 @@
 # smoke repository; the daemon, its panes, the listener and Dispatch run on the PATH from before
 # (route_proof_human_gh).
 set -Eeuo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it
+# (lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 # drop_role_environment takes a Legion role's own environment out of this shell before anything else
 # runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
@@ -262,10 +266,10 @@ remove_run_branch() {
 }
 
 cleanup() {
-  local status=$? p
+  local status=$? p swept=0
   set +e
-  # Teardown is best effort: a failing command here is a warning about the teardown, never a check's
-  # FAIL line, and the run's exit status stays the one the checks set.
+  # Teardown is best effort except for the process sweep: other failing commands warn without
+  # changing the checks' status, while an unread sweep makes a passed run fail.
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   # First, before anything slower (stopping panes, docker, the gh calls in remove_run_branch) can
   # hang or be ended by a second signal: the key copies and their header files, and the key-file
@@ -288,7 +292,12 @@ cleanup() {
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
-  stop_marked_processes "$work" || true
+  # The sweep's 2 (a walk that could not read the machine, or a process of the run it could not
+  # check, left running) is no clean teardown: the run exits non-zero at the end of this trap.
+  stop_marked_processes "$work" || {
+    swept=$?
+    echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
+  }
   collect_transcripts
   remove_run_branch
   rm -rf "$work/model-gateway-cache" || true
@@ -303,6 +312,11 @@ cleanup() {
   # The review App's private key must be gone, whatever else the teardown did: the lib's own check
   # of the directory the removals above were to take (lib/github-apps.sh, app_key_left).
   app_key_left "$work/app-key" || exit 1
+  # A run that passed and whose sweep failed ends on a FAIL line naming the sweep, not on its PASS.
+  if [ "$swept" != 0 ]; then
+    [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
+    exit "$((status == 0 ? 1 : status))"
+  fi
   return 0
 }
 trap cleanup EXIT
