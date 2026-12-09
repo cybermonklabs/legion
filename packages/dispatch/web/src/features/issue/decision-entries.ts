@@ -125,8 +125,9 @@ function openQuestionEntry(ask: IssueAskRow, issueKey: string): DecisionEntry {
 /**
  * A decision of a read of the release before - one section of the issue's decisions document -
  * as its entry. Its address (`ref`) is its heading block's in that document, which names the
- * document and the block a Keep is written against (`decision-review.ts`'s `decisionDocumentId`
- * and `decisionBlockId`), so it names no `document` of its own: the read gives no id for it. A
+ * document and the block a Keep is written against
+ * (`decision-card/change-anchor.ts`'s `decisionDocumentId` and `decisionBlockId`), so it names no
+ * `document` of its own: the read gives no id for it. A
  * section that cites an ask is a person's decision, which an entry names answered; the asks a
  * section cites are the questions it settles (`from_ask`), and its doubt is a `high`
  * uncertainty. The tree and the Decisions filter draw a person's section at the first ask it

@@ -251,7 +251,8 @@ function changeOf(block: string, at: string, body: string): Comment {
 
 /** The spec the decisions read of `made` stands for: its title, then its `## Decisions` part
  *  holding each agent's decision as its `decision` block, in the order `made` holds them, as
- *  the decisions read answers each one's text (`decision-review.ts`'s `decisionContent`). A
+ *  the decisions read answers each one's text
+ *  (`decision-card/change-anchor.ts`'s `decisionContent`). A
  *  Change's send reads it to say which place of its quote is the decision's own
  *  (`DecisionActions.tsx`, decision 92). */
 function decisionsText(made: readonly Decision[]): string {
