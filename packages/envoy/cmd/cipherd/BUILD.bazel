@@ -154,6 +154,8 @@ go_test(
         "release_source_test.go",
         "releases_multiprocess_test.go",
         "requester_rule_e2e_test.go",
+        "reread_process_evidence_test.go",
+        "reread_process_inputs_test.go",
         "reread_process_test.go",
         "restricted_member_test.go",
         "result_entry_digest_test.go",

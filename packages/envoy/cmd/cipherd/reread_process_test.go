@@ -7,12 +7,10 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -32,106 +30,27 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
-	"github.com/sjawhar/envoy/programfile"
 )
 
 // Even five sequential held reads spend at most half the real reread route's bound
 // on control guards, leaving time for the original requests to finish after release.
 const rereadBeforeReleaseGuard = wire.ReleaseDeadline / 10
 
-var rereadPrograms = map[string]string{
-	"broker": "cipherd", "dev-oidc-issuer": "dev-oidc-issuer", "dev-airlock-stands": "dev-proxy-stands",
-	"agent-secrets": "cipher", "agent-secrets-helper": "cipher-helper", "agent-secrets-devrelay": "cipher-devrelay",
-}
-
-type rereadBinary struct {
-	SHA256        string            `json:"sha256"`
-	Flags         []string          `json:"flags"`
-	BuildSettings map[string]string `json:"build_settings"`
-}
-
-type rereadInputs struct {
-	SourceRoot   string                  `json:"source_root"`
-	Head         string                  `json:"head"`
-	Baseline     string                  `json:"baseline"`
-	Overlay      string                  `json:"overlay,omitempty"`
-	SourceSHA256 string                  `json:"source_sha256"`
-	SourceFiles  map[string]string       `json:"source_files"`
-	Binaries     map[string]rereadBinary `json:"binaries"`
-}
-
-type rereadEvidence struct {
-	file     *os.File
-	label    string
-	seen     map[string]string
-	expected []string
-	order    int
-}
-
-func (e *rereadEvidence) row(t *testing.T, id, verdict string, observed any) {
-	t.Helper()
-	if _, duplicate := e.seen[id]; duplicate {
-		t.Fatalf("duplicate reread evidence row %s", id)
-	}
-	e.seen[id] = verdict
-	e.order++
-	line, err := json.Marshal(map[string]any{"label": e.label, "row": id, "verdict": verdict,
-		"order": e.order, "at": time.Now().UTC().Format(time.RFC3339Nano), "observed": observed})
-	if err == nil {
-		_, err = e.file.Write(append(line, '\n'))
-	}
-	if err == nil {
-		err = e.file.Sync()
-	}
-	if err != nil {
-		t.Fatalf("write reread evidence: %v", err)
-	}
-	if verdict != "PASS" {
-		t.Errorf("%s: %s (see safe evidence)", verdict, id)
-	}
-}
-
-func (e *rereadEvidence) judge(t *testing.T, id string, ok bool, observed any) {
-	t.Helper()
-	verdict := "PASS"
-	if !ok {
-		verdict = "FAIL"
-	}
-	e.row(t, id, verdict, observed)
-}
-
-func (e *rereadEvidence) finish(t *testing.T) {
-	for _, id := range e.expected {
-		if _, seen := e.seen[id]; !seen {
-			e.row(t, id, "UNKNOWN", "prerequisite or earlier operation did not finish")
-		}
-	}
-	counts := map[string]int{}
-	for _, verdict := range e.seen {
-		counts[verdict]++
-	}
-	if t.Failed() && counts["UNKNOWN"] == 0 && counts["FAIL"] == 0 {
-		e.row(t, "driver", "UNKNOWN", "test or cleanup failed outside a required assertion")
-		counts["UNKNOWN"]++
-	}
-	verdict := "PASS"
-	if counts["UNKNOWN"] != 0 {
-		verdict = "UNKNOWN"
-	} else if counts["FAIL"] != 0 {
-		verdict = "FAIL"
-	}
-	e.row(t, "summary", verdict, counts)
-	_ = e.file.Close()
-}
-
-// TestCipherdRereadProcess is the same assertion driver for head and both causal controls.
-// Build-only mode emits reusable input identities; run mode consumes those identities or builds
-// the same six programs once through cmdtest. No mode changes a product timer or endpoint API.
+// TestCipherdRereadProcess uses the same assertions for head and both causal controls.
+// Build retains exact-candidate inputs; run only consumes those inputs.
+// No mode changes a product timer or endpoint API.
 func TestCipherdRereadProcess(t *testing.T) {
 	// Not parallel: rereadBeforeReleaseGuard measures completion while a provider operation is held on the wall clock.
 	capture, root := os.Getenv("REREAD_CAPTURE"), os.Getenv("REREAD_SOURCE_ROOT")
 	if !filepath.IsAbs(capture) || !filepath.IsAbs(root) || !filepath.IsAbs(os.Getenv("TMPDIR")) {
 		t.Fatal("REREAD_CAPTURE, REREAD_SOURCE_ROOT and TMPDIR must be absolute paths")
+	}
+	action, label := os.Getenv("REREAD_ACTION"), os.Getenv("REREAD_LABEL")
+	if action != "build" && action != "run" || !slices.Contains([]string{"head", "writer-lock", "obsolete-metadata"}, label) {
+		t.Fatal("set REREAD_ACTION=build|run and REREAD_LABEL=head|writer-lock|obsolete-metadata")
+	}
+	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		t.Fatal("reread controls create and retain their own exact-candidate overlays; inherited overlays are refused")
 	}
 	if err := os.MkdirAll(capture, 0o700); err != nil {
 		t.Fatal(err)
@@ -140,49 +59,56 @@ func TestCipherdRereadProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create new evidence.jsonl: %v", err)
 	}
-	e := &rereadEvidence{file: file, label: os.Getenv("REREAD_LABEL"), seen: map[string]string{}, expected: []string{"inputs"}}
-	defer e.finish(t)
-	if e.label == "" {
-		t.Fatal("REREAD_LABEL must name head or this control")
-	}
-	action := os.Getenv("REREAD_ACTION")
-	if action != "build" && action != "run" {
-		t.Fatal("REREAD_ACTION must be build or run")
-	}
+	e := &rereadEvidence{file: file, label: label, action: action, seen: map[string]string{}, expected: []string{"inputs"}}
+	// Run last, after all subtests and their process/database/provider cleanups.
+	t.Cleanup(func() { e.finish(t) })
 	if action == "run" {
-		for _, stage := range []string{"list", "describe", "value"} {
-			for _, property := range []string{"started", "sdk-reachable", "full-refresh-completed", "observation-no-store-read"} {
-				e.expected = append(e.expected, stage+"/"+property)
-			}
-			for _, name := range rereadNames(stage) {
-				for _, property := range []string{"gate-entered", "http-before-release", "http-complete", "obsolete-http-completed", "cached-retained"} {
-					e.expected = append(e.expected, stage+"/"+name+"/"+property)
-				}
-				if stage == "describe" {
-					e.expected = append(e.expected, stage+"/"+name+"/changed-answer-anchor")
-				}
-			}
-		}
+		e.expected = rereadRequiredRows()
 	}
 	baseline := testbaseline.Commit(t)
 	inputsDir := os.Getenv("REREAD_INPUTS")
-	if inputsDir == "" {
+	if action == "build" {
+		if inputsDir != "" {
+			t.Fatal("build mode does not consume REREAD_INPUTS")
+		}
 		inputsDir = filepath.Join(capture, "inputs")
-		rereadBuildInputs(t, root, inputsDir, baseline)
-	} else if action == "build" {
-		t.Fatal("build mode does not consume REREAD_INPUTS")
-	}
-	if !filepath.IsAbs(inputsDir) {
-		t.Fatal("REREAD_INPUTS must be absolute")
+		rereadBuildInputs(t, root, inputsDir, baseline, label)
+	} else if !filepath.IsAbs(inputsDir) {
+		t.Fatal("run requires absolute REREAD_INPUTS; no runtime fallback build exists")
 	}
 	var inputs rereadInputs
 	rereadReadJSON(t, filepath.Join(inputsDir, "manifest.json"), &inputs)
-	if inputs.SourceRoot != root || inputs.Baseline != baseline {
-		t.Fatal("input source root or baseline differs from this run")
+	candidate, _ := rereadSource(t, root, nil)
+	effective, sources := rereadSource(t, root, inputs.Overlay)
+	actualHead := exec.Command("git", "rev-parse", "HEAD")
+	actualHead.Dir = root
+	head, err := actualHead.Output()
+	if err != nil || strings.TrimSpace(string(head)) != inputs.Head {
+		t.Fatal("candidate HEAD differs from the retained build identity")
 	}
-	sum, sources := rereadSource(t, root, inputs.Overlay)
-	if sum != inputs.SourceSHA256 {
-		t.Fatal("consumed source differs from the binary build manifest")
+	driver, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	driverSHA := rereadDigest(t, driver)
+	fails, passes := rereadControlRows(label)
+	if inputs.SourceRoot != root || inputs.Baseline != baseline || inputs.Label != label ||
+		inputs.Candidate != candidate || inputs.Effective != effective || !maps.Equal(inputs.SourceFiles, sources) ||
+		inputs.DriverSHA256 != driverSHA || !slices.Equal(inputs.MustFail, fails) || !slices.Equal(inputs.MustPass, passes) {
+		t.Fatal("source/HEAD/baseline/label/driver/control identities differ from retained build inputs")
+	}
+	var overlay struct{ Replace map[string]string }
+	rereadReadJSON(t, filepath.Join(inputsDir, "overlay.json"), &overlay)
+	if !maps.Equal(overlay.Replace, inputs.Overlay) {
+		t.Fatal("retained build overlay differs from the effective source identity")
+	}
+	if label == "head" {
+		if len(inputs.Overlay) != 0 || candidate != effective {
+			t.Fatal("head inputs must contain the unmodified candidate")
+		}
+	} else if len(inputs.Overlay) != 1 ||
+		inputs.Overlay[filepath.Join(root, rereadMutationTarget)] != filepath.Join(inputsDir, "mutation", "current.go") || candidate == effective {
+		t.Fatal("control must contain only its retained private current.go mutation")
 	}
 	for name := range rereadPrograms {
 		binary := filepath.Join(inputsDir, "bin", name)
@@ -191,12 +117,11 @@ func TestCipherdRereadProcess(t *testing.T) {
 			t.Fatalf("missing or mismatched prebuilt executable %s", name)
 		}
 	}
-	driver, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	e.mustFail = fails
+	if action == "run" && label != "head" {
+		e.head = rereadPassingHead(t, os.Getenv("REREAD_HEAD_CAPTURE"), inputs, driverSHA)
 	}
-	e.row(t, "inputs", "PASS", map[string]any{"source_root": root, "head": inputs.Head, "baseline": baseline,
-		"source_sha256": sum, "sources": sources, "binaries": inputs.Binaries, "driver_sha256": rereadDigest(t, driver),
+	e.row(t, "inputs", "PASS", map[string]any{"manifest": inputs, "sources": sources, "driver_sha256": driverSHA,
 		"scheduler":   "cmd/cipherd/main.go policyRefresh -> loadFirstPolicy -> policy.NewCurrent; Current.NewCurrentOn calls Refresh synchronously before ticks.Next; no leased-loader scheduled entry",
 		"observation": "api.readSettings uses Machine.Policy.Get().Secrets/JudgeSeconds; policy.NewUnservableSecrets uses Current.Get().Refused"})
 	if action == "build" {
@@ -206,163 +131,16 @@ func TestCipherdRereadProcess(t *testing.T) {
 	if os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
 		t.Fatal("run requires DEV_BROKER_POSTGRES_URL naming a disposable real PostgreSQL server with CREATEDB")
 	}
+	t.Cleanup(func() {
+		verdict := "PASS"
+		if t.Failed() || !slices.Equal(e.cleaned, []string{"list", "describe", "value"}) {
+			verdict = "UNKNOWN"
+		}
+		e.row(t, "cleanup", verdict, map[string]any{"stages_stopped_and_database_dropped": e.cleaned})
+	})
 	for _, stage := range []string{"list", "describe", "value"} {
 		t.Run(stage, func(t *testing.T) { rereadProcessStage(t, root, inputsDir, stage, e) })
 	}
-}
-
-func rereadBuildInputs(t *testing.T, root, out, baseline string) {
-	t.Helper()
-	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
-	sum, sources := rereadSource(t, root, overlay)
-	cmd := exec.Command("git", "rev-parse", "HEAD")
-	cmd.Dir = root
-	head, err := cmd.Output()
-	if err != nil {
-		t.Fatal("cannot read source HEAD")
-	}
-	manifest := rereadInputs{SourceRoot: root, Head: strings.TrimSpace(string(head)), Baseline: baseline,
-		Overlay: overlay, SourceSHA256: sum, SourceFiles: sources, Binaries: map[string]rereadBinary{}}
-	if err := os.MkdirAll(filepath.Join(out, "bin"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range slices.Sorted(maps.Keys(rereadPrograms)) {
-		flags := []string{"-trimpath", "-buildvcs=false"}
-		binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "reread-" + name, Dir: filepath.Join(root, "packages/envoy"),
-			Target: "./cmd/" + rereadPrograms[name], Flags: flags, Env: append(rereadChildEnv(t), "GOWORK=off")})
-		destination := filepath.Join(out, "bin", name)
-		rereadCopy(t, binary, destination)
-		built, err := buildinfo.ReadFile(destination)
-		if err != nil || built.Path != "github.com/sjawhar/envoy/cmd/"+rereadPrograms[name] {
-			t.Fatalf("not the requested built command %s", name)
-		}
-		settings := map[string]string{"go_version": built.GoVersion, "command": built.Path, "GOFLAGS": os.Getenv("GOFLAGS")}
-		for _, setting := range built.Settings {
-			settings[setting.Key] = setting.Value
-		}
-		manifest.Binaries[name] = rereadBinary{SHA256: rereadDigest(t, destination), Flags: append([]string{"GOWORK=off"}, flags...), BuildSettings: settings}
-	}
-	if after, _ := rereadSource(t, root, overlay); after != sum {
-		t.Fatal("source changed while building inputs")
-	}
-	raw, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(out, "manifest.json"), append(raw, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Hash the module's complete tracked and nonignored input tree, substituting the actual Go
-// overlay bytes. The manifest shape follows audit-check.sh's source/binary digest contract.
-func rereadSource(t *testing.T, root, overlay string) (string, map[string]string) {
-	t.Helper()
-	replacements := struct{ Replace map[string]string }{}
-	if overlay != "" {
-		if !filepath.IsAbs(overlay) {
-			t.Fatal("overlay must be absolute")
-		}
-		rereadReadJSON(t, overlay, &replacements)
-		for original, replacement := range replacements.Replace {
-			if original != filepath.Join(root, "packages/envoy/internal/cipher/policy/current.go") || !filepath.IsAbs(replacement) {
-				t.Fatal("reread controls may overlay only policy/current.go, from an absolute scratch file")
-			}
-		}
-	}
-	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "packages/envoy")
-	cmd.Dir = root
-	raw, err := cmd.Output()
-	if err != nil {
-		t.Fatal("cannot enumerate module source inputs")
-	}
-	names := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	slices.Sort(names)
-	hash := sha256.New()
-	critical := map[string]string{}
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		path := filepath.Join(root, name)
-		if replacement, ok := replacements.Replace[path]; ok {
-			path = replacement
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatalf("source input %s unavailable", name)
-		}
-		var digest string
-		if info.Mode()&fs.ModeSymlink != 0 {
-			target, err := os.Readlink(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sum := sha256.Sum256([]byte(target))
-			digest = hex.EncodeToString(sum[:])
-		} else {
-			digest = rereadDigest(t, path)
-		}
-		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00", name, digest)
-		if name == "packages/envoy/go.mod" || name == "packages/envoy/go.sum" ||
-			strings.HasPrefix(name, "packages/envoy/cmd/cipherd/") && !strings.HasSuffix(name, "_test.go") ||
-			strings.HasPrefix(name, "packages/envoy/internal/cipher/policy/") && !strings.HasSuffix(name, "_test.go") ||
-			strings.HasPrefix(name, "packages/envoy/scripts/lib/") || name == "packages/envoy/scripts/dev-broker.sh" ||
-			name == "packages/envoy/internal/cipher/secretstore/aws/store.go" || name == "packages/envoy/internal/clock/ticker.go" {
-			critical[name] = digest
-		}
-	}
-	if len(critical) == 0 {
-		t.Fatal("source inventory is empty")
-	}
-	return hex.EncodeToString(hash.Sum(nil)), critical
-}
-
-func rereadDigest(t *testing.T, path string) string {
-	t.Helper()
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("open digest input %s: %v", path, err)
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(hash.Sum(nil))
-}
-
-func rereadCopy(t *testing.T, from, to string) {
-	t.Helper()
-	source, err := os.Open(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
-	if err := programfile.Write(to, os.O_EXCL, 0o700, source); err != nil {
-		t.Fatal("copy built executable failed")
-	}
-}
-
-func rereadReadJSON(t *testing.T, path string, into any) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(raw, into) != nil {
-		t.Fatalf("unreadable JSON input %s", path)
-	}
-}
-
-// Match dev-stack.sh's isolated-child contract, including a HOME of this test's own. No
-// credential, cloud endpoint, proxy, production BROKER_* or session database setting is inherited.
-func rereadChildEnv(t *testing.T) []string {
-	t.Helper()
-	env := []string{"HOME=" + t.TempDir(), "LANG=C.UTF-8"}
-	for _, name := range []string{"PATH", "TMPDIR", "GOCACHE", "GOMODCACHE", "GOTMPDIR", "GOTOOLCHAIN", "GOMAXPROCS", "GOFLAGS"} {
-		if value := os.Getenv(name); value != "" {
-			env = append(env, name+"="+value)
-		}
-	}
-	return env
 }
 
 func rereadNames(stage string) []string {
@@ -442,15 +220,18 @@ func rereadProcessStage(t *testing.T, root, inputs, stage string, e *rereadEvide
 	t.Cleanup(func() { // Only the stand's value-free operation events are captured.
 		file, err := os.OpenFile(filepath.Join(os.Getenv("REREAD_CAPTURE"), stage+"-provider.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
-			t.Error(err)
+			t.Error("UNKNOWN: cannot create safe provider evidence")
 			return
 		}
-		if err := json.NewEncoder(file).Encode(stand.Events()); err != nil {
-			t.Error(err)
+		err = json.NewEncoder(file).Encode(stand.Events())
+		if err == nil {
+			err = file.Sync()
 		}
-		_ = file.Close()
+		if closeErr := file.Close(); err != nil || closeErr != nil {
+			t.Error("UNKNOWN: cannot persist safe provider evidence")
+		}
 	})
-	stack, exports := rereadStartStack(t, ctx, root, inputs, stand.URL())
+	stack, exports := rereadStartStack(t, ctx, root, inputs, stage, stand.URL(), e)
 	base := exports["AGENT_SECRETS_URL"]
 	key := proofKey(t)
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -811,7 +592,7 @@ func rereadCachedObservation(t *testing.T, ctx context.Context, base, metrics st
 	return settings, refusals
 }
 
-func rereadStartStack(t *testing.T, ctx context.Context, root, inputs, endpoint string) (*cmdtest.Process, map[string]string) {
+func rereadStartStack(t *testing.T, ctx context.Context, root, inputs, stage, endpoint string, e *rereadEvidence) (*cmdtest.Process, map[string]string) {
 	t.Helper()
 	scripts := filepath.Join(root, "packages/envoy/scripts")
 	work := t.TempDir()
@@ -822,17 +603,14 @@ func rereadStartStack(t *testing.T, ctx context.Context, root, inputs, endpoint 
 		"DEV_BROKER_BINARIES="+filepath.Join(inputs, "bin"), "DEV_BROKER_AWS_STAND_URL="+endpoint)
 	stack := cmdtest.Start(t, "dev-broker reread stack", cmd)
 	t.Cleanup(func() {
-		select {
-		case <-stack.Exited:
-			return
-		default:
+		stopped := rereadStop(t, stack)
+		text := stack.Output.String()
+		dropped := strings.Contains(text, "dev-broker: dropped this instance's database ") && !strings.Contains(text, "dev-broker: could not drop")
+		if !dropped {
+			t.Error("UNKNOWN: canonical stack did not confirm its owned database was dropped")
 		}
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		select {
-		case <-stack.Exited:
-		case <-time.After(stopGrace):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			<-stack.Exited
+		if stopped && dropped {
+			e.cleaned = append(e.cleaned, stage)
 		}
 	})
 	tick := time.NewTicker(50 * time.Millisecond)
@@ -927,4 +705,42 @@ func rereadStartStack(t *testing.T, ctx context.Context, root, inputs, endpoint 
 		t.Fatal("actual broker health did not complete 200")
 	}
 	return stack, exports
+}
+
+// The launcher owns a new process group. Never signal a name, another stack or a
+// provider gate in place of waiting for the canonical database cleanup.
+func rereadStop(t *testing.T, process *cmdtest.Process) bool {
+	t.Helper()
+	select {
+	case <-process.Exited:
+		t.Error("UNKNOWN: owned development stack exited before teardown")
+		return false
+	default:
+	}
+	stopped := true
+	if err := syscall.Kill(-process.Cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		t.Error("UNKNOWN: cannot terminate the owned development stack")
+		stopped = false
+	}
+	select {
+	case <-process.Exited:
+	case <-time.After(stopGrace):
+		_ = syscall.Kill(-process.Cmd.Process.Pid, syscall.SIGKILL)
+		<-process.Exited
+		t.Error("UNKNOWN: owned development stack needed an infrastructure kill")
+		return false
+	}
+	state := process.Cmd.ProcessState
+	if state == nil {
+		t.Error("UNKNOWN: owned development stack has no teardown exit status")
+		return false
+	}
+	if !state.Success() {
+		status, ok := state.Sys().(syscall.WaitStatus)
+		if !ok || !(status.Signaled() && status.Signal() == syscall.SIGTERM || status.ExitStatus() == 128+int(syscall.SIGTERM)) {
+			t.Error("UNKNOWN: owned development stack had an unexpected teardown exit")
+			return false
+		}
+	}
+	return stopped
 }

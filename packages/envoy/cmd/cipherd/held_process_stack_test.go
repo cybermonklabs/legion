@@ -238,13 +238,21 @@ func heldCheckProcess(t *testing.T, pid int, command, supplied string) {
 	}
 }
 
+// An observer belongs to one process, including after that process stops. Reusing
+// its completed sweep or surviving LISTEN socket cannot establish another boot.
+func (s *heldStack) peerDatabase(t *testing.T, proxy *heldPGProxy) *heldPGProxy {
+	t.Helper()
+	for _, process := range s.processes {
+		if process.proxy == proxy {
+			return heldDatabaseProxy(t, s.ctx, s.databaseURL)
+		}
+	}
+	return proxy
+}
+
 func (s *heldStack) peer(t *testing.T, name string, proxy *heldPGProxy, overrides map[string]string) *heldProcess {
 	t.Helper()
-	// Every extra writer owns a separate observer: a backend cannot be attributed
-	// to another process that happens to share the canonical database.
-	if proxy == s.writerDB {
-		proxy = heldDatabaseProxy(t, s.ctx, s.databaseURL)
-	}
+	proxy = s.peerDatabase(t, proxy)
 	parsed, err := url.Parse(proxy.url)
 	if err != nil {
 		t.Fatal("invalid private database observer address")
@@ -299,9 +307,7 @@ func (s *heldStack) peer(t *testing.T, name string, proxy *heldPGProxy, override
 	proxy.mu.Lock()
 	staged := proxy.sweepGate != nil
 	proxy.mu.Unlock()
-	if !staged {
-		proxy.awaitSweep(t, ctx)
-	}
+	proxy.awaitReady(t, ctx, staged)
 	return peer
 }
 

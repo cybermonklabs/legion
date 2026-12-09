@@ -1387,20 +1387,22 @@ All paths are absolute.
 `TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE` and `GOTMPDIR` belong to the external run's scratch disk.
 The build needs Go 1.27.3; the runtime needs Linux `/proc`, Bash, jq, curl and psql, with no Docker or cloud credential.
 `REREAD_CAPTURE` is a new directory for each invocation: an existing `evidence.jsonl` is refused.
-`REREAD_LABEL` identifies `head` or the particular control.
+`REREAD_LABEL` must be `head`, `writer-lock` or `obsolete-metadata`.
+An inherited `ENVOY_TEST_GO_OVERLAY` is refused.
 
 From the candidate's `packages/envoy`, after setting those inputs:
 
 ```bash
-go test -tags=rereadprocess -c -o "$TMPDIR/cipherd-reread-driver.test" ./cmd/cipherd
+go test -tags=rereadprocess -c -o "$TMPDIR/cipherd-reread-driver.test" ./cmd/cipherd || exit "$?"
 DRIVER="$TMPDIR/cipherd-reread-driver.test"
 REREAD_ACTION=build REREAD_LABEL=head REREAD_CAPTURE="$OUT/head-build" \
-  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m || exit "$?"
 code=0
 REREAD_ACTION=run REREAD_LABEL=head REREAD_INPUTS="$OUT/head-build/inputs" \
   REREAD_CAPTURE="$OUT/head" \
   "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
 printf '%s\n' "$code" >"$OUT/head/test-exit-code"
+test "$code" -eq 0 || exit 1
 ```
 
 `OUT` is an absolute scratch output directory.
@@ -1408,11 +1410,13 @@ Export `REREAD_SOURCE_ROOT`, `BASELINE_SHA` and `DEV_BROKER_POSTGRES_URL` before
 Build mode performs no process proof.
 It uses `cmdtest.BuildCommand` once per program and copies the six executables into `inputs/bin`, retaining `inputs/manifest.json`.
 The six names are `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
-The manifest records source root, HEAD, baseline, effective source-tree SHA-256, relevant source-file SHA-256 values, build flags and every binary's SHA-256.
-An overlay substitutes its actual bytes in that source digest; only `policy/current.go` may be overlaid.
-Run mode verifies that manifest against the retained source and binary files.
-Without `REREAD_INPUTS`, it builds those same inputs first; a failed build or start is unjudged, not a passing row or a caught control.
-Use a 75-minute test timeout rather than 45 minutes for that combined cold-build/run invocation.
+The manifest records label, source root, actual HEAD, baseline, complete candidate and effective source-tree SHA-256 values, every source-file digest, driver digest, build flags and every binary's SHA-256 and Go build settings.
+Build mode generates its own private `inputs/overlay.json`; only the control's retained `policy/current.go` may replace a candidate file.
+It passes that overlay explicitly to `cmdtest.BuildCommand`, never edits the product tree, and copies executables with `programfile.Write` and its fork-lock guard.
+Run mode requires absolute `REREAD_INPUTS` and verifies the source, HEAD, baseline, label, driver and binary identities against the manifest.
+It never builds a missing executable.
+The source checkout and retained inputs must remain at their recorded absolute paths; rebuild the inputs after moving the candidate.
+A failed build or start is unknown evidence, not a passing row or a caught control.
 
 `DEV_BROKER_BINARIES` is the harness's prebuilt-directory input, matching `dev-stack.sh`'s complete-directory contract.
 `DEV_BROKER_BROKER_BIN` still overrides just the broker.
@@ -1463,53 +1467,75 @@ Every fixture has a judge tag, so that cached field proves served state and reta
 An absent fixture must occur in neither surface; a refused one must carry its exact refusal reason and not be served.
 The driver also requires no provider event during these two reads, while the next full listing remains blocked, so neither surface can repair an obsolete publication.
 
-`evidence.jsonl` contains 71 required structured rows and one terminal `summary`.
-Each row has label, name, verdict, causal order, timestamp and safe observations.
+`evidence.jsonl` contains 72 required structured rows: the existing 71 observations plus `cleanup`, followed by one terminal `summary`.
+Each observation row has label, action, name, verdict, causal order, timestamp and safe observations.
 HTTP captures retain status, content type, complete-body byte count/SHA-256 and the reread response's four metadata fields, never secret values or credentials.
 The three `<stage>-provider.json` files contain only ReadStand's value-free provider events.
 Do not upload the harness's temporary work directory, process logs, key material or issuer token files.
-The driver's test cleanup stops its process group and removes that temporary directory.
+The driver's test cleanup stops only its owned process groups, waits for their exits and requires `dev-broker.sh`'s database-drop confirmation for all three stages.
+An unexpected early exit, SIGKILL escalation, missing database-drop marker or output write failure is `UNKNOWN`.
+A provider gate's completion is never evidence that PostgreSQL was disposed of.
+The terminal summary runs after process, database, provider-output and temporary-directory cleanup.
+If the terminal evidence cannot be persisted, it is invalidated rather than left as a consumable `PASS` or `CAUGHT`.
 
 `PASS` means that row observed its fact; `FAIL` means its assertion failed; `UNKNOWN` means a prerequisite or completion could not be judged.
 Missing rows become `UNKNOWN`, and a package-only pass or a skipped root is no result.
-The test executable exits nonzero for either failed or unknown evidence.
-The capture's terminal summary, every required row and the actual exit status must agree.
+The test executable exits nonzero for either failed or unknown evidence, including a caught control.
+The terminal summary lists `required`, `failed`, `unknown`, `control` and `cleanup_finished`; its verdict and the externally recorded native test exit must agree.
+An unrelated native test or cleanup failure makes the summary `UNKNOWN`, even if the expected control assertions also failed.
 Run all three stages: selecting only a subtest leaves the other required rows unknown.
 
 ### Exact-candidate causal controls
 
-Control overlays and their manifests belong only in the proving run's private `TMPDIR`, never in the branch.
-The supplied scratch `create-controls.py` produces `writer-lock/overlay.json`, `obsolete-metadata/overlay.json` and `controls.json` for the exact candidate's `current.go` digest.
-It refuses a different source rather than adapting a mutant silently.
-Recreate those path-bearing overlays from that script when moving the candidate to another machine.
+Build mode retains each control only under that invocation's private `inputs/mutation/current.go`, with `inputs/mutation/identity.json`, `inputs/overlay.json` and `inputs/manifest.json`.
+Each source anchor must match exactly once in the actual candidate.
+There is no fixed old whole-file hash, external control generator or separate scratch judge.
+Control inputs belong in the proving run's private scratch directory, never in the product tree.
 The same already-compiled driver builds and runs each control:
 
 ```bash
-python3 "$CONTROL_INPUTS/create-controls.py" "$REREAD_SOURCE_ROOT"
 for label in writer-lock obsolete-metadata; do
-  ENVOY_TEST_GO_OVERLAY="$CONTROL_INPUTS/$label/overlay.json" \
-    REREAD_ACTION=build REREAD_LABEL="$label" REREAD_CAPTURE="$OUT/$label-build" \
-    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m
+  REREAD_ACTION=build REREAD_LABEL="$label" REREAD_CAPTURE="$OUT/$label-build" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m || exit "$?"
   code=0
   REREAD_ACTION=run REREAD_LABEL="$label" REREAD_INPUTS="$OUT/$label-build/inputs" \
-    REREAD_CAPTURE="$OUT/$label" \
+    REREAD_HEAD_CAPTURE="$OUT/head" REREAD_CAPTURE="$OUT/$label" \
     "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
   printf '%s\n' "$code" >"$OUT/$label/test-exit-code"
+  test "$code" -eq 1 || exit 1
+  jq -e -s 'length == 73
+    and ([.[].row] | unique | length == 73)
+    and (.[-1] | .row == "summary" and .verdict == "FAIL"
+      and .control == "CAUGHT" and .unknown == [] and .cleanup_finished)' \
+    "$OUT/$label/evidence.jsonl" || exit 1
 done
-python3 "$CONTROL_INPUTS/judge-controls.py" "$CONTROL_INPUTS/controls.json" "$OUT/head" \
-  "writer-lock=$OUT/writer-lock" "obsolete-metadata=$OUT/obsolete-metadata"
 ```
 
-`CONTROL_INPUTS` names the private scratch delivery, not a repository directory.
-Use a fresh scratch copy of the generator for a new set of path-bearing inputs.
-`writer-lock` restores a local writer mutex shared by full Refresh and RefreshOne across provider I/O.
-It is caught only by the 11 complete-HTTP-before-release failures after real gate entry; every original HTTP completion, obsolete-work barrier, cached-retention row and other unaffected assertion must still pass.
-`obsolete-metadata` permits obsolete listing and recent-Describe publication.
-It is caught only by the six corresponding cached-retention failures after actual obsolete-work completion.
-All 11 HTTP-before-release assertions and every value/version/type/refusal guard must still pass.
-`controls.json` lists every literal `must_fail` and `must_pass` row.
-The scratch judge requires a complete passing head, the same driver digest, the exact declared mutated source, different broker bytes, and the actual test exit statuses.
-Build/start failure, a missing input, an earlier timeout, `UNKNOWN`, or a different failure never catches a control.
+`REREAD_HEAD_CAPTURE` must be absolute and contain all 72 passing head rows, its passing terminal summary and the externally recorded zero `test-exit-code`.
+The control run requires identical driver bytes, source candidate, source root, baseline and HEAD, plus different broker bytes.
+It verifies the exact expected `must_fail` and `must_pass` lists retained in each manifest.
+
+| Label | Private mutation | Exact required failures; every other required row must pass |
+| --- | --- | --- |
+| `writer-lock` | Add `sync.Mutex` to `Current` and acquire that one writer mutex in both `Refresh` and `RefreshOne`, across all provider I/O. | Only `http-before-release` for `SERVED`, `ABSENT` and `REFUSED` in `list`, `describe` and `value`, plus `TYPE_SERVED` and `TYPE_REFUSED` in `value` (11 rows). Original complete HTTP responses, obsolete-work barriers, cached retention and cleanup must still pass. |
+| `obsolete-metadata` | Remove only the newer-observation skip in the `described` loop and the merge of newer `before.observations` in `reload`. | Only `cached-retained` for `SERVED`, `ABSENT` and `REFUSED` in `list` and `describe` (6 rows). All 11 HTTP-before-release assertions and every value/version/type/refusal guard must still pass. |
+
+The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing and no missing, unknown or unrelated native failure.
+A caught control still has summary verdict `FAIL` and native test exit 1; the exit alone proves nothing.
+Head requires native exit zero, all 72 required rows passing and a passing terminal summary:
+
+```bash
+test "$(cat "$OUT/head/test-exit-code")" = 0
+jq -e -s 'length == 73
+  and ([.[].row] | unique | length == 73)
+  and ([.[] | select(.row != "summary") | .verdict] | all(. == "PASS"))
+  and (.[-1] | .row == "summary" and .verdict == "PASS"
+    and .failed == [] and .unknown == [] and .cleanup_finished)' \
+  "$OUT/head/evidence.jsonl"
+```
+
+Build/start failure, a missing input, an earlier timeout, `UNKNOWN`, failed cleanup or a different failure never catches a control.
+A build-only summary is not a process result.
 No process, ticker or control result is implied by compiling this driver.
 
 ## Actual-process held-read driver
@@ -1546,14 +1572,14 @@ No Docker, browser installation, cloud credential, production database or transc
 | `HELD_SOURCE_ROOT` | The complete candidate checkout, including the uncommitted proof sources and its Git metadata. |
 | `HELD_CAPTURE` | A new capture directory for this invocation; an existing `evidence.jsonl` is refused. |
 | `HELD_INPUTS` | Run-only absolute path to a successful build invocation's retained `inputs` directory; forbidden in build mode. |
-| `HELD_POSTGRES_URL` | Run-only URL of an owned disposable loopback PostgreSQL server with `CREATEDB`, explicit `sslmode=disable` and no database override. The named database itself is not emptied or migrated; `dev-broker.sh` owns each created database. |
+| `HELD_POSTGRES_URL` | Run-only URL of an owned disposable PostgreSQL server at a literal loopback IP, with `CREATEDB`, explicit `sslmode=disable` and no database override. The named database itself is not emptied or migrated; `dev-broker.sh` owns each created database. |
 | `HELD_HEAD_CAPTURE` | Required for a control run: the complete passing head run's capture, including its externally recorded zero `test-exit-code`. |
 | `BASELINE_SHA` | Explicit comparison commit, checked through `internal/testbaseline.Commit`; not inferred from a branch. |
 | `TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE`, `GOTMPDIR` | The external run's scratch locations. `TMPDIR` must be absolute. |
 
 Use a private environment for a URL that contains a password, never a command argument, Job argument or shared input artifact.
 Never use a sessions database.
-The test's transparent database-wire observer requires a loopback, non-TLS test connection; it refuses a remote connection rather than downgrading its TLS.
+The test's transparent database-wire observer requires a literal loopback IP and explicit `sslmode=disable`; it refuses a remote connection rather than downgrading its TLS.
 It forwards authentication privately and retains no password, parameter body or backend cancellation key.
 The normal five-second held fallback, one-second wake bound, five-minute policy refresh and production clock remain unchanged in the head.
 
@@ -1610,6 +1636,10 @@ The existing `storetest.ClonePendingRecords` expands the signed batch fixture.
 SQL does not perform an ending state transition on behalf of a writer.
 The zero-row case observes an actual process sweeper's zero-row request update, not merely a successful process start.
 Each process has its own database-wire observer, so another broker cannot satisfy its zero-row count or COMMIT gate.
+A replacement receiver gets a fresh observer, even after its predecessor has stopped, and subsequent held reads use that replacement's observer.
+Before any peer is used, its observer must confirm one current shared LISTEN connection after PostgreSQL commits the LISTEN transaction.
+Ordinary peers must also complete their own initial request sweep; retained predecessor writes or listener sockets cannot satisfy either readiness condition.
+An intentionally staged boot waits for its own LISTEN but not for the sweep that the scenario deliberately holds.
 Non-writer processes use the existing `BROKER_SWEEP_SECONDS=60` setting, with their initial request sweep observed before fixtures are staged.
 Before a measured writer operation, their next sweep selectors are gated and later released; the observer drops no SQL write.
 The intended boot writer reaches its first real sweep selector before the original held GETs start.
