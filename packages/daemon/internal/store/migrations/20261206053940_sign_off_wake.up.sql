@@ -47,11 +47,8 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts.
--- First run 20261208114023_production_check_result_floor, where the store recorded it and the
--- destination release does not hold it. Run this way back next, before 20261207052802_status_write_ids
--- and the older releases' ways back, each where the rollback runs it; the order is by arrival on main,
--- not migration stamp.
+-- starts, after 20261208114023_production_check_result_floor and then 20261208143936_step_commits,
+-- where the rollback runs those newer releases' ways back.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';

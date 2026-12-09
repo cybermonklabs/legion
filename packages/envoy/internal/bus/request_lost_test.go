@@ -568,6 +568,29 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 	}
 }
 
+// A read of a role's keep-time lanes (Client.KeptRoleForLaneSubjects) fails with
+// ErrRequestLostWithConnection at the reconnect when its connection is cut under its STREAM.INFO,
+// as the read of the takeover records above does. Without the connection bound, a read whose
+// answer died with the old socket would hold the role's guard for roleKeepDrainWindow without
+// walking any keep-time lane. The reconnect takes at most a quarter of the read's bound, and the
+// read fails before half of it.
+func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+	relay, client := streamInfoThroughRelay(t)
+	role := fmt.Sprintf("lost-keep-time-lanes-%d", time.Now().UnixNano())
+	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of a role's keep-time lanes", lostReadBound, func(ctx context.Context) error {
+		_, err := client.KeptRoleForLaneSubjects(ctx, role)
+		return err
+	})
+
+	// The read made again on the connection that came back is answered.
+	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
+	defer cancel()
+	if _, err := client.KeptRoleForLaneSubjects(ctx, role); err != nil {
+		t.Fatalf("the read of the keep-time lanes again after the reconnect = %v, want an answer", err)
+	}
+}
+
 // A read of a kept copy (Client.NextStoredMessage on the kept role lanes), the read the listener's
 // kept-role sweep walks the copies with (cmd/listener's walkKeptCopies), fails with
 // ErrRequestLostWithConnection at the reconnect when its connection is cut before the answer

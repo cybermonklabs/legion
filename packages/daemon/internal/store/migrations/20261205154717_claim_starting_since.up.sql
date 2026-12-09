@@ -12,10 +12,16 @@
 -- so a claim starting at the upgrade reads with no time until its next move into a start. It
 -- changes no outbox kind and no queued row.
 --
--- At a rollback, first run 20261208114023_production_check_result_floor, then
--- 20261206053940_sign_off_wake, then 20261207052802_status_write_ids, each where the store recorded
--- it and the destination release does not hold it. Next run 20261203182606_release_suspends_claims,
--- then 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
+-- At a rollback, first run 20261208114023_production_check_result_floor, where the store recorded
+-- it and the destination release does not hold it.
+-- Then run 20261208143936_step_commits, where the rollback runs it.
+-- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
+-- where recorded and absent from the destination release.
+-- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
+-- and its key substituted for <PROJECT>, before pinning its earlier image.
+-- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
+-- Next run 20261203182606_release_suspends_claims, then
+-- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
 -- where the rollback runs them. Next run, in this order:
 -- 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- 20261205174728_release_cyber_policy_holds, this claim-start way back,

@@ -40,13 +40,9 @@
 -- change's writes", as the step an operator runs. internal/textcheck's
 -- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
 -- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
--- with no error.
--- A rollback runs the newest release's way back first, by arrival on main rather than migration
--- stamp. First run 20261208114023_production_check_result_floor, then 20261206053940_sign_off_wake,
--- each where the store recorded it and the destination release does not hold it. Run this way back
--- next, for each project that rolls back, before 20261203182606_release_suspends_claims,
--- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the older
--- releases' ways back, each where the rollback runs it.
+-- with no error. Run 20261208114023_production_check_result_floor first, then
+-- 20261208143936_step_commits, where the rollback runs those newer releases' ways back, then this
+-- one.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')
 -- where kind = 'dispatch_status' and payload->>'kind' = 'next-change-todo'

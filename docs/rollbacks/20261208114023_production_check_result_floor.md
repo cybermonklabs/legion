@@ -15,6 +15,8 @@ Run this rollback where the store recorded the migration and the destination rel
 3. Complete the older release rollbacks before starting the earlier daemon.
 
 Run this rollback before every older release's rollback, regardless of migration timestamps.
+Next run the way back of [`20261208143936_step_commits`](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run), then [`20261207052802_status_write_ids`](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes) for each project that rolls back, then the way back in the header of `20261206053940_sign_off_wake.up.sql` ([its rollback page](20261206053940_sign_off_wake.md)), where the rollback runs them.
+Then run the older releases' ways back in the order their rollback pages give, starting with `20261203182606_release_suspends_claims`.
 The transaction drops only `production_checks.result_floor` and this migration's version row.
 An earlier binary can use the database with the column present because its statements do not read or write it.
 Removing the version row makes the reported schema version match that earlier release.

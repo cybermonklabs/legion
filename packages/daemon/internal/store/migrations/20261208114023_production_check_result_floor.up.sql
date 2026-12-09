@@ -33,7 +33,8 @@
 -- store recorded and the destination release does not hold, newest release first; newest means the
 -- newest to reach main, not the largest migration stamp. This release reached main after every
 -- other release whose way back a rollback runs, so this way back runs first, before
--- 20261206053940_sign_off_wake's, then 20261207052802_status_write_ids', then every older one. It
+-- 20261208143936_step_commits', then 20261207052802_status_write_ids' for each project that rolls
+-- back, then 20261206053940_sign_off_wake's, then every older one. It
 -- touches only production_checks.result_floor and this migration's version row, which no other way
 -- back reads or writes. The release before needs neither the drop nor the delete, since it never
 -- names the column: the delete is what makes the version the store reports, its highest recorded
