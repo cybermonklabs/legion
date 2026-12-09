@@ -1656,6 +1656,8 @@ func TestStatementLocksSeparatesForeignKeyRowEffects(t *testing.T) {
 		create function write_branch() returns text language sql as $$ update branch set parent_id=2 returning note $$;
 		create table generated_branch(base int, id int generated always as (base+1) stored primary key);
 		create table generated_leaf(id int references generated_branch on update cascade);
+		-- The lock reader's UPDATE column check must not call this overload, which returns no names.
+		create function public.unnest(text[]) returns setof text language sql as $$ select null::text where false $$;
 	`); err != nil {
 		t.Fatal(err)
 	}

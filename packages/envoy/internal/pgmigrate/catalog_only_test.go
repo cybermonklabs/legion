@@ -685,6 +685,11 @@ func TestCensusAdmitsEveryCatalogOnlyForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := catalogOnlyDatabase(t, ctx, 1)
+	// The census's read of the search_path must call pg_catalog.unnest beside this overload, which
+	// returns no schemas, or no default that calls a pg_catalog function of no argument is exempt.
+	if _, err := conn.Exec(ctx, "create function public.unnest(name[]) returns setof name language sql as $$ select null::name where false $$"); err != nil {
+		t.Fatalf("create public.unnest(name[]): %v", err)
+	}
 	for _, row := range admittedRows {
 		t.Run(row.name, func(t *testing.T) {
 			pending := censusOf(t, ctx, conn, row.migrations)
@@ -759,6 +764,11 @@ func TestCensusReadsTheCatalogOfEachRelationNameByItself(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := catalogOnlyDatabase(t, ctx, 1)
+	// Catalog read 7 must call pg_catalog.unnest beside this overload, which returns no names, or
+	// no relation name gets its answers.
+	if _, err := conn.Exec(ctx, "create function public.unnest(text[]) returns setof text language sql as $$ select null::text where false $$"); err != nil {
+		t.Fatalf("create public.unnest(text[]): %v", err)
+	}
 	pending := censusOf(t, ctx, conn, []string{
 		addColumn,
 		"alter table big add column d mood",

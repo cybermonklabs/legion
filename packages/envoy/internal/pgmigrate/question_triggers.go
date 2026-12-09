@@ -46,8 +46,8 @@ const questionTuplesQuery = `with defined as (
 		from pg_trigger t
 		where t.tgrelid = $1::oid and not t.tgisinternal and t.tgenabled <> 'D'
 	)
-	select coalesce((select array_agg(name order by name) from defined), '{}'),
-		coalesce((select array_agg(definition order by name) from defined), '{}'),
+	select coalesce((select pg_catalog.array_agg(name order by name) from defined), '{}'),
+		coalesce((select pg_catalog.array_agg(definition order by name) from defined), '{}'),
 		coalesce((select count(*) = 2 and bool_and(c.collisdeterministic) from pg_attribute a
 			join pg_collation c on c.oid = a.attcollation
 			where a.attrelid = $1::oid and a.attname in ('kind', 'to_kind') and not a.attisdropped), false)`

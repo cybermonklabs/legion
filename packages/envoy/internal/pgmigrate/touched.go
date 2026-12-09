@@ -321,10 +321,12 @@ func readForeignKeyCatalog(ctx context.Context, q Querier, withColumns bool) ([]
 	const fromKeys = ` from pg_constraint c where contype = 'f' order by 1, 2, conname`
 	query := selectKey + fromKeys
 	if withColumns {
+		// pg_catalog.unnest: a visible user overload such as public.unnest(int[]) would make an
+		// unqualified call over the smallint key arrays ambiguous.
 		query = selectKey + `,
-			array(select coalesce(a.attname::text, '') from unnest(c.conkey) with ordinality k(attnum, ord)
+			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.conkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord),
-			array(select coalesce(a.attname::text, '') from unnest(c.confkey) with ordinality k(attnum, ord)
+			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.confkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord)` + fromKeys
 	}
 	rows, err := q.Query(ctx, query)
@@ -575,7 +577,7 @@ func firstLockTables(ctx context.Context, q Querier, migration Migration, code s
 	}
 	rows, err := q.Query(ctx, `
 		select c.oid, n.nspname, c.relname
-		from unnest($1::text[]) with ordinality as t(name, ord)
+		from pg_catalog.unnest($1::text[]) with ordinality as t(name, ord)
 			join pg_class c on c.oid = to_regclass(t.name)
 			join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
