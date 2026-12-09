@@ -107,6 +107,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
 	summary := flags.String("summary", "", "a file each entry's predicted cold Bazel seconds are appended to as a Markdown table, such as $GITHUB_STEP_SUMMARY")
+	quality := flags.Bool("quality", false, "plan only pattern sets marked \"quality\": true. CI never passes this flag")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -157,6 +158,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		registryMode: *registryMode,
 		previous:     *previous,
 		policy:       policy,
+		quality:      *quality,
 	}, d, stderr)
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
@@ -193,11 +195,30 @@ type planOptions struct {
 	registryMode string
 	previous     string
 	policy       runPolicy
+	// quality is --quality: the plan requests only the pattern sets marked quality, and leaves
+	// out every other set as the run policy leaves out a set, changing membership alone.
+	quality bool
 }
 
 // plan reads git, queries each configuration and places the labels in the jobs' entries, the
-// shard labels by their cold seconds.
+// shard labels by their cold seconds. With opts.quality it refuses a file that marks no pattern
+// set quality, before git or any query: such a plan would hold no label and read as a pass.
 func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
+	if opts.quality {
+		marked, sets := 0, 0
+		for _, c := range file.Configurations {
+			for _, set := range c.PatternSets {
+				sets++
+				if set.Quality {
+					marked++
+				}
+			}
+		}
+		if marked == 0 {
+			return nil, fmt.Errorf("--quality: the configuration file marks no pattern set \"quality\": true")
+		}
+		fmt.Fprintf(log, "bazel-shards: --quality plans the %d of the %d pattern sets marked quality, under the run policy, and leaves out the others\n", marked, sets)
+	}
 	head, err := gitOutput(opts.root, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return nil, err
@@ -241,16 +262,20 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		for n, set := range c.PatternSets {
 			job, _, _ := strings.Cut(set.From, "/")
 			lane := file.HeldBackSuites[job]
+			unmarked := opts.quality && !set.Quality
 			fullRunsOnly := opts.policy.pullRequest && set.FullRunsOnly
 			heldBack := opts.policy.holdBack && lane != "" && !opts.policy.lanes[lane]
-			if fullRunsOnly || heldBack {
+			if unmarked || fullRunsOnly || heldBack {
 				if !filtered {
 					selected.PatternSets = slices.Clone(c.PatternSets[:n])
 					filtered = true
 				}
-				if fullRunsOnly {
+				switch {
+				case unmarked:
+					// The --quality line above says why each unmarked set is left out.
+				case fullRunsOnly:
 					fmt.Fprintf(log, "bazel-shards: %s (%s) left out: it is full_runs_only, and no pull request's plan requests it, whatever its labels or approval\n", set.From, c.Name)
-				} else {
+				default:
 					fmt.Fprintf(log, "bazel-shards: %s (%s) held back; lane:%s enables it on a pull request\n", set.From, c.Name, lane)
 				}
 			} else if filtered {

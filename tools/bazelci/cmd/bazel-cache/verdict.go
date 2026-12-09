@@ -70,24 +70,27 @@ func (v *nativeJudgment) include(other nativeJudgment) {
 }
 
 func newVerdict(stdout io.Writer) *cobra.Command {
-	var requested, marker string
+	var requested, marker, command string
 	var follow bool
 	cmd := &cobra.Command{
-		Use:   "verdict --requested LABELS BEP",
+		Use:   "verdict --requested LABELS [--command test|build] BEP",
 		Short: "Read native check verdicts for an explicit set of expanded target labels",
 		Long: "Read BEP without reports, an execution log or credentials. LABELS holds already-expanded labels exactly as the native events name them, one per line; blank lines and lines starting with # are ignored.\n" +
-			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. A native build success is not a test pass. Any confirmed failed attempt remains FAIL after retries or missing evidence.\n" +
+			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. --command defaults to test, which requires test results for test targets. --command build accepts a successful compile-only build of a test target. A nonempty BuildStarted command must match --command. Any confirmed failed attempt remains FAIL after retries or missing evidence.\n" +
 			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. This reader does not establish selection completeness or declared-input semantics outside BEP.",
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if requested == "" {
 				return usageError{fmt.Errorf("--requested is required")}
 			}
+			if command != "test" && command != "build" {
+				return usageError{fmt.Errorf("--command must be test or build, not %q", command)}
+			}
 			if follow != cmd.Flags().Changed("failure-marker") || (follow && marker == "") {
 				return usageError{fmt.Errorf("--follow and --failure-marker must be used together")}
 			}
 			if follow {
-				return followNativeVerdict(cmd.Context(), cmd.InOrStdin(), stdout, requested, args[0], marker)
+				return followNativeVerdict(cmd.Context(), cmd.InOrStdin(), stdout, requested, args[0], marker, command)
 			}
 			labels, err := readNativeRequested(requested)
 			if err != nil {
@@ -101,10 +104,11 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 				stream, err = bep.ReadPrefix(f)
 				f.Close()
 			}
-			return json.NewEncoder(stdout).Encode(nativeVerdicts(stream, err, labels))
+			return json.NewEncoder(stdout).Encode(nativeVerdicts(stream, err, labels, command))
 		},
 	}
 	cmd.Flags().StringVar(&requested, "requested", "", "a file of requested, already-expanded native target labels")
+	cmd.Flags().StringVar(&command, "command", "test", "the expected Bazel command: test requires test execution, build permits compile-only test targets")
 	cmd.Flags().BoolVar(&follow, "follow", false, "follow a regular BEP file until stdin EOF (Linux only)")
 	cmd.Flags().StringVar(&marker, "failure-marker", "", "a fresh append-only native failure marker; requires --follow")
 	return cmd
@@ -146,7 +150,7 @@ type nativeConfigurationEvidence struct {
 // nativeVerdicts consumes the existing BEP structures, not analyze's artifact-pair/cache
 // policy. Like analyze, it never retries a failed attempt to green. Unlike that strict cache
 // reader, it can retain a proven failure in a validated prefix and mark the rest incomplete.
-func nativeVerdicts(s *bep.Stream, readErr error, requested []string) nativeReport {
+func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command string) nativeReport {
 	r := nativeReport{nativeJudgment: newNativeJudgment(), Targets: []nativeTargetVerdict{}}
 	if readErr != nil {
 		r.incomplete(fmt.Sprintf("BEP read: %v", readErr))
@@ -156,6 +160,9 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string) nativeRepo
 	}
 	if s.Started == nil || s.Started.UUID == "" {
 		r.incomplete("missing BuildStarted invocation identity")
+	}
+	if s.Started != nil && s.Started.Command != "" && s.Started.Command != command {
+		r.incomplete(fmt.Sprintf("BuildStarted command %q does not match expected %q", s.Started.Command, command))
 	}
 	if s.Finished == nil || !s.Finished.HasPayload || !s.Finished.HasExitCode {
 		r.incomplete("missing BuildFinished payload or exit code")
@@ -226,7 +233,7 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string) nativeRepo
 			t.incomplete("requested target has no native terminal evidence")
 		}
 		for _, config := range slices.Sorted(maps.Keys(e.configurations)) {
-			v := nativeConfigurationVerdict{Configuration: config, nativeJudgment: judgeNativeConfiguration(e, e.configurations[config])}
+			v := nativeConfigurationVerdict{Configuration: config, nativeJudgment: judgeNativeConfiguration(e, e.configurations[config], command)}
 			if config == "" {
 				v.incomplete("missing native configuration identity")
 			}
@@ -244,7 +251,7 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string) nativeRepo
 	return r
 }
 
-func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurationEvidence) nativeJudgment {
+func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurationEvidence, command string) nativeJudgment {
 	v := newNativeJudgment()
 	built := map[bep.TargetID]int{}
 	own := 0
@@ -273,6 +280,9 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 	}
 	executions := len(c.results) > 0 || len(c.summaries) > 0 || len(c.tests) > 0
 	switch {
+	case command == "build" && !executions && own == 1 && !ownFailed:
+		// bazel build compiles test rules without running them. Preserve any incomplete
+		// build evidence above, but require no test execution for a compile-only target.
 	case target.test && own == 1 && ownFailed && !executions:
 		// Bazel 8.9 announces test results and a summary only for a successful test build
 		// (TargetCompleteEvent.createFailed passes isTest=false), and the streamer discards

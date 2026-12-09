@@ -121,7 +121,7 @@ func (o *nativeFailureObserver) record(label, config string, event int, judgment
 // readNativeFollow uses the one BEP framing/validation loop. Only the final completeness
 // judgment scans the stream; live observation visits each appended terminal event once.
 // closeSink, when present, finishes marker I/O before any JSON can be printed.
-func readNativeFollow(ctx context.Context, r io.Reader, requested []string, sink, stdout io.Writer, closeSink func() error) error {
+func readNativeFollow(ctx context.Context, r io.Reader, requested []string, command string, sink, stdout io.Writer, closeSink func() error) error {
 	o := newNativeFailureObserver(ctx, requested, sink)
 	s, err := bep.ReadPrefixObserved(r, o.observe)
 	var closeErr error
@@ -141,7 +141,7 @@ func readNativeFollow(ctx context.Context, r io.Reader, requested []string, sink
 	if cancelled := ctx.Err(); cancelled != nil {
 		return cancelled
 	}
-	report := nativeVerdicts(s, err, requested)
+	report := nativeVerdicts(s, err, requested, command)
 	if cancelled := ctx.Err(); cancelled != nil {
 		return cancelled
 	}

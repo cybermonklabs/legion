@@ -28,18 +28,24 @@
       "pattern_sets": [
         {
           "from": "broker-client/broker-client",
+          "quality": true,
           "patterns": [
             "//packages/cipher-client:typecheck",
-            "//packages/cipher-client:bun_test",
             "//.github/ci/jobs:broker-client_steps"
           ]
         },
         {
+          "from": "broker-client/broker-client",
+          "patterns": ["//packages/cipher-client:bun_test"]
+        },
+        {
           "from": "ci-images/ci-images",
+          "quality": true,
           "patterns": ["//.github/ci/jobs:ci-images_steps"]
         },
         {
           "from": "ci-filters/ci-filters",
+          "quality": true,
           "patterns": [
             "//.github/scripts:check_workflow_files",
             "//.github/scripts:testcontainers_links",
@@ -48,82 +54,123 @@
         },
         {
           "from": "claude-envoy/claude-envoy",
+          "quality": true,
           "patterns": [
             "//packages/claude-envoy:lint",
             "//packages/claude-envoy:typecheck",
             "//packages/claude-envoy:verify_build",
-            "//packages/claude-envoy:bun_test",
             "//packages/claude-envoy:pack",
             "//.github/ci/jobs:claude-envoy_steps"
           ]
         },
         {
+          "from": "claude-envoy/claude-envoy",
+          "patterns": ["//packages/claude-envoy:bun_test"]
+        },
+        {
           "from": "conflicts-script/conflicts-script",
+          "quality": true,
           "patterns": [
             "//scripts/conflicts:lint",
             "//scripts/conflicts:typecheck",
-            "//scripts/conflicts:bun_test",
             "//.github/ci/jobs:conflicts-script_steps"
           ]
         },
         {
+          "from": "conflicts-script/conflicts-script",
+          "patterns": ["//scripts/conflicts:bun_test"]
+        },
+        {
           "from": "contracts/contracts",
+          "quality": true,
           "patterns": [
             "//packages/contracts:typecheck",
-            "//packages/contracts:bun_test",
             "//packages/contracts:build",
             "//.github/ci/jobs:contracts_steps"
           ]
         },
         {
+          "from": "contracts/contracts",
+          "patterns": ["//packages/contracts:bun_test"]
+        },
+        {
           "from": "dispatch-ui/dispatch-ui",
+          "quality": true,
           "patterns": [
             "//packages/proof-editor:typecheck",
             "//packages/proof-editor:check_copies",
-            "//packages/proof-editor:bun_test",
-            "//packages/dispatch:bun_test",
-            "//packages/dispatch:bun_test_web_sign_out",
             "//packages/dispatch:build",
             "//.github/ci/jobs:dispatch-ui_steps"
           ]
         },
         {
-          "from": "dispatch-ui/dispatch-ui-harness",
+          "from": "dispatch-ui/dispatch-ui",
           "patterns": [
-            "//packages/dispatch:bun_test_harness",
+            "//packages/proof-editor:bun_test",
+            "//packages/dispatch:bun_test",
+            "//packages/dispatch:bun_test_web_sign_out"
+          ]
+        },
+        {
+          "from": "dispatch-ui/dispatch-ui-harness",
+          "patterns": ["//packages/dispatch:bun_test_harness"]
+        },
+        {
+          "from": "dispatch-ui/dispatch-ui-harness",
+          "quality": true,
+          "patterns": [
             "//packages/dispatch:typecheck",
             "//packages/dispatch:check_programs"
           ]
         },
         {
           "from": "envoy-client/envoy-client",
+          "quality": true,
           "patterns": [
             "//packages/contracts:build",
             "//packages/envoy-client:typecheck",
             "//packages/envoy/scripts/approve:typecheck",
-            "//packages/envoy-client:bun_test",
-            "//packages/envoy-client:bun_test_long",
             "//packages/envoy-client:build",
             "//.github/ci/jobs:envoy-client_steps"
+          ]
+        },
+        {
+          "from": "envoy-client/envoy-client",
+          "patterns": [
+            "//packages/envoy-client:bun_test",
+            "//packages/envoy-client:bun_test_long"
           ]
         },
         {
           "from": "envoy-e2e-local/envoy-e2e-local",
           "patterns": [
             "//packages/envoy/scripts:e2e_local_test",
-            "//packages/envoy/scripts:e2e_local",
+            "//packages/envoy/scripts:e2e_local"
+          ]
+        },
+        {
+          "from": "envoy-e2e-local/envoy-e2e-local",
+          "quality": true,
+          "patterns": [
             "//.github/ci/jobs:envoy-e2e-local_steps"
           ]
         },
         {
           "from": "envoy-refill/envoy-refill",
           "patterns": [
-            "//packages/envoy/scripts:e2e_refill",
+            "//packages/envoy/scripts:e2e_refill"
+          ]
+        },
+        {
+          "from": "envoy-refill/envoy-refill",
+          "quality": true,
+          "patterns": [
             "//.github/ci/jobs:envoy-refill_steps"
           ]
         },
         {
           "from": "pi-legion-build/pi-legion-build",
+          "quality": true,
           "patterns": [
             "//packages/contracts:build",
             "//packages/pi-legion:typecheck",
@@ -134,19 +181,27 @@
         },
         {
           "from": "pi-shared/pi-shared",
+          "quality": true,
           "patterns": [
             "//packages/pi-shared:typecheck",
-            "//packages/pi-shared:bun_test",
-            "//packages/pi-shared:bun_test_jj_attribution",
             "//.github/ci/jobs:pi-shared_steps"
           ]
         },
         {
-          "from": "private-names-port/private-names-port",
+          "from": "pi-shared/pi-shared",
           "patterns": [
-            "//.github/scripts:check_private_names_port_test",
-            "//.github/ci/jobs:private-names-port_steps"
+            "//packages/pi-shared:bun_test",
+            "//packages/pi-shared:bun_test_jj_attribution"
           ]
+        },
+        {
+          "from": "private-names-port/private-names-port",
+          "patterns": ["//.github/scripts:check_private_names_port_test"]
+        },
+        {
+          "from": "private-names-port/private-names-port",
+          "quality": true,
+          "patterns": ["//.github/ci/jobs:private-names-port_steps"]
         },
         {
           "from": "proof-sdk-offline/proof-sdk-offline",
@@ -154,7 +209,12 @@
         },
         {
           "from": "sessions-script/sessions-script",
-          "patterns": ["//scripts/sessions:bun_test", "//.github/ci/jobs:sessions-script_steps"]
+          "patterns": ["//scripts/sessions:bun_test"]
+        },
+        {
+          "from": "sessions-script/sessions-script",
+          "quality": true,
+          "patterns": ["//.github/ci/jobs:sessions-script_steps"]
         },
         {
           "from": "test/test",
@@ -171,6 +231,7 @@
             "-//.github/scripts:check_ci_images_package",
             "-//.github/scripts:check_workflow_files",
             "-//.github/scripts:testcontainers_links",
+            "-//.github/scripts:check_go_work_sum",
             "//.github/actions/architecture-check:check_test",
             "//.github/actions/setup-bazel:remote_cache_test",
             "//scripts:daemon_contract_order_test",
@@ -180,17 +241,28 @@
             "//scripts/dispatch:bun_test",
             "//scripts/approval-eval:bun_test",
             "//scripts/search-measure:unittest_test",
-            "//scripts/e2e/lib:bun_test",
+            "//scripts/e2e/lib:bun_test"
+          ]
+        },
+        {
+          "from": "test/test",
+          "quality": true,
+          "patterns": [
+            "//.github/scripts:check_go_work_sum",
             "//.github/ci/jobs:test_steps"
           ]
         },
         {
           "from": "test-fixtures/test-fixtures",
+          "quality": true,
           "patterns": [
             "//packages/test-fixtures:typecheck",
-            "//packages/test-fixtures:bun_test",
             "//.github/ci/jobs:test-fixtures_steps"
           ]
+        },
+        {
+          "from": "test-fixtures/test-fixtures",
+          "patterns": ["//packages/test-fixtures:bun_test"]
         },
         {
           "from": "tool-fallback-arm/tool-fallback-arm",
@@ -198,6 +270,7 @@
         },
         {
           "from": "tooling-checks/tooling-checks",
+          "quality": true,
           "patterns": [
             "//packages/claude-envoy:verify_build",
             "//packages/claude-envoy:bun_test_build_inputs",
@@ -363,11 +436,15 @@
       "pattern_sets": [
         {
           "from": "formal-models/formal-models",
+          "quality": true,
           "patterns": [
             "//tests/models:validate_test",
-            "//tests/models:fixture_sim_test",
             "//.github/ci/jobs:formal-models_steps"
           ]
+        },
+        {
+          "from": "formal-models/formal-models",
+          "patterns": ["//tests/models:fixture_sim_test"]
         },
         {
           "from": "formal-models/fixture",
@@ -562,6 +639,16 @@
             "-//packages/envoy/infra/internal/textcheck:all",
             "-//packages/envoy/infra/scripts:all",
             "-//packages/envoy/infra/host/heldportwrapper:heldport_image",
+            "-//packages/envoy/infra:go_vet_live",
+            "-//packages/envoy/infra:go_vet_darwin"
+          ]
+        },
+        {
+          "from": "envoy-infra-build/envoy-infra-build",
+          "quality": true,
+          "patterns": [
+            "//packages/envoy/infra:go_vet_live",
+            "//packages/envoy/infra:go_vet_darwin",
             "//.github/ci/jobs:envoy-infra-build_steps"
           ]
         }
@@ -633,6 +720,7 @@
       "pattern_sets": [
         {
           "from": "typecheck/typecheck",
+          "quality": true,
           "patterns": [
             "//packages/daemon:go_vet_e2e",
             "//packages/daemon:go_vet_darwin",
@@ -701,7 +789,13 @@
             "//packages/envoy/cmd/cipher:cipher_backend_count_test",
             "//packages/envoy/internal/cipher/api:api_backend_count_test",
             "//packages/envoy/scripts:database_skips_test",
-            "//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test",
+            "//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test"
+          ]
+        },
+        {
+          "from": "envoy-go/skips",
+          "quality": true,
+          "patterns": [
             "//packages/envoy:go_vet_modellive_agentloop",
             "//packages/envoy:go_vet_moto_cipher",
             "//packages/envoy:go_vet_cipher_no_kubernetes",
@@ -713,6 +807,7 @@
         },
         {
           "from": "text-checks/text-checks",
+          "quality": true,
           "patterns": [
             "//packages/envoy/internal/textcheck:textcheck_test",
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
@@ -721,12 +816,29 @@
             "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
-            "//tools/...",
+            "//tools:module_build_check",
+            "//tools:module_vet_check",
+            "//tools:module_tidy_check",
+            "//tools/bazelci/pins:pins_test",
+            "//tools/bazelci/fetch:fetch_test",
+            "//tools/bazelci/cmd/bun-manifest-fields:bun-manifest-fields_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
+          ]
+        },
+        {
+          "from": "text-checks/text-checks",
+          "patterns": [
+            "//tools/...",
+            "-//tools:module_build_check",
+            "-//tools:module_vet_check",
+            "-//tools:module_tidy_check",
+            "-//tools/bazelci/pins:pins_test",
+            "-//tools/bazelci/fetch:fetch_test",
+            "-//tools/bazelci/cmd/bun-manifest-fields:bun-manifest-fields_test"
           ]
         }
       ]
@@ -748,21 +860,29 @@
         },
         {
           "from": "docs/docs",
+          "quality": true,
           "patterns": [
             "//docs/site:typecheck",
-            "//docs/site:bun_test",
             "//.github/ci/jobs:docs_steps"
           ]
         },
         {
+          "from": "docs/docs",
+          "patterns": ["//docs/site:bun_test"]
+        },
+        {
           "from": "pi-envoy/pi-envoy",
+          "quality": true,
           "patterns": [
             "//packages/contracts:build",
             "//packages/pi-envoy:typecheck",
-            "//packages/pi-envoy:bun_test",
             "//packages/pi-envoy:pack",
             "//.github/ci/jobs:pi-envoy_steps"
           ]
+        },
+        {
+          "from": "pi-envoy/pi-envoy",
+          "patterns": ["//packages/pi-envoy:bun_test"]
         },
         {
           "from": "tool-fallback/tool-fallback",
@@ -797,6 +917,7 @@
       "pattern_sets": [
         {
           "from": "text-checks/registry",
+          "quality": true,
           "patterns": ["//tools/moves/registry:registry_test"]
         }
       ]
@@ -814,6 +935,7 @@
         },
         {
           "from": "envoy-go-build/edited-migrations",
+          "quality": true,
           "patterns": ["//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check"]
         }
       ]
@@ -854,6 +976,7 @@
       "pattern_sets": [
         {
           "from": "envoy-go-build/compile-only",
+          "quality": true,
           "patterns": [
             "//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build",
             "//packages/envoy/internal/dispatch/specform:specform_race_build",
@@ -1140,6 +1263,7 @@
       "pattern_sets": [
         {
           "from": "envoy-go-build/vet-darwin",
+          "quality": true,
           "patterns": ["//packages/envoy:go_vet_darwin"]
         }
       ]
@@ -1178,8 +1302,14 @@
             "//packages/envoy/cmd/ci-report:ci-report_test",
             "//packages/envoy/listenerwire:listenerwire_test",
             "//packages/envoy/internal/wirecheck:wirecheck_test",
+            "//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test"
+          ]
+        },
+        {
+          "from": "envoy-go-build/envoy-go-build",
+          "quality": true,
+          "patterns": [
             "//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test",
-            "//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test",
             "//packages/contracts:check_go",
             "//packages/envoy/internal/dispatch/pmdoc/gen:check",
             "//packages/envoy/internal/dispatch/pmdoc/gen:typecheck",
@@ -1219,6 +1349,14 @@
             "-//packages/envoy/scripts:forced_order_test",
             "-//packages/envoy/scripts:forced_order_v2_15_3_test",
             "-//packages/envoy/scripts:forced_order_v2_10_29_test",
+            "-//packages/envoy/scripts:airlock_mutants_apply_test"
+          ]
+        },
+        {
+          "from": "envoy-go-checks/envoy-go-checks",
+          "quality": true,
+          "patterns": [
+            "//packages/envoy/scripts:airlock_mutants_apply_test",
             "//.github/ci/jobs:envoy-go-checks_steps"
           ]
         }
@@ -1436,6 +1574,7 @@
       "pattern_sets": [
         {
           "from": "lint/steps",
+          "quality": true,
           "patterns": [
             "//:gazelle_diff",
             "//bazel:test_inventory",
@@ -1472,6 +1611,7 @@
         },
         {
           "from": "lint/bazel-test-steps",
+          "quality": true,
           "patterns": [
             "//.github/scripts:ci_citations_test",
             "//.github/scripts:ci_citations_check",
@@ -1484,6 +1624,7 @@
         },
         {
           "from": "claude-envoy/private-names",
+          "quality": true,
           "patterns": ["//packages/claude-envoy:check_private_names_public"]
         }
       ]
@@ -1497,6 +1638,7 @@
       "pattern_sets": [
         {
           "from": "lint/base-reading-steps",
+          "quality": true,
           "patterns": [
             "//.github/scripts:check_daemon_api_contract",
             "//.github/scripts:shellcheck_check",
@@ -1505,6 +1647,7 @@
         },
         {
           "from": "dispatch-ui/clones",
+          "quality": true,
           "patterns": ["//packages/dispatch:check_clones"]
         }
       ]

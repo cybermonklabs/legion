@@ -158,7 +158,7 @@ func TestNativeFailureMarkersMatchPrefixVerdicts(t *testing.T) {
 					t.Fatalf("prefix %d: %v", end, err)
 				}
 				wantFailure := first >= 0 && end > first
-				report := nativeVerdicts(s, nil, requested)
+				report := nativeVerdicts(s, nil, requested, "test")
 				records := nativeMarkerRecords(t, marker.Bytes())
 				wantCount := 0
 				if wantFailure {
@@ -222,7 +222,7 @@ func TestNativeFailureMarkersMatchPrefixVerdicts(t *testing.T) {
 					t.Fatalf("prefix %d: identity lost: %+v", end, record)
 				}
 			}
-			report := nativeVerdicts(s, nil, []string{label})
+			report := nativeVerdicts(s, nil, []string{label}, "test")
 			if (report.Outcome == nativeFail) != (end > 0) {
 				t.Fatalf("prefix %d: batch outcome %s", end, report.Outcome)
 			}
@@ -262,7 +262,7 @@ func TestNativeFollowReportsUnrecordedFailure(t *testing.T) {
 					return 0, writeErr
 				})
 				var stdout, stderr bytes.Buffer
-				err := readNativeFollow(ctx, bytes.NewReader(data), []string{"//:fail_test"}, sink, &stdout, nil)
+				err := readNativeFollow(ctx, bytes.NewReader(data), []string{"//:fail_test"}, "test", sink, &stdout, nil)
 				var unrecorded *unrecordedFailureError
 				cause := writeErr
 				if short {
@@ -284,7 +284,7 @@ func TestNativeFollowReportsUnrecordedFailure(t *testing.T) {
 		defer cancel()
 		closeErr := errors.New("synthetic marker close failure")
 		var marker, stdout, stderr bytes.Buffer
-		err := readNativeFollow(ctx, bytes.NewReader(data), []string{"//:fail_test"}, &marker, &stdout, func() error {
+		err := readNativeFollow(ctx, bytes.NewReader(data), []string{"//:fail_test"}, "test", &marker, &stdout, func() error {
 			cancel()
 			return closeErr
 		})
@@ -296,4 +296,50 @@ func TestNativeFollowReportsUnrecordedFailure(t *testing.T) {
 			t.Fatalf("close error: status %d, stdout %q, stderr %q", status, stdout.String(), stderr.String())
 		}
 	})
+}
+
+func TestNativeFollowBuildCommand(t *testing.T) {
+	t.Parallel()
+	for _, success := range []bool{true, false} {
+		for _, command := range []string{"build", "test"} {
+			t.Run(fmt.Sprintf("success=%v/command=%s", success, command), func(t *testing.T) {
+				t.Parallel()
+				data := nativeCompileOnlyStream(t, success)
+				var marker, stdout bytes.Buffer
+				sink := nativeMarkerWriter(func(p []byte) (int, error) {
+					if stdout.Len() != 0 {
+						t.Fatal("native failure marker followed the final report")
+					}
+					return marker.Write(p)
+				})
+				if err := readNativeFollow(t.Context(), bytes.NewReader(data), []string{"//:pass_test"}, command, sink, &stdout, nil); err != nil {
+					t.Fatal(err)
+				}
+				var report nativeReport
+				if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+					t.Fatal(err)
+				}
+				want := nativePass
+				if !success {
+					want = nativeFail
+				} else if command == "test" {
+					want = nativeIncomplete
+				}
+				if report.Outcome != want || report.Complete != (command == "build") {
+					t.Fatalf("follow report %s; want %s, complete=%v", stdout.String(), want, command == "build")
+				}
+				records := nativeMarkerRecords(t, marker.Bytes())
+				wantRecords := 0
+				if !success {
+					wantRecords = 1
+				}
+				if len(records) != wantRecords {
+					t.Fatalf("marker records %+v; want %d", records, wantRecords)
+				}
+				if len(records) == 1 && (records[0].Label != "//:pass_test" || !strings.Contains(strings.Join(records[0].Reasons, "\n"), "failed target build")) {
+					t.Fatalf("compile-only failure lost its native identity or reason: %+v", records[0])
+				}
+			})
+		}
+	}
 }

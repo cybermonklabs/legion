@@ -263,7 +263,7 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, err := bep.ReadPrefix(bytes.NewReader(tc.data))
-			got := nativeVerdicts(s, err, tc.labels)
+			got := nativeVerdicts(s, err, tc.labels, "test")
 			out, marshalErr := json.Marshal(got)
 			if marshalErr != nil {
 				t.Fatal(marshalErr)
@@ -424,7 +424,7 @@ func requireNativeCases(t *testing.T, cases []nativeCase) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, err := bep.ReadPrefix(bytes.NewReader(tc.data))
-			got := nativeVerdicts(s, err, tc.labels)
+			got := nativeVerdicts(s, err, tc.labels, "test")
 			out, marshalErr := json.Marshal(got)
 			if marshalErr != nil {
 				t.Fatal(marshalErr)
@@ -694,4 +694,121 @@ func TestNativeAttemptCountsAcrossRuns(t *testing.T) {
 		{name: "synthetic attempt gap", data: result(retries, 1, 1, 2, func(id map[string]any) { id["attempt"] = 3 }), labels: labels, want: failOpen, reason: "incomplete or out-of-range TestResults for run 1 shard 1"},
 		{name: "synthetic shard outside the summary", data: result(runsAndShards, 2, 2, 1, func(id map[string]any) { id["shard"] = 3 }), labels: labels, want: open, reason: "incomplete or out-of-range TestResults for run 2 shard 3"},
 	})
+}
+
+// nativeCompileOnlyStream is synthetic: it rewrites a captured invocation as a build of a
+// go_test rule. Bazel reports a target completion but posts and announces no test execution.
+func nativeCompileOnlyStream(t *testing.T, success bool) []byte {
+	t.Helper()
+	return alterNative(t, nativeFixture(t, "cold"), func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil || nativeID(e, "testSummary") != nil {
+			return false
+		}
+		if started, ok := e["started"].(map[string]any); ok {
+			started["command"] = "build"
+		}
+		if id := nativeID(e, "targetConfigured"); id != nil && id["label"] == "//:pass_test" {
+			e["configured"] = map[string]any{"targetKind": "go_test rule", "testSize": "MEDIUM"}
+		}
+		if children, ok := e["children"].([]any); ok {
+			e["children"] = slices.DeleteFunc(children, func(child any) bool {
+				id := child.(map[string]any)
+				return id["testResult"] != nil || id["testSummary"] != nil
+			})
+		}
+		if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == "//:pass_test" {
+			e["completed"].(map[string]any)["success"] = success
+		}
+		if !success && nativeID(e, "buildFinished") != nil {
+			e["finished"].(map[string]any)["exitCode"] = map[string]any{"code": 1, "name": "BUILD_FAILURE"}
+		}
+		return true
+	})
+}
+
+func TestNativeVerdictBuildCommand(t *testing.T) {
+	t.Parallel()
+	passed, failed := nativeCompileOnlyStream(t, true), nativeCompileOnlyStream(t, false)
+	executedFailure := alterNative(t, nativeFixture(t, "cold"), func(e map[string]any) bool {
+		if started, ok := e["started"].(map[string]any); ok {
+			started["command"] = "build"
+		}
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "//:pass_test" {
+			e["testResult"].(map[string]any)["status"] = "FAILED"
+		}
+		return true
+	})
+	announcedExecution := alterNative(t, passed, func(e map[string]any) bool {
+		if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == "//:pass_test" {
+			e["children"] = []any{nativeResultID(id["configuration"], "//:pass_test", 1, 1, 1)}
+		}
+		return true
+	})
+	for _, tc := range []struct {
+		name, command string
+		data          []byte
+		outcome       string
+		complete      bool
+		reason        string
+	}{
+		{name: "compile-only go_test passes build", command: "build", data: passed, outcome: nativePass, complete: true},
+		{name: "compile-only go_test fails build", command: "build", data: failed, outcome: nativeFail, complete: true},
+		{name: "default test never accepts a build", data: passed, outcome: nativeIncomplete, reason: `BuildStarted command "build" does not match expected "test"`},
+		{name: "explicit test never accepts a build", command: "test", data: passed, outcome: nativeIncomplete, reason: `BuildStarted command "build" does not match expected "test"`},
+		{name: "command mismatch preserves a failed build", command: "test", data: failed, outcome: nativeFail, reason: `BuildStarted command "build" does not match expected "test"`},
+		{name: "build never accepts another invocation command", command: "build", data: nativeFixture(t, "cold"), outcome: nativeIncomplete, reason: `BuildStarted command "test" does not match expected "build"`},
+		{name: "build preserves a reported test failure", command: "build", data: executedFailure, outcome: nativeFail, complete: true},
+		{name: "build still requires announced test execution", command: "build", data: announcedExecution, outcome: nativeIncomplete},
+		{name: "build still requires a completion payload", command: "build", data: alterNative(t, passed, func(e map[string]any) bool {
+			if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == "//:pass_test" {
+				delete(e, "completed")
+			}
+			return true
+		}), outcome: nativeIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			requested, events := filepath.Join(dir, "requested"), filepath.Join(dir, "events")
+			if err := os.WriteFile(requested, []byte("//:pass_test\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(events, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"verdict", "--requested", requested, events}
+			if tc.command != "" {
+				args = append(args, "--command", tc.command)
+			}
+			var stdout, stderr bytes.Buffer
+			status := execute(t.Context(), args, &stdout, &stderr)
+			var report nativeReport
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatalf("invalid JSON %q: %v", stdout.String(), err)
+			}
+			if status != 0 || stderr.Len() != 0 || report.Outcome != tc.outcome || report.Complete != tc.complete {
+				t.Fatalf("status %d, stderr %q, report %s; want %s/%v", status, stderr.String(), stdout.String(), tc.outcome, tc.complete)
+			}
+			if len(report.Targets) != 1 || report.Targets[0].Label != "//:pass_test" {
+				t.Fatalf("requested compile-only target was lost: %s", stdout.String())
+			}
+			if tc.reason != "" && !strings.Contains(strings.Join(report.Reasons, "\n"), tc.reason) {
+				t.Errorf("missing command mismatch %q: %s", tc.reason, stdout.String())
+			}
+		})
+	}
+}
+
+func TestNativeVerdictRejectsInvalidCommand(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"invalid", "", "run"} {
+		t.Run("command="+command, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			status := execute(t.Context(), []string{"verdict", "--command", command, "--requested", "unread-labels", "unread-events"}, &stdout, &stderr)
+			if status != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--command must be test or build") {
+				t.Fatalf("invalid command %q: status %d, stdout %q, stderr %q", command, status, stdout.String(), stderr.String())
+			}
+		})
+	}
 }

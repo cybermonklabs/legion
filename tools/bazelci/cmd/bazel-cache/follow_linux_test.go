@@ -88,7 +88,7 @@ func (r *nativeFollowRig) start(t *testing.T, labels []string, onWrite func([]by
 			}
 			return n, err
 		})
-		err := readNativeFollow(r.ctx, r.follower, labels, sink, &stdout, nil)
+		err := readNativeFollow(r.ctx, r.follower, labels, "test", sink, &stdout, nil)
 		r.follower.Close()
 		r.result = nativeFollowRun{err, stdout.Bytes(), marker.Bytes()}
 		close(r.finished)
@@ -177,7 +177,7 @@ func TestNativeFollowPreservesFramingAndCompletion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := nativeVerdicts(stream, nil, labels)
+			want := nativeVerdicts(stream, nil, labels, "test")
 			var report nativeReport
 			if err := json.Unmarshal(got.stdout, &report); err != nil {
 				t.Fatalf("final JSON %q: %v (reader %v)", got.stdout, err, got.err)
@@ -392,7 +392,7 @@ func TestNativeFollowStopsAtCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		report := nativeVerdicts(stream, nil, []string{"//:fail_test"})
+		report := nativeVerdicts(stream, nil, []string{"//:fail_test"}, "test")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var stdout bytes.Buffer
@@ -519,7 +519,7 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := nativeVerdicts(stream, nil, labels)
+		want := nativeVerdicts(stream, nil, labels, "test")
 		var report nativeReport
 		if err := json.Unmarshal(got.stdout, &report); err != nil {
 			t.Fatalf("final JSON %q, reader %v: %v", got.stdout, got.err, err)
@@ -586,5 +586,54 @@ func TestNativeFollowRefusesFileInvalidation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNativeFollowBuildCommandFlag(t *testing.T) {
+	t.Parallel()
+	for _, success := range []bool{true, false} {
+		name := "pass"
+		if !success {
+			name = "failed build"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			requested, events, marker := filepath.Join(dir, "requested"), filepath.Join(dir, "events"), filepath.Join(dir, "marker")
+			if err := os.WriteFile(requested, []byte("//:pass_test\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(events, nativeCompileOnlyStream(t, success), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			control, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer control.Close()
+			want, wantRecords := nativePass, 0
+			if !success {
+				want, wantRecords = nativeFail, 1
+			}
+			var stdout, stderr bytes.Buffer
+			output := nativeMarkerWriter(func(p []byte) (int, error) {
+				data, err := os.ReadFile(marker)
+				if err != nil || len(nativeMarkerRecords(t, data)) != wantRecords {
+					t.Fatalf("output preceded the native marker: %q, %v", data, err)
+				}
+				return stdout.Write(p)
+			})
+			root := newRoot(output, &stderr)
+			root.SetIn(control)
+			root.SetArgs([]string{"verdict", "--command", "build", "--requested", requested, "--follow", "--failure-marker", marker, events})
+			status := commandStatus(root.ExecuteContext(t.Context()), &stderr)
+			var report nativeReport
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatalf("invalid final JSON %q: %v", stdout.String(), err)
+			}
+			if status != 0 || stderr.Len() != 0 || report.Outcome != want || !report.Complete {
+				t.Fatalf("build follow: status %d, stdout %q, stderr %q; want complete %s", status, stdout.String(), stderr.String(), want)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -113,7 +114,8 @@ func TestReadDoesNotBoundBrowserOrLintTimeout(t *testing.T) {
 // declaredFieldsFixture is a configuration file whose every declared field stands where Read takes
 // it: git_reads on a shard and a lint configuration, each restore on a shard configuration, each
 // database skip report on a shard configuration of its own, full_runs_only on a set whose source
-// job is no held-back suite, and dispatch_admission on a held-back suite's set.
+// job is no held-back suite, dispatch_admission on a held-back suite's set, and quality on a lint
+// configuration's set.
 func declaredFieldsFixture() File {
 	configuration := func(name, job, from string) Configuration {
 		return Configuration{Name: name, Architecture: "arm64", Job: job, Command: "test", Flags: []string{"--test_timeout=900"},
@@ -136,6 +138,7 @@ func declaredFieldsFixture() File {
 	file.Configurations[1].PatternSets[0].DispatchAdmission = true
 	file.Configurations[2].DatabaseSkips = DispatchAPISkips
 	file.Configurations[3].GitReads = []string{"order"}
+	file.Configurations[3].PatternSets[0].Quality = true
 	return file
 }
 
@@ -154,6 +157,114 @@ func TestReadTakesEachDeclaredField(t *testing.T) {
 	}
 	if got, err := json.Marshal(file); err != nil || string(got) != string(raw) {
 		t.Errorf("Read gave\n%s\nwant\n%s", got, raw)
+	}
+}
+
+// TestQualityMarksPreserveIndependentPatternSets: Read takes a pattern set's quality mark, false
+// where the file omits it or writes false, and the exported JSON holds the mark only where it is
+// true. The mark changes nothing else: each set keeps its from, its other marks and its patterns,
+// read left to right within the set, and the configuration keeps its flags, its query and its
+// named labels, each the same as the unmarked file's. Each set is read alone, so the second set's
+// subtraction of the first set's target leaves that target in the union.
+func TestQualityMarksPreserveIndependentPatternSets(t *testing.T) {
+	const wantExpression = `tests("//shared:check" + ((("//b/..." - "//b/slow/...") + "//b/slow:kept") - "//shared:check"))`
+	wantNamedLabels := map[string]bool{"//shared:check": true, "//b/slow:kept": true}
+	marks := map[string]string{"omitted": "", "false": `, "quality": false`, "true": `, "quality": true`}
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	// catalog is the file whose first and second sets carry the marks named. The second set adds
+	// a tree, subtracts a subtree of it, adds back one target of that subtree, and subtracts the
+	// first set's target.
+	catalog := func(first, second string) string {
+		return `{"configurations": [{
+			"name": "checks", "architecture": "x86-64", "job": "shard", "command": "test",
+			"startup_flags": ["--host_jvm_args=-Xmx2g"],
+			"flags": ["--test_timeout=900", "--test_env=CI_BASE_SHA"],
+			"pattern_sets": [
+				{"from": "lint/quality", "patterns": ["//shared:check"], "dispatch_admission": true` + marks[first] + `},
+				{"from": "lint/mixed", "patterns": ["//b/...", "-//b/slow/...", "//b/slow:kept", "-//shared:check"], "full_runs_only": true` + marks[second] + `}
+			]
+		}]}`
+	}
+	unmarked, err := Read(writeFixture(t, "unmarked.json", catalog("omitted", "omitted")), workflowPath)
+	if err != nil {
+		t.Fatalf("Read of the unmarked file: %v; want the file taken", err)
+	}
+	unmarkedExpression := unmarked.Configurations[0].Expression()
+	if unmarkedExpression != wantExpression {
+		t.Fatalf("the unmarked file's Expression() = %s; want %s", unmarkedExpression, wantExpression)
+	}
+	unmarkedNamedLabels := unmarked.Configurations[0].NamedLabels()
+	for _, tc := range []struct{ first, second string }{
+		{"omitted", "omitted"},
+		{"false", "false"},
+		{"true", "omitted"},
+		{"false", "true"},
+		{"true", "true"},
+	} {
+		t.Run(tc.first+"-"+tc.second, func(t *testing.T) {
+			raw := catalog(tc.first, tc.second)
+			wantConfiguration := Configuration{
+				Name: "checks", Architecture: "x86-64", Job: "shard", Command: "test",
+				StartupFlags: []string{"--host_jvm_args=-Xmx2g"},
+				Flags:        []string{"--test_timeout=900", "--test_env=CI_BASE_SHA"},
+				PatternSets: []PatternSet{
+					{From: "lint/quality", Patterns: []string{"//shared:check"}, DispatchAdmission: true, Quality: tc.first == "true"},
+					{From: "lint/mixed", Patterns: []string{"//b/...", "-//b/slow/...", "//b/slow:kept", "-//shared:check"}, FullRunsOnly: true, Quality: tc.second == "true"},
+				},
+			}
+			wantFirst := map[string]any{"from": "lint/quality", "patterns": []any{"//shared:check"}, "dispatch_admission": true}
+			wantSecond := map[string]any{"from": "lint/mixed", "patterns": []any{"//b/...", "-//b/slow/...", "//b/slow:kept", "-//shared:check"}, "full_runs_only": true}
+			if tc.first == "true" {
+				wantFirst["quality"] = true
+			}
+			if tc.second == "true" {
+				wantSecond["quality"] = true
+			}
+			wantExport := map[string]any{"configurations": []any{map[string]any{
+				"name": "checks", "architecture": "x86-64", "job": "shard", "command": "test",
+				"startup_flags": []any{"--host_jvm_args=-Xmx2g"},
+				"flags":         []any{"--test_timeout=900", "--test_env=CI_BASE_SHA"},
+				"pattern_sets":  []any{wantFirst, wantSecond},
+			}}}
+
+			file, err := Read(writeFixture(t, "configurations.json", raw), workflowPath)
+			if err != nil {
+				t.Fatalf("Read: %v; want the file taken", err)
+			}
+			if file.About != "" || file.HeldBackSuites != nil || !reflect.DeepEqual(file.Configurations, []Configuration{wantConfiguration}) {
+				t.Fatalf("Read gave %+v; want the one configuration %+v", *file, wantConfiguration)
+			}
+			expression := file.Configurations[0].Expression()
+			if expression != wantExpression {
+				t.Errorf("Expression() = %s; want %s", expression, wantExpression)
+			}
+			if expression != unmarkedExpression {
+				t.Errorf("Expression() = %s; the unmarked file's is %s, and a mark changes no query", expression, unmarkedExpression)
+			}
+			if got := file.Configurations[0].NamedLabels(); !reflect.DeepEqual(got, wantNamedLabels) || !reflect.DeepEqual(got, unmarkedNamedLabels) {
+				t.Errorf("NamedLabels() = %v; want %v, the unmarked file's %v", got, wantNamedLabels, unmarkedNamedLabels)
+			}
+
+			exported, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotExport any
+			if err := json.Unmarshal(exported, &gotExport); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotExport, wantExport) {
+				t.Errorf("exported\n%s\nwant %v", exported, wantExport)
+			}
+			// A reader of the exported file takes the same sets and the same query.
+			again, err := Read(writeFixture(t, "exported.json", string(exported)), workflowPath)
+			if err != nil {
+				t.Fatalf("Read of the export: %v; want the file taken", err)
+			}
+			if !reflect.DeepEqual(again.Configurations, []Configuration{wantConfiguration}) || again.Configurations[0].Expression() != wantExpression {
+				t.Errorf("Read of the export gave %+v; want %+v, whose query is %s", again.Configurations, wantConfiguration, wantExpression)
+			}
+		})
 	}
 }
 

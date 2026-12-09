@@ -10,7 +10,7 @@
 //	bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n>
 //	                  --shards-arm64 <n> --out <file> --base <commit>
 //	                  --registry-mode <head|merged-range> [--event-name <event>]
-//	                  [--event-path <payload>] [--summary <file>]
+//	                  [--event-path <payload>] [--summary <file>] [--quality]
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
@@ -44,6 +44,13 @@
 // and its shard, browser and lint jobs skip. The event and payload are explicit flags: no changed
 // path selects a target. Run policy changes membership alone, never the flags or tagged filter of
 // a target that remains requested.
+//
+// --quality requests only the pattern sets marked "quality": true. A configuration with no
+// requested set has no group. The run policy, manual-target rules and each retained target's
+// configuration flags and tagged filter still apply unchanged. The cold-seconds file is checked
+// against the complete catalog, and Dispatch compatibility evidence still records the full suite.
+// A catalog with no marked set is refused, rather than writing an empty quality plan. CI never
+// passes this flag; the pre-push consumer uses it.
 //
 // The shard configurations' labels of one architecture, as (configuration, label) items, are
 // placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
@@ -133,6 +140,11 @@
 //     a lane enables such a set on a pull request.
 //   - A pattern set's "dispatch_admission": true makes its tests part of the Dispatch
 //     compatibility suite, which the shard plan records as dispatch_admission (below).
+//   - A pattern set's optional "quality": true marks it as a quality candidate among the sets CI
+//     requests. It changes no query, pattern order, flag or CI request. plan --quality requests
+//     only marked sets; without that flag, a set is requested whether or not it is marked.
+//     An unmarked set, false or omitted, is only not claimed as quality, never permission to
+//     omit a fast check CI requires. The exported catalog holds quality only where it is true.
 //
 // A git read, a restore or a report of any other name, a git read or a restore named twice, the
 // git read stamp without order, a restore or database_skips on a browser or lint configuration,
@@ -318,7 +330,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--quality] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n"

@@ -386,6 +386,298 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 	}
 }
 
+// TestPlanQualitySelectsCatalogProjection: --quality keeps exactly the marked sets' labels in
+// their configurations and jobs. One shard per architecture makes the entries comparable to the
+// full plan's projection. Unmarked configurations disappear, manual targets still require a
+// selected pattern that names them, and a tagged configuration keeps its full-plan filter.
+// An unmarked Dispatch admission set retains its complete evidence and previous-build pin.
+// Without --quality, marks and an explicit --quality=false change no output bytes apart from
+// measured query time.
+func TestPlanQualitySelectsCatalogProjection(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	configs, cold, fullAnswers := sampleConfigurations(t, root)
+	workflow := writeWorkflow(t)
+	file, err := configurations.Read(configs, workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range [][2]int{{0, 0}, {2, 0}, {3, 0}, {5, 0}, {7, 1}} {
+		file.Configurations[at[0]].PatternSets[at[1]].Quality = true
+	}
+	file.Configurations[1].PatternSets[0].DispatchAdmission = true
+	writePreviousPin(t, root, strings.Repeat("a", 40))
+	// A retained tagged group must keep the filter of the full configuration, not recompute it
+	// from the quality sets alone.
+	goFile(t, filepath.Join(root, "pkg", "unmarked", "memory_test.go"), "memory", "func TestUnmarkedMemory(t *testing.T) {}")
+	memory := &file.Configurations[3]
+	memoryExpression := memory.Expression()
+	memory.PatternSets = append(memory.PatternSets, configurations.PatternSet{From: "behavior/unit", Patterns: []string{"//pkg/unmarked:unit_test"}})
+	fullAnswers[memory.Expression()] = append(slices.Clone(fullAnswers[memoryExpression]), target{Label: "//pkg/unmarked:unit_test"})
+	// Compatibility evidence is independent of requested membership, just as on a held-back
+	// pull request. The quality queries must still read this unmarked admission set.
+	admissionExpression := file.Configurations[1].Expression()
+	qualityAnswers := map[string][]target{admissionExpression: fullAnswers[admissionExpression]}
+	for _, c := range file.Configurations {
+		selected := c
+		selected.PatternSets = nil
+		for _, set := range c.PatternSets {
+			if set.Quality {
+				selected.PatternSets = append(selected.PatternSets, set)
+			}
+		}
+		if len(selected.PatternSets) == 0 {
+			continue
+		}
+		var targets []target
+		switch c.Name {
+		case "x86-64":
+			targets = append(labels("//pkg/a/one", 7), target{Label: "//pkg/a/one:manual_test", Manual: true})
+		case "x86-64-build":
+			targets = []target{{Label: "//pkg/d:d_benchdb_build", Manual: true}, {Label: "//pkg/d:d", Manual: true}}
+		case "lint":
+			targets = []target{{Label: "//ci/checks:named_check", Manual: true}, {Label: "//ci/checks:other_check", Manual: true}}
+		default:
+			targets = fullAnswers[selected.Expression()]
+		}
+		qualityAnswers[selected.Expression()] = targets
+	}
+	// Both forms of an unmarked set decode false. CI plans either form identically.
+	marked := filepath.Join(t.TempDir(), "marked.json")
+	writeJSON(t, marked, file)
+	unmarked := *file
+	unmarked.Configurations = slices.Clone(file.Configurations)
+	for i := range unmarked.Configurations {
+		c := &unmarked.Configurations[i]
+		c.PatternSets = slices.Clone(c.PatternSets)
+		for j := range c.PatternSets {
+			c.PatternSets[j].Quality = false
+		}
+	}
+	writeJSON(t, configs, unmarked)
+	run := func(path string, answers map[string][]target, extra ...string) (*shardPlan, map[string]string) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "plan.json")
+		args := []string{"plan", "--root", root, "--configurations", path, "--workflow", workflow, "--cold-seconds", cold,
+			"--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}
+		var stdout, stderr bytes.Buffer
+		d := deps{query: (&fakeQuery{answers: answers}).query, inputs: func([]string) ([]string, error) {
+			return []string{"file.txt"}, nil
+		}}
+		if status := runWith(append(args, extra...), &stdout, &stderr, d); status != 0 {
+			t.Fatalf("exit %d: %s", status, &stderr)
+		}
+		p, err := readPlan(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Query duration is the only nondeterministic field. Keep all other written bytes,
+		// including field order, whitespace and label-file content, in the comparison.
+		before, timing, ok := strings.Cut(string(raw), `"query_seconds": `)
+		if !ok {
+			t.Fatal("the written plan holds no query_seconds")
+		}
+		_, after, ok := strings.Cut(timing, ",\n")
+		if !ok {
+			t.Fatal("the written query_seconds has no following field")
+		}
+		written := map[string]string{"plan.json": before + `"query_seconds": 0,` + "\n" + after}
+		for _, e := range p.entries() {
+			for _, g := range e.Groups {
+				raw, err := os.ReadFile(filepath.Join(filepath.Dir(out), g.LabelsFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				written[g.LabelsFile] = string(raw)
+			}
+		}
+		p.QuerySeconds = 0
+		return p, written
+	}
+	full, before := run(configs, fullAnswers)
+	for _, extra := range [][]string{nil, {"--quality=false"}} {
+		if _, after := run(marked, fullAnswers, extra...); !reflect.DeepEqual(after, before) {
+			t.Errorf("without the quality filter, flags %q changed the plan or label bytes:\n%v\nwant\n%v", extra, after, before)
+		}
+	}
+	quality, _ := run(marked, qualityAnswers, "--quality")
+	want := map[[2]string]bool{
+		{"x86-64-build", "//pkg/d:d_benchdb_build"}:  true,
+		{"x86-64-build", "//pkg/d:d"}:                true,
+		{"arm64-memory", "//pkg/tagged:tagged_test"}: true,
+		{"arm64-memory", "//ci/jobs:e_steps"}:        true,
+		{"browser-alone", "//web:alone_a"}:           true,
+		{"browser-alone", "//web:alone_b"}:           true,
+		{"lint", "//ci/checks:named_check"}:          true,
+	}
+	for _, target := range labels("//pkg/a/one", 7) {
+		want[[2]string{"x86-64", target.Label}] = true
+	}
+	seen := map[[2]string]int{}
+	for _, pl := range everyPlaced(quality) {
+		seen[[2]string{pl.configuration, pl.label}]++
+	}
+	if len(seen) != len(want) {
+		t.Errorf("quality plan holds %v; want exactly %v", seen, want)
+	}
+	for pair := range want {
+		if seen[pair] != 1 {
+			t.Errorf("quality plan holds %v %d times; want once", pair, seen[pair])
+		}
+	}
+	// Project the full plan's groups onto the marked sets' labels. Keep every group field and
+	// label path, dropping only labels and groups/entries left empty.
+	project := func(entries []entry) []entry {
+		out := []entry{}
+		for _, e := range entries {
+			groups := []group{}
+			for _, g := range e.Groups {
+				g.Labels = slices.Clone(g.Labels)
+				g.Labels = slices.DeleteFunc(g.Labels, func(label string) bool { return !want[[2]string{g.Configuration, label}] })
+				if len(g.Labels) != 0 {
+					g.Count = len(g.Labels)
+					groups = append(groups, g)
+				}
+			}
+			if len(groups) != 0 {
+				e.Groups = groups
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	if quality.DispatchAdmission == nil || quality.TwoBuildsPrevious == nil {
+		t.Fatal("the quality plan dropped the unmarked admission set's evidence or previous-build pin")
+	}
+	full.Shard, full.Browser, full.Lint = project(full.Shard), project(full.Browser), project(full.Lint)
+	if !reflect.DeepEqual(quality, full) {
+		t.Errorf("quality plan differs from the full plan's projection:\n%+v\nwant\n%+v", quality, full)
+	}
+	for _, e := range quality.entries() {
+		for _, g := range e.Groups {
+			if g.Configuration == "arm64-memory" && !slices.Equal(g.Flags, []string{"--config=memory", "--test_timeout=1800", "--test_filter=^(TestUnderMemory)$,^(TestUnmarkedMemory)$"}) {
+				t.Errorf("quality plan changed the tagged filter: %v", g.Flags)
+			}
+		}
+	}
+}
+
+// TestPlanQualityPreservesRunPolicy: quality marks do not enable a held-back suite or a
+// full_runs_only set on a pull request. A lane enables only its held-back set, an approval still
+// omits full_runs_only, and a local plan includes both. Unmarked sets before, between and after
+// marked sets never enter any quality query.
+func TestPlanQualityPreservesRunPolicy(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	c := configurations.Configuration{Name: "checks", Architecture: "x86-64", Job: "shard", Command: "test",
+		Flags: []string{"--test_timeout=900", "--test_env=CI_BASE_SHA"}, PatternSets: []configurations.PatternSet{
+			{From: "behavior/before", Patterns: []string{"//behavior:before"}},
+			{From: "lint/fast", Quality: true, Patterns: []string{"//checks:fast"}},
+			{From: "behavior/between", Patterns: []string{"//behavior:between"}},
+			{From: "slow/quality", Quality: true, Patterns: []string{"//checks:slow"}},
+			{From: "image/quality", Quality: true, FullRunsOnly: true, Patterns: []string{"//checks:image"}},
+			{From: "lint/after", Quality: true, Patterns: []string{"//checks:after"}},
+			{From: "behavior/after", Patterns: []string{"//behavior:after"}},
+		}}
+	file := configurations.File{HeldBackSuites: map[string]string{"slow": "slow_lane"}, Configurations: []configurations.Configuration{c}}
+	configs := filepath.Join(t.TempDir(), "configurations.json")
+	writeJSON(t, configs, file)
+	cold := evenColdSeconds(t, file)
+	for _, tc := range []struct {
+		name, event    string
+		lane, approval bool
+		keep           []int
+	}{
+		{name: "local", keep: []int{1, 3, 4, 5}},
+		{name: "pull request", event: "pull_request", keep: []int{1, 5}},
+		{name: "lane", event: "pull_request", lane: true, keep: []int{1, 3, 5}},
+		{name: "approval", event: "pull_request_review", approval: true, keep: []int{1, 3, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected := c
+			selected.PatternSets = nil
+			var targets []target
+			var want []string
+			for _, i := range tc.keep {
+				set := c.PatternSets[i]
+				selected.PatternSets = append(selected.PatternSets, set)
+				for _, label := range set.Patterns {
+					targets = append(targets, target{Label: label})
+					want = append(want, label)
+				}
+			}
+			slices.Sort(want)
+			payload := filepath.Join(t.TempDir(), "event.json")
+			labels := []map[string]string{}
+			if tc.lane {
+				labels = append(labels, map[string]string{"name": "lane:slow_lane"})
+			}
+			if tc.approval {
+				labels = append(labels, map[string]string{"name": "large-pr"})
+			}
+			writeJSON(t, payload, map[string]any{
+				"pull_request": map[string]any{"labels": labels},
+				"review":       map[string]any{"state": "approved", "author_association": "MEMBER"},
+			})
+			out := filepath.Join(t.TempDir(), "plan.json")
+			var stdout, stderr bytes.Buffer
+			q := &fakeQuery{answers: map[string][]target{selected.Expression(): targets}}
+			status := runWith([]string{"plan", "--quality", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold,
+				"--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head",
+				"--event-name", tc.event, "--event-path", payload, "--out", out}, &stdout, &stderr, deps{query: q.query})
+			if status != 0 || q.calls != 1 {
+				t.Fatalf("exit %d after %d queries: %s", status, q.calls, &stderr)
+			}
+			p, err := readPlan(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Shard) != 1 || len(p.Shard[0].Groups) != 1 || len(p.Browser) != 0 || len(p.Lint) != 0 {
+				t.Fatalf("quality plan entries: %+v; want one shard group", p)
+			}
+			g := p.Shard[0].Groups[0]
+			if !slices.Equal(g.Labels, want) || !slices.Equal(g.Flags, c.Flags) {
+				t.Errorf("labels %v, flags %v; want %v and %v", g.Labels, g.Flags, want, c.Flags)
+			}
+			if tc.event != "" && !strings.Contains(stderr.String(), "image/quality (checks) left out: it is full_runs_only") {
+				t.Errorf("the plan does not explain the omitted full_runs_only set: %s", &stderr)
+			}
+			if tc.event == "pull_request" && !tc.lane && !strings.Contains(stderr.String(), "slow/quality (checks) held back; lane:slow_lane") {
+				t.Errorf("the plan does not explain the held-back quality set: %s", &stderr)
+			}
+		})
+	}
+}
+
+// TestPlanQualityRefusesCatalogWithoutMarks: omitted and false quality marks do not produce an
+// empty successful plan. The refusal states the missing marks, runs no query and writes no plan.
+func TestPlanQualityRefusesCatalogWithoutMarks(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	for _, mark := range []string{"", `, "quality": false`} {
+		t.Run("mark="+mark, func(t *testing.T) {
+			configs := filepath.Join(t.TempDir(), "configurations.json")
+			raw := `{"configurations":[{"name":"checks","architecture":"x86-64","job":"shard","command":"test","flags":["--test_timeout=900"],"pattern_sets":[{"from":"lint/quality","patterns":["//checks:fast"]` + mark + `}]}]}`
+			if err := os.WriteFile(configs, []byte(raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cold := writeColdSeconds(t, t.TempDir(), "checks\t//checks:fast\t1")
+			out := filepath.Join(t.TempDir(), "plan.json")
+			q := &fakeQuery{}
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"plan", "--quality", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold,
+				"--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
+			if status != 1 || q.calls != 0 || !strings.Contains(stderr.String(), `marks no pattern set "quality": true`) {
+				t.Errorf("exit %d after %d queries: %s; want refusal explaining no quality marks", status, q.calls, &stderr)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("a catalog with no quality marks wrote a plan: %v", err)
+			}
+		})
+	}
+}
+
 // TestPlacePlacesLongestFirst: place takes the items by seconds, the most first, then by label,
 // then by configuration, and gives each to the entry with the fewest seconds so far, the
 // lowest-numbered of those that tie, in whatever order it is given them; an entry past the items

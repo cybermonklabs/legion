@@ -61,6 +61,12 @@ type PatternSet struct {
 	// DispatchAdmission makes the set's tests part of the Dispatch compatibility suite, which the
 	// plan records whole as its dispatch_admission evidence, whatever the run requests.
 	DispatchAdmission bool `json:"dispatch_admission,omitempty"`
+	// Quality marks the set as a quality candidate: of the targets CI requests, a consumer that
+	// runs quality checks treats this set's as such candidates. It selects no work: CI requests
+	// the set, and Expression and NamedLabels read it, whether or not it is marked. An unmarked
+	// set, false or omitted, is only not claimed as quality; it is never a set a consumer may
+	// leave out of the fast checks CI requires.
+	Quality bool `json:"quality,omitempty"`
 }
 
 // tags are the build tags whose tests a configuration may run alone.

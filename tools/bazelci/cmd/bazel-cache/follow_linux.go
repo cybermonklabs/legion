@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func followNativeVerdict(ctx context.Context, control io.Reader, stdout io.Writer, requested, path, marker string) error {
+func followNativeVerdict(ctx context.Context, control io.Reader, stdout io.Writer, requested, path, marker, command string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func followNativeVerdict(ctx context.Context, control io.Reader, stdout io.Write
 	if os.SameFile(info, bepInfo) {
 		return errors.New("failure marker and BEP must be separate files")
 	}
-	return readNativeFollow(ctx, f, labels, sink, stdout, sink.Close)
+	return readNativeFollow(ctx, f, labels, command, sink, stdout, sink.Close)
 }
 
 // nativeFollower reads only one inode. Its inotify fd is nonblocking and registered
