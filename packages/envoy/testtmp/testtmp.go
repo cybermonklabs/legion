@@ -20,10 +20,10 @@ const MaxSocketPath = 107
 // directory later: the helper removes it itself when the test ends.
 const prefix = "lg"
 
-// FallbackBase is the shortest base a Linux machine has, where Dir makes its directory when the
+// fallbackBase is the shortest base a Linux machine has, where Dir makes its directory when the
 // machine's own temporary directory is too long for the caller's path or holds no directory at
 // all.
-const FallbackBase = "/tmp"
+const fallbackBase = "/tmp"
 
 // Dir is a fresh directory of the test's own, removed when the test ends, with room under it for
 // longest: the longest path the test or the code under test makes inside it, written relative to
@@ -53,16 +53,16 @@ func Dir(t testing.TB, longest string) string {
 		return dir
 	}
 	if err != nil {
-		t.Logf("testtmp: %s holds no directory of this test's own (%v); falling back to %s", base, err, FallbackBase)
+		t.Logf("testtmp: %s holds no directory of this test's own (%v); falling back to %s", base, err, fallbackBase)
 	} else {
 		_ = os.RemoveAll(dir)
 		t.Logf("testtmp: %q under %s is %d bytes, past the %d a unix socket path holds; falling back to %s",
-			longest, base, size, MaxSocketPath, FallbackBase)
+			longest, base, size, MaxSocketPath, fallbackBase)
 	}
-	fallbackDir, fallbackSize, fallbackErr := attempt(t, FallbackBase, longest)
+	fallbackDir, fallbackSize, fallbackErr := attempt(t, fallbackBase, longest)
 	if fallbackErr != nil || fallbackSize > MaxSocketPath {
 		t.Fatalf("testtmp: no base leaves room for %q within the %d bytes a unix socket path holds: %s; %s",
-			longest, MaxSocketPath, outcome(base, size, err), outcome(FallbackBase, fallbackSize, fallbackErr))
+			longest, MaxSocketPath, outcome(base, size, err), outcome(fallbackBase, fallbackSize, fallbackErr))
 	}
 	return fallbackDir
 }

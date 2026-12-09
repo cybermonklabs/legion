@@ -37,9 +37,10 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 
-	"github.com/sjawhar/envoy/testport"
-
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // testBucket is the bucket the tests' objects live in: the placeholder bucket the fixtures name.
@@ -646,7 +647,7 @@ func TestCloudStorageV4Conformance(t *testing.T) {
 }
 
 // startDouble makes a double over a directory of the test's, serves it on a loopback address of
-// its own (testport.ListenLoopback, the shared listener for a fake a client dials), and stops it
+// its own (testport.ListenLoopback, the module's listener for a fake a client dials), and stops it
 // when the test ends.
 func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	t.Helper()
@@ -1066,19 +1067,16 @@ func fixtureAt(t *testing.T, path string) []byte {
 }
 
 // storageModuleDir is the directory of the cloud.google.com/go/storage module this module pins, as
-// go list reads it from the module cache, run in this package's directory.
+// go list reads it from the module cache, run in the checkout's directory of this package (the
+// working directory under go test; under Bazel the runfiles tree holds no module, testcheckout).
 func storageModuleDir(t *testing.T) string {
 	t.Helper()
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find the go command, which reads where the pinned Storage module is: %v", err)
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	list := exec.Command(goTool, "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/storage")
-	list.Dir = dir
+	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

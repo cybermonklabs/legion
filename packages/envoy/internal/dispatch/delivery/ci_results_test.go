@@ -137,7 +137,7 @@ jobs:
 ` + job
 }
 
-// ciResultsCall is the body of the caller's one job that rule 27 (p) holds, word for word.
+// ciResultsCall is the body of the caller's one job that rule 19 (p) holds, word for word.
 const ciResultsCall = `    permissions:
       contents: read
     uses: acme/widgets/.github/workflows/ci-results.yaml@main
@@ -282,7 +282,7 @@ type ciResultsGitHub struct {
 }
 
 // newCIResultsGitHub is the GitHub of a completed push run of ci-results-push.yaml at
-// ciResultsHead whose caller has rule 27 (p)'s shape and whose referenced workflows name
+// ciResultsHead whose caller has rule 19 (p)'s shape and whose referenced workflows name
 // ci-results.yaml at refs/heads/main, at ciResultsMain: its one job ci-results / go-checks, whose
 // report passes TestWidget and fails TestGadget.
 func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
@@ -545,7 +545,7 @@ func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckP
 }
 
 // TestACompletedPushRunRecordsEachResultOfItsReport: a completed push run of ci-results-push.yaml
-// whose caller has rule 27 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
+// whose caller has rule 19 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
 // refs/heads/main gives one result for each check of its report that gets one: the pass of
 // widget-passes and the fail of gadget-holds, and none for gizmo-passes, whose test the report does
 // not hold, or for lint-passes, whose job the attempt has none of. Each is at the run's head_sha

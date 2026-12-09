@@ -1,6 +1,6 @@
 # A test in Dispatch's smaller packages runs beside the others
 
-These 20 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
+These 19 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
@@ -11,7 +11,7 @@ These 20 packages of `packages/envoy` hold to [the rule above](a-test-in-a-packa
 - `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
   `internal/textcheck`;
 
-- `natsversion`, `natsversion/cmd/natsfloor`, `testport`.
+- `natsversion`, `natsversion/cmd/natsfloor`.
 
 The eleven of them whose tests open a database (architecture, duty, events, files, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager` or `storetest.Run`, and `storetest.DefaultParallel` says why it is 4.

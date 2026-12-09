@@ -24,6 +24,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/testbinary"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -157,10 +159,10 @@ func TestAStartRetriedAfterARefusedPublishEnforcesItsUsers(t *testing.T) {
 	} else if !daemon.local() {
 		t.Fatalf("UNKNOWN: the Docker daemon is at %s, not this machine, so this process cannot hold the port Docker publishes there and cannot make Docker refuse a start; run the row against a daemon on this machine", daemon.dial)
 	}
-	probe := loopbackPorts
-	t.Cleanup(func() { loopbackPorts = probe })
+	probe := testport.LoopbackPorts
+	t.Cleanup(func() { testport.LoopbackPorts = probe })
 	probes := 0
-	loopbackPorts = func(n int) (string, []int, error) {
+	testport.LoopbackPorts = func(n int) (string, []int, error) {
 		host, ports, err := probe(n)
 		probes++
 		if err != nil || probes > 1 {

@@ -11,8 +11,6 @@ With a long test name and a socket under it, or under a directory made from it (
   `testtmp.Socket(t, name)` is the path of a socket named `name` in such a directory.
   `Dir` makes the directory under `TMPDIR` and measures what `longest` would come to there;
   only when that passes 107 bytes, or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
-  `packages/envoy/testtmp` and `packages/daemon/internal/testtmp` each hold their module's placement test, which fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in that module's tests.
-  It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 
 - Two kinds of site keep a directory of their own on purpose.
   `packages/daemon/internal/shim/socketpath_test.go`'s `roleTempDir` builds a deliberately long one, as long as the `TMPDIR` a Legion role is told, so that its test proves sockets still bind where a role runs;

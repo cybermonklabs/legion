@@ -284,6 +284,9 @@ func goroutineState(id uint64) (trace, state string) {
 func TestDrainRefusesARegisterThatArrivesAfterIt(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
+	// Pin the caller by pid: this tests the drain's refusal, not socket peer discovery,
+	// which needs SO_PEERPIDFD and is unavailable on gVisor.
+	r.callerPID.Store(int64(os.Getpid()))
 	if d := r.call(t, Request{Op: "drain"}); !d.OK || len(d.Sessions) != 0 {
 		t.Fatalf("drain: %+v", d)
 	}

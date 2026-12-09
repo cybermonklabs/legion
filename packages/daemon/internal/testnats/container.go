@@ -43,7 +43,7 @@ import (
 const (
 	// clientPort and monitorPort are the server's client port and its monitoring port in the
 	// container. On a daemon of this machine each is published on a loopback address of the
-	// container's own and a port the kernel picked there (loopbackPorts, start); on a daemon of
+	// container's own and a port the kernel picked there (testport.LoopbackPorts, start); on a daemon of
 	// another machine, on a port Docker picks on that machine (daemonHost).
 	clientPort  = "4222/tcp"
 	monitorPort = "8222/tcp"
@@ -111,7 +111,7 @@ type startOptions struct {
 //
 // On a Docker daemon of this machine (dockerDaemon.local) the two ports are published on a
 // loopback address of the container's own and ports the kernel chose there
-// (loopbackPorts, loopback.go), so a client another test left dialing an earlier container's port
+// (testport.LoopbackPorts), so a client another test left dialing an earlier container's port
 // cannot reach this one; a publish Docker refuses because a probed port was taken in between is
 // tried again on a fresh address and ports, up to startTries starts, and the error then names
 // every refusal. On another machine's daemon Docker picks the published ports.
@@ -129,7 +129,7 @@ func start(image string, o startOptions) (*Container, error) {
 	}
 	var refused []error
 	for range startTries {
-		host, ports, err := loopbackPorts(2)
+		host, ports, err := testport.LoopbackPorts(2)
 		if err != nil {
 			return nil, errors.Join(append(refused, fmt.Errorf("choose loopback ports to publish NATS on: %w", err))...)
 		}
