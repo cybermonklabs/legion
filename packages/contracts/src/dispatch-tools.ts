@@ -2920,10 +2920,12 @@ export const dispatchToolSpecs = [
       "comes from the recorded cause for that run, attempt and merge-group commit, not from " +
       "member outcomes. Missing or unknown causes stay unknown. The comparison gives a bot " +
       "verdict only when the proposed group exactly matches the run's ordered members and heads. " +
-      "Otherwise its verdict is not_tested. The report ends with any CI runs the bot started " +
+      "Otherwise its verdict is not_tested. The report lists any CI runs the bot started " +
       "and each reason the day fails as a print-only day. These reasons are no group, no run, " +
       "no known membership, a CI run the bot started, or a day not over. With no such reason, " +
-      "it says the day stands. --json prints the complete wire answer.",
+      "it says the day stands. Any comparison coverage diagnostics follow in a separate Diagnostics " +
+      "section: groups_not_tested and no_known_cause. These diagnostics never fail the day. " +
+      "--json prints the complete wire answer.",
     arguments: (z) => ({
       repo: z.string().describe("The repository, owner/name, such as cybermonklabs/legion."),
       day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
