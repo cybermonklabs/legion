@@ -732,21 +732,23 @@ func (r *lastLineColumns) PeekLine() ([]byte, gmtext.Segment) {
 func (r *lastLineColumns) AdvanceLine() {
 	splitNext := r.splitNext
 	r.splitNext = false
-	if row, current := r.Reader.Position(); r.mathEnd != 0 && current.Stop == r.mathEnd && r.mathEnd < r.lfEnd {
-		if splitNext {
-			if end := loneCREnd(r.Source(), current.Stop, r.lfEnd); end > 0 {
-				r.Reader.SetPosition(row+1, gmtext.NewSegment(current.Stop, end))
-				r.Reader.Advance(0) // forgets the peeked line
-				r.mathEnd, r.partStart = end, current.Stop
-				return
+	if r.mathEnd != 0 {
+		if row, current := r.Reader.Position(); current.Stop == r.mathEnd && r.mathEnd < r.lfEnd {
+			if splitNext {
+				if end := loneCREnd(r.Source(), current.Stop, r.lfEnd); end > 0 {
+					r.Reader.SetPosition(row+1, gmtext.NewSegment(current.Stop, end))
+					r.Reader.Advance(0) // forgets the peeked line
+					r.mathEnd, r.partStart = end, current.Stop
+					return
+				}
+				r.mathEnd = r.lfEnd
+			} else {
+				r.mathEnd = 0
 			}
-			r.mathEnd = r.lfEnd
-		} else {
-			r.mathEnd = 0
+			// No more splits: let goldmark establish the remainder's head and column count.
+			r.Reader.AdvanceLine()
+			return
 		}
-		// No more splits: let goldmark establish the remainder's head and column count.
-		r.Reader.AdvanceLine()
-		return
 	}
 	r.mathEnd = 0
 	r.Reader.AdvanceLine()
@@ -781,8 +783,11 @@ func loneCREnd(source []byte, from, to int) int {
 // LineOffset counts a part AdvanceLine set from its start, as goldmark's reader counts a line from
 // its own: a tab spans the columns to the next multiple of four.
 func (r *lastLineColumns) LineOffset() int {
+	if r.mathEnd == 0 || r.mathEnd >= r.lfEnd || r.partStart < 0 {
+		return r.Reader.LineOffset()
+	}
 	_, segment := r.Reader.Position()
-	if r.mathEnd == 0 || segment.Stop != r.mathEnd || r.mathEnd >= r.lfEnd || r.partStart < 0 || segment.Start < r.partStart {
+	if segment.Stop != r.mathEnd || segment.Start < r.partStart {
 		return r.Reader.LineOffset()
 	}
 	columns := 0
@@ -800,11 +805,13 @@ func (r *lastLineColumns) LineOffset() int {
 // start of the line ending: a list item must leave the CR of a blank CRLF line to the formula,
 // and goldmark's LF search must not advance past the end of a line split at a lone CR.
 func (r *lastLineColumns) AdvanceToEOL() {
-	if row, segment := r.Reader.Position(); r.mathEnd != 0 && segment.Stop == r.mathEnd {
-		if ending := lineEndingStart(r.Source(), segment.Stop); ending >= 0 {
-			r.Reader.SetPosition(row, gmtext.NewSegment(max(segment.Start, ending), segment.Stop))
-			r.Reader.Advance(0) // forgets the peeked line
-			return
+	if r.mathEnd != 0 {
+		if row, segment := r.Reader.Position(); segment.Stop == r.mathEnd {
+			if ending := lineEndingStart(r.Source(), segment.Stop); ending >= 0 {
+				r.Reader.SetPosition(row, gmtext.NewSegment(max(segment.Start, ending), segment.Stop))
+				r.Reader.Advance(0) // forgets the peeked line
+				return
+			}
 		}
 	}
 	r.Reader.AdvanceToEOL()

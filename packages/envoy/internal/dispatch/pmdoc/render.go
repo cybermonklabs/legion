@@ -457,11 +457,15 @@ func (r *renderer) block(n *Node, prefix string) {
 			// with it.
 			written := 0
 			if prefix != "" {
-				r.writeCodeLinePrefix(displayLineAhead(source), prefix)
+				// writeCodeLinePrefix reads the line ahead only in a footnote definition with no
+				// quote inside it; elsewhere every line takes the whole prefix.
+				frame := r.scope()
+				footnote := frame.footnote != nil && frame.quotes == frame.footnote.quotes
+				r.writeDisplayLinePrefix(source, prefix, footnote)
 				for index := range len(source) {
 					if char := source[index]; char == '\n' || char == '\r' && index+1 < len(source) && source[index+1] != '\n' {
 						r.writeText(source[written : index+1])
-						r.writeCodeLinePrefix(displayLineAhead(source[index+1:]), prefix)
+						r.writeDisplayLinePrefix(source[index+1:], prefix, footnote)
 						written = index + 1
 					}
 				}
@@ -846,6 +850,17 @@ func displayLineAhead(rest string) string {
 		return rest[:end]
 	}
 	return rest
+}
+
+// writeDisplayLinePrefix writes prefix ahead of the display formula's line that rest starts with,
+// as writeCodeLinePrefix writes a code line's where footnote says a blank line can drop a footnote
+// definition's indentation, and whole where it cannot.
+func (r *renderer) writeDisplayLinePrefix(rest, prefix string, footnote bool) {
+	if footnote {
+		r.writeCodeLinePrefix(displayLineAhead(rest), prefix)
+		return
+	}
+	r.writeSyntax(prefix)
 }
 
 func emptyCode(node *Node) bool {
