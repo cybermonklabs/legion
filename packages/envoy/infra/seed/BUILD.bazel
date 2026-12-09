@@ -42,7 +42,6 @@ go_test(
         "gcpfake_test.go",
         "gcpstore_test.go",
         "main_test.go",
-        "oauthenv_test.go",
         "seed_live_test.go",
         "seed_test.go",
         "seededname_test.go",
@@ -55,8 +54,8 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/infra/core",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testnats",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",

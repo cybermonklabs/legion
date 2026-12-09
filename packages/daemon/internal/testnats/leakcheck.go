@@ -243,8 +243,7 @@ func opened(read func() ([]Connection, error), armed map[uint64]bool) ([]Connect
 // server answers and after registering the container's removal, so the check runs before the
 // container is removed and after every cleanup t registered later, its clients' closes among them.
 // The server admits only the test's own nkey users, so the fixture holds no client of it to see,
-// as the shared check sees its reset's; TestAClientLeftOnATestsOwnServerFailsTheCheck is the
-// check's positive control.
+// as the shared check sees its reset's.
 func armServerLeakCheck(t testing.TB, monitor string) {
 	t.Helper()
 	read := func() ([]Connection, error) { return connectionsAt(monitor) }

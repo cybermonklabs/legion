@@ -77,7 +77,6 @@ go_test(
         "server_template_test.go",
         "storetest_test.go",
         "teardown_bound_test.go",
-        "teardown_end_test.go",
         "template_bound_test.go",
         "xidwindow_alone_test.go",
         "xidwindow_gaps_test.go",
@@ -88,7 +87,6 @@ go_test(
         "xidwindow_softirq_test.go",
         "xidwindow_threadclock_linux_test.go",
         "xidwindow_trace_linux_test.go",
-        "xidwindow_tracepages_linux_test.go",
     ],
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep

@@ -217,10 +217,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	// environment_test.go reads these variables again once every serial test has run, so the
-	// snapshot is taken here, ahead of MustGuard, the first thing after the clearing above that
-	// changes this binary's own environment.
-	snapshotStartupEnvironment()
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")

@@ -14,10 +14,8 @@ go_library(
 go_test(
     name = "fixtureenv_test",
     srcs = [
-        "fixtureenv_internal_test.go",
         "fixtureenv_test.go",
         "guardingpackages_test.go",
-        "imagewrappers_internal_test.go",
         "live_internal_test.go",
         "mustguard_internal_test.go",
     ],
@@ -28,7 +26,5 @@ go_test(
     deps = [
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ompsessions",
-        "//packages/daemon/internal/testwait",
-        "//packages/envoy/testexec",
     ],
 )

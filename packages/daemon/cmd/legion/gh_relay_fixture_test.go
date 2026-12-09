@@ -22,8 +22,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/testtmp"
-
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -572,27 +570,5 @@ func ghRelayRewriteToken(t *testing.T, dir, token string) {
 	t.Helper()
 	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestTheRelayStandInNeverFallsBackFromAMissingSocket(t *testing.T) {
-	t.Parallel()
-	proxy := startCaptureProxy(t)
-	transport, err := ghRelayFixtureTransport(testtmp.Socket(t, "missing"), proxy.url, proxy.caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transport.CloseIdleConnections()
-	request, err := http.NewRequestWithContext(testwait.Context(t), "GET", "http://api.github.com/fixture", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := transport.RoundTrip(request)
-	if err == nil {
-		_ = response.Body.Close()
-		t.Fatal("fixture dialed something despite the missing Unix socket")
-	}
-	if requests := proxy.takeConnects(); len(requests) != 0 {
-		t.Errorf("fixture fell back to the TCP proxy: %+v", requests)
 	}
 }

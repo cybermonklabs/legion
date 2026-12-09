@@ -132,7 +132,7 @@
 // root.InitDefaultCompletionCmd(), cobra's completion command takes the same Args and Run as a
 // group, so a shell it does not know is a usage error; and help takes an Args that refuses a topic
 // Find does not resolve to a command (the help command root.InitDefaultHelpCmd() makes, or one
-// root.SetHelpCommand sets). fakeRoot in this package's tests is such a root.
+// root.SetHelpCommand sets).
 package clitest
 
 import (
@@ -153,7 +153,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -177,18 +176,6 @@ type Case struct {
 // runTimeout bounds one run of the binary or of a shell: a run still going after it is killed and
 // reported, so a binary that waits on a server or on its input fails rather than holding the test.
 const runTimeout = time.Minute
-
-// runClock is the clock each run's bound is armed on: the wall clock, which a test of this package
-// replaces with a clocktest.Fake that it moves to the bound of a run that hangs, or of a run whose
-// process group outlives its bound.
-var runClock clock.Timeouts = clock.Real()
-
-// groupWaitBegins, when set, runs just before run's wait for the binary's process group
-// (waitGroup), with that run's command, so that a test may act on the run there: one ends the
-// group through cmd.Cancel (releaseTheHeldOutput), one moves the clock the run's bound is armed on
-// (endTheHeldRunAtItsBound), and one marks the moment (holdTheLateRequest). readScript's wait for
-// a shell's process group calls no hook. Only a test of this package sets it.
-var groupWaitBegins func(cmd *exec.Cmd)
 
 const (
 	// positional is the argument flag-after-positional puts before --help.
@@ -423,7 +410,7 @@ func (h *harness) readScript(t *testing.T, shell string, r result) {
 	if err != nil {
 		t.Fatalf("no file for the output of %s %s could be made: %v", shell, flag, err)
 	}
-	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := h.command(ctx, reader, flag, script)
 	inOwnGroup(cmd)
@@ -560,7 +547,7 @@ func (h *harness) run(args ...string) result {
 		r.failed = fmt.Sprintf("no file for its output could be made: %v: UNKNOWN", err)
 		return r
 	}
-	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	requests, connections := h.server.marks()
 	cmd := h.command(ctx, h.bin, args...)
@@ -568,9 +555,6 @@ func (h *harness) run(args ...string) result {
 	cmd.Stdout, cmd.Stderr = stdout.file, stderr.file
 	err := cmd.Run()
 	exited := ctx.Err() == nil
-	if cmd.Process != nil && groupWaitBegins != nil {
-		groupWaitBegins(cmd)
-	}
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
 	// On a Unix system, every process that could write the output has ended, or was killed, by
 	// now; elsewhere, what a process left behind writes after the binary's exit is not read.
@@ -758,16 +742,6 @@ type Recorder struct {
 	connections []string
 	// taken is closed, and a new one made, each time the server takes a connection.
 	taken chan struct{}
-	// beforeTake, when set, runs each time the server takes a connection, before it is counted: a
-	// test's hold on the count.
-	beforeTake func()
-	// beforeRecord and afterRecord, when set, run with each request the server reads, as its
-	// method and path ("GET /v1/late"), just before the recorder records it and just after: a
-	// test's hold on the record, and its act on one.
-	beforeRecord, afterRecord func(request string)
-	// waiting, when set, runs each time contactsSince begins to wait for the server to take a
-	// connection: a test's mark of the moment the count waits.
-	waiting func()
 }
 
 // NewRecorder starts a Recorder on a loopback port, closed when the test ends.
@@ -784,17 +758,8 @@ func NewRecorder(t testing.TB) *Recorder {
 func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
 	request := req.Method + " " + req.URL.RequestURI()
 	r.mu.Lock()
-	if before := r.beforeRecord; before != nil {
-		r.mu.Unlock()
-		before(request)
-		r.mu.Lock()
-	}
 	r.requests = append(r.requests, request)
-	after := r.afterRecord
 	r.mu.Unlock()
-	if after != nil {
-		after(request)
-	}
 	http.Error(w, "clitest: the recorder serves nothing", http.StatusNotFound)
 }
 
@@ -804,12 +769,6 @@ func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
 func (r *Recorder) connState(c net.Conn, state http.ConnState) {
 	if state != http.StateNew {
 		return
-	}
-	r.mu.Lock()
-	hold := r.beforeTake
-	r.mu.Unlock()
-	if hold != nil {
-		hold()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -845,11 +804,8 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 			r.connections = slices.Delete(r.connections, connections+i, connections+i+1)
 			return slices.Clone(r.requests[requests:]), len(r.connections) - connections, nil
 		}
-		taken, waiting := r.taken, r.waiting
+		taken := r.taken
 		r.mu.Unlock()
-		if waiting != nil {
-			waiting()
-		}
 		select {
 		case <-taken:
 			r.mu.Lock()

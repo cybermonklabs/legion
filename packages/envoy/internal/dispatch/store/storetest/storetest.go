@@ -1103,8 +1103,7 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // the -timeout, counted from the start of the tests, and five minutes from their end under
 // -timeout 0). go test's alarm stops when the tests return, so a wait with no bound for a drop the
 // server never answers held the binary until cmd/go's kill ("ran too long", which names no drop
-// and no database), and for ever under -timeout 0
-// (TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered). No drop has a deadline of its own: a
+// and no database), and for ever under -timeout 0. No drop has a deadline of its own: a
 // cancel request does end a drop's barrier wait, and ends the drop with it, leaving the database
 // on the server (measured on PostgreSQL 18.6 and 16), so each drop runs to its end or to the
 // process's exit, whose closed socket the server does not read while a drop waits: the server

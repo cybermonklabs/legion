@@ -179,7 +179,7 @@ func URL(t testing.TB) string {
 // start that fails fails the test that asked, with its own reason, and leaves nothing behind: the
 // next test that asks starts the server afresh. Under load a JetStream start can fail where a
 // later one succeeds, and a failed start once failed every later test of the binary that asked,
-// with no reason of its own (TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart).
+// with no reason of its own.
 func sharedServer(t testing.TB) *accountServer {
 	t.Helper()
 	sharedMu.Lock()
@@ -196,15 +196,11 @@ func sharedServer(t testing.TB) *accountServer {
 			attempt.run()
 		}
 	}()
-	server := startShared(attempt, startAccounts)
+	server := startAccountServer(attempt, startAccounts)
 	started = true
 	shared, sharedCleanup = server, attempt
 	return server
 }
-
-// startShared starts the shared server: startAccountServer, which a row of this package's tests
-// replaces to have a start fail.
-var startShared = startAccountServer
 
 // sharedTB stands in for the test that asks for the package's shared server and starts it. That
 // server outlives the test, so the cleanup start registers on it runs from Main, after the last
@@ -1394,7 +1390,7 @@ func timedOut(err error) bool {
 }
 
 // endDial is the dial of each connect a wait on a server's own fact makes (Connect, awaitAuth,
-// awaitSeed, AwaitConnectSeed, and the test files' connectWithoutJetStream and socketDialer): a
+// awaitSeed, AwaitConnectSeed, and the test files' socketDialer): a
 // dial with nats.go's default timeout, as nats.go's own dialer makes it (nats.go v1.55.0
 // nats.go:2017-2020), whose connection carries end, the wait's end (testDeadline), as its
 // deadline. nats.go runs a wss:// URL's TLS handshake on the dialled connection (createConn,

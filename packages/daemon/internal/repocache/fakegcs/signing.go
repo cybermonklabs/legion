@@ -268,8 +268,8 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", o.created, f)
 }
 
-// rpcError is a Google API's JSON error answer, IAM's among them, as testdata/iam-sign-403.json
-// holds it: the status, the message, the RPC status name, and the error's details.
+// rpcError is a Google API's JSON error answer, IAM's among them: the status, the message, the RPC
+// status name, and the error's details.
 type rpcError struct {
 	Error rpcErrorBody `json:"error"`
 }
@@ -296,8 +296,8 @@ func writeRPCError(w http.ResponseWriter, code int, status, message string, deta
 	writeJSON(w, code, rpcError{Error: rpcErrorBody{Code: code, Message: message, Status: status, Details: details}})
 }
 
-// signBlobDenied answers IAM's refusal of signBlob to a caller that may not sign as the account, in
-// testdata/iam-sign-403.json's shape, with an error id of its own.
+// signBlobDenied answers IAM's refusal of signBlob to a caller that may not sign as the account,
+// with an error id of its own.
 func signBlobDenied(w http.ResponseWriter) {
 	id := strings.ToLower(rand.Text())
 	troubleshooter := "https://console.cloud.google.com/iam-admin/troubleshooter/summary;errorId=" + id
@@ -322,8 +322,8 @@ type signBlobRequest struct {
 	Delegates []string `json:"delegates"`
 }
 
-// signBlobResponse is the IAM Credentials API's SignBlobResponse, as testdata/iam-sign-200.json
-// holds it: the id of the key that signed, and the signature in base64.
+// signBlobResponse is the IAM Credentials API's SignBlobResponse: the id of the key that signed,
+// and the signature in base64.
 type signBlobResponse struct {
 	KeyID      string `json:"keyId"`
 	SignedBlob string `json:"signedBlob"`
@@ -412,7 +412,7 @@ func metadataFlavored(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // metadataEmail answers the metadata server's instance/service-accounts/default/email: the
-// account's address as plain text, with no line feed, as testdata/metadata-email.txt holds it.
+// account's address as plain text, with no line feed.
 func (s *Server) metadataEmail(w http.ResponseWriter, r *http.Request) {
 	if !metadataFlavored(w, r) {
 		return
@@ -421,8 +421,7 @@ func (s *Server) metadataEmail(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, s.email)
 }
 
-// tokenAnswer is the metadata server's answer to instance/service-accounts/default/token, as
-// testdata/metadata-token.json holds it.
+// tokenAnswer is the metadata server's answer to instance/service-accounts/default/token.
 type tokenAnswer struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`

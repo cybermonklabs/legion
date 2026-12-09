@@ -19,8 +19,7 @@ import (
 const writeBoundProjectKey = "BOUND"
 
 // writeBoundIssueTitles are the titles of the four issues the benchmark opens, one per write
-// path, in the order its sub-benchmarks open them. They are named here rather than at each
-// b.Run so that a test can open the same four and prove the benchmark's setup runs.
+// path, in the order its sub-benchmarks open them.
 var writeBoundIssueTitles = [4]string{
 	"A document its version write edits",
 	"A document uploaded again",
@@ -164,7 +163,7 @@ func writeBoundProject(b testing.TB, handler http.Handler) {
 // answers 409 POSSIBLE_DUPLICATE to the upload's issue inside the first round and to every path
 // from the second round on, since `go test -count 10` re-invokes each sub-benchmark against the
 // same server and the same database, and A6's own command is exactly that run at the base and at
-// the head (TestTheWriteBoundBenchmarksOpenTheirIssues holds this).
+// the head.
 func writeBoundIssue(b testing.TB, handler http.Handler, title string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`

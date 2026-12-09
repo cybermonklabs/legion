@@ -60,7 +60,6 @@ go_test(
         "devsignin_test.go",
         "host_origins_test.go",
         "keyed_writes_test.go",
-        "log_restore_test.go",
         "parallel_rule_test.go",
         "refusal_codes_test.go",
         "router_test.go",

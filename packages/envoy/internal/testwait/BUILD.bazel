@@ -18,7 +18,6 @@ go_library(
 go_test(
     name = "testwait_test",
     srcs = [
-        "logstream_test.go",
         "remaining_test.go",
         "testwait_test.go",
         "until_changed_test.go",

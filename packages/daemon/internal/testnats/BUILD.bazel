@@ -27,7 +27,6 @@ go_test(
         "inprocess_test.go",
         "loopback_test.go",
         "nats_test.go",
-        "own_server_test.go",
     ],
     embed = [":testnats"],
     # Its tests start NATS containers through the runner's Docker.

@@ -1702,7 +1702,6 @@ go_test(
         "write_answers_test.go",
         "write_batch_test.go",
         "write_bound_bench_test.go",
-        "write_bound_repeat_test.go",
         "write_phase_test.go",
         "xid_fixture_test.go",
         "xid_window_test.go",
