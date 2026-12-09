@@ -235,6 +235,7 @@ go_test(
         "merge_window_tail_test.go",
         "multiprocess_test.go",
         "named_builds_test.go",
+        "native_receipts_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
         "nats_unreachable_test.go",
