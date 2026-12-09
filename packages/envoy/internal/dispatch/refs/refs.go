@@ -20,7 +20,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -212,14 +211,21 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 		r.Queue(b)
 		return
 	}
-	// One backing array holds both nullable columns. Valid distinguishes a present empty string
-	// from an absent cut, as ExcerptColumns followed by the recorder's left join does.
-	columns := make([]pgtype.Text, 2*len(r.kinds))
-	blockIDs, texts := columns[:len(r.kinds)], columns[len(r.kinds):]
+	// Both nullable columns bind as []*string pointing into one backing array of strings: a nil
+	// pointer is SQL NULL, an absent cut, and a pointer to "" a present empty one, as
+	// ExcerptColumns followed by the recorder's left join tells them apart. The store counts
+	// []*string toward a write phase's size and a connection's argument release
+	// (store.knownArgumentBytes), so a large document's excerpts are held to both bounds.
+	n := len(r.kinds)
+	values := make([]string, 2*n)
+	columns := make([]*string, 2*n)
+	blockIDs, texts := columns[:n], columns[n:]
 	for index := range r.kinds {
 		if excerpt, found := excerpts[Target{Kind: r.kinds[index], ID: r.ids[index]}]; found {
-			blockIDs[index] = pgtype.Text{String: excerpt.BlockID, Valid: true}
-			texts[index] = pgtype.Text{String: excerpt.Text, Valid: true}
+			values[index] = excerpt.BlockID
+			values[n+index] = excerpt.Text
+			blockIDs[index] = &values[index]
+			texts[index] = &values[n+index]
 		}
 	}
 	r.queue(b, version, blockIDs, texts)
@@ -243,7 +249,7 @@ const insertReferencesWithExcerptsStatement = `
 
 // queue shares the replacement's delete and queue settlement. Non-nil blockIDs and texts hold
 // the ready insertion's nullable columns; nil columns select the generic owed insertion.
-func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []pgtype.Text) {
+func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
 	b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
