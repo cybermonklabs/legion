@@ -1,0 +1,171 @@
+{
+  "get": {
+    "description": "The caller's Inbox threads (the person scope), of the kinds kind=\u003ckind\u003e,\u003ckind\u003e names: reply (the default) lists the threads they wrote in - an ask, a comment thread, an issue message thread - that somebody else has written in (under state=dismissed, also a thread they dismissed that nobody else has written in), less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me lists; agent lists their one-off messages to an agent session (a BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live conversation) holding a reply from that session; reply,agent lists both in one order. state is unread (the default), the rows somebody else has written in since they read them, newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or dismissed, what they have dismissed out of it, newest dismissal first. Position, of state=dismissed alone: dismissed_at,thread_id, each bound \u003cRFC3339 time\u003e,\u003cthread id\u003e, the position of a row a page answered: after keeps the rows dismissed after that row, oldest dismissal first, and before the rows dismissed before it, newest first where no after is given (an after or a before that is no time and thread id, and an after above the newest dismissal, are 400 POSITION_INVALID naming the parameter and dismissed_at,thread_id). issue=\u003ckey\u003e or artifact=\u003cdocument id\u003e narrows to one owner, and an agent row, which has neither, is then in no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. limit 1 to 200 (default 50) and offset; total the exact count the filters keep, and null under state=dismissed, which is read a page at a time from a position, as the global event log is, rather than counted; as_of the database time of the one read-only repeatable-read snapshot the rows were read in, which is what a mark-all passes back as its read mark. Each row names the thread, its owner, its issue's own priority (priority, left out where it sets none), the priority that issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a row with no issue, its project, the thread's subject, its root's deep link (an agent row's is the session's live view), root_author, the actor who wrote the thread's root in the shape of the reply's author (the ask's asker, the root comment's author or the root message's author, as stored, so a root the Legion daemon wrote reads as its session legion-daemon:\u003cPROJECT\u003e; an agent row carries none), the newest reply's author, first line and time, the caller's read mark, whether it is unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies.",
+    "operationId": "getApiV2MeThreads",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "kind",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "reply",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "state",
+        "in": "query",
+        "schema": {
+          "default": "unread",
+          "enum": [
+            "unread",
+            "inbox",
+            "dismissed"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "artifact",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MyThreadsV2"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 1
+    },
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-position": {
+      "field": "dismissed_at,thread_id",
+      "type": "time,id"
+    },
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "POSITION_INVALID": 400,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

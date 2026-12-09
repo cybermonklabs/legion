@@ -53,7 +53,12 @@
 #      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
 #      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
 #      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
-#  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun.
+#  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
+#  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
+#      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
+#      of its own: the Bun every Bazel Bun target runs is the one that rule fetches, and it reads
+#      its release from the pin (and holds the binary to the `.github/ci-tools.yaml` row of the
+#      host), so the pin decides it only while MODULE.bazel hands the rule the pin.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally. Workflows and actions are parsed as YAML, never grepped, and an image
@@ -607,6 +612,57 @@ for manifest in manifests:
                 f"not read {PIN_FILE}; install Bun with ./.github/actions/setup-bun"
             )
 
+# Rule 12. Bazel's Bun targets run the Bun bazel/bun/repositories.bzl's bun_toolchain fetches,
+# whose release is the content of its version_file. MODULE.bazel is Starlark, which Python's own
+# parser reads: the rule is the name a `use_repo_rule(<file>, "bun_toolchain")` is bound to.
+MODULE = Path("MODULE.bazel")
+module_text = read_text(MODULE) if MODULE.is_file() else None
+if module_text is not None:
+    import ast
+
+    try:
+        module = ast.parse(module_text)
+    except SyntaxError as error:
+        module = None
+        problems.append(f"::error file={MODULE}::{MODULE} cannot be read as Starlark: {one_line(error)}")
+    if module is not None:
+        rule_names = set()
+        for node in ast.walk(module):
+            value = getattr(node, "value", None)
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(value, ast.Call)
+                and getattr(value.func, "id", None) == "use_repo_rule"
+                and len(value.args) == 2
+                and isinstance(value.args[1], ast.Constant)
+                and value.args[1].value == "bun_toolchain"
+            ):
+                rule_names.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        calls = [
+            node
+            for node in ast.walk(module)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in rule_names
+        ]
+        if len(calls) != 1:
+            problems.append(
+                f"{MODULE}:1: calls bazel/bun/repositories.bzl's bun_toolchain {len(calls)} times, "
+                f"not once — the Bun every Bazel Bun target runs is the one that call fetches"
+            )
+        for call in calls:
+            given = {keyword.arg: keyword.value for keyword in call.keywords}
+            version_file = given.get("version_file")
+            named = version_file.value if isinstance(version_file, ast.Constant) else None
+            if named != f"//:{PIN_FILE}":
+                problems.append(
+                    f"{MODULE}:{call.lineno}: bun_toolchain reads its release from "
+                    f"{one_line(named)}, not //:{PIN_FILE} — give it version_file = \"//:{PIN_FILE}\""
+                )
+        for number, line in enumerate(module_text.splitlines(), start=1):
+            if not line.lstrip().startswith("#") and any(marker in line for marker in BUN_INSTALLERS):
+                problems.append(
+                    f"{MODULE}:{number}: names a Bun archive of its own, which does not read "
+                    f"{PIN_FILE} — Bazel's Bun comes from bun_toolchain"
+                )
 for problem in problems:
     print(problem, file=sys.stderr)
 if problems:
