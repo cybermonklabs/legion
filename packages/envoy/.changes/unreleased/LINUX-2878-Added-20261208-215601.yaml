@@ -7,6 +7,9 @@ body: |-
   nothing, and evidence that settles neither side, such as a failed or late read, writes a coverage
   line instead. A transaction observer on a connection of its own, taken from the shared pool's
   count, makes those reads under a 1 s statement_timeout and logs its lifecycle every 4 s.
+  Every lifecycle acknowledgement counts candidates whose evidence is still incomplete, so an
+  earlier failure cannot disappear from later spans. Transaction records also give their earliest
+  possible start on the serving process's clock; the reader uses it even when a record is delayed.
   `envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--process <source>]...`
   judges a span of a local stderr log or a Cloud Logging export and exits 0 only when the
   processes' coverage holds the whole span with no gap, no long transaction and no coverage line.

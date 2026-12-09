@@ -249,7 +249,7 @@ func eachRow(results pgx.BatchResults, scans []any, fn func()) error {
 
 // lifecycle writes a lifecycle record with message and attrs, when the observer writes them: a
 // covered or a stopped record names the moment of the record before it, to the millisecond a text
-// log keeps, and the reads and coverage records since.
+// log keeps, the reads and coverage records since, and the candidates whose evidence is incomplete.
 func (o *transactionObserver) lifecycle(message string, attrs ...slog.Attr) {
 	if o.coverage <= 0 {
 		return
@@ -264,7 +264,8 @@ func (o *transactionObserver) lifecycle(message string, attrs ...slog.Attr) {
 		head = append(head,
 			slog.String(longtx.FromKey, stamp(previous.Truncate(time.Millisecond))),
 			slog.Int64(longtx.ObservationsKey, o.observations.Swap(0)),
-			slog.Int64(longtx.FailuresKey, o.failures.Swap(0)))
+			slog.Int64(longtx.FailuresKey, o.failures.Swap(0)),
+			slog.Int64(longtx.IncompleteKey, o.watch.incomplete.Load()))
 	}
 	logger := o.watch.logger()
 	ctx := context.Background()

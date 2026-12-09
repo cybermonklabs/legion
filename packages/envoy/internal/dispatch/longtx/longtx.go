@@ -70,6 +70,9 @@ const (
 	VXIDKey = "vxid"
 	// XactStartKey is the transaction's xact_start, as pg_stat_activity reports it.
 	XactStartKey = "xact_start"
+	// EarliestStartKey is the earliest the transaction can have started on the serving process's
+	// clock, not the database's clock. It bounds overlap even when an observation or its log is late.
+	EarliestStartKey = "earliest_start"
 	// ApplicationKey is the connection's application_name, empty where it has none.
 	ApplicationKey = "application"
 	// AgeKey is the transaction's supported age when the record was written, in whole
@@ -99,6 +102,9 @@ const (
 	ObservationsKey = "observations"
 	// FailuresKey is how many coverage records the process wrote since its previous record.
 	FailuresKey = "failures"
+	// IncompleteKey counts candidates whose latest observation failed or found a changing
+	// transaction, until a read settles them or they end.
+	IncompleteKey = "incomplete"
 	// UnresolvedKey is, on a stop record, how many transactions were still unclassified.
 	UnresolvedKey = "unresolved"
 	// IntervalKey is, on a start record, CoverageInterval in milliseconds.
@@ -178,29 +184,31 @@ type Line struct {
 	Time time.Time
 	// Source is the process's host: the Kubernetes pod of a Cloud Logging entry, or the source
 	// Read was given.
-	Source       string
-	Kind         Kind
-	Process      string
-	Tx           string
-	Path         string
-	Application  string
-	PID          int
-	BackendStart string
-	VXID         string
-	XactStart    string
-	AgeMs        int64
-	LengthMs     int64
-	LengthMinMs  int64
-	End          string
-	Seen         string
-	Closed       bool
-	Reason       string
-	From         time.Time
-	Error        string
-	Observations int64
-	Failures     int64
-	Unresolved   int64
-	IntervalMs   int64
+	Source        string
+	Kind          Kind
+	Process       string
+	Tx            string
+	Path          string
+	Application   string
+	PID           int
+	BackendStart  string
+	VXID          string
+	XactStart     string
+	EarliestStart time.Time
+	AgeMs         int64
+	LengthMs      int64
+	LengthMinMs   int64
+	End           string
+	Seen          string
+	Closed        bool
+	Reason        string
+	From          time.Time
+	Error         string
+	Observations  int64
+	Failures      int64
+	Incomplete    int64
+	Unresolved    int64
+	IntervalMs    int64
 }
 
 // Read reads one log from r and answers each record whose time is in [from, to], both ends
@@ -451,6 +459,7 @@ func parseLine(attributes map[string]string, line Line) (Line, bool) {
 	integer(ObservationsKey, &line.Observations)
 	integer(FailuresKey, &line.Failures)
 	integer(UnresolvedKey, &line.Unresolved)
+	integer(IncompleteKey, &line.Incomplete)
 	integer(IntervalKey, &line.IntervalMs)
 	if closed, set := attributes[ClosedKey]; set {
 		parsed, err := strconv.ParseBool(closed)
@@ -461,6 +470,11 @@ func parseLine(attributes map[string]string, line Line) (Line, bool) {
 		parsed, err := time.Parse(time.RFC3339Nano, from)
 		ok = ok && err == nil
 		line.From = parsed
+	}
+	if earliest, set := attributes[EarliestStartKey]; set {
+		parsed, err := time.Parse(time.RFC3339Nano, earliest)
+		ok = ok && err == nil
+		line.EarliestStart = parsed
 	}
 	if !ok {
 		return line, false
@@ -557,8 +571,8 @@ type Transaction struct {
 	Source, Process, Tx, Path, Application string
 	PID                                    int
 	VXID                                   string
-	// Opened is the earliest moment the records prove it open: its first record's time less that
-	// record's age.
+	// Opened bounds the transaction's start from below on the serving process's clock. Older
+	// records without EarliestStart retain the estimate from their log time less their supported age.
 	Opened time.Time
 	// First and Last are its first and last records' times.
 	First, Last time.Time
@@ -597,6 +611,8 @@ const (
 	GapNoProcess = "no process"
 	// GapFailureRecord is a coverage acknowledgement reporting more failures than the log holds.
 	GapFailureRecord = "missing failure record"
+	// GapIncomplete is an acknowledgement with candidates whose latest observation did not settle.
+	GapIncomplete = "incomplete observation"
 )
 
 // ProcessCoverage is one process's lifecycle records as Judge read them.
@@ -695,9 +711,8 @@ type Log struct {
 // endOfTime is past every record a log holds.
 var endOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// transactionsIn is each long transaction of lines open at some moment of [from, to]: from its
-// first record's time less that record's age to its end record, or with no end record to the end
-// of time, since a transaction the log holds no end of may still be open.
+// transactionsIn is each long transaction of lines possibly open at some moment of [from, to]:
+// from its earliest supported start to its end record, or with no end record to the end of time.
 func transactionsIn(lines []Line, from, to time.Time) []Transaction {
 	byTx := map[string]*Transaction{}
 	var order []string
@@ -706,27 +721,32 @@ func transactionsIn(lines []Line, from, to time.Time) []Transaction {
 			continue
 		}
 		key := line.Source + "\x00" + line.Process + "\x00" + line.Tx
+		opened := line.EarliestStart
+		if opened.IsZero() {
+			age := line.AgeMs
+			if line.Kind == EndLine {
+				age = line.LengthMinMs
+			}
+			opened = line.Time.Add(-time.Duration(age) * time.Millisecond)
+		}
 		tx, ok := byTx[key]
 		if !ok {
 			tx = &Transaction{Source: line.Source, Process: line.Process, Tx: line.Tx, Path: line.Path,
 				Application: line.Application, PID: line.PID, VXID: line.VXID, First: line.Time,
-				Opened: line.Time.Add(-time.Duration(line.AgeMs) * time.Millisecond)}
+				Opened: opened}
 			byTx[key] = tx
 			order = append(order, key)
 		}
 		tx.Last = line.Time
+		if opened.Before(tx.Opened) {
+			tx.Opened = opened
+		}
 		switch line.Kind {
 		case OpenLine:
 			tx.AgeMs = max(tx.AgeMs, line.AgeMs)
-			if opened := line.Time.Add(-time.Duration(line.AgeMs) * time.Millisecond); opened.Before(tx.Opened) {
-				tx.Opened = opened
-			}
 		case EndLine:
 			tx.Ended, tx.End, tx.Seen, tx.Closed = true, line.End, line.Seen, line.Closed
 			tx.LengthMs, tx.LengthMinMs = line.LengthMs, line.LengthMinMs
-			if opened := line.Time.Add(-time.Duration(line.LengthMinMs) * time.Millisecond); opened.Before(tx.Opened) {
-				tx.Opened = opened
-			}
 		}
 	}
 	var found []Transaction
@@ -785,6 +805,10 @@ func coverageOf(lines []Line, from, to time.Time) ([]ProcessCoverage, []Gap) {
 				gaps = append(gaps, Gap{Source: line.Source, Process: line.Process,
 					From: line.From, To: line.Time, Reason: GapFailureRecord})
 			}
+		}
+		if line.Incomplete > 0 && !line.Time.Before(from) && !line.From.After(to) {
+			gaps = append(gaps, Gap{Source: line.Source, Process: line.Process,
+				From: line.From, To: line.Time, Reason: GapIncomplete})
 		}
 		h.last = line.Time
 		switch line.Kind {

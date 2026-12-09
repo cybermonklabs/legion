@@ -20,7 +20,7 @@ STRINGS = {"process": "Process", "tx": "Tx", "path": "Path", "application": "App
            "seen": "Seen", "reason": "Reason", "error": "Error"}
 NUMBERS = {"pid": "PID", "age_ms": "AgeMs", "length_ms": "LengthMs", "length_min_ms": "LengthMinMs",
            "observations": "Observations", "failures": "Failures", "unresolved": "Unresolved",
-           "interval_ms": "IntervalMs"}
+           "interval_ms": "IntervalMs", "incomplete": "Incomplete"}
 PAIR = re.compile(r'([^\s=]+)=("(?:[^"\\]|\\.)*"|\S*)')
 
 
@@ -65,6 +65,8 @@ def record(payload, stamp, source):
         line["Closed"] = True
     if "from" in attributes:
         line["From"] = rfc3339(attributes["from"])
+    if "earliest_start" in attributes:
+        line["EarliestStart"] = rfc3339(attributes["earliest_start"])
     return key(written), line
 
 
@@ -114,6 +116,10 @@ LOCAL = [
     # the 7 s transaction with no end record may still be open, so it does not pass.
     {"From": "2026-12-09T02:25:10.784Z", "To": "2026-12-09T02:25:14.228Z",
      "Judged": {"Pass": False, "Transactions": 1, "Coverage": 0, "Gaps": 0}},
+    # Fresh capture: the failed episode stays incomplete across three acknowledgements.
+    {"From": "2026-12-09T03:42:54.525Z", "To": "2026-12-09T03:42:55.026Z"},
+    # Fresh capture: the second transaction's open and end carry the same client-clock bound.
+    {"From": "2026-12-09T03:43:18.094Z", "To": "2026-12-09T03:43:20.374Z"},
 ]
 
 EXPORT = [
@@ -135,6 +141,8 @@ EXPORT = [
     # The same span with a serving process the export does not hold: missing.
     {"From": "2026-12-06T11:58:01Z", "To": "2026-12-06T11:58:13Z",
      "Judged": {"Pass": False, "Transactions": 0, "Coverage": 0, "Gaps": 1, "Expected": ["dispatch-quiet-pod", "dispatch-missing-pod"]}},
+    # Hand-added delayed evidence and acknowledgements that still count an incomplete episode.
+    {"From": "2026-12-06T12:01:00Z", "To": "2026-12-06T12:01:12Z"},
 ]
 
 

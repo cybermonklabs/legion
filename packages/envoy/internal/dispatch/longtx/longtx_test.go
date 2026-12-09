@@ -96,6 +96,8 @@ func TestReadSkipsMalformedAndUnrelatedRecords(t *testing.T) {
 		strings.Replace(valid, "pid=3", "pid=bad", 1),
 		strings.Replace(valid, "tx=p-1", "tx=", 1),
 		strings.Replace(valid, "time=2026-12-06T12:00:05Z", "time=bad", 1),
+		valid + " earliest_start=bad",
+		coverage + " incomplete=bad",
 		prefix + `msg="dispatch: long transaction ended" process=p1 tx=p-1 length_ms=6000 end=maybe`,
 		strings.Replace(coverage, "reason=failed ", "", 1),
 		strings.Replace(coverage, " from=2026-12-06T12:00:00Z", "", 1),
@@ -377,5 +379,79 @@ func TestJudgeRejectsMissingCoverageFailures(t *testing.T) {
 			t.Errorf("coverage failure export: %+v, %v; want coverage=%d gaps=%d",
 				verdict, err, row.coverage, row.gaps)
 		}
+	}
+}
+
+// Observation and log delay cannot move a transaction's earliest possible start past a span.
+// xact_start is deliberately on a different clock; only the serving process's bound decides
+// overlap. Both open and end records must work alone, and older records keep the age estimate.
+func TestJudgeIncludesDelayedTransactionsByTheirEarliestStart(t *testing.T) {
+	t.Parallel()
+	start := parsedTime(t, "2026-01-01T00:00:00Z")
+	covered := lifecycle("p", start, 2, false)
+	from, to := start.Add(500*time.Millisecond), start.Add(1500*time.Millisecond)
+	for _, row := range []struct{ record, bound string }{
+		{`age_ms=5200`, `earliest_start=2026-01-01T00:00:00Z`},
+		{`length_min_ms=5200 length_ms=7200 end=unknown seen=observed`, `earliest_start=2026-01-01T00:00:00Z`},
+		{`age_ms=5200`, ""},
+	} {
+		message := OpenMessage
+		if strings.HasPrefix(row.record, "length_") {
+			message = EndMessage
+		}
+		log := covered + fmt.Sprintf("time=2026-01-01T00:00:07.200Z msg=%q process=p tx=t pid=1 vxid=1/1 xact_start=2026-01-01T00:00:02Z %s %s\n",
+			message, row.record, row.bound)
+		// Also inspect a broad span, so the older-record fallback's start is checked without
+		// relying on a pass over an interval that the older format cannot prove.
+		verdict, err := Judge([]Log{{Source: "probe", Data: []byte(log)}}, start, start.Add(8*time.Second), nil)
+		want := start
+		if row.bound == "" {
+			want = start.Add(2 * time.Second)
+		}
+		if err != nil || len(verdict.Transactions) != 1 || !verdict.Transactions[0].Opened.Equal(want) {
+			t.Fatalf("record %q %q: %+v, %v; want earliest start %s", row.record, row.bound, verdict, err, want)
+		}
+		if row.bound == "" {
+			continue
+		}
+		verdict, err = Judge([]Log{{Source: "probe", Data: []byte(log)}}, from, to, nil)
+		if err != nil || verdict.Pass || len(verdict.Transactions) != 1 || len(verdict.Gaps) != 0 {
+			t.Errorf("delayed %s record: %+v, %v; want the long transaction, no pass or gap", message, verdict, err)
+		}
+	}
+}
+
+// An earlier failure record cannot excuse acknowledgements that still count incomplete
+// candidates. A covered or stopped interval meeting the span fails even if its record is after
+// the span. Complete acknowledgements, or incomplete ones wholly outside it, do not fail it.
+func TestJudgeRejectsIncompleteAcknowledgements(t *testing.T) {
+	t.Parallel()
+	start := parsedTime(t, "2026-12-06T12:00:00Z")
+	for _, message := range []string{CoveredMessage, StoppedMessage} {
+		for _, incomplete := range []int{0, 2} {
+			log := fmt.Sprintf("time=%s msg=%q process=p interval_ms=4000\n", start.Format(time.RFC3339Nano), StartedMessage) +
+				fmt.Sprintf("time=%s msg=%q process=p reason=unsettled from=%s\n",
+					start.Add(time.Second).Format(time.RFC3339Nano), CoverageMessage, start.Format(time.RFC3339Nano)) +
+				fmt.Sprintf("time=%s msg=%q process=p from=%s failures=1 incomplete=%d\n",
+					start.Add(4*time.Second).Format(time.RFC3339Nano), CoveredMessage, start.Format(time.RFC3339Nano), incomplete) +
+				fmt.Sprintf("time=%s msg=%q process=p from=%s failures=0 incomplete=%d\n",
+					start.Add(8*time.Second).Format(time.RFC3339Nano), message, start.Add(4*time.Second).Format(time.RFC3339Nano), incomplete)
+			verdict, err := Judge([]Log{{Source: "local", Data: []byte(log)}},
+				start.Add(5*time.Second), start.Add(7*time.Second), nil)
+			if err != nil || verdict.Pass != (incomplete == 0) || len(verdict.Coverage) != 0 ||
+				len(verdict.Gaps) != min(incomplete, 1) {
+				t.Fatalf("%s incomplete=%d: %+v, %v", message, incomplete, verdict, err)
+			}
+			if incomplete > 0 && verdict.Gaps[0].Reason != GapIncomplete {
+				t.Errorf("gap %+v, want incomplete observation", verdict.Gaps[0])
+			}
+		}
+	}
+	log := strings.Replace(lifecycle("p", start, 3, true),
+		"observations=0 failures=0", "observations=0 failures=0 incomplete=1", 1)
+	verdict, err := Judge([]Log{{Source: "local", Data: []byte(log)}},
+		start.Add(5*time.Second), start.Add(7*time.Second), nil)
+	if err != nil || !verdict.Pass {
+		t.Errorf("settled episode before the span: %+v, %v", verdict, err)
 	}
 }

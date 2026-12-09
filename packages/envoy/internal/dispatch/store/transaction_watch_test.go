@@ -455,6 +455,8 @@ func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
 				line.VXID = attr.Value.String()
 			case longtx.XactStartKey:
 				line.XactStart = attr.Value.String()
+			case longtx.EarliestStartKey:
+				line.EarliestStart, _ = time.Parse(time.RFC3339Nano, attr.Value.String())
 			case longtx.ApplicationKey:
 				line.Application = attr.Value.String()
 			case longtx.AgeKey:
@@ -479,6 +481,8 @@ func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
 				line.Observations = attr.Value.Int64()
 			case longtx.FailuresKey:
 				line.Failures = attr.Value.Int64()
+			case longtx.IncompleteKey:
+				line.Incomplete = attr.Value.Int64()
 			case longtx.UnresolvedKey:
 				line.Unresolved = attr.Value.Int64()
 			case longtx.IntervalKey:

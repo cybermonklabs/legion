@@ -117,14 +117,14 @@ func writeVerdict(w io.Writer, verdict longtx.Verdict) {
 		fmt.Fprintf(w, "%s %s %s process=%s", stamp(line.Time), line.Source, line.Kind, line.Process)
 		switch line.Kind {
 		case longtx.OpenLine:
-			fmt.Fprintf(w, " tx=%s age_ms=%d path=%q", line.Tx, line.AgeMs, line.Path)
+			fmt.Fprintf(w, " tx=%s age_ms=%d earliest_start=%s path=%q", line.Tx, line.AgeMs, stamp(line.EarliestStart), line.Path)
 		case longtx.EndLine:
-			fmt.Fprintf(w, " tx=%s length_min_ms=%d length_ms=%d end=%s seen=%s closed=%t path=%q",
-				line.Tx, line.LengthMinMs, line.LengthMs, line.End, line.Seen, line.Closed, line.Path)
+			fmt.Fprintf(w, " tx=%s length_min_ms=%d length_ms=%d end=%s seen=%s closed=%t earliest_start=%s path=%q",
+				line.Tx, line.LengthMinMs, line.LengthMs, line.End, line.Seen, line.Closed, stamp(line.EarliestStart), line.Path)
 		case longtx.CoverageLine:
 			fmt.Fprintf(w, " reason=%q from=%s tx=%s path=%q", line.Reason, stamp(line.From), line.Tx, line.Path)
 		case longtx.CoveredLine, longtx.StoppedLine:
-			fmt.Fprintf(w, " from=%s failures=%d unresolved=%d", stamp(line.From), line.Failures, line.Unresolved)
+			fmt.Fprintf(w, " from=%s failures=%d unresolved=%d incomplete=%d", stamp(line.From), line.Failures, line.Unresolved, line.Incomplete)
 		}
 		fmt.Fprintln(w)
 	}

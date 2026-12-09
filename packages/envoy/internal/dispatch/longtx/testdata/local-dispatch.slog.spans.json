@@ -352,5 +352,89 @@
    "Coverage": 0,
    "Gaps": 0
   }
+ },
+ {
+  "From": "2026-12-09T03:42:54.525Z",
+  "To": "2026-12-09T03:42:55.026Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T03:42:54.525Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "coverage",
+    "Process": "fcb8a8041deb3e7b",
+    "Path": "dispatch/store.TestFailedObservationsStayIncompleteAcrossAcknowledgements transaction_observer_test.go:171 < testing.tRunner",
+    "Reason": "failed",
+    "Error": "closed pool",
+    "PID": 56082,
+    "From": "2026-12-09T03:42:50.025050696Z"
+   },
+   {
+    "Time": "2026-12-09T03:42:54.625Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "fcb8a8041deb3e7b",
+    "Observations": 1,
+    "Failures": 1,
+    "Incomplete": 1,
+    "From": "2026-12-09T03:42:54.425Z"
+   },
+   {
+    "Time": "2026-12-09T03:42:54.825Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "fcb8a8041deb3e7b",
+    "Observations": 1,
+    "Failures": 0,
+    "Incomplete": 1,
+    "From": "2026-12-09T03:42:54.625Z"
+   },
+   {
+    "Time": "2026-12-09T03:42:55.026Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "fcb8a8041deb3e7b",
+    "Observations": 0,
+    "Failures": 0,
+    "Incomplete": 1,
+    "From": "2026-12-09T03:42:54.825Z"
+   }
+  ]
+ },
+ {
+  "From": "2026-12-09T03:43:18.094Z",
+  "To": "2026-12-09T03:43:20.374Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T03:43:18.094Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "open",
+    "Process": "2b822510cb2d18a8",
+    "Tx": "56141@1796787787562416#1/63",
+    "Path": "dispatch/store.TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart transaction_observer_test.go:53 < testing.tRunner",
+    "BackendStart": "2026-12-09T03:43:07.562416Z",
+    "VXID": "1/63",
+    "XactStart": "2026-12-09T03:43:07.571687Z",
+    "PID": 56141,
+    "AgeMs": 5016,
+    "EarliestStart": "2026-12-09T03:43:12.071070543Z"
+   },
+   {
+    "Time": "2026-12-09T03:43:20.374Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "end",
+    "Process": "2b822510cb2d18a8",
+    "Tx": "56141@1796787787562416#1/63",
+    "Path": "dispatch/store.TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart transaction_observer_test.go:53 < testing.tRunner",
+    "BackendStart": "2026-12-09T03:43:07.562416Z",
+    "VXID": "1/63",
+    "XactStart": "2026-12-09T03:43:07.571687Z",
+    "End": "commit",
+    "Seen": "ready",
+    "PID": 56141,
+    "LengthMs": 8303,
+    "LengthMinMs": 7032,
+    "EarliestStart": "2026-12-09T03:43:12.071070543Z"
+   }
+  ]
  }
 ]

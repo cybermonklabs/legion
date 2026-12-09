@@ -341,5 +341,87 @@
     "dispatch-missing-pod"
    ]
   }
+ },
+ {
+  "From": "2026-12-06T12:01:00Z",
+  "To": "2026-12-06T12:01:12Z",
+  "Lines": [
+   {
+    "Time": "2026-12-06T12:01:00Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "started",
+    "Process": "hardening-p",
+    "IntervalMs": 4000
+   },
+   {
+    "Time": "2026-12-06T12:01:01Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "coverage",
+    "Process": "hardening-p",
+    "Reason": "failed",
+    "Error": "fixture observation failure",
+    "From": "2026-12-06T12:01:00Z"
+   },
+   {
+    "Time": "2026-12-06T12:01:04Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "covered",
+    "Process": "hardening-p",
+    "Observations": 1,
+    "Failures": 1,
+    "Incomplete": 1,
+    "From": "2026-12-06T12:01:00Z"
+   },
+   {
+    "Time": "2026-12-06T12:01:07.2Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "open",
+    "Process": "hardening-p",
+    "Tx": "45@1765022460000000#5/3",
+    "BackendStart": "2026-12-06T12:01:00Z",
+    "VXID": "5/3",
+    "XactStart": "2026-12-06T12:01:00Z",
+    "PID": 45,
+    "AgeMs": 5200,
+    "EarliestStart": "2026-12-06T12:01:00Z"
+   },
+   {
+    "Time": "2026-12-06T12:01:08Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "covered",
+    "Process": "hardening-p",
+    "Observations": 1,
+    "Failures": 0,
+    "Incomplete": 1,
+    "From": "2026-12-06T12:01:04Z"
+   },
+   {
+    "Time": "2026-12-06T12:01:09Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "end",
+    "Process": "hardening-p",
+    "Tx": "45@1765022460000000#5/3",
+    "BackendStart": "2026-12-06T12:01:00Z",
+    "VXID": "5/3",
+    "XactStart": "2026-12-06T12:01:00Z",
+    "End": "unknown",
+    "Seen": "observed",
+    "PID": 45,
+    "LengthMs": 9000,
+    "LengthMinMs": 8000,
+    "EarliestStart": "2026-12-06T12:01:00Z"
+   },
+   {
+    "Time": "2026-12-06T12:01:12Z",
+    "Source": "dispatch-hardening-pod",
+    "Kind": "stopped",
+    "Process": "hardening-p",
+    "Observations": 1,
+    "Failures": 0,
+    "Unresolved": 0,
+    "Incomplete": 0,
+    "From": "2026-12-06T12:01:08Z"
+   }
+  ]
  }
 ]

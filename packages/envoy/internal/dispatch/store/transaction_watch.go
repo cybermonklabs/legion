@@ -56,6 +56,8 @@ type transactionWatch struct {
 	process string
 	// unresolved counts the candidates open and not exempt, which the stop record names.
 	unresolved atomic.Int64
+	// incomplete counts candidates whose latest observation failed or found a changing transaction.
+	incomplete atomic.Int64
 }
 
 // newTransactionWatch is a watch writing to log (nil: slog.Default at each write) whose observer
@@ -279,9 +281,11 @@ type candidate struct {
 	closeOutcome string
 	closeReads   int
 	unsettled    int
+	incomplete   bool
 	// endedSince counts the transactions the candidate saw end since the last ReadyForQuery.
 	endedSince int
 	// failed, stopped and ownRead are whether the candidate wrote that coverage record already.
+	// failed resets when a read settles the incomplete episode.
 	failed, stopped, ownRead bool
 }
 
@@ -362,6 +366,7 @@ func (c *watchedConn) finish() {
 	if c.timer != nil {
 		c.timer.Stop()
 	}
+	c.setIncomplete(false)
 	if !c.cand.exempt {
 		c.watch.unresolved.Add(-1)
 	}
@@ -541,6 +546,22 @@ func (c *watchedConn) endTracked(at time.Time, outcome, seen string, closed bool
 	t.valid = false
 }
 
+// setIncomplete counts the candidate from its first failed or unsettled read until a read settles
+// it or it ends. The caller holds mu.
+func (c *watchedConn) setIncomplete(incomplete bool) {
+	if c.cand.incomplete == incomplete {
+		return
+	}
+	c.cand.incomplete = incomplete
+	if incomplete {
+		c.watch.incomplete.Add(1)
+	} else {
+		c.watch.incomplete.Add(-1)
+		c.cand.failed = false
+		c.cand.unsettled = 0
+	}
+}
+
 // observed is the observer's read of the backend: sent and answered are the client's times
 // around it.
 func (c *watchedConn) observed(view backendView, sent, answered time.Time, readErr error) {
@@ -552,6 +573,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		return
 	}
 	if readErr != nil {
+		c.setIncomplete(true)
 		if !c.cand.failed {
 			c.cand.failed = true
 			c.coverage(longtx.ReasonFailed, c.cand.epoch, -1, -1, readErr)
@@ -565,6 +587,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 	switch {
 	case !view.found || !view.backendStart.Equal(c.backendStart):
 		// The backend is gone: its connection closed, and Postgres ended what it held.
+		c.setIncomplete(false)
 		outcome := longtx.Unknown
 		if c.cand.closing {
 			outcome = c.cand.closeOutcome
@@ -574,6 +597,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		return
 	case view.xactStart.IsZero():
 		// No transaction at the read: the tracked one, and any before, ended before it.
+		c.setIncomplete(false)
 		outcome, seen := longtx.Unknown, longtx.SeenObserved
 		if c.cand.closing {
 			outcome, seen = c.cand.closeOutcome, longtx.SeenClosed
@@ -592,6 +616,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		return
 	case view.vxid == "":
 		// The transaction changed between the read's two looks at its lock.
+		c.setIncomplete(true)
 		c.cand.unsettled++
 		if c.cand.unsettled == unsettledReads {
 			c.coverage(longtx.ReasonUnsettled, c.cand.epoch, -1, -1, nil)
@@ -599,7 +624,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		c.schedule(answered.Add(unsettledLook))
 		return
 	}
-	c.cand.unsettled = 0
+	c.setIncomplete(false)
 	t := &c.cand.tracked
 	if !t.valid || t.vxid != view.vxid {
 		if t.valid {
@@ -675,6 +700,7 @@ func (c *watchedConn) transactionAttrs(key string, value int64) []slog.Attr {
 		slog.String(longtx.BackendStartKey, stamp(c.backendStart)),
 		slog.String(longtx.VXIDKey, t.vxid),
 		slog.String(longtx.XactStartKey, stamp(t.xactStart)),
+		slog.String(longtx.EarliestStartKey, stamp(t.startLo)),
 		slog.String(longtx.ApplicationKey, c.cand.application),
 		slog.Int64(key, value),
 	}

@@ -22,11 +22,12 @@ The labels `dispatch` and `envoy-dispatch`, pod names, locations, timestamps, se
 Whitespace was compacted to one entry per line, with no change to values.
 
 Entries whose `insertId` begins `r3-test-` were added by hand in the captured entries' LogEntry shape; they are not observations from production.
-They hold two processes' records:
+They hold three processes' records:
 
 - `dispatch-quiet-pod`, process `quiet-p`: a start record, three covered records each naming the one before, and a stop record with nothing unresolved, from 11:58:00 to 11:58:14, and no other record.
 - `dispatch-fixture-pod`, process `fixture-p`, from 11:59:58 to 12:00:22: its lifecycle records; a long transaction's records at 5 s, 10 s and 15 s and its end record; a coverage record of an unresolved length; a second transaction's first record with no end record after it; and a stop record that counts that one unresolved.
   Two `dispatch: request` lines that are no record sit 1 ms outside the span from 12:00:05 to 12:00:16.200.
+- `dispatch-hardening-pod`, process `hardening-p`, from 12:01:00 to 12:01:12: a failed observation, acknowledgements that keep counting it with `incomplete=1`, and a delayed long record and its end carrying `earliest_start` on the serving process's clock. The stop record clears the count after the episode settles.
 
 Each entry's `timestamp` differs from the `time=` its record carries, so a reading that took the envelope's time would fail.
 The store's tests also add each case's text-handler records to this export, in the form of its first entry, and compare the two readings.
@@ -58,6 +59,22 @@ done
 The first four tests write the records of their `Pool.Begin` way; the others write all their records.
 One line was removed by hand: the end record of the 7 s case's transaction (`tx=46404@1796783025340344#532/7`, written at `2026-12-09T02:23:52.565Z`), so the fixture holds a long transaction with no end record.
 Every other captured line is unchanged.
+
+The earlier capture remains unchanged to test older records without `earliest_start` or
+`incomplete`. The hardening checks append fresh records with those attributes by running these
+two tests individually with the same environment and capture flag, without removing the file:
+
+```sh
+for t in TestFailedObservationsStayIncompleteAcrossAcknowledgements \
+  TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart; do
+  GOMAXPROCS=2 GOGC=20 GOMEMLIMIT=768MiB GOFLAGS=-p=1 GOCACHE=$TMPDIR/go-build \
+    DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
+    timeout 170 go test -count=1 -timeout=160s -run "^$t\$" ./internal/dispatch/store/ \
+      -args -transaction-watch-capture="$f"
+done
+```
+
+The added lines are unedited database-backed test output, not a Dispatch-process or production capture.
 
 The tests create a database of each test's own and drop it afterward, and put no fixture or application row in the administrative `postgres` database.
 

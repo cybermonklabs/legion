@@ -49,6 +49,7 @@ func awaitLines(t *testing.T, log *watchedLog, want int) []longtx.Line {
 func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *testing.T) {
 	t.Parallel()
 	store, log := openWatched(t, watchedDatabase(t), true)
+	epoch := time.Now()
 	if _, err := store.Pool.Exec(context.Background(),
 		`begin; select pg_sleep(5.3); commit; begin; select pg_sleep(7.5); commit`); err != nil {
 		t.Fatal(err)
@@ -82,6 +83,17 @@ func TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart(t *t
 	}
 	if coverage[0].LengthMs <= 5000 || coverage[0].LengthMinMs >= 5000 {
 		t.Errorf("the first transaction's bounds %d to %d ms, want them to straddle 5000", coverage[0].LengthMinMs, coverage[0].LengthMs)
+	}
+	// The second transaction's database age only begins at its first sighting. Its client-clock
+	// lower start bound must still include a span just after the first transaction ended.
+	from, to := epoch.Add(5350*time.Millisecond), epoch.Add(5450*time.Millisecond)
+	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Data: []byte(log.text.String())}}, from, to, nil)
+	if err != nil || verdict.Pass || len(verdict.Transactions) != 1 || verdict.Transactions[0].Tx != second ||
+		open[0].EarliestStart.IsZero() || open[0].EarliestStart.After(from) ||
+		!ended[0].EarliestStart.Equal(open[0].EarliestStart) ||
+		!verdict.Transactions[0].Opened.Equal(open[0].EarliestStart) {
+		t.Errorf("second transaction over %s to %s: verdict %+v, %v; open %+v, end %+v",
+			from, to, verdict, err, open[0], ended[0])
 	}
 }
 
@@ -136,6 +148,137 @@ func TestAFailedObservationIsACoverageRecordAndNeverAPass(t *testing.T) {
 	}
 	if lines[1].Reason != longtx.ReasonUnresolved || lines[1].LengthMs < 5300 {
 		t.Errorf("the second record %+v, want the transaction unresolved, at least 5300 ms at most", lines[1])
+	}
+}
+
+// One failed read per episode is enough only when every acknowledgement still counts that
+// episode. A later export span starts after the failure record and stops before the transaction
+// ends: repeated failed reads over at least three acknowledgements must never pass it.
+func TestFailedObservationsStayIncompleteAcrossAcknowledgements(t *testing.T) {
+	t.Parallel()
+	text := &logtest.Buffer{}
+	var written io.Writer = text
+	if *transactionWatchCapture != "" {
+		written = io.MultiWriter(text, capturedWriter{})
+	}
+	watch := newTransactionWatch(slog.New(slog.NewTextHandler(written, nil)), 200*time.Millisecond)
+	store, err := openStore(context.Background(), watchedDatabase(t), productionPoolSizes, watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Pool.Close)
+	store.Pool.observer.Close()
+	tx, err := store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	var snapshot string
+	var failure time.Time
+	var covered []longtx.Line
+	testwait.Until(t, "three acknowledgements after the observation failed", func() (string, bool) {
+		snapshot = text.String()
+		failure, covered = time.Time{}, nil
+		for _, line := range readLines(t, snapshot, time.Time{}, endOfTime) {
+			if line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonFailed {
+				if !failure.IsZero() {
+					t.Fatalf("one failure episode wrote more than one record:\n%s", snapshot)
+				}
+				failure = line.Time
+			}
+			if line.Kind == longtx.CoveredLine && !failure.IsZero() && line.Time.After(failure) {
+				covered = append(covered, line)
+			}
+		}
+		return snapshot, len(covered) >= 3
+	})
+	for _, line := range covered {
+		if line.Incomplete != 1 {
+			t.Errorf("acknowledgement %+v, want one incomplete candidate", line)
+		}
+	}
+	from, to := failure.Add(time.Nanosecond), covered[len(covered)-1].Time
+	verdict, err := longtx.Judge([]longtx.Log{{Source: testSource, Data: []byte(snapshot)}}, from, to, nil)
+	if err != nil || verdict.Pass || len(verdict.Coverage) != 0 || len(verdict.Gaps) < 3 {
+		t.Fatalf("later failed-observation span: %+v, %v\n%s", verdict, err, snapshot)
+	}
+	for _, gap := range verdict.Gaps {
+		if gap.Reason != longtx.GapIncomplete {
+			t.Errorf("gap %+v, want incomplete observation", gap)
+		}
+	}
+}
+
+// Feed changing-transaction views directly so this episode does not depend on racing Postgres.
+// It counts from the first unsettled read, writes one coverage record at the third, stays counted
+// over further acknowledgements, and clears only on a settled read or when the candidate ends.
+func TestUnsettledObservationsStayIncompleteUntilSettledOrEnded(t *testing.T) {
+	t.Parallel()
+	text := &logtest.Buffer{}
+	watch := newTransactionWatch(slog.New(slog.NewTextHandler(text, nil)), time.Second)
+	watch.observer.lifecycle(longtx.StartedMessage)
+	conn := &watchedConn{watch: watch, pid: 1}
+	conn.begin()
+	t.Cleanup(func() {
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		conn.finish()
+	})
+	view := backendView{found: true, backendStart: time.Now(), xactStart: time.Now()}
+	observe := func(readErr error) {
+		now := time.Now()
+		view.lower, view.upper = now, now
+		conn.mu.Lock()
+		conn.queuedFor = conn.cand.seq
+		conn.mu.Unlock()
+		conn.observed(view, now, now, readErr)
+	}
+	for range 5 {
+		observe(nil)
+		watch.observer.lifecycle(longtx.CoveredMessage)
+	}
+	lines := readLines(t, text.String(), time.Time{}, endOfTime)
+	coverage := 0
+	for _, line := range lines {
+		if line.Kind == longtx.CoveredLine && line.Incomplete != 1 {
+			t.Errorf("unsettled acknowledgement %+v, want one incomplete candidate", line)
+		}
+		if line.Kind == longtx.CoverageLine {
+			coverage++
+			if line.Reason != longtx.ReasonUnsettled {
+				t.Errorf("coverage %+v, want unsettled", line)
+			}
+		}
+	}
+	if coverage != 1 {
+		t.Errorf("unsettled episode wrote %d coverage records, want one", coverage)
+	}
+	view.vxid = "1/1"
+	observe(nil)
+	if got := watch.incomplete.Load(); got != 0 {
+		t.Errorf("settled read leaves %d incomplete candidates, want none", got)
+	}
+	// A new failed episode gets its own coverage record after the previous one settles.
+	observe(errors.New("first failed episode"))
+	observe(nil)
+	observe(errors.New("second failed episode"))
+	if got := watch.incomplete.Load(); got != 1 {
+		t.Errorf("failed read leaves %d incomplete candidates, want one", got)
+	}
+	conn.mu.Lock()
+	conn.finish()
+	conn.mu.Unlock()
+	watch.observer.lifecycle(longtx.StoppedMessage)
+	lines = readLines(t, text.String(), time.Time{}, endOfTime)
+	failures := 0
+	for _, line := range lines {
+		if line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonFailed {
+			failures++
+		}
+	}
+	if failures != 2 || lines[len(lines)-1].Incomplete != 0 || watch.incomplete.Load() != 0 {
+		t.Errorf("ending an incomplete candidate: %d failed episodes, stop %+v, count %d; want two, zero, zero",
+			failures, lines[len(lines)-1], watch.incomplete.Load())
 	}
 }
 

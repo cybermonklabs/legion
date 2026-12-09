@@ -7562,19 +7562,22 @@ The line is one synchronous write to stderr per request, so a log pipe that bloc
 The serving process logs each of its database transactions that Postgres's own view proves open longer than 5 s, and repeats that line at each further 5 s while the transaction stays open:
 
 ```text
-time=2026-12-06T12:56:00.017Z level=WARN msg="dispatch: transaction open longer than 5s" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="dispatch/api.(*server).createIssue issues.go:120 < dispatch/api.Register.func4" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z application="" age_ms=5017
+time=2026-12-06T12:56:00.017Z level=WARN msg="dispatch: transaction open longer than 5s" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="dispatch/api.(*server).createIssue issues.go:120 < dispatch/api.Register.func4" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" age_ms=5017
 ```
 
 When the transaction has ended, it writes the end line:
 
 ```text
-time=2026-12-06T12:56:01.097Z level=WARN msg="dispatch: long transaction ended" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z application="" length_min_ms=5517 length_ms=6100 end=commit seen=ready
+time=2026-12-06T12:56:01.097Z level=WARN msg="dispatch: long transaction ended" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z earliest_start=2026-12-06T12:55:54.997Z application="" length_min_ms=5517 length_ms=6100 end=commit seen=ready
 ```
 
 A transaction is named by its backend session and its virtual transaction id: `tx` joins the backend's `pid`, its start (`backend_start`) and `vxid`, the id of the transaction's own lock in `pg_locks`.
 `xact_start` alone names no transaction: the transactions one simple-protocol message runs all carry the message's start.
 `path` is the first four caller frames outside the runtime, pgx and the store's own plumbing, the first with its file and line; `application` is the connection's `application_name`; `process` is the writing process's random id.
 `age_ms` is the age Postgres's view proves, never a client's time.
+`earliest_start` bounds its start from below on the serving process's clock.
+The reader uses this bound, not the database's `xact_start` or the log time less `age_ms`, to keep a delayed record from hiding a transaction that may overlap the span.
+Older records without `earliest_start` retain the estimate from log time less supported age.
 The end line gives the length in bounds: at least `length_min_ms`, as Postgres's view proves it, and at most `length_ms`, from the earliest the transaction can have started to the first evidence that it had ended.
 `seen` names that evidence: `ready`, the server's ReadyForQuery saying no transaction is open; `observed`, a read of Postgres's view that no longer holds it; or `closed`, a read after its connection closed, which also adds `closed=true`.
 `end` is `commit` or `rollback` where the server's answers say which, and `unknown` where they do not: PostgreSQL sends a pipeline's or a multi-statement message's answers only at its end, so a transaction that ended inside one, with more of the message to run, ends unknown.
@@ -7602,13 +7605,15 @@ time=2026-12-09T02:24:54.469Z level=WARN msg="dispatch: transaction observation 
 
 The process also writes its observer's lifecycle at INFO: `dispatch: transaction observer started` when it opens its store, `dispatch: transaction observer covered` every 4 s, each naming in `from` the moment of the line before it, and `dispatch: transaction observer stopped` when its store closes, which counts in `unresolved` the work it left unclassified.
 An unbroken chain of these lines is the evidence that the process was observed over that time.
+Each covered and stopped line also counts `incomplete`: candidates whose latest read failed or found the transaction changing, from the first such read until a read settles them or they end.
+The failure or unsettled coverage line is written once per episode; later acknowledgements keep the episode nonpassing even when its first line precedes the selected span.
 Only the serving process writes any of these lines: the store of the seed and of the operator commands (`store.Open`) carries no observer, and the migration runner's transactions are left out.
 
 `envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--source <name>] [--process <source>]... [--format text|json] [file ...]` judges the span from these lines without a database or any setting.
 It reads a `gcloud logging read --format=json` array, newline-delimited Cloud Logging sink entries, or a local Dispatch stderr log, from each file or from stdin; a local log's lines name `--source`, or the file's name.
 For a Cloud Logging entry, the line's `time=` wins over the entry's `timestamp`, and `resource.labels.pod_name` names its source.
 It reads each log whole, since a line outside the span can be its evidence, and prints every line inside the span, both ends included, then each long transaction open at some moment of it, each coverage line, each gap and each process.
-A gap is a stretch of the span no process's coverage holds, a process whose lines stop with no stop line, a stop that names unclassified work, a source named with `--process` that the logs hold no coverage of, or a source that wrote in the span with no observer.
+A gap is a stretch of the span no process's coverage holds, a process whose lines stop with no stop line, a stop that names unclassified work, an acknowledgement with `incomplete` above zero, a source named with `--process` that the logs hold no coverage of, or a source that wrote in the span with no observer.
 `--process` names each source rollout or lifecycle evidence says served in the span.
 It exits 0 only when the span passes: the processes' coverage holds the whole of it, no gap, no long transaction and no coverage line.
 It exits 1 for any other reading, an empty log among them, and 2 for invalid arguments or a log it cannot read.

@@ -44,8 +44,17 @@ time=2026-01-01T00:00:11.000Z level=INFO msg="dispatch: transaction observer cov
 		t.Fatalf("covered span: exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
 
-	long := lifecycle + `time=2026-01-01T00:00:06.000Z level=WARN msg="dispatch: long transaction ended" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z application="" length_min_ms=5400 length_ms=5600 end=commit seen=ready
-time=2026-01-01T00:00:05.600Z level=WARN msg="dispatch: transaction open longer than 5s" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z application="" age_ms=5100
+	out.Reset()
+	errOut.Reset()
+	incomplete := strings.Replace(lifecycle, "observations=1 failures=0", "observations=1 failures=0 incomplete=1", 1)
+	if code := readLongTransactions(args, strings.NewReader(incomplete), &out, &errOut); code != 1 ||
+		!strings.Contains(out.String(), "unresolved=0 incomplete=1") ||
+		!strings.Contains(out.String(), ": incomplete observation\n") {
+		t.Fatalf("incomplete acknowledgement: exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
+	}
+
+	long := lifecycle + `time=2026-01-01T00:00:06.000Z level=WARN msg="dispatch: long transaction ended" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z earliest_start=2026-01-01T00:00:00.250Z application="" length_min_ms=5400 length_ms=5600 end=commit seen=ready
+time=2026-01-01T00:00:05.600Z level=WARN msg="dispatch: transaction open longer than 5s" process=p1 tx=42@1#3/7 path="dispatch/api.run x.go:1" pid=42 backend_start=2026-01-01T00:00:00Z vxid=3/7 xact_start=2026-01-01T00:00:00.5Z earliest_start=2026-01-01T00:00:00.250Z application="" age_ms=5100
 `
 	file := filepath.Join(t.TempDir(), "dispatch.slog")
 	if err := os.WriteFile(file, []byte(long), 0o600); err != nil {
@@ -57,7 +66,8 @@ time=2026-01-01T00:00:05.600Z level=WARN msg="dispatch: transaction open longer 
 	open := strings.Index(out.String(), "2026-01-01T00:00:05.600Z local open process=p1 tx=42@1#3/7 age_ms=5100")
 	ended := strings.Index(out.String(), "2026-01-01T00:00:06.000Z local end process=p1 tx=42@1#3/7 length_min_ms=5400 length_ms=5600 end=commit seen=ready closed=false")
 	if code != 1 || open < 0 || ended < open || errOut.Len() != 0 ||
-		!strings.Contains(out.String(), "long transaction local p1 tx=42@1#3/7 opened=2026-01-01T00:00:00.500Z age_ms=5100 ended 2026-01-01T00:00:06.000Z length_min_ms=5400 length_ms=5600 end=commit") ||
+		!strings.Contains(out.String(), "long transaction local p1 tx=42@1#3/7 opened=2026-01-01T00:00:00.250Z age_ms=5100 ended 2026-01-01T00:00:06.000Z length_min_ms=5400 length_ms=5600 end=commit") ||
+		!strings.Contains(out.String(), "earliest_start=2026-01-01T00:00:00.250Z") ||
 		!strings.Contains(out.String(), "long-transactions: FAIL from "+from+" to "+to+": 4 records, 1 long transactions, 0 coverage records, 0 gaps, 1 processes, 2 acknowledgements\n") {
 		t.Fatalf("a long transaction: exit=%d stdout=%q stderr=%q", code, out.String(), errOut.String())
 	}
