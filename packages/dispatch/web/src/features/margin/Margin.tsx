@@ -98,6 +98,10 @@ export function Margin({
     handledCard.current = pickedCard;
     if (focusedCard !== undefined) handledFocus.current = focusedCard;
     handledLanding.current = landedCard;
+    console.debug(
+      "DIAG open effect",
+      JSON.stringify({ picked, focused, landed, focusedCard, pickedCard, open: drawer?.open })
+    );
     if ((picked || focused || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
   }, [drawer, focusedCard, landedCard, pickedCard, routeMarked]);
 

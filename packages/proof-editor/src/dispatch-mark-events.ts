@@ -25,10 +25,34 @@ export const dispatchMarkEventsPlugin = (options: MarkEventsOptions) =>
         props: {
           handleClick(view, _pos, event) {
             const id = markIdAt(view, event.target);
+            const target = event.target instanceof Element ? event.target : null;
+            console.debug(
+              "DIAG handleClick",
+              JSON.stringify({ id, target: target?.outerHTML.slice(0, 160), focused: view.hasFocus() })
+            );
             if (id && options.onMarkClick) options.onMarkClick(id);
             return false;
           },
           handleDOMEvents: {
+            mousedown(view, event) {
+              const target = event.target instanceof Element ? event.target : null;
+              console.debug(
+                "DIAG mousedown",
+                JSON.stringify({
+                  at: Date.now(),
+                  id: markIdAt(view, event.target),
+                  target: target?.outerHTML.slice(0, 120),
+                  focused: view.hasFocus(),
+                  hasDocumentFocus: document.hasFocus(),
+                })
+              );
+              return false;
+            },
+            mouseup(view, event) {
+              const target = event.target instanceof Element ? event.target : null;
+              console.debug("DIAG mouseup", JSON.stringify({ at: Date.now(), target: target?.outerHTML.slice(0, 120), focused: view.hasFocus() }));
+              return false;
+            },
             mouseover(view, event) {
               const id = markIdAt(view, event.target);
               if (id && options.onMarkHover) options.onMarkHover(id);

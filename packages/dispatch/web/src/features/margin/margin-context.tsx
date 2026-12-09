@@ -674,6 +674,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   );
   const focusItemForMark = useCallback((markId: string) => {
     sequence.current += 1;
+    console.debug("DIAG focusItemForMark", JSON.stringify({ markId, seq: sequence.current }));
     setFocusRequest({ markId, seq: sequence.current });
   }, []);
   const focusBlock = useCallback(
