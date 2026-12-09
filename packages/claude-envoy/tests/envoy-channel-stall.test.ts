@@ -1,8 +1,8 @@
 // Run this file from packages/claude-envoy with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall`.
-// That script is the command the envoy-session-stall job's step queues in the job's harness pool
-// (.github/scripts/harness-pool.sh), which runs it with the step's LEGION_E2E_ENVOY_STACK: its
-// `--timeout` is the one guard of the file's hooks and rows, and it loads the row-deadline
-// preload (`@legion/test-fixtures/row-deadline`) their waits end by.
+// That script is the command this package's target bun_test_stall runs in the envoy-session-stall
+// job, with LEGION_E2E_ENVOY_STACK set: its `--timeout` is the one guard of the file's hooks and
+// rows, and it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`) their waits
+// end by.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
