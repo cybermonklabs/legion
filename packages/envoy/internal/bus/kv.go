@@ -1273,8 +1273,9 @@ func DrainWatcher(watcher jetstream.KeyWatcher) {
 
 // AbandonedWatcherDrain bounds how long the retirement of a watcher no caller keeps goes on reading
 // its entries after its stop returns: the bus's (drainAfterStop, for retireWatcher and
-// firstDelivery) and kvwatch's (retireWithin). nats.go closes a watcher's updates once its
-// subscription has delivered what it holds, which a stopped subscription does well inside this.
+// firstDelivery) and kvwatch's (retireWithin and scanFirstDelivery). nats.go closes a watcher's
+// updates once its subscription has delivered what it holds, which a stopped subscription does
+// well inside this.
 // But a watch whose context ended after the server answered its consumer's create and before
 // nats.go's WatchFiltered set the handler that closes the updates (jetstream/kv.go 1356-1368) gets
 // a watcher whose updates nothing ever closes, and a read that waited for their close would park

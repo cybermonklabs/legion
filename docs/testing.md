@@ -83,10 +83,6 @@ Moved to [`docs/testing/a-test-in-packagesdaemoninternalruntimesandbox-runs-besi
 
 Moved to [`docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md`](testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others).
 
-## A test in `packages/envoy/internal/store` runs beside the others
-
-Moved to [`docs/testing/a-test-in-packagesenvoyinternalstore-runs-beside-the-others.md`](testing/a-test-in-packagesenvoyinternalstore-runs-beside-the-others.md#a-test-in-packagesenvoyinternalstore-runs-beside-the-others).
-
 ## Go's package deadline
 
 Moved to [`docs/testing/gos-package-deadline.md`](testing/gos-package-deadline.md#gos-package-deadline).

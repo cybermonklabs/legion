@@ -14,9 +14,9 @@ import (
 )
 
 // A kvwatch subscription can end in ways kvwatch does not choose: the connection closes under it,
-// or the listener shuts down mid-scan. None of them may panic the process. INFRA-261 was such a
-// panic: nats.go's legacy KV watcher arms an init timer while a scan is pending, and that timer's
-// callback could send on a channel the subscription's end had closed (nats.go v1.55.0
+// or the listener shuts down mid-scan. None of them may panic the process.
+// nats.go's legacy KV watcher arms an init timer while a scan is pending, and that timer's
+// callback can send on a channel the subscription's end has closed (nats.go v1.55.0
 // kv.go:1210-1236). That timer is not on kvwatch's path: bus.KeyValue forwards no legacy watch,
 // and WatchKeys goes to the jetstream handle (internal/bus/kv.go). The jetstream watcher has no
 // init timer, and its update callback and its closed handler run on the one delivery goroutine
