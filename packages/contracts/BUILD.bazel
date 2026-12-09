@@ -125,6 +125,10 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        # The web client's captured approval reads and writes, also compiled by its typecheck.
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews-trees.json",
+        "fixtures/approval-readers/write-answers.json",
         # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
         "fixtures/short-thumbprint.json",
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
@@ -137,6 +141,13 @@ filegroup(
 filegroup(
     name = "reads_envoy_client",
     srcs = [
+        "fixtures/approval-readers/events.json",
+        "fixtures/approval-readers/v1-artifact.json",
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
@@ -145,8 +156,9 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # test/route-answers.ts reads.
+        "testdata/approval-readers.json",
+        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
+        # which test/route-answers.ts reads.
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -244,6 +256,61 @@ filegroup(
         exclude = CONTEXT_EXCLUDED,
     ),
     visibility = ["//visibility:public"],
+)
+
+# The inventory the consumer packages' own scans read through envoy-client:test_support, and
+# the daemon's dispatch_test reads beside its scan of //packages/daemon:tree.
+# keep
+exports_files(
+    ["testdata/approval-readers.json"],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+    ],
+)
+
+# The default artifact and review answers replayed by the daemon and compared with real routes.
+# keep
+exports_files(
+    [
+        "fixtures/approval-readers/v1-artifact.json",
+        "fixtures/approval-readers/v1-reviews.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The daemon's request/decode golden is not an output of the route capture.
+# keep
+exports_files(
+    ["fixtures/approval-readers/daemon-approval-reads.json"],
+    visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
+)
+
+# The captured events replayed by the daemon and edge frame reader and compared with real routes.
+# keep
+exports_files(
+    ["fixtures/approval-readers/events.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The other route captures, compared byte-for-byte by api_test without -update.
+# keep
+exports_files(
+    [
+        "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-reviews-trees.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/write-answers.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

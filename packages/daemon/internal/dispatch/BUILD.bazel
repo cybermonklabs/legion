@@ -22,6 +22,7 @@ go_library(
 go_test(
     name = "dispatch_test",
     srcs = [
+        "approval_readers_test.go",
         "artifact_changes_test.go",
         "broker_test.go",
         "client_plan_test.go",
@@ -40,11 +41,18 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:fixtures/approval-readers/daemon-approval-reads.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
+        "//packages/contracts:testdata/approval-readers.json",  # keep
+        # The inventory scan walks all production Go under daemon/internal and daemon/cmd.
+        "//packages/daemon:tree",  # keep
     ],
     embed = [":dispatch"],
     deps = [
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testport",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
