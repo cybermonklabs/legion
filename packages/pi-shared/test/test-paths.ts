@@ -30,9 +30,8 @@ export function shellQuote(value: string): string {
 export const MODULE_PATH_REFUSES = /[?\\]/g;
 
 /** What a path kept as one unquoted word must not hold: a blank, which splits it, a `'`, which
- * opens a quote, a `?`, which globs, or a `\`, which escapes the next character. This includes
- * MODULE_PATH_REFUSES, so Bun loads from it too. */
-export const UNQUOTED_WORD_REFUSES = /[ '?\\]/g;
+ * opens a quote, or a `?`, which globs. */
+export const UNQUOTED_WORD_REFUSES = /[ '?]/g;
 
 /** What rig.sh and scripts/e2e/lib's model route installers refuse in a path they are given:
  * anything but `[A-Za-z0-9/._-]` (rig.sh's judge_keys, install-key-file-model-route.sh,

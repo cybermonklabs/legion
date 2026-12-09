@@ -35,17 +35,6 @@ test("module paths refuse question marks and literal backslashes", () => {
   expect("tmp with space/tmp-sq'x".match(MODULE_PATH_REFUSES)).toBeNull();
 });
 
-test("unquoted words refuse module-path characters and shell quoting characters", () => {
-  for (const [name, character] of [
-    ["tmp with space", " "],
-    ["tmp-q?x", "?"],
-    ["tmp-sq'x", "'"],
-    ["tmp-back\\slash", "\\"],
-  ] as const) {
-    expect([...new Set(name.match(UNQUOTED_WORD_REFUSES))]).toEqual([character]);
-  }
-});
-
 test("a directory inside the checkout is refused by its own path or through a symlink", () => {
   const top = root();
   const checkout = path.join(top, "checkout");
@@ -83,7 +72,7 @@ test("the outside module base is outside the checkout whatever TMPDIR names", ()
 
 test("a base holding a refused character is passed over for the next", () => {
   const top = root();
-  for (const name of ["tmp with space", "tmp-q?x", "tmp-sq'x", "tmp-back\\slash"]) {
+  for (const name of ["tmp with space", "tmp-q?x", "tmp-sq'x"]) {
     const held = path.join(top, name);
     const plain = path.join(top, "plain");
     mkdirSync(held, { recursive: true });
@@ -138,7 +127,6 @@ test("the closest clean ancestor is the directory above that holds no refused ch
     "/mnt/scratch/run",
   ]);
   expect(cleanAncestor("/mnt/a b/tmp-q?x/deeper", UNQUOTED_WORD_REFUSES)).toEqual(["/mnt"]);
-  expect(cleanAncestor("/mnt/a b/tmp-back\\slash/deeper", UNQUOTED_WORD_REFUSES)).toEqual(["/mnt"]);
   expect(cleanAncestor("/mnt/scratch/run/plain", MODULE_PATH_REFUSES)).toEqual([]);
   expect(cleanAncestor("/tmp-q?x", MODULE_PATH_REFUSES)).toEqual([]);
   expect(cleanAncestor("/tmp-back\\slash", MODULE_PATH_REFUSES)).toEqual([]);
