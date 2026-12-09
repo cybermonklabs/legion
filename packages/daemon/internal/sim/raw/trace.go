@@ -1649,10 +1649,6 @@ func (b *traceBuilder) inferStartSlots() {
 			}
 		}
 		started := slices.ContainsFunc(iss.turns, func(t window.Turn) bool {
-			entry := iss.entryAt(t.Start)
-			if entry == nil || t.Generation != 0 && t.Generation != entry.Generation {
-				return false
-			}
 			if t.Start.Before(start) || !t.Start.Before(from) {
 				return false
 			}
@@ -2145,8 +2141,7 @@ func (b *traceBuilder) workflowHistory(iss *issueTrace) {
 			}
 		}
 		activity := slices.ContainsFunc(iss.turns, func(turn window.Turn) bool {
-			return inside(turn.Start) && (turn.Generation == 0 || turn.Generation == entry.Generation) &&
-				(first.IsZero() || turn.Start.Before(first))
+			return inside(turn.Start) && (first.IsZero() || turn.Start.Before(first))
 		}) || slices.ContainsFunc(iss.pods, func(pod window.PodSpan) bool {
 			return inside(pod.Start) && (first.IsZero() || pod.Start.Before(first))
 		}) || slices.ContainsFunc(iss.gates, func(gate window.GateEvent) bool {

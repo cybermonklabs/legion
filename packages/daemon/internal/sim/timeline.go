@@ -1123,7 +1123,7 @@ func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
 			}
 			for _, turn := range in.Timeline.Turns {
 				left, right := maxTime(turn.Start, start), minTime(orEnd(turn.End, to), end)
-				if right.After(left) && (history.Generation == 0 || turn.Generation == 0 || turn.Generation == history.Generation) {
+				if right.After(left) {
 					turn.Start, turn.End = left, right
 					activity.Turns = append(activity.Turns, turn)
 				}

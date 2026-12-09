@@ -141,6 +141,20 @@ func TestPreWorkflowActivityIsRetainedWithoutForecastLengthLeakage(t *testing.T)
 	}
 }
 
+// A turn's generation is its claim's, the count of the claim's launches, and not the run's: a turn
+// of the claim's seventh launch inside a generation-1 pre-workflow span is that span's observed
+// activity, kept at its recorded length.
+func TestPreWorkflowActivityKeepsATurnOfALaterLaunchOfItsClaim(t *testing.T) {
+	t.Parallel()
+	root := fixtureIssue(t, "ACME-1", "09:00")
+	root.Timeline.Workflow = []window.WorkflowSpan{{From: at(t, "09:00"), State: window.WorkflowPreStart, Generation: 1}}
+	root.Timeline.Turns = []window.Turn{{Role: "architect", Generation: 7, Start: at(t, "10:00"), End: at(t, "10:15")}}
+	activity := Score(fixtureWindow(t, 1, root)).ObservedActivity
+	if len(activity) != 1 || len(activity[0].Turns) != 1 || activity[0].Turns[0].End.Sub(activity[0].Turns[0].Start) != 15*time.Minute {
+		t.Errorf("a turn of the claim's seventh launch lost its pre-workflow span: %+v", activity)
+	}
+}
+
 func TestUnknownStartednessCannotSupplyASlowdownBaseline(t *testing.T) {
 	t.Parallel()
 	root := fixtureIssue(t, "ACME-1", "09:00")

@@ -470,7 +470,10 @@ type WorkSegment struct {
 
 // Turn is one worker turn of a role on an issue.
 type Turn struct {
-	Role       string    `json:"role"`
+	Role string `json:"role"`
+	// Generation is the claim's generation at the turn, which the turn's lines carry: the count
+	// of the claim's launches (supervise's Claim.Generation), not the issue's run generation
+	// (Entry.Generation). No reader compares the two: a turn is tied to a run by its times alone.
 	Generation uint64    `json:"generation,omitempty"`
 	Start      time.Time `json:"start"`
 	End        time.Time `json:"end,omitzero"`

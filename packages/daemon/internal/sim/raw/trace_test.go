@@ -184,6 +184,45 @@ func TestAnIssueHoldingASlotAtTheStartByNoLineGetsItsSlotSpan(t *testing.T) {
 	}
 }
 
+// A turn line's generation is its claim's, the count of the claim's launches, and not the issue's
+// run generation. So the worker turn of a later launch, here the claim's third, of an issue whose
+// one entry is its generation 1 and whose slot no line names is still the record's sight of the
+// slot it held at the window's start: the reader gives it that slot span, from its entry into the
+// run of phases that keep a slot until the rule gives it back.
+func TestAWorkerTurnOfALaterLaunchOfItsClaimShowsTheSlotAtTheStart(t *testing.T) {
+	t.Parallel()
+	dir := writeRawDir(t, shortWindow(t), map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T09:12:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:40:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":3}`,
+			`{"time":"2001-03-05T09:55:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-implementer","generation":3}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:45:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	in := w.Issues["ACME-1"].Timeline
+	if len(in.Entries) != 1 || in.Entries[0].Generation != 1 || len(in.Turns) != 1 || in.Turns[0].Generation != 3 {
+		t.Fatalf("the fixture lost its one generation-1 entry or its turn of claim generation 3: entries %+v, turns %+v", in.Entries, in.Turns)
+	}
+	want := []window.SlotSpan{
+		{Start: mustAt(t, "2001-03-05T09:12:00Z"), End: mustAt(t, "2001-03-05T11:00:00Z"), Inferred: true},
+	}
+	if !reflect.DeepEqual(in.Slots, want) {
+		t.Errorf("Slots =\n  %+v\nwant\n  %+v", in.Slots, want)
+	}
+}
+
 // A visit that a pass move ends — here the design gate opening on an issue at admitted — ends its
 // work segment at that move where no turn of its worker ended inside it: the segment of a visit
 // the record shows leaving its phase is no segment the window's end cut, which a run would read

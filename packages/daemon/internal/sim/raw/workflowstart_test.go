@@ -76,20 +76,29 @@ func TestAGateOpeningIsARanTransitionNotAWorkAnchor(t *testing.T) {
 	}
 }
 
+// A turn line's generation is its claim's, the count of the claim's launches, and not the entry's
+// run generation: an architect turn of any launch of its claim inside the entry's span is the
+// run's one activity, read the same as a turn of the claim's first launch.
 func TestAnArchitectTurnAloneLeavesStartednessUnknown(t *testing.T) {
 	t.Parallel()
-	dir := writeRawDir(t, shortWindow(t), map[string]string{
-		RawLogFile: jsonLines(bootLine,
-			`{"time":"2001-03-05T10:10:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-architect","generation":1}`),
-		RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "09:30:00", "todo", "", nil),
-	})
-	w, err := Build(dir, BuildOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	in := w.Issues["ACME-1"].Timeline
-	if len(in.Segments) != 0 || len(in.Slots) != 0 || len(in.Workflow) != 1 || in.Workflow[0].State != window.WorkflowUnknown {
-		t.Errorf("arbitrary architect turn supplied a start or an unstarted default: %+v", in)
+	for _, claimGeneration := range []uint64{1, 5} {
+		t.Run(fmt.Sprintf("claim generation %d", claimGeneration), func(t *testing.T) {
+			t.Parallel()
+			dir := writeRawDir(t, shortWindow(t), map[string]string{
+				RawLogFile: jsonLines(bootLine,
+					fmt.Sprintf(`{"time":"2001-03-05T10:10:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-architect","generation":%d}`, claimGeneration)),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "09:30:00", "todo", "", nil),
+			})
+			w, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := w.Issues["ACME-1"].Timeline
+			if len(in.Segments) != 0 || len(in.Slots) != 0 || len(in.Workflow) != 1 || in.Workflow[0].State != window.WorkflowUnknown ||
+				in.Workflow[0].Generation != 1 {
+				t.Errorf("arbitrary architect turn supplied a start or an unstarted default: %+v", in)
+			}
+		})
 	}
 }
 
