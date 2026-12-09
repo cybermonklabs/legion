@@ -1,16 +1,13 @@
 #!/bin/sh
 # The stand-in check of the push step's harness (packages/daemon/internal/leakguard/prepush_step_test.go),
 # which every commit the harness pushes holds at its root: the work of the check //checks:fast,
-# which the pushed commit's own bazel/prepush.sh selects from the commit's fixture CI definition
-# and hands to Bazel. In a mechanism case the stand-in Bazel of the commit (bazel beside this file
-# in testdata, standin/bazel in the commit) runs it from the root of bazel/prepush.sh's private
-# worktree, with the environment bazel/prepush.sh gave Bazel; in a native case real Bazel runs it
-# as a test action from the check's runfiles, with the variables the workflow's --test_env words
-# forward. The harness reads each run back from the directory this makes under
-# PREPUSH_STANDIN_LOG, a directory of the test's that the test names on the push: a variable the
-# push carries reaches the check, since neither the push step nor bazel/prepush.sh takes anything
-# out of its environment but PREPUSH_DIR, PREPUSH_EVIDENCE_DIR and the eight Git context
-# variables.
+# which the pushed commit's required-target catalog requests. In a mechanism case the stand-in
+# Bazel of the commit (bazel beside this file in testdata, standin/bazel in the commit) runs it
+# from the root of bazel/prepush.sh's private worktree, with the environment bazel/prepush.sh
+# gave Bazel and the runner's commit/base facts. In a native case real Bazel runs it as a test
+# action from the check's runfiles, with the variables the catalog's --test_env words forward.
+# The harness reads each run back from the directory this makes under PREPUSH_STANDIN_LOG,
+# a directory the test names on the push.
 #
 # Each run first writes the sentinel PREPUSH_STANDIN_LOG/sentinel, which a push the step must not
 # check leaves absent. It then writes, in a directory of its own, its arguments ($0 first) and its
@@ -46,6 +43,9 @@ set -u
 run=$(mktemp -d "$PREPUSH_STANDIN_LOG/run.XXXXXX") || exit 97
 printf '%s\0' "$0" "$@" >"$run/args"
 env -0 >"$run/env"
+if [ -n "${LEGION_LINT_INPUTS_DIR:-}" ]; then
+  cp "$LEGION_LINT_INPUTS_DIR/schema1-fixture" "$run/lint-inputs" || exit 95
+fi
 pwd >"$run/pwd"
 src=$(dirname "$(readlink -f "$0")")
 echo "$src" >"$run/source"

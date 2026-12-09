@@ -1,35 +1,16 @@
 #!/usr/bin/env python3
-"""The stand-in Bazel of the push step harness's mechanism cases
-(packages/daemon/internal/leakguard/prepush_step_test.go).
+"""The Bazel transport of the push harness's mechanism fixtures.
 
-Every commit of a mechanism case holds this file as standin/bazel, and the commit's fixture
-setup-bazel bootstrap (bootstrap.sh beside this file in testdata) installs it where the real
-bootstrap installs bazelisk, so the pushed commit's own bazel/prepush.sh, its selector and its
-invocation builder run it as they run Bazel. Bazel is the one stand-in of that route: the
-selection, the invocation and the native verdict reader are the commit's real ones, and the
-reader this file builds is the real compiled //tools/bazelci/cmd/bazel-cache that
-PREPUSH_STANDIN_BAZEL_CACHE names.
+Each committed fixture installs this file through its setup-bazel bootstrap. It supplies the
+lint-inputs collect and bazel-shards plan/run interfaces used by the real bazel/prepush.sh.
+The plan queries the committed standin/graph.json using the catalog's quality-marked patterns;
+run constructs the planned Bazel command and exports the real runner's commit/base facts.
+The native fixtures use the real bazel-shards binary instead.
 
-It reads the commit's graph from standin/graph.json in the worktree it runs in, each check's label
-to the argv of its work, and answers what bazel/prepush.sh and bazel/bazel-select.sh ask of Bazel:
-  query  the labels of the expression in --query_file, or in the last word, over that graph, with
-         the operators and patterns the selector writes (tests(), +, -, //..., //p/..., //p:name,
-         //p), every label a test; and the label of the declared producer of the lint inputs;
-  run    that producer: `collect` writes the comparison fact of its --base or --no-base, with
-         its head and event, to --out, as the schema-1 producer does;
-  build  //tools/bazelci/cmd/bazel-cache: the real compiled reader, linked where rules_go puts it
-         under bazel-bin;
-  info   bazel-bin, under the output base bazel/prepush.sh names;
-  test   each requested check's work, at once beside the others (keep_going), each in a process
-         group of its own, from this worktree and with this environment, and the native build
-         events of each as it ends, from its actual exit: TargetConfigured as it starts, then
-         TargetCompleted, TestResult and TestSummary, and last BuildFinished with Bazel's exit
-         code, 0, or 3 where a test failed. A check that a signal ended is FAILED with the exit
-         128 plus that signal. A signal to this process goes on to each check's process group,
-         and this process then ends with no further event, as an interrupted invocation does.
-         The profile and the compact execution log the invocation names hold one line each: no
-         action of a real graph ran, and the evidence that bazel/prepush.sh retains only has to
-         be there.
+build links the real compiled bazel-cache named by PREPUSH_STANDIN_BAZEL_CACHE under bazel-bin;
+info returns that directory. test runs each graph label's work in its own process group, writes
+native-format BEP events from its exit status, and forwards signals to those process groups.
+Its profile and compact execution log are fixture evidence, not records of real Bazel actions.
 """
 import json
 import os
@@ -43,7 +24,8 @@ import uuid
 
 PRODUCER = "//tools/bazelci/cmd/lint-inputs"
 READER = "//tools/bazelci/cmd/bazel-cache"
-COMMANDS = {"query", "build", "run", "info", "test"}
+SHARDS = "//tools/bazelci/cmd/bazel-shards"
+COMMANDS = {"build", "run", "info", "test"}
 
 args = sys.argv[1:]
 index = next((i for i, word in enumerate(args) if word in COMMANDS), None)
@@ -106,31 +88,103 @@ def query(text):
     return labels
 
 
-if command == "query":
-    path = flag("--query_file")
-    text = (Path(path).read_text() if path else flags[-1]).strip()
-    if text == PRODUCER:
-        print(PRODUCER + ":lint-inputs")
-    else:
-        print("\n".join(sorted(query(text))))
-    sys.exit(0)
-
 if command == "run":
-    if PRODUCER not in flags or "--" not in flags:
-        sys.exit(f"stand-in bazel: runs {PRODUCER} alone, not {flags}")
+    if "--" not in flags:
+        sys.exit(f"stand-in bazel: run has no tool arguments: {flags}")
     rest = flags[flags.index("--") + 1:]
-    if rest[:1] != ["collect"]:
-        sys.exit(f"stand-in bazel: {PRODUCER} answers collect alone, not {rest}")
 
     def value(name):
         return rest[rest.index(name) + 1]
 
-    comparison = {"kind": "none"} if "--no-base" in rest else {"kind": "base", "base": value("--base")}
-    out = Path(value("--out"))
-    out.mkdir(parents=True)
-    (out / "schema1-fixture").write_text(json.dumps(
-        {"schema": 1, "head": value("--head"), "event": value("--event"), "comparison": comparison}) + "\n")
-    sys.exit(0)
+    if PRODUCER in flags:
+        assert flags[:3] == ["--config=ci", PRODUCER, "--"]
+        assert rest[:1] == ["collect"]
+        comparison = {"kind": "none"} if "--no-base" in rest else {"kind": "base", "base": value("--base")}
+        out = Path(value("--out"))
+        out.mkdir(parents=True)
+        (out / "schema1-fixture").write_text(json.dumps(
+            {"schema": 1, "head": value("--head"), "event": value("--event"), "comparison": comparison}) + "\n")
+        sys.exit(0)
+
+    assert flags[:3] == ["--config=ci", SHARDS, "--"]
+    if rest[:1] == ["plan"] and "--help" in rest:
+        print("Usage of bazel-shards plan:\n  -no-base\n        plan the local event with no base", file=sys.stderr)
+        sys.exit(2)
+    carrier = Path(os.environ["LEGION_LINT_INPUTS_DIR"]) / "schema1-fixture"
+    assert carrier.is_file()
+    if rest[:1] == ["plan"]:
+        assert "--quality" in rest and value("--event-name") == ""
+        assert value("--registry-mode") == "head"
+        catalog = json.loads(Path(value("--configurations")).read_text())
+        plan = {
+            "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+            "ci_base_sha": "" if "--no-base" in rest else value("--base"),
+            "registry_mode": "head", "query_seconds": 0, "shard": [], "browser": [], "lint": [],
+        }
+        path = Path(value("--out"))
+        marked = False
+        for config in sorted(catalog["configurations"], key=lambda row: row["name"]):
+            sets = [row for row in config["pattern_sets"] if row.get("quality") is True]
+            marked |= bool(sets)
+            if not sets:
+                continue
+            labels = set()
+            for row in sets:
+                selected = set()
+                for pattern in row["patterns"]:
+                    if pattern.startswith("-"):
+                        selected -= query(json.dumps(pattern[1:]))
+                    else:
+                        selected |= query(json.dumps(pattern))
+                labels |= selected
+            if not labels:
+                sys.exit(f"stand-in bazel-shards: {config['name']} has no requested target")
+            job, arch = config["job"], config["architecture"]
+            if job == "lint":
+                name = "lint"
+            elif job == "browser":
+                name = config["browser_job"]
+            else:
+                name = arch + "-1"
+            entry = next((entry for entry in plan[job] if entry["entry"] == name), None)
+            if entry is None:
+                entry = {"entry": name, "architecture": arch,
+                         "runs_on": "ubuntu-24.04-arm" if arch == "arm64" else "ubuntu-24.04", "groups": []}
+                plan[job].append(entry)
+            labels_file = f"{path.stem}-labels/{name}/{config['name']}.txt"
+            destination = path.parent / labels_file
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text("".join(label + "\n" for label in sorted(labels)))
+            entry["groups"].append({
+                "configuration": config["name"], "command": config["command"],
+                "startup_flags": config.get("startup_flags", []), "flags": config["flags"],
+                "labels_file": labels_file, "count": len(labels),
+            })
+        if not marked:
+            sys.exit("stand-in bazel-shards: no quality-marked pattern set")
+        path.write_text(json.dumps(plan) + "\n")
+        sys.exit(0)
+
+    assert rest[:1] == ["run"]
+    plan_path = Path(value("--plan"))
+    plan = json.loads(plan_path.read_text())
+    entry = next(entry for entry in plan[value("--job")] if entry["entry"] == value("--entry"))
+    env = dict(os.environ, CI_BASE_SHA=plan["ci_base_sha"],
+               REGISTRY_MODE=plan["registry_mode"], REGISTRY_HEAD_SHA=plan["head"])
+    failed = False
+    for group in entry["groups"]:
+        kept = Path(value("--keep")) / (group["configuration"] + "-0000")
+        kept.mkdir(parents=True, exist_ok=True)
+        group_args = [*group["startup_flags"], group["command"], "--config=ci", *group["flags"],
+                      "--nozip_undeclared_test_outputs", "--build_event_json_file=" + str(kept / "bep.json"),
+                      "--nobuild_event_json_file_path_conversion",
+                      "--execution_log_compact_file=" + str(kept / "execution-log.binpb.zst"),
+                      "--target_pattern_file=" + str(plan_path.parent / group["labels_file"])]
+        result = subprocess.run([value("--bazel"), *group_args], cwd=value("--root"), env=env, check=False)
+        failed |= result.returncode != 0
+        for parent in ("--results", "--cache"):
+            (Path(value(parent)) / kept.name).mkdir(parents=True, exist_ok=True)
+    sys.exit(1 if failed else 0)
 
 if command == "build":
     if READER not in flags:

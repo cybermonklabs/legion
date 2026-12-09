@@ -1,0 +1,3 @@
+# Synthetic cost for the fixture's one check; no measured production timing.
+configuration	label	seconds	source
+prepush-harness	//checks:fast	1	fixture

@@ -1,28 +1,20 @@
-# The CI definition of the push step harness's fixture
-# (packages/daemon/internal/leakguard/prepush_step_test.go), which every commit the harness pushes
-# holds as .github/workflows/ci.yaml: the changes job's steps, which bazel/prepush.sh reads as the
-# affected interface, and one job that runs always, whose workflow (lint.yaml) runs the fixture's
-# one unit.
+# The required-target CI definition shared by the mechanism and native push fixtures.
 name: CI
 on: [pull_request, merge_group]
 jobs:
   changes:
     runs-on: ubuntu-24.04
-    outputs:
-      bazel_units: ${{ steps.select.outputs.bazel_units }}
-      selector_failed: ${{ steps.select.outputs.selector_failed }}
-      pull_request: ${{ steps.event.outputs.pull_request }}
     steps:
-      - id: event
-        run: bazel/bazel-select.sh event-fields
-      - id: plan
-        run: bazel/bazel-select.sh plan
-      - id: affected
-        run: bazel/affected.sh "$BASE" "$HEAD"
-      - id: select
-        run: bazel/bazel-select.sh answer
+      - name: Plan the required targets
+        run: |
+          bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+            --configurations .github/ci/configurations.json \
+            --workflow .github/workflows/ci.yaml \
+            --cold-seconds .github/ci/cold-seconds.tsv
+  shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps: []
   lint:
-    needs: changes
-    uses: ./.github/workflows/lint.yaml
-    with:
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
+    runs-on: ubuntu-24.04
+    steps: []
