@@ -7,10 +7,18 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { addressPath, copyAddress } from "../../lib/page-address";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsSubmitButton } from "./classes";
+
+/** The sign-in address that returns the person to Settings once they have signed in again. */
+function signInAgainAddress(): string {
+  const query = copyAddress();
+  query.set("next", "/settings");
+  return addressPath("/auth/start", query);
+}
 
 /** GitHub account, in one column: heading, linked login or sign-in, then account actions.
  * Connect navigates an ordinary same-origin form. Tokens never enter this page. */
@@ -41,7 +49,7 @@ export function GitHubAccountSection(): ReactNode {
         GitHub account
       </h2>
       {user.isPending ? null : principalKey === undefined ? (
-        <a className="font-medium underline" href="/auth/start?next=%2Fsettings">
+        <a className="font-medium underline" href={signInAgainAddress()}>
           Sign in again
         </a>
       ) : account.isError ? (
