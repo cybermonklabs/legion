@@ -9,8 +9,8 @@ shopt -s inherit_errexit
 # shellcheck source=.github/scripts/tool-fallback-carrier.sh
 . .github/scripts/tool-fallback-carrier.sh
 carrier_start tool-fallback
-bound=660
-dead=http://127.0.0.1:1
+reading TestCopyRefusal copy-refusal
+reading TestCopyHelp copy-help
 
 # The script text runs later through bash -c, so its expansions stay unexpanded here.
 # shellcheck disable=SC2016

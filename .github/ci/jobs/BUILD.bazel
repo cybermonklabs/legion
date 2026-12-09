@@ -868,8 +868,8 @@ job_steps_test(
 # run. CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
 # reads when install-jj's step reads github.token for mise: the key holds this path and never the
 # token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
-# entry's tests. Both targets are tagged `exclusive` and `no-sandbox`, because they change host
-# tools with sudo, so each reads the file at that constant path as the job wrote it. Off CI the
+# entry's tests. Both targets are `no-sandbox`, so each reads the file at that constant path as
+# the job wrote it; only the x86 target changes host state with sudo and is `exclusive`. Off CI the
 # file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
 # absent token fails the install. GITHUB_REPOSITORY is github.repository, which ci-composite reads
 # from it as the runner's own job context, and which setup-bazel's decide step needs: a constant,
@@ -893,7 +893,8 @@ _TOOL_FALLBACK_PROGRAMS = [
 ]
 
 # Real x86-64 actions plus standard Go install/refusal/model readings. The test fetches live
-# releases and changes host tools with sudo, so it runs alone, outside the sandbox, with network.
+# releases and is the only target that changes host state with sudo (the /proc/cpuinfo bind
+# mount), so it runs alone, outside the sandbox, with network.
 harness_test(
     name = "tool_fallback_test",
     timeout = "long",
@@ -945,7 +946,6 @@ harness_test(
     ] + _TOOL_FALLBACK_PROGRAMS,
     env = _TOOL_FALLBACK_ENV,
     tags = [
-        "exclusive",
         "no-sandbox",
         "requires-network",
     ],

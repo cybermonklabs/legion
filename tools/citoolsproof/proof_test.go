@@ -9,7 +9,8 @@ import (
 
 func TestRetryLadder(t *testing.T) {
 	t.Run("stand-in decision logs only the request host", func(t *testing.T) {
-		r, err := NewLadderRecord("https://user:dummy-canary-not-a-secret@github.com/private/secret?dummy-canary#fragment", "", nil, time.Second, 22)
+		faulted := []string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "get.helm.sh"}
+		r, err := NewLadderRecord("https://user:dummy-canary-not-a-secret@github.com/private/secret?dummy-canary#fragment", "", nil, faulted, "127.0.0.1:1", time.Second, 22)
 		if err != nil || r.Host != "github.com" {
 			t.Fatalf("%+v %v", r, err)
 		}

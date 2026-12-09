@@ -24,10 +24,12 @@ func obsLadderRecord(r LadderRecord) error {
 	return nil
 }
 
-// NewLadderRecord makes the stand-in's decision from the request and proxy hosts.
+// NewLadderRecord makes the stand-in's decision from the request and proxy hosts. Unless name
+// keeps the full ladder, a request for one of faultedHosts or a subdomain of one, for deadHost
+// (the host:port nothing listens on), or through a proxy at deadHost is shortened.
 // A caller that delegates curl appends --retry-max-time 1 only for shortened and
 // preserves all other arguments and streams and the process's separate status.
-func NewLadderRecord(requestURL, name string, proxies []string, elapsed time.Duration, exitStatus int) (LadderRecord, error) {
+func NewLadderRecord(requestURL, name string, proxies, faultedHosts []string, deadHost string, elapsed time.Duration, exitStatus int) (LadderRecord, error) {
 	u, err := url.Parse(requestURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return LadderRecord{}, errors.New("request has no HTTP host")
@@ -36,17 +38,17 @@ func NewLadderRecord(requestURL, name string, proxies []string, elapsed time.Dur
 	decision := "full"
 	if name == "" {
 		name = "none"
-		for _, held := range []string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "get.helm.sh"} {
+		for _, held := range faultedHosts {
 			if host == held || strings.HasSuffix(host, "."+held) {
 				decision = "shortened"
 			}
 		}
-		if u.Host == "127.0.0.1:1" {
+		if u.Host == deadHost {
 			decision = "shortened"
 		}
 		for _, proxy := range proxies {
 			p, err := url.Parse(proxy)
-			if err == nil && p.Host == "127.0.0.1:1" {
+			if err == nil && p.Host == deadHost {
 				decision = "shortened"
 			}
 		}

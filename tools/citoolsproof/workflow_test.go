@@ -27,6 +27,9 @@
 //	CI_TOOLS_CONFTEST an absolute, already prepared Conftest; without it the tests prepare one
 //	                  with .github/actions/install-model-tools/prepare-conftest.sh.
 //	CI_TOOLS_MODELS   the absolute native-declared public models executable.
+//	CI_TOOLS_FAULT_HOSTS, CI_TOOLS_DEAD_HOST the hosts the fault proxy faults (comma-separated) and
+//	                  the host:port nothing listens on, as carrier_start exports them; the
+//	                  stand-in curl (wfCurl) runs nothing without both.
 //	INSTALL_STATUS   the actual process status captured by steps.sh, separate from OUTCOME.
 //	INSTALL_STARTED_AT, INSTALL_FINISHED_AT are that process's UTC marks.
 //	CI_TOOLS_STEP_LOG the actual composite output, retained only by the test-side carrier.
@@ -137,7 +140,7 @@ func TestCopyHelp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"PATH=" + filepath.Dir(curl), "HOME=" + root, "TMPDIR=" + root, "RUNNER_TEMP=" + root, "LC_ALL=C"}
+	env := append([]string{"PATH=" + filepath.Dir(curl), "HOME=" + root, "TMPDIR=" + root, "RUNNER_TEMP=" + root, "LC_ALL=C"}, wfStandInFacts...)
 	real := procRun(t, procSpec{Args: []string{curl, "-h"}, Dir: root, Env: env, Timeout: 10 * time.Second})
 	marked := procRun(t, procSpec{Args: []string{copy, "-h"}, Dir: root, Env: env, Timeout: 10 * time.Second})
 	if real.TimedOut || marked.TimedOut || real.Status != 0 || marked.Status != real.Status || !bytes.Equal(marked.Stdout, real.Stdout) || !bytes.Equal(marked.Stderr, real.Stderr) {
@@ -1629,13 +1632,24 @@ func wfRealCurl(stand string) (string, error) {
 	return "", errors.New("no curl on PATH for the stand-in to run")
 }
 
+// wfStandInFacts stand in for the two facts carrier_start exports, for a test that starts the
+// stand-in curl with an environment of its own.
+var wfStandInFacts = []string{"CI_TOOLS_FAULT_HOSTS=github.com", "CI_TOOLS_DEAD_HOST=127.0.0.1:1"}
+
 // wfCurl is the stand-in curl. It runs the real curl with its arguments and its three streams
 // unchanged and exits as it exited. While the ladder log exists it also makes the ladder
 // decision NewLadderRecord makes: a fetch the job arranged to fail gets `--retry-max-time 1`
 // appended, which curl reads last, and each fetch adds one five-field line, its host alone.
 // A download of a declined row's exact address adds a single-source receipt, after its last
-// byte is changed where the single-source control names the row.
+// byte is changed where the single-source control names the row. Without the carrier's faulted
+// hosts and dead address (CI_TOOLS_FAULT_HOSTS, CI_TOOLS_DEAD_HOST) it runs nothing and fails.
 func wfCurl(args []string) int {
+	hosts, dead := os.Getenv("CI_TOOLS_FAULT_HOSTS"), os.Getenv("CI_TOOLS_DEAD_HOST")
+	if hosts == "" || dead == "" {
+		fmt.Fprintln(os.Stderr, "ci-tools stand-in curl: CI_TOOLS_FAULT_HOSTS or CI_TOOLS_DEAD_HOST is unset or empty; without the faulted hosts and dead address carrier_start exports, the stand-in runs no curl")
+		return 2
+	}
+	faulted := strings.Split(hosts, ",")
 	dir := wfDir()
 	stand := filepath.Join(dir, "bin")
 	curl, err := wfRealCurl(stand)
@@ -1655,7 +1669,7 @@ func wfCurl(args []string) int {
 	ladder := dir != "" && wfExists(filepath.Join(dir, "curl.log"))
 	run := args
 	if ladder && request != "" {
-		if decision, err := NewLadderRecord(request, name, proxies, 0, 0); err == nil && decision.Decision == "shortened" {
+		if decision, err := NewLadderRecord(request, name, proxies, faulted, dead, 0, 0); err == nil && decision.Decision == "shortened" {
 			run = append(append([]string(nil), args...), "--retry-max-time", "1")
 		}
 	}
@@ -1676,7 +1690,7 @@ func wfCurl(args []string) int {
 	}
 	elapsed := time.Since(started)
 	if ladder {
-		record, err := NewLadderRecord(request, name, proxies, elapsed, status)
+		record, err := NewLadderRecord(request, name, proxies, faulted, dead, elapsed, status)
 		if err != nil {
 			if name == "" {
 				name = "none"
@@ -1788,7 +1802,7 @@ func TestCurlStandIn(t *testing.T) {
 		procWrite(t, filepath.Join(dir, "curl.log"), nil, 0o600)
 		result := procRun(t, procSpec{
 			Args:    []string{filepath.Join(dir, "bin/curl"), "-fsSL", "https://user:dummy-canary-not-a-secret@github.com/private-path/releases/download/v1/a.tgz?x=dummy-canary"},
-			Env:     []string{"RUNNER_TEMP=" + temp, "PATH=" + filepath.Join(dir, "bin") + ":" + fake + ":/usr/bin:/bin"},
+			Env:     append([]string{"RUNNER_TEMP=" + temp, "PATH=" + filepath.Join(dir, "bin") + ":" + fake + ":/usr/bin:/bin"}, wfStandInFacts...),
 			Timeout: 30 * time.Second,
 		})
 		line, err := os.ReadFile(filepath.Join(dir, "curl.log"))

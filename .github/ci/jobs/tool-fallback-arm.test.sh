@@ -10,8 +10,8 @@ case $(uname -m) in aarch64 | arm64) ;; *) echo 'tool-fallback-arm needs arm64' 
 # shellcheck source=.github/scripts/tool-fallback-carrier.sh
 . .github/scripts/tool-fallback-carrier.sh
 carrier_start tool-fallback-arm
-bound=660
-dead=http://127.0.0.1:1
+reading TestCopyRefusal copy-refusal
+reading TestCopyHelp copy-help
 reading TestStagePayload stage
 carrier_origin
 carrier_curl

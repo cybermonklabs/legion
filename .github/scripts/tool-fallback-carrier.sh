@@ -47,6 +47,14 @@ carrier_start() {
   export MISE_DATA_DIR="$work/mise-data" MISE_CACHE_DIR="$work/mise-cache"
   export MISE_CONFIG_DIR="$work/mise-config" MISE_STATE_DIR="$work/mise-state"
   export MISE_YES=1
+  # The faulted hosts and the dead address, once: carrier_fault faults these hosts, the stand-in
+  # curl (wfCurl) shortens a fetch of one or of the dead address, and the carriers point a base
+  # or a proxy at $dead where a fetch must reach nothing.
+  export CI_TOOLS_FAULT_HOSTS=github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh
+  export CI_TOOLS_DEAD_HOST=127.0.0.1:1
+  dead="http://$CI_TOOLS_DEAD_HOST"
+  # Each install step's --timeout, in seconds.
+  bound=660
   trap carrier_end EXIT
 }
 
@@ -129,7 +137,7 @@ carrier_origin() {
 carrier_fault() {
   local attempt pid port
   "$CI_TOOLS_FAULT_PROXY" --mode fail \
-    --hosts github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh \
+    --hosts "$CI_TOOLS_FAULT_HOSTS" \
     --port 0 --port-file "$work/fault.port" > "$work/fault.log" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" > "$work/fault.pid"

@@ -1065,7 +1065,7 @@ check "an actual base64 credential in ORAS argv refuses" "$(is "$(no_canary)" fa
 : > "$oras_arguments"
 printf '%s\n' "$SECRET_BASE64" >> "$log"
 check "an actual encoded password in the request log refuses" "$(is "$(no_canary)" false)"
-# This case no longer uses the preceding run's request log.
+# Empty the request log, which holds the encoded password planted above, so the clean control scans no canary.
 : > "$log"
 check "clean evidence passes after removing the canaries" "$(no_canary)"
 
