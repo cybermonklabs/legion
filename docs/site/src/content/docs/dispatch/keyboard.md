@@ -217,7 +217,8 @@ While a dialog is open, only its own keys work.
 ## Writing
 
 These keys belong to the message boxes rather than to a page. `?` lists, under **Writing**, the
-keys that send and start a new line, and the list keys of the last two rows.
+keys that send and start a new line, the `/` and `!` that the live view's message box reads, and
+the list keys of the last two rows.
 
 Two boxes send on `Enter`: the live view's message box, as at the agent's terminal, and the box at
 the bottom of the new issue page, where `Enter` also saves a comment being edited.
@@ -235,7 +236,8 @@ plain new line, in a list item too.
 | `Enter` in every other box, including each box of the default issue page | New line |
 | `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
-| After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
+| `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
+| `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#the-live-view) says how it runs). |
 | `Enter` at the end of a list item | Start the next item of the list, with the same indent and marker. A number counts on, up to 999999999, and a task item gets an empty box. |
 | `Enter` on an empty list item | End the list: the item's marker goes, and no line is added. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |

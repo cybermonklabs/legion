@@ -7,9 +7,15 @@ body: |-
   agent live view's message box and the box at the bottom of the new issue page, where Enter
   still sends. In every other box, each box of the default issue page included, the newline key
   is Enter, and Shift+Enter stays a plain new line. The writing boxes no longer display default
-  keyboard and attachment instructions, including hidden keyboard help. The global keys list
-  and Keyboard page hold the send and newline keys, and the comments docs explain pasting or
-  dropping attachments. Actual refusal reasons and accessible names stay.
+  keyboard and attachment instructions, including hidden keyboard help. The new issue page's
+  placeholders no longer say that Enter sends or saves. The agent live view's placeholder names
+  the recipient and the delivery mode without `/` and `!` instructions, and the live view's own
+  help button and panel under the message box are gone. The global keys list and Keyboard page
+  hold the send and newline keys and the live view's `/` and `!`, the agents docs say what the
+  live view relays, keeps and runs, and the comments docs explain pasting or dropping
+  attachments. Actual refusal reasons and accessible names stay. Send in the box at the bottom
+  of the new issue page now gives a screen reader its refusal reason before the first press, as
+  its description, where it named an empty line until a press drew the reason.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

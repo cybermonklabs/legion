@@ -405,15 +405,15 @@ export default {
       /** What the box at the foot of the outline says while it is empty and writes a comment or
        *  a question on the issue itself: where the words go, as the reply's and the statement's
        *  placeholders say where theirs go. */
-      issue_placeholder: "Write on the issue…  (Enter sends)",
-      /** Each placeholder of that box in the shorter words it says at 760 px and below, where
-       *  its line is about 240 px wide and a placeholder is one line, cut by the line's edge:
-       *  each fits that width whole. */
+      issue_placeholder: "Write on the issue…",
+      /** Each placeholder of that box in the words it says at 760 px and below, where its line
+       *  is about 240 px wide and a placeholder is one line, cut by the line's edge: each fits
+       *  that width whole. */
       issue_placeholder_phone: "Write on the issue…",
       reply_placeholder_phone: "Your reply, under the row…",
       edit_placeholder_phone: "Your comment, rewritten…",
       /** What the box says while it is empty and writes a comment on a statement. */
-      statement_placeholder: "Your comment on the statement…  (Enter sends)",
+      statement_placeholder: "Your comment on the statement…",
       /** The same in the shorter words the box says at 760 px and below, which fit its line
        *  whole. */
       statement_placeholder_phone: "Comment on the statement…",

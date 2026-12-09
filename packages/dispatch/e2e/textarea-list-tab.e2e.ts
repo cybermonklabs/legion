@@ -410,6 +410,36 @@ for (const box of ["agent live composer", "issue page composer"] as const) {
   });
 }
 
+// A box carries no key instruction and no help control of its own: the app's Keyboard shortcuts
+// and the docs explain the keys. Each row names the instruction its box's placeholder carried at
+// rest, and the help button the live view drew under its box. The live view's placeholder still
+// names its recipient.
+for (const { box, controls, instruction, recipients } of [
+  {
+    box: "agent live composer",
+    controls: ["What the message box does"],
+    instruction: "/ for send modes",
+    recipients: [SESSION.title],
+  },
+  { box: "issue page composer", controls: [], instruction: "(Enter sends)", recipients: [] },
+] as const) {
+  // SLOW(>=2s): Opens a real box at rest at 1280 px and reads its placeholder and the page's buttons.
+  test(`${box}: the box carries no key instruction and no help control of its own`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 844, width: 1280 });
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, box);
+    for (const recipient of recipients) {
+      await expect(field).toHaveAttribute("placeholder", new RegExp(recipient));
+    }
+    expect(await field.getAttribute("placeholder")).not.toContain(instruction);
+    for (const name of controls) {
+      await expect(page.getByRole("button", { name })).toHaveCount(0);
+    }
+  });
+}
+
 // SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.
 test("list indentation respects maxLength without truncating text", async ({ page }) => {
   const world = await seedWritingBoxes();

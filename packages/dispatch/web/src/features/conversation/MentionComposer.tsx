@@ -1827,6 +1827,10 @@ function OutlineControls({
             kinds={outline.kinds}
             onKindChange={onKindChange}
           />
+          {/* Send names the line that already says its reason: the line under the box
+              (`outlineReason`), or the line a press drew (`pressedReason`). Until a press, and
+              once the draft changes the reason, no line says it, so Send keeps the reason on a
+              hidden line of its own (`RefusableButton`). */}
           <RefusableButton
             busy={controls.sendBusy}
             look="page-send"
@@ -1835,7 +1839,9 @@ function OutlineControls({
             refusalShownBy={
               outlineReason !== undefined && submitReason === outlineReason
                 ? controls.footId
-                : pressedReasonId
+                : pressedReason === undefined
+                  ? undefined
+                  : pressedReasonId
             }
             type="submit"
             wordsMark={controls.sendMark}
@@ -1845,7 +1851,7 @@ function OutlineControls({
         </div>
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
-          as its description: empty, and off screen, until that press. */}
+          as its description from that press on: empty, and off screen, until then. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
         id={pressedReasonId}

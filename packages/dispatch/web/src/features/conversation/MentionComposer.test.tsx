@@ -70,6 +70,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
+import { COMPOSER_WORDS } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -4620,6 +4621,61 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+/** The text of each line `button`'s `aria-describedby` names, in its order: an empty line reads
+ *  as an empty text, and a name of no element as that fault. */
+function describedLines(button: HTMLElement): string[] {
+  return (button.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/u)
+    .filter((id) => id !== "")
+    .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
+}
+
+/** What `element` draws on screen: its text without the lines it keeps off screen (`sr-only`). */
+function shownText(element: HTMLElement): string {
+  const shown = element.cloneNode(true) as HTMLElement;
+  for (const hidden of shown.querySelectorAll(".sr-only")) hidden.remove();
+  return shown.textContent ?? "";
+}
+
+// The issue page's box draws why Send refuses only once the reader presses it, and Send says that
+// reason to a screen reader from the start: it names a line that holds the reason, never the
+// pressed-reason line while that line is empty. A press draws the reason, and Send names the line
+// it drew. Words in the box take the refusal away. Emptied again, the box draws no reason, since
+// the press was for the earlier draft, and Send names the reason again.
+test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { empty } = COMPOSER_WORDS.refusals;
+  const send = () => screen.getByRole("button", { name: "Post" });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.click(send());
+    await waitFor(() => expect(shownText(view.container)).toContain(empty));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+
+    await user.click(field);
+    await user.paste("Agreed");
+    await waitFor(() => expect(send()).not.toHaveAttribute("aria-disabled"));
+    expect(describedLines(send())).toEqual([]);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.clear(field);
+    await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+  } finally {
+    view.unmount();
   }
 });
 

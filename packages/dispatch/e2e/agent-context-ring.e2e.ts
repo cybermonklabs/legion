@@ -254,8 +254,9 @@ test("a cleared context window takes the ring away, live and after a rebuild fro
 });
 // A ring with no reading is drawn only while its panel is open. The search bar opening over that
 // panel closes it, and the ring goes with it, so the bar had no control to give the focus back to
-// as it closed, and the focus fell to the page's body. It goes back to the group the ring stood in,
-// beside the question mark, which stays and takes the focus.
+// as it closed, and the focus fell to the page's body. It goes back to the row the ring stood in,
+// which stays on screen and takes the focus: the ring's own place in the row holds nothing once
+// the ring has gone, so a focus there would sit on nothing the reader can see.
 // SLOW(>=2s): a live view opened on the session's replay, the panel opened, a clearing frame
 // waited on, and the search bar opened and closed over it.
 test("the search bar over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async ({
@@ -282,14 +283,11 @@ test("the search bar over the open panel of a ring with no reading gives the foc
     await expect(contextRing(page)).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
-    // The group holds the question mark, and is the element the page marks as the place a
-    // dialog returns to (`data-dialog-return`): not the body.
-    const help = frontLiveView(page).getByTestId("agent-help");
-    await expect
-      .poll(() =>
-        help.evaluate((node) => node.closest("[data-dialog-return]") === document.activeElement)
-      )
-      .toBe(true);
+    // The row under the message box takes the focus, not the body, and it is on screen: it still
+    // draws the delivery picker, where the ring's own place has no size left.
+    const row = frontLiveView(page).getByTestId("agent-composer-footer");
+    await expect(row).toBeFocused();
+    await expect(row).toBeVisible();
   } finally {
     await context.close();
   }

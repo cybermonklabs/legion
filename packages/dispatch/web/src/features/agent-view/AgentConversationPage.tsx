@@ -1,8 +1,5 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
-import {
-  DELIVERY_CAPABILITIES,
-  SHELL_INPUT_CAPABILITY,
-} from "@legion/contracts/dispatch-api-constants";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
@@ -42,7 +39,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { sessionCommands, sessionSettingsView } from "./conversation";
-import { MessageBoxHelp } from "./MessageBoxHelp";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -236,27 +232,17 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
   return advertised.length === 0 ? ["aside"] : advertised;
 }
 
-/** What the composer's placeholder says the `/` list holds. It always holds the delivery modes
- *  (`deliveryModes` answers with at least one, so there is no list without them), and they lead
- *  it, so a session that published commands of its own has those below them
- *  (`AgentThread.tsx`'s `matchingModes` and the adapter that joins the two lists). */
-function slashHint(hasCommands: boolean): string {
-  return hasCommands ? ", / for commands" : ", / for send modes";
-}
-
 /**
  * One session's live view: its thread, its message box, and the one row under the message box
- * (R6), which says what a message is delivered as, where the session runs, what it runs on, how
- * full its window is, and holds the one question mark that holds every rule this page used to
- * print. That row's groups, in this order: Facts and Window (the context ring and the question
- * mark). Facts holds three groups, in this order: Delivery (the mode picker), Place (the machine
- * and the directory, or the line that the session is not listed) and Session (the model and
- * thinking pickers, `SessionSettings`). A row too narrow for all three facts moves the last group
- * that does not fit to the next line whole; inside Place the machine and the directory shorten to
- * an ellipsis, each with its whole text as its title, so on a laptop the row is one line and
- * nothing scrolls sideways at any width. Window sits outside the facts, so the ring and the
- * question mark keep the box's right edge however the facts wrap, and their panels open upwards
- * from there.
+ * (R6), which says what a message is delivered as, where the session runs, what it runs on and
+ * how full its window is. That row's groups, in this order: Facts and Window (the context ring).
+ * Facts holds three groups, in this order: Delivery (the mode picker), Place (the machine and the
+ * directory, or the line that the session is not listed) and Session (the model and thinking
+ * pickers, `SessionSettings`). A row too narrow for all three facts moves the last group that
+ * does not fit to the next line whole; inside Place the machine and the directory shorten to an
+ * ellipsis, each with its whole text as its title, so on a laptop the row is one line and nothing
+ * scrolls sideways at any width. Window sits outside the facts, so the ring keeps the box's right
+ * edge however the facts wrap, and its panel opens upwards from there.
  */
 export function AgentConversationPage({
   front,
@@ -338,14 +324,9 @@ export function AgentConversationPage({
   // the page, and a pick the session does not advertise would be refused.
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
-  const supportsShellInput =
-    current && agent?.capabilities?.includes(SHELL_INPUT_CAPABILITY) === true;
-  const shellHint = supportsShellInput && mode !== "btw" ? ", ! for shell" : "";
-  // Which panel of the footer row stands open, since both open upwards over the transcript from
-  // the same corner: one at a time, as a `MultiSelect`'s host holds its list. The reader opens and
-  // closes it; a session that stops reporting its window leaves an open context panel open,
-  // saying so (`ContextRing`).
-  const [panel, setPanel] = useState<"context" | "help" | null>(null);
+  // Whether the context ring's panel stands open. The reader opens and closes it; a session that
+  // stops reporting its window leaves an open panel open, saying so (`ContextRing`).
+  const [contextOpen, setContextOpen] = useState(false);
   // The slash commands the composer completes (LEGION-394). The session runs typed input only
   // from a Send or an Aside, so a BTW, a side question it answers, offers none; nor does a
   // session that sent no list, whose host cannot run typed input.
@@ -518,8 +499,8 @@ export function AgentConversationPage({
   // The rows under the message box - the row of pickers and the switch lines - sit at the foot of
   // a page that fills the screen, so the one box that holds them is in the foot's page layer
   // (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), and the floats
-  // above that layer keep clear of the pickers, the question mark and the lines. Only the view
-  // in front: one the shell keeps behind it is laid over the page, invisible.
+  // above that layer keep clear of the pickers, the ring and the lines. Only the view in front:
+  // one the shell keeps behind it is laid over the page, invisible.
   const footerRef = useRef<HTMLDivElement>(null);
   useFootInset(footerRef, front, "page");
   // On a phone with the keyboard up, the view lies over the part of the page the person can see,
@@ -641,7 +622,7 @@ export function AgentConversationPage({
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
+              : `Message ${label} — delivered as ${MODE_LABELS[mode]}…`
           }
           replayCount={replays}
           replayedIds={replayedIds}
@@ -667,7 +648,17 @@ export function AgentConversationPage({
         />
       </ErrorBoundary>
       <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
-        <div className="mt-2 flex items-center gap-2 text-xs" data-testid="agent-composer-footer">
+        {/* The place a dialog gives the focus back to when the ring it was opened from has gone:
+            a ring with no reading is drawn only while its panel is open, and a dialog opening
+            over that panel closes it (`closeUnderDialogs`). The row takes it, not the ring's own
+            group, which holds nothing once the ring has gone: the row always draws the delivery
+            picker, so the focus lands on a part of the page the reader can see. */}
+        <div
+          className="mt-2 flex items-center gap-2 text-xs"
+          data-testid="agent-composer-footer"
+          tabIndex={-1}
+          {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
+        >
           <div
             className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
             data-testid="agent-composer-facts"
@@ -724,23 +715,11 @@ export function AgentConversationPage({
               <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
             </span>
           </div>
-          {/* The place a dialog gives the focus back to when the ring it was opened from has
-              gone: a ring with no reading is drawn only while its panel is open, and a dialog
-              opening over that panel closes it (`closeUnderDialogs`). */}
-          <span
-            className="flex shrink-0 items-center gap-1"
-            tabIndex={-1}
-            {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
-          >
+          <span className="flex shrink-0 items-center">
             <ContextRing
-              onOpenChange={(next) => setPanel(next ? "context" : null)}
-              open={panel === "context"}
+              onOpenChange={setContextOpen}
+              open={contextOpen}
               usage={conversation.context}
-            />
-            <MessageBoxHelp
-              onOpenChange={(next) => setPanel(next ? "help" : null)}
-              open={panel === "help"}
-              supportsShellInput={supportsShellInput}
             />
           </span>
         </div>

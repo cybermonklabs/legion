@@ -14,11 +14,10 @@ import { asUser } from "./users";
  * The header carries the way back, the session's name with its running mark, the live state and
  * the pin, and nothing else: no picker, no machine, no directory and no paragraph of prose. One
  * row under the message box carries the rest - what a message is delivered as, where the session
- * runs, what it runs on, its model, its thinking level, how full its window is and the one
- * question mark that holds the rules the page used to print - on one line at 1440 pixels, with a
- * long directory the one part that shortens. The line under the box says nothing until a press
- * is refused, and at a phone width the row's facts wrap as groups beside a ring and a question
- * mark that keep the box's right edge.
+ * runs, what it runs on, its model, its thinking level and how full its window is - on one line
+ * at 1440 pixels, with a long directory the one part that shortens. The line under the box says
+ * nothing until a press is refused, and at a phone width the row's facts wrap as groups beside a
+ * ring that keeps the box's right edge.
  *
  * The frames are spelt here as the wire carries them, never imported from the SPA or the
  * contracts, so the file runs unchanged against the commit before the change and each row fails
@@ -31,7 +30,6 @@ import { asUser } from "./users";
 const HEADER_ID = "01a0e812-0a06-7000-8000-000000000001";
 const ROW_ID = "01a0e812-0a06-7000-8000-000000000002";
 const HINT_ID = "01a0e812-0a06-7000-8000-000000000003";
-const HELP_ID = "01a0e812-0a06-7000-8000-000000000004";
 const PHONE_ID = "01a0e812-0a06-7000-8000-000000000005";
 
 const MACHINE = "layout-host";
@@ -108,8 +106,8 @@ function footer(page: Page): Locator {
   return frontLiveView(page).getByTestId("agent-composer-footer");
 }
 
-/** The facts of that row, which wrap as groups at a phone width: the ring and the question mark
- *  sit beside them, not in them. */
+/** The facts of that row, which wrap as groups at a phone width: the ring sits beside them, not
+ *  in them. */
 function facts(page: Page): Locator {
   return footer(page).getByTestId("agent-composer-facts");
 }
@@ -178,9 +176,8 @@ test("the live view's header holds the back link, the name, the live state and a
     await expect(head).not.toContainText("/workspaces/legion");
     await expect(footer(page).getByTestId("agent-footer-machine")).toHaveText(MACHINE);
 
-    // No paragraph of the page's own prose stands under the header: the rules it used to print
-    // are behind the question mark, and the only paragraphs this page has left are a failure's
-    // and a switch's, neither of which is on screen at rest.
+    // No paragraph of the page's own prose stands under the header: the only paragraphs this
+    // page has left are a failure's and a switch's, neither of which is on screen at rest.
     await expect(frontLiveView(page).getByTestId("agent-conversation").locator("> p")).toHaveCount(
       0
     );
@@ -203,7 +200,7 @@ test("the live view's header holds the back link, the name, the live state and a
   }
 });
 
-// R6. One row under the message box holds the seven parts, and at a laptop width it is one line:
+// R6. One row under the message box holds its parts, and at a laptop width it is one line:
 // every part of it shares that line, and the directory - the one part that stretches - is what
 // gives way when there is not room for all of it. The width is set here for every project, so
 // this row reads the same claim wherever it runs and carries no phone tag.
@@ -225,7 +222,6 @@ test("the row under the message box holds the facts and the controls on one line
     const parts = {
       delivery: row.getByTestId("agent-delivery-picker"),
       dir: row.getByTestId("agent-footer-dir"),
-      help: row.getByTestId("agent-help"),
       machine: row.getByTestId("agent-footer-machine"),
       model: row.getByTestId("agent-model-picker"),
       ring: row.getByTestId("agent-context-ring"),
@@ -234,10 +230,9 @@ test("the row under the message box holds the facts and the controls on one line
     for (const part of Object.values(parts)) {
       await expect(part).toBeVisible();
     }
-    // The ring and the question mark sit beside the facts, not inside them, so they keep the
-    // box's right edge at every width (the phone row below reads that).
+    // The ring sits beside the facts, not inside them, so it keeps the box's right edge at every
+    // width (the phone row below reads that).
     await expect(facts(page).getByTestId("agent-context-ring")).toHaveCount(0);
-    await expect(facts(page).getByTestId("agent-help")).toHaveCount(0);
 
     // One line: every part overlaps every other vertically, so none of them wrapped under
     // another, and the row is no taller than its tallest part.
@@ -264,7 +259,7 @@ test("the row under the message box holds the facts and the controls on one line
 // R6. The line under the box is the Send control's own words and nothing else: empty while
 // nobody has pressed anything, and the reason once a press was refused, which Send still names
 // as its description for a reader who cannot see the line. How to send is no longer printed
-// there: that is a rule of the page, which the question mark holds.
+// there: the help page explains it.
 // SLOW(>=2s): a live view opened on the session's replay before the box is pressed and read.
 test("the line under the box reads nothing at rest and carries a refused press's reason", async ({
   browser,
@@ -296,46 +291,12 @@ test("the line under the box reads nothing at rest and carries a refused press's
   }
 });
 
-// The question mark opens help beside the session's working directory. Escape closes it.
-// The shell guidance itself is tested in agent-shell-help.e2e.ts.
-// SLOW(>=2s): a live view opened on the session's replay before the panel is opened and read.
-test("the question mark opens help without hiding the session's working directory", async ({
-  browser,
-}) => {
-  await setLiveSessions([session(HELP_ID, "Helper")]);
-  await publishAgentStreamFrame(HELP_ID, replayOf(HELP_ID), "replay");
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  try {
-    await page.goto(livePath(HELP_ID));
-    const question = footer(page).getByTestId("agent-help");
-    const panel = footer(page).getByTestId("agent-help-popover");
-    await expect(question).toHaveAttribute("aria-expanded", "false");
-    await expect(panel).toHaveCount(0);
-
-    await question.click();
-    await expect(panel).toBeVisible();
-    await expect(footer(page).getByTestId("agent-footer-dir")).toBeVisible();
-    await expect(panel).toContainText("at the session itself");
-    await expect(panel).toContainText("relayed while this page is open and are not stored");
-    await expect(panel).toContainText("Messages sent to it through Dispatch, and its Dispatch");
-    await expect(panel).toContainText("are kept");
-
-    await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
-    await expect(question).toHaveAttribute("aria-expanded", "false");
-    await expect(question).toBeFocused();
-  } finally {
-    await context.close();
-  }
-});
-
 // R6. At a phone width the facts are wider than one line of the row, so they wrap as groups
-// beside the ring and the question mark, which keep the box's right edge where a reader's thumb
-// finds them. Nothing scrolls sideways: not the facts, not the page.
+// beside the ring, which keeps the box's right edge where a reader's thumb finds it. Nothing
+// scrolls sideways: not the facts, not the page.
 // SLOW(>=2s): a live view opened on the session's replay at a phone width, then the row's parts
 // measured.
-test("at a phone width the facts wrap beside a ring and a question mark that keep the right edge @phone @phone-only", async ({
+test("at a phone width the facts wrap beside a ring that keeps the right edge @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([session(PHONE_ID, "Pocket")]);
@@ -348,7 +309,6 @@ test("at a phone width the facts wrap beside a ring and a question mark that kee
     await expect(row).toBeVisible();
     const wrapped = facts(page);
     const ring = row.getByTestId("agent-context-ring");
-    const question = row.getByTestId("agent-help");
 
     // The facts take more than one line and are cut nowhere: none of them scrolls the row.
     expect(await clipped(wrapped)).toBe(false);
@@ -359,10 +319,9 @@ test("at a phone width the facts wrap beside a ring and a question mark that kee
       delivery.height + 1
     );
     const rowBox = await boxOf(row);
-    const drawn = { question: await boxOf(question), ring: await boxOf(ring) };
-    expect(drawn.question.right).toBeLessThanOrEqual(rowBox.right);
-    expect(drawn.ring.right).toBeLessThanOrEqual(drawn.question.left);
-    expect(drawn.ring.left).toBeGreaterThanOrEqual(factsBox.right);
+    const drawn = await boxOf(ring);
+    expect(drawn.right).toBeLessThanOrEqual(rowBox.right);
+    expect(drawn.left).toBeGreaterThanOrEqual(factsBox.right);
     await assertPageFits(page);
   } finally {
     await context.close();

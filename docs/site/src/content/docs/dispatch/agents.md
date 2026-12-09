@@ -356,19 +356,19 @@ If a different row holds focus, it keeps focus.
   window (5 minutes by default), so a session that stops without leaving the list can read **Live**
   for up to about 5 minutes and 20 seconds.
 - Everything else sits in one row under the message box: **Send as**, the machine the session runs
-  on, its directory, the model and thinking level, a ring showing how full the session's context
-  window is, and a **?**. On a phone that row scrolls sideways, with the ring and the **?** keeping
-  the right edge of the box.
+  on, its directory, the model and thinking level, and a ring showing how full the session's
+  context window is. Where the row is too narrow, such as on a phone, the facts wrap onto more
+  lines one group at a time (**Send as**; the machine and directory; the model and thinking
+  level), and the ring keeps the right edge of the box. A machine or directory too long for its
+  space ends in an ellipsis and shows in full on hover. Nothing scrolls sideways.
 - On a phone, while the keyboard is up, the page shows only the header, the conversation and the
   message box, which sits just above the keyboard. The row under the message box comes back when
   the keyboard goes down. The button beside **Send** puts the keyboard away and keeps what you
   wrote, and so does a tap on the conversation. A tap on the message box brings the keyboard back.
   While the box holds what you wrote, the same button also brings the keyboard back.
-- Choose **?** to see what the message box can do for this session.
-  The message box offers `!` for **Send** and **Aside** when the session advertises shell input.
-  A `/` at the start can run a command the session supports.
-  Dispatch relays the session's turns while the page is open and does not store them.
-  It keeps the messages you send through Dispatch and the replies to them.
+- **Keyboard shortcuts**, which `?` opens outside a text box, lists the message box's keys under
+  **Writing**, with the `/` and `!` marks it reads in what you type. The
+  [keyboard shortcuts](/legion/dispatch/keyboard/#writing) page lists them too.
 - The ring shows the share of its context window the session's conversation now fills; choosing it
   gives the tokens and the window in figures and says what a nearly full window means. From 80 per
   cent the ring and the share turn amber. The figures move while the session works: after each
@@ -426,8 +426,12 @@ If a different row holds focus, it keeps focus.
   sentence writes the bare name, `asd-ste100`, since naming a skill to the agent runs nothing.
   Use the arrow keys to choose, **Tab** or **Enter** to pick, and **Escape** to close the list.
   BTW offers no commands.
+  In every mode the list also offers the delivery modes the session takes. Picking one sets
+  **Send as** and writes nothing into the message.
 - On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
   to run the rest of the line as a shell command.
+  Dispatch does not run a `!` line itself: a session that does not support shell input gets the
+  line as text.
   Oh My Pi uses the shell and environment it gives its own commands, in the session's working directory.
   A few things differ from typing the same `!` line into Oh My Pi's own window.
   None of your own shell setup runs before your command: no login profile, no `~/.bashrc`, no

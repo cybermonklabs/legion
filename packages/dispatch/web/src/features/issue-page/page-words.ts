@@ -1208,12 +1208,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  `#composer`), and what it says while it is empty and writes a new comment or question on
    *  the issue. */
   write: "Write to the conversation",
-  write_placeholder: "Write at the top of the conversation…  (Enter sends)",
+  write_placeholder: "Write at the top of the conversation…",
   /** What the line says while it is empty and replies to a row: where the words go, as the
    *  answering line says of an answer. */
-  reply_placeholder: "Your reply, under the row it answers…  (Enter sends)",
+  reply_placeholder: "Your reply, under the row it answers…",
   /** What the line says while it is empty and edits the reader's own comment. */
-  edit_placeholder: "Your comment, as it should read…  (Enter saves)",
+  edit_placeholder: "Your comment, as it should read…",
   /** Sets the line back from the row it replies to, or the question it answers, to a new comment
    *  on the issue (the prototype's `.tgt .x`). */
   write_on_issue: "Write on the issue instead",
