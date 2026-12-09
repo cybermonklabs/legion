@@ -1,9 +1,7 @@
-load("@native_posix_runtime//:defs.bzl", "DYNAMIC_EXECUTABLES", "HAS_LOADER", "SYSTEM_SHELL")
 load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool")
-load(":runtime.bzl", "native_posix_runtime")
 
 # The run-under command of every test (.bazelrc): the tools a target's env names, made absolute and
 # first on PATH (with-tools.sh, defs.bzl).
@@ -54,31 +52,15 @@ toolchain_type(
     visibility = ["//visibility:public"],
 )
 
-# Ordinary local toolchain configuration: executable/library bytes and the OS/CPU
-# identity are declared files, so changing the native runtime changes action keys.
-native_posix_runtime(
-    name = "posix_runtime",
-    dynamic = DYNAMIC_EXECUTABLES,
-    files = "@native_posix_runtime//:files",
-    library_root = "@native_posix_runtime//:lib/.root",
-    loader = "@native_posix_runtime//:loader" if HAS_LOADER else None,
-    programs = {
-        "@native_posix_runtime//:bash": "bash",
-        "@native_posix_runtime//:tar": "tar",
-        "@native_posix_runtime//:cp": "cp",
-        "@native_posix_runtime//:mkdir": "mkdir",
-        "@native_posix_runtime//:chmod": "chmod",
-        "@native_posix_runtime//:rm": "rm",
-        "@native_posix_runtime//:cat": "cat",
-        "@native_posix_runtime//:gzip": "gzip",
-    },
-    system_shell = SYSTEM_SHELL,
-)
-
+# Ordinary local toolchain configuration: executable/library bytes and the OS/CPU identity are
+# declared files, so changing the native runtime changes action keys. The implementation is the
+# native_posix_runtime target that @native_posix_runtime writes into its own BUILD.bazel
+# (runtime.bzl), so loading this package fetches nothing of that repository: Bazel fetches it, and
+# refuses a program the execution platform lacks, only for a rule that selects this toolchain.
 toolchain(
     name = "native_posix_runtime_toolchain",
     exec_compatible_with = HOST_CONSTRAINTS,
-    toolchain = ":posix_runtime",
+    toolchain = "@native_posix_runtime//:posix_runtime",
     toolchain_type = ":posix_runtime_type",
     visibility = ["//visibility:public"],
 )

@@ -61,7 +61,7 @@ def _platform_identity(rctx, linux):
         identity["system_version"] = rctx.read("/System/Library/CoreServices/SystemVersion.plist")
     return identity
 
-def _write_runtime_closure(rctx, programs, extra_library_executables = [], write_defs = False):
+def _write_runtime_closure(rctx, programs, extra_library_executables = [], posix_runtime_target = False):
     linux = rctx.os.name == "linux"
     if not linux and rctx.os.name not in ["mac os x", "darwin"]:
         fail("native runtime requires Linux or macOS, not " + rctx.os.name)
@@ -130,8 +130,6 @@ def _write_runtime_closure(rctx, programs, extra_library_executables = [], write
         "bin_root": "bin/.root",
         "library_root": "lib/.root",
     }) + "\n", executable = False)
-    if write_defs:
-        rctx.file("defs.bzl", "DYNAMIC_EXECUTABLES = %s\nSYSTEM_SHELL = %s\nHAS_LOADER = %s\n" % (repr(dynamic), repr(str(programs["bash"])), repr(loader != None)), executable = False)
     build = [
         'package(default_visibility = ["//visibility:public"])',
         'filegroup(name = "files", srcs = %s)' % repr(sorted(depset(files).to_list())),
@@ -139,6 +137,17 @@ def _write_runtime_closure(rctx, programs, extra_library_executables = [], write
     ]
     for name in sorted(programs):
         build.append('filegroup(name = %s, srcs = [%s], data = [":files"])' % (repr(name), repr("bin/" + name)))
+    if posix_runtime_target:
+        # The implementation the toolchain() of //bazel/tools names. It lives in this repository,
+        # not in //bazel/tools, so Bazel fetches this repository, and refuses a program the
+        # platform lacks, only for a rule that selects that toolchain or names one of these targets.
+        build.insert(0, 'load(%s, "native_posix_runtime")' % repr(str(Label("//bazel/tools:runtime.bzl"))))
+        build.append('native_posix_runtime(name = "posix_runtime", dynamic = %s, files = ":files", library_root = ":lib/.root", %sprograms = %s, system_shell = %s)' % (
+            repr(dynamic),
+            'loader = ":loader", ' if loader else "",
+            repr({":" + name: name for name in _EXECUTABLES}),
+            repr(str(programs["bash"])),
+        ))
     rctx.file("BUILD.bazel", "\n".join(build) + "\n", executable = False)
 
 def _native_posix_runtime_repository_impl(rctx):
@@ -156,7 +165,7 @@ def _native_posix_runtime_repository_impl(rctx):
     for platform in tool_directory.readdir():
         if platform.is_dir:
             sdk_programs.extend([path for path in platform.readdir() if not path.is_dir])
-    _write_runtime_closure(rctx, programs, extra_library_executables = sdk_programs, write_defs = True)
+    _write_runtime_closure(rctx, programs, extra_library_executables = sdk_programs, posix_runtime_target = True)
 
 native_posix_runtime_repository = repository_rule(
     implementation = _native_posix_runtime_repository_impl,
@@ -165,7 +174,7 @@ native_posix_runtime_repository = repository_rule(
     },
     local = True,
     configure = True,
-    doc = "Configure actual native POSIX programs and their execution-platform runtime inputs; install nothing.",
+    doc = "Configure actual native POSIX programs, their execution-platform runtime inputs and the native_posix_runtime target of the registered toolchain; install nothing.",
 )
 
 def _native_executable_runtime_repository_impl(rctx):
@@ -175,7 +184,7 @@ def _native_executable_runtime_repository_impl(rctx):
             fail("native runtime: duplicate program name " + name)
         programs[name] = rctx.path(label)
     extra = [rctx.path(label) for label in rctx.attr.library_executables]
-    _write_runtime_closure(rctx, programs, extra_library_executables = extra, write_defs = False)
+    _write_runtime_closure(rctx, programs, extra_library_executables = extra)
 
 native_executable_runtime_repository = repository_rule(
     implementation = _native_executable_runtime_repository_impl,
