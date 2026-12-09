@@ -428,14 +428,16 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 // tells a handover not yet begun from one that has ended, where the guard alone reads both as
 // free (roleKeepGuards.idle, in the tests).
 //
-// Its asynchronous handovers run under a context the listener's stop ends, and are counted from
-// the moment run admits one until it returns (run, end, await). The stop closes admission, cancels
-// the admitted handovers, and joins them. Admission and the count are one step under one mutex
+// Its asynchronous handovers, the sweep's among them, are counted from the moment run admits one
+// until it returns (run, end, await). Admission and the count are one step under one mutex
 // (inflight.TryGo), so no new handover is admitted after end returns. Every earlier admission is
 // already counted and is joined even if its goroutine starts later. A start that run refuses has
 // acquired something its caller releases (startHandover's per-role count, sweepKeptRoleLanes'
-// guard and slot). The stop joins the admitted handovers before draining the clients they use for
-// cursors, forwards and dead letters.
+// guard and slot). run hands each handover the set's own context (handovers), which end cancels:
+// every handover startHandover starts runs under it. A sweep's handover leaves that context unused
+// and runs under the sweep's loop context, which the stop cancels earlier, with the sweep's loop
+// (listenerLoops.stop). The stop then joins the admitted handovers before draining the clients
+// they use for cursors, forwards and dead letters.
 type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
@@ -451,10 +453,11 @@ func newRoleKeepGuards() *roleKeepGuards {
 	return &roleKeepGuards{handovers: handovers, cancel: cancel}
 }
 
-// begin counts one handover of role as started, and returns role's count, which the handover's
-// goroutine lowers by one as it returns (startHandover). The count is made on the first handover
-// of that role, as guard makes the guard: a load first, so a role already seen allocates nothing.
-// A config built with no guards counts nothing, and begin returns nil.
+// begin counts one handover of role as started, and returns role's count, which startHandover
+// lowers by one as the handover's goroutine returns, or at once when run refuses the start. The
+// count is made on the first handover of that role, as guard makes the guard: a load first, so a
+// role already seen allocates nothing. A config built with no guards counts nothing, and begin
+// returns nil.
 func (g *roleKeepGuards) begin(role string) *atomic.Int64 {
 	if g == nil {
 		return nil
@@ -479,9 +482,11 @@ func (g *roleKeepGuards) run(handover func(context.Context)) bool {
 	return g.running.TryGo(func() { handover(g.handovers) })
 }
 
-// end closes admission, so no new handover is admitted after it returns, and cancels the
-// handovers already admitted. Those are already counted for await, even if their goroutines
-// start later.
+// end closes admission, so no new handover is admitted after it returns, and cancels the context
+// run hands each handover, which every handover startHandover started runs under. end does not
+// cancel a sweep's handover: that runs under the sweep's loop context, which listenerLoops.stop
+// cancels. Every admitted handover is already counted for await, even if its goroutine starts
+// later.
 func (g *roleKeepGuards) end() {
 	if g != nil {
 		g.running.CloseAdmission()
